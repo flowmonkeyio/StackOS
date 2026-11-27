@@ -97,7 +97,11 @@ def _run_connected_scenario(connected, monkeypatch, mode):
     with ThreadPoolExecutor() as pool:
         future = pool.submit(fn, **job["kwargs"])
         phases = (
-            ["delivery"] if unknown else ["delivery", "review"] * (2 if mode == "repair" else 1)
+            ["delivery"]
+            if unknown or mode == "archives"
+            else ["delivery", "review", "delivery"]
+            if mode == "archive-repair"
+            else ["delivery", "review"] * (2 if mode == "repair" else 1)
         )
         for index, phase in enumerate(phases):
             deadline = time.monotonic() + 10
@@ -119,7 +123,9 @@ def _run_connected_scenario(connected, monkeypatch, mode):
                 "exit_code": 0,
                 "thread_id": ("delivery" if mode == "same-session" else phase) + "-session",
                 "result": {
-                    "status": "repair" if mode == "repair" and index == 1 else "success",
+                    "status": "repair"
+                    if mode in {"repair", "archive-repair"} and index == 1
+                    else "success",
                     "summary": "Checked",
                     "outputs": json.dumps(
                         {
@@ -134,6 +140,26 @@ def _run_connected_scenario(connected, monkeypatch, mode):
                     "followups": [],
                 },
             }
+            if mode == "archives" or (mode == "archive-repair" and index == 2):
+                outcome["result"]["outputs"] = json.dumps(
+                    {
+                        "candidate": {
+                            "kind": "archives",
+                            "source": {
+                                "path": "source.tar.gz",
+                                "sha256": "a" * 64,
+                                "root": "source",
+                                "exclude": [],
+                            },
+                            "build": {
+                                "path": "build.tar.gz",
+                                "sha256": "b" * 64,
+                                "root": "build",
+                                "exclude": [],
+                            },
+                        }
+                    }
+                )
             report = {
                 "invocation_id": received["invocation_id"],
                 "attempt": received["scope"]["attempt"],
@@ -154,11 +180,15 @@ def _run_connected_scenario(connected, monkeypatch, mode):
         )
         ticket = snapshot.tickets[0]
         assert ticket.status == (
-            "failed" if mode in {"unknown", "wrong-sha", "same-session"} else "complete"
+            "failed"
+            if mode in {"unknown", "wrong-sha", "same-session", "archives", "archive-repair"}
+            else "complete"
         )
         evidence = ticket.completion_evidence_json["automatic_delivery"]
-        assert evidence["repair_count"] == (1 if mode == "repair" else 0)
-        assert len(evidence["sessions"]) == (0 if unknown else 1 if mode == "same-session" else 2)
+        assert evidence["repair_count"] == (1 if mode in {"repair", "archive-repair"} else 0)
+        assert len(evidence["sessions"]) == (
+            0 if unknown else 1 if mode in {"same-session", "archives"} else 2
+        )
     if unknown:
         assert poll(client, identity, computer).json()["state"] == "unknown"
         assert start(client, args).status_code == 409
@@ -171,6 +201,96 @@ def _run_connected_scenario(connected, monkeypatch, mode):
 @pytest.mark.parametrize("mode", ["success", "unknown", "repair", "wrong-sha", "same-session"])
 def test_server_accepts_review_once_and_unknown_stops_admission(connected, monkeypatch, mode):
     _run_connected_scenario(connected, monkeypatch, mode)
+
+
+@pytest.mark.parametrize("mode", ["archives", "archive-repair"])
+def test_connected_archives_stop_with_failed_receipt_without_server_io(
+    connected, monkeypatch, mode
+):
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("Connected archives must reject before server archive/Git access")
+
+    monkeypatch.setattr("stackos.task_delivery._git", unexpected_io)
+    monkeypatch.setattr("stackos.task_delivery.archive_candidate", unexpected_io)
+    monkeypatch.setattr("stackos.task_delivery.archive_source_digest", unexpected_io)
+    client, identity, computer, _args, jobs = _run_connected_scenario(connected, monkeypatch, mode)
+    assert len(jobs) == 1
+    assert poll(client, identity, computer).json()["state"] == "idle"
+    with Session(client.app.state.engine) as session:
+        snapshot = TrackerRepository(session).get(
+            project_id=identity["project_id"], task_key="connected"
+        )
+        state = snapshot.tasks[0].metadata_json["delivery"]
+        evidence = snapshot.tickets[0].completion_evidence_json["automatic_delivery"]
+        assert state["status"] == "stopped"
+        assert state["stop_context"]["code"] == "candidate_validation"
+        assert evidence["delivery"]["validated_outcome"] is None
+        assert evidence["delivery"]["exit_code"] == 0
+        assert (
+            "Archive candidates are not supported for connected computers"
+            in (evidence["delivery"]["validation_error"])
+        )
+        assert evidence["delivery"]["result"]["status"] == "success"
+        assert evidence["candidate"].get("kind") != "archives"
+        assert evidence["sessions"]["delivery"]["thread_id"] == "delivery-session"
+        if mode == "archive-repair":
+            assert evidence["repair_count"] == 1
+            assert len(evidence["attempts"]) == 1
+            prior = evidence["attempts"][0]
+            assert prior["delivery"]["validated_outcome"] == "success"
+            assert prior["review"]["validated_outcome"] == "repair"
+            assert prior["candidate"]["commit_sha"] == "b" * 40
+            assert evidence["candidate"]["base_commit_sha"] == "b" * 40
+            assert evidence["sessions"]["review"]["thread_id"] == "review-session"
+
+
+def test_connected_archive_reconciliation_rejects_without_mutation(connected, monkeypatch):
+    client, identity, computer, args, jobs = _run_connected_scenario(
+        connected, monkeypatch, "wrong-sha"
+    )
+
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("Connected reconciliation must reject before server archive/Git access")
+
+    monkeypatch.setattr("stackos.task_delivery._git", unexpected_io)
+    monkeypatch.setattr("stackos.task_delivery.archive_candidate", unexpected_io)
+    monkeypatch.setattr("stackos.task_delivery.archive_source_digest", unexpected_io)
+    with Session(client.app.state.engine) as session:
+        before = (
+            TrackerRepository(session)
+            .get(project_id=identity["project_id"], task_key="connected")
+            .model_dump(mode="json")
+        )
+    request = {
+        "ticket_key": "build",
+        "expected_attempt": 1,
+        "expected_repair_count": 0,
+        "expected_delivery_thread_id": "delivery-session",
+        "expected_review_thread_id": "review-session",
+        "expected_backend_commit_sha": "b" * 40,
+        "expected_delivery_receipt_digest": "a" * 64,
+        "candidate": {
+            "kind": "archives",
+            **{
+                key: {"path": key + ".tar.gz", "sha256": "a" * 64, "root": key, "exclude": []}
+                for key in ("source", "build")
+            },
+        },
+        "reason": "Explicit fixture reconciliation request",
+    }
+    recovery_args = {k: v for k, v in args.items() if k not in {"delivery_agent", "review_agent"}}
+    response = start(client, recovery_args | {"reconcile_candidate": request})
+    assert response.status_code == 422, response.text
+    assert "Archive candidates are not supported for connected computers" in response.text
+    assert len(jobs) == 1
+    with Session(client.app.state.engine) as session:
+        after = (
+            TrackerRepository(session)
+            .get(project_id=identity["project_id"], task_key="connected")
+            .model_dump(mode="json")
+        )
+    assert after == before
+    assert poll(client, identity, computer).json()["state"] == "idle"
 
 
 @pytest.mark.parametrize("evidence_only", [False, True])

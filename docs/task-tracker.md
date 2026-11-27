@@ -1001,6 +1001,11 @@ completes the ordinary ticket; historical approval cannot satisfy a correction.
 A deliverable maintained outside Git may identify its source and build with
 `outputs.candidate` instead of `outputs.commit_sha`:
 
+Archive candidates and explicit archive enrollment recovery require local
+delivery. Connected computers retain Git candidate validation on the computer;
+archive results stop with a failed validation receipt, and archive reconciliation
+requests reject without state mutation or server archive/Git access.
+
 ```json
 {
   "candidate": {

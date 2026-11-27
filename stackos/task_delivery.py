@@ -1902,6 +1902,13 @@ def _retain_reservation(previous: dict[str, Any], admission_id: str) -> None:
         )
 
 
+def _archive_directory(state):
+    """Archive inventories are supported only by the local filesystem owner."""
+    if state.get("connection_id"):
+        raise ValidationError("Archive candidates are not supported for connected computers")
+    return state["project_dir"]
+
+
 def _candidate_reconciliation_replay(previous, request):
     receipt = previous.get("candidate_reconciliation") or {}
     digest = sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
@@ -1922,6 +1929,7 @@ def _prepare_candidate_reconciliation(session, repo, project_id, task, previous,
     from stackos.artifacts import redact_secret_text
     from stackos.host_mcp.service import invocation_timings
 
+    _archive_directory(previous)
     if previous.get("slot_reserved") or any(
         call["project_id"] == project_id and call.get("task_key") == task.key
         for call in invocation_timings()
@@ -3802,6 +3810,11 @@ def start_delivery(
     if reconcile_candidate is not None:
         from stackos.operations.tracker.schemas import CandidateReconciliation
 
+        _archive_directory(
+            previous
+            if previous.get("connection_id")
+            else {"connection_id": connection_id, "project_dir": project_dir}
+        )
         if (
             replace_review is not None
             or _resolved_settings is not None
@@ -4640,7 +4653,7 @@ def run_delivery(
                         != evidence.get("sessions", {}).get("review", {}).get("thread_id")
                     ):
                         raise ValidationError("Candidate reconciliation transition changed")
-                    archive_candidate(state["project_dir"], evidence["candidate"])
+                    archive_candidate(_archive_directory(state), evidence["candidate"])
                     if evidence.get("candidate_reconciliation_active") and evidence.get("review"):
                         receipt = evidence["review"]
                         if any(
@@ -4797,7 +4810,7 @@ def run_delivery(
                     raise ValidationError(f"Cannot resume {phase}: missing native session ID")
                 if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
                     failure_code = "candidate_validation"
-                    archive_candidate(state["project_dir"], evidence["candidate"])
+                    archive_candidate(_archive_directory(state), evidence["candidate"])
                 if baseline_pending:
                     candidate_required = bool(
                         workflow_step is None
@@ -5292,6 +5305,9 @@ def run_delivery(
                                 and outputs["candidate"].get("kind") == "archives"
                             )
                         )
+                        if archive_contract:
+                            validation_code = "candidate_validation"
+                            _archive_directory(state)
                         if archive_contract and decision in {"success", "repair", "blocked"}:
                             validation_code = "candidate_validation"
                             if "commit_sha" in outputs:
