@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+from secrets import compare_digest
+from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -30,6 +34,15 @@ class NativeSession(BaseModel):
     csrf_token: SecretStr
 
 
+class SessionFailure(ValueError):
+    """Safe finite native-session failure; never expose provider response text."""
+
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
 class ServerSession:
     def __init__(self, settings: Settings):
         if settings.process_role not in {"runtime", "server"} or not settings.server_url:
@@ -37,6 +50,141 @@ class ServerSession:
         self.settings = settings
         self.origin = server_origin(settings.server_url)
         self.path = settings.state_dir / "client-session.json"
+
+    @contextmanager
+    def _write_lock(self):
+        LocalConnectionStore(self.settings.state_dir)._directory()
+        fd = os.open(self.path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode):
+                raise ValueError("client session lock must be private")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def snapshot(self) -> NativeSession | None:
+        if not self.path.exists():
+            return None
+        return self.load()
+
+    def require_current(self, saved: NativeSession | None) -> None:
+        if self.snapshot() != saved:
+            raise SessionFailure(401, "session_invalid_sign_in_required")
+
+    @staticmethod
+    def _headers(saved: NativeSession) -> dict[str, str]:
+        return {
+            "Origin": saved.server_url,
+            "Cookie": saved.cookie.get_secret_value(),
+            "X-CSRF-Token": saved.csrf_token.get_secret_value(),
+        }
+
+    def _response(self, response: httpx.Response) -> dict:
+        if response.status_code != 200:
+            try:
+                code = response.json().get("detail", {}).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            safe_codes = {
+                "session_expired_or_invalid",
+                "session_invalid",
+                "session_invalid_sign_in_required",
+                "authentication_failed",
+                "password_reset_required",
+                "session_busy",
+                "retry_later",
+            }
+            status = response.status_code
+            if status not in {401, 403, 409, 429}:
+                status = 503
+            raise SessionFailure(status, code if code in safe_codes else "server_unavailable")
+        try:
+            body = response.json()
+        except ValueError:
+            raise SessionFailure(503, "server_unavailable") from None
+        if not isinstance(body, dict):
+            raise SessionFailure(503, "server_unavailable")
+        return body
+
+    def login(self, email: str, password: str) -> dict:
+        saved = self.snapshot()
+        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
+            body = self._response(
+                client.post(
+                    self.origin + "/api/v1/auth/login",
+                    headers={"Origin": self.origin},
+                    json={"email": email, "password": password},
+                )
+            )
+            if body.get("status") != "authenticated":
+                raise SessionFailure(403, "password_reset_required")
+            with self._write_lock():
+                self.require_current(saved)
+                self.save(client, body)
+                current = self.load()
+        return self._identity(body, current)
+
+    def _identity(self, body: dict, saved: NativeSession) -> dict:
+        if body.get("status") != "authenticated":
+            raise SessionFailure(403, "password_reset_required")
+        if any(
+            body.get(key) != getattr(saved, key) for key in ("environment_id", "user_id")
+        ) or not compare_digest(
+            str(body.get("csrf_token", "")).encode(), saved.csrf_token.get_secret_value().encode()
+        ):
+            raise SessionFailure(401, "session_invalid_sign_in_required")
+        return {key: body[key] for key in ("status", "user_id", "environment_id", "csrf_token")}
+
+    def catalogue_request(
+        self,
+        action: Literal["session", "refresh", "logout", "projects"],
+        *,
+        csrf: str | None = None,
+        params: dict[str, str] | None = None,
+    ) -> dict:
+        saved = self.load()
+        if action != "session" and not compare_digest(
+            (csrf or "").encode(), saved.csrf_token.get_secret_value().encode()
+        ):
+            raise SessionFailure(401, "session_invalid_sign_in_required")
+        headers = self._headers(saved)
+        with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+            if action in {"session", "projects"}:
+                identity = self._response(
+                    client.get(self.origin + "/api/v1/auth/session", headers=headers)
+                )
+                self.require_current(saved)
+                identity = self._identity(identity, saved)
+                if action == "session":
+                    return identity
+                body = self._response(
+                    client.get(self.origin + "/api/v1/projects", headers=headers, params=params)
+                )
+            else:
+                response = client.post(self.origin + "/api/v1/auth/" + action, headers=headers)
+                # An authoritative expired session is already revoked. Network
+                # and provider failures must retain the corresponding local copy.
+                if action == "logout" and response.status_code == 401:
+                    body = {"status": "signed_out"}
+                else:
+                    body = self._response(response)
+            with self._write_lock():
+                self.require_current(saved)
+                if action == "logout":
+                    if body.get("status") != "signed_out":
+                        raise SessionFailure(503, "server_unavailable")
+                    self.path.unlink()
+                    return {"status": "signed_out"}
+                if action == "refresh":
+                    if (
+                        body.get("status") != "authenticated"
+                        or body.get("csrf_token") != saved.csrf_token.get_secret_value()
+                    ):
+                        raise SessionFailure(401, "session_invalid_sign_in_required")
+                    return {"status": "authenticated", "csrf_token": body["csrf_token"]}
+            return body
 
     def load(self) -> NativeSession:
         LocalConnectionStore(self.settings.state_dir)._directory()

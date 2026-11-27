@@ -10,8 +10,8 @@ for (const target of ['stackos://sign-in?token=x', 'stackos://sign-in#token', 's
 }
 process.env.STACKOS_SERVER_URL = selected;
 const service = require(servicePath);
-assert.equal(service.APP_URL, `${selected}/`);
-assert.equal(service.isAppUrl(`${selected}/api/v1/auth/callback?type=signup`), true);
+assert.equal(service.APP_URL, service.DAEMON_URL);
+assert.equal(service.isAppUrl(`${selected}/api/v1/auth/callback?type=signup`), false);
 for (const target of ["http://localhost:19940/", "http://127.0.0.1:19941/", "https://127.0.0.1:19940/", "http://user@127.0.0.1:19940/"]) {
   assert.equal(service.isAppUrl(target), false, target);
 }
@@ -22,23 +22,8 @@ for (const target of ["", "http://example.test", "https://example.test/path", "h
   assert.notEqual(result.status, 0, target);
 }
 async function checkAdmission() {
-  const original = global.fetch;
-  try {
-    for (const [status, body, expected] of [
-      [404, {}, false], [503, {}, false],
-      [401, { detail: { code: "session_expired_or_invalid" } }, true]
-    ]) {
-      global.fetch = async (url, init) => {
-        assert.equal(url.toString(), `${selected}/api/v1/auth/session`);
-        assert.equal(init.credentials, "omit");
-        assert.equal(init.redirect, "error");
-        return new Response(JSON.stringify(body), { status });
-      };
-      assert.equal(await service.checkSelectedServer(), expected);
-    }
-  } finally {
-    global.fetch = original;
-  }
+  await assert.rejects(service.configureSelectedRuntime(), /private runtime environment/);
+  assert.equal((await service.prepareConnectedRuntime()).ok, false);
   console.log("Desktop selected-origin auth checks passed");
 }
 async function checkRuntimeStartup() {
@@ -94,7 +79,8 @@ async function checkRuntimeStartup() {
       return request;
     };
     await service.configureSelectedRuntime();
-    assert.equal(service.APP_URL, `${config.server_url}/`);
+    assert.equal(service.APP_URL, "http://127.0.0.1:19951/");
+    assert.equal(service.SERVER_URL, `${config.server_url}/`);
     assert.equal(service.DAEMON_URL, "http://127.0.0.1:19951/");
     assert.equal(service.daemonLogPath(), `${config.state_dir}/daemon.log`);
     assert.equal(service.authTokenPath(), `${config.state_dir}/auth.token`);
@@ -123,18 +109,18 @@ async function checkConnectedAvailabilityStartup() {
   const source = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
   const { createAvailabilityController } = require("../src/availability");
 
-  function startup({ serverReady = true, runtime = { ok: true } } = {}) {
+  const local = "http://127.0.0.1:19951";
+  function startup({ runtime = { ok: true } } = {}) {
     const events = [];
     const handlers = new Map();
-    const frame = { url: selected + '/sign-in' };
+    const frame = { url: local + '/sign-in' };
     const contents = { mainFrame: frame };
     const app = new EventEmitter();
     const powerMonitor = new EventEmitter();
     app.whenReady = () => ({ then() {} }); // Exercise the caller without installing/opening windows.
     const selectedService = {
-      SERVER_URL: selected + "/", APP_URL: selected + "/",
-      isAppUrl: (url) => new URL(url).origin === selected,
-      checkSelectedServer: async () => { events.push("server-ready"); return serverReady; },
+      SERVER_URL: selected + "/", APP_URL: local + "/",
+      isAppUrl: (url) => new URL(url).origin === local,
       prepareConnectedRuntime: async () => { events.push("runtime-ready"); return runtime; },
       openDesktopAvailability: () => {
         events.push("availability-opened");
@@ -169,7 +155,7 @@ async function checkConnectedAvailabilityStartup() {
 
   const ready = startup();
   await ready.run();
-  assert.deepEqual(ready.events, ["server-ready", "runtime-ready", "availability-opened", "loaded:" + selected + "/"]);
+  assert.deepEqual(ready.events, ["runtime-ready", "availability-opened", "loaded:" + local + "/"]);
   await ready.run();
   assert.equal(ready.events.filter(event => event === "availability-opened").length, 1);
   ready.powerMonitor.emit("suspend");
@@ -179,15 +165,12 @@ async function checkConnectedAvailabilityStartup() {
   ready.app.emit("before-quit");
   assert.equal(ready.events.at(-1), "availability-closed");
 
-  for (const runtime of [{ ok: true, browsingOnly: true }, { ok: false }]) {
+  for (const runtime of [{ ok: false }]) {
     const unavailable = startup({ runtime });
     await unavailable.run();
     unavailable.powerMonitor.emit("resume");
-    assert.deepEqual(unavailable.events, ["server-ready", "runtime-ready", "loaded:" + selected + "/"]);
+    assert.deepEqual(unavailable.events, ["runtime-ready", "server-failed"]);
   }
-  const serverUnavailable = startup({ serverReady: false });
-  await serverUnavailable.run();
-  assert.deepEqual(serverUnavailable.events, ["server-ready", "server-failed"]);
   const account = startup();
   await account.account('register');
   assert.equal(account.events.at(-1), 'external:' + selected + '/sign-in?flow=register&client=desktop');

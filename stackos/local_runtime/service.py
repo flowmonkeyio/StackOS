@@ -19,8 +19,10 @@ from starlette.types import Receive, Scope, Send
 
 from stackos.auth import ensure_token
 from stackos.config import Settings, get_settings
+from stackos.local_runtime.catalogue import mount_catalogue
 from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore, check_connection
 from stackos.local_runtime.native import NativeAgentRunner
+from stackos.local_runtime.ui import _mount_ui
 from stackos.local_runtime.worker import OutboundWorker
 from stackos.operations.desktop import AVAILABILITY_PATH
 
@@ -199,4 +201,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
         }
 
+    mount_catalogue(app, settings)
+    _mount_ui(app, settings)
     return app

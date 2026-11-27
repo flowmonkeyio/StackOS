@@ -19,6 +19,7 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref<string | null>(null)
   const csrfToken = ref<string | null>(null)
   const mode = ref<'standalone' | 'server'>('standalone')
+  const clientMode = ref<'desktop-catalogue' | null>(null)
   const userId = ref<string | null>(null)
   const environmentId = ref<string | null>(null)
   const state = ref<AuthBootstrapState>({ kind: 'idle' })
@@ -100,6 +101,7 @@ export const useAuthStore = defineStore('auth', () => {
             if (!(err instanceof ApiError) || err.status !== 401 ||
               (err.body as { detail?: { code?: string } })?.detail?.code !== 'sign_in_required') throw err
             mode.value = 'server'
+            if ((err.body as { detail?: { client_mode?: string } })?.detail?.client_mode === 'desktop-catalogue') clientMode.value = 'desktop-catalogue'
           }
         }
         try {
@@ -146,7 +148,7 @@ export const useAuthStore = defineStore('auth', () => {
     expire()
   }
 
-  return { token, csrfToken, mode, userId, environmentId, state, ready, bootstrap, clear, expire, submit, logout, refreshSession }
+  return { token, csrfToken, mode, clientMode, userId, environmentId, state, ready, bootstrap, clear, expire, submit, logout, refreshSession }
 })
 
 export function registerAuthStoreWithClient(store: ReturnType<typeof useAuthStore>): void {
@@ -154,6 +156,7 @@ export function registerAuthStoreWithClient(store: ReturnType<typeof useAuthStor
     get token() { return store.token },
     get csrfToken() { return store.csrfToken },
     get mode() { return store.mode },
+    get clientMode() { return store.clientMode },
     onUnauthorized: (error, renewed) => store.refreshSession(error, renewed),
   })
 }

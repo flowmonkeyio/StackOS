@@ -92,7 +92,7 @@ function buildHeaders(init: ApiInit, defaultAccept: string): Headers {
   if (token) {
     finalHeaders.set('Authorization', `Bearer ${token}`)
   }
-  if (_authStore?.mode === 'server' && !['GET', 'HEAD', 'OPTIONS'].includes((init.method ?? 'GET').toUpperCase())) {
+  if (_authStore?.mode === 'server' && (_authStore.clientMode === 'desktop-catalogue' || !['GET', 'HEAD', 'OPTIONS'].includes((init.method ?? 'GET').toUpperCase()))) {
     if (_authStore.csrfToken) finalHeaders.set('X-CSRF-Token', _authStore.csrfToken)
   }
   return finalHeaders

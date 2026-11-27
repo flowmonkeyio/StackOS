@@ -6,5 +6,6 @@ export interface AuthStoreLike {
   readonly token: string | null
   readonly csrfToken?: string | null
   readonly mode?: 'standalone' | 'server'
+  readonly clientMode?: 'desktop-catalogue' | null
   onUnauthorized?: (error?: unknown, renewed?: boolean) => Promise<boolean> | void
 }

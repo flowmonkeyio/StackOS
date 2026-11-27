@@ -1,0 +1,173 @@
+"""Finite same-origin desktop catalogue adapter; application data stays upstream."""
+
+from __future__ import annotations
+
+import json
+from typing import Literal
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from starlette.responses import JSONResponse
+
+from stackos.cli.server_session import ServerSession, SessionFailure
+from stackos.config import Settings
+
+CLIENT_MODE = "desktop-catalogue"
+AUTH_PATH = "/api/v1/auth/"
+
+
+def mount_catalogue(app: FastAPI, settings: Settings) -> None:
+    selected = ServerSession(settings)
+    origin = f"http://{settings.host}:{settings.port}"
+    methods = {
+        AUTH_PATH + "ui-token": "GET",
+        AUTH_PATH + "session": "GET",
+        AUTH_PATH + "login": "POST",
+        AUTH_PATH + "refresh": "POST",
+        AUTH_PATH + "logout": "POST",
+        "/api/v1/projects": "GET",
+    }
+
+    @app.middleware("http")
+    async def presentation_boundary(request: Request, call_next):
+        # Native health/availability retain their existing independent admission.
+        if request.url.path in {"/api/v1/health", "/api/v1/desktop/availability"}:
+            return await call_next(request)
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+        def denied(status: int, code: str):
+            return JSONResponse(
+                {"detail": {"code": code, "client_mode": CLIENT_MODE}},
+                status_code=status,
+                headers=headers,
+            )
+
+        if (
+            len(request.headers.getlist("host")) != 1
+            or len(request.headers.getlist("origin")) > 1
+            or request.headers.get("host") != f"{settings.host}:{settings.port}"
+            or request.url.scheme != "http"
+        ):
+            return denied(421, "local_target_required")
+        if request.headers.get("origin") not in (None, origin) or (
+            request.method not in {"GET", "HEAD"} and request.headers.get("origin") != origin
+        ):
+            return denied(403, "local_origin_required")
+        if request.url.path.startswith(("/api/", "/mcp")):
+            if (
+                methods.get(request.url.path) != request.method
+                or request.scope.get("raw_path", b"").decode("ascii", errors="replace")
+                != request.url.path
+            ):
+                return denied(404, "route_not_available")
+            if request.url.path != AUTH_PATH + "login" and (
+                request.headers.get("content-length", "0") != "0"
+                or "transfer-encoding" in request.headers
+            ):
+                return denied(400, "body_not_available")
+            if any(
+                key in request.headers
+                for key in (
+                    "authorization",
+                    "cookie",
+                    "forwarded",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                )
+            ):
+                return denied(403, "caller_credentials_denied")
+            if request.url.path != "/api/v1/projects" and request.url.query:
+                return denied(400, "query_not_available")
+        response = await call_next(request)
+        response.headers.update(headers)
+        return response
+
+    def invoke(
+        action: Literal["session", "refresh", "logout", "projects"],
+        request: Request,
+        params: dict | None = None,
+    ) -> dict:
+        try:
+            body = selected.catalogue_request(
+                action, csrf=request.headers.get("x-csrf-token"), params=params
+            )
+            return {**body, "client_mode": CLIENT_MODE} if action != "projects" else body
+        except SessionFailure as exc:
+            raise HTTPException(exc.status, {"code": exc.code}) from None
+        except (ValueError, OSError):
+            raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from None
+        except httpx.HTTPError:
+            raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
+
+    @app.get(AUTH_PATH + "ui-token")
+    def bootstrap():
+        raise HTTPException(401, {"code": "sign_in_required", "client_mode": CLIENT_MODE})
+
+    @app.get(AUTH_PATH + "session")
+    def session(request: Request):
+        return invoke("session", request)
+
+    @app.post(AUTH_PATH + "login")
+    async def login(request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(400, {"code": "invalid_login_input"})
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 8192:
+                raise HTTPException(413, {"code": "invalid_login_input"})
+        try:
+            body = json.loads(data)
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"email", "password"}
+                or not all(isinstance(v, str) for v in body.values())
+            ):
+                raise ValueError
+            if not 3 <= len(body["email"]) <= 254 or not 1 <= len(body["password"]) <= 4096:
+                raise ValueError
+        except (ValueError, UnicodeError):
+            raise HTTPException(400, {"code": "invalid_login_input"}) from None
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            identity = await run_in_threadpool(selected.login, body["email"], body["password"])
+            return {**identity, "client_mode": CLIENT_MODE}
+        except SessionFailure as exc:
+            raise HTTPException(exc.status, {"code": exc.code}) from None
+        except (ValueError, OSError):
+            raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from None
+        except httpx.HTTPError:
+            raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
+
+    @app.post(AUTH_PATH + "refresh")
+    def refresh(request: Request):
+        return invoke("refresh", request)
+
+    @app.post(AUTH_PATH + "logout")
+    def logout(request: Request):
+        return invoke("logout", request)
+
+    @app.get("/api/v1/projects")
+    async def projects(request: Request):
+        pairs = list(request.query_params.multi_items())
+        params = dict(pairs)
+        try:
+            if len(params) != len(pairs) or set(params) - {"limit", "after", "active_only"}:
+                raise ValueError
+            for name, low, high in (("limit", 1, 200), ("after", 0, 2**63 - 1)):
+                if name in params and (
+                    not params[name].isascii()
+                    or not params[name].isdigit()
+                    or not low <= int(params[name]) <= high
+                ):
+                    raise ValueError
+            if "active_only" in params and params["active_only"] not in {"true", "false"}:
+                raise ValueError
+            if await request.body():
+                raise ValueError
+        except ValueError:
+            raise HTTPException(400, {"code": "invalid_project_query"}) from None
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke, "projects", request, params)

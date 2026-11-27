@@ -436,13 +436,10 @@ async function loadFailure(title, payload) {
 async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   if (service.SERVER_URL) {
     loadingPageActive = false;
-    if (!await service.checkSelectedServer()) {
-      await loadFailure("Selected StackOS server unavailable", "User sign-in could not be reached.");
-      return;
-    }
     const runtime = await service.prepareConnectedRuntime({ onProgress: showStartupProgress });
     if (!runtime.ok) {
-      console.warn("Selected execution runtime needs attention; server browsing remains available.");
+      await loadFailure("Selected StackOS runtime unavailable", "Check the private runtime environment and local service, then reopen StackOS.");
+      return;
     }
     if (runtime.ok && !runtime.browsingOnly) {
       availabilityController.start();
@@ -776,7 +773,7 @@ ipcMain.handle("stackos:open-account", async (event, flow) => {
       !["register", "recover"].includes(flow)) {
     throw new Error("Account browser navigation is unavailable.");
   }
-  const target = new URL("/sign-in", service.APP_URL);
+  const target = new URL("/sign-in", service.SERVER_URL);
   target.searchParams.set("flow", flow);
   target.searchParams.set("client", "desktop");
   await shell.openExternal(target.toString());

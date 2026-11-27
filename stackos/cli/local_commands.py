@@ -26,15 +26,7 @@ def login(email: Annotated[str, typer.Option(prompt=True)]) -> None:
     try:
         selected = ServerSession(get_settings())
         password = typer.prompt("StackOS password", hide_input=True)
-        with httpx.Client(timeout=30, follow_redirects=False) as client:
-            response = client.post(
-                selected.origin + "/api/v1/auth/login",
-                headers={"Origin": selected.origin},
-                json={"email": email, "password": password},
-            )
-            if response.status_code != 200:
-                raise ValueError("sign-in refused")
-            selected.save(client, response.json())
+        selected.login(email, password)
         typer.echo("Signed in to the selected StackOS server.")
     except (ValueError, OSError, httpx.HTTPError):
         typer.echo("Sign-in failed. Check the selected environment and verified account.", err=True)
@@ -51,18 +43,7 @@ def logout() -> None:
     try:
         selected = ServerSession(get_settings())
         saved = selected.load()
-        with httpx.Client(timeout=15, follow_redirects=False) as client:
-            response = client.post(
-                selected.origin + "/api/v1/auth/logout",
-                headers={
-                    "Origin": selected.origin,
-                    "Cookie": saved.cookie.get_secret_value(),
-                    "X-CSRF-Token": saved.csrf_token.get_secret_value(),
-                },
-            )
-            if response.status_code != 200:
-                raise ValueError("logout not confirmed")
-        selected.path.unlink()
+        selected.catalogue_request("logout", csrf=saved.csrf_token.get_secret_value())
         typer.echo("Signed out of the selected StackOS server.")
     except (ValueError, OSError, httpx.HTTPError):
         typer.echo(

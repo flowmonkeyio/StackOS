@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from stackos import task_delivery
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
@@ -19,7 +20,6 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import ValidationError
 from stackos.task_capacity import MAX_CAPACITY_UPDATES, save_limits
-from stackos.task_delivery import delivery_capacity, drain_delivery
 
 
 class CapacityInput(MCPInput):
@@ -79,7 +79,9 @@ def _runtime(inp, ctx):
 
 async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
     scheduler, _ = _runtime(inp, ctx)
-    value = await run_in_threadpool(delivery_capacity, ctx.session, scheduler, inp.project_id)
+    value = await run_in_threadpool(
+        task_delivery.delivery_capacity, ctx.session, scheduler, inp.project_id
+    )
     return DeliveryCapacityOut.model_validate(value)
 
 
@@ -102,14 +104,16 @@ async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter)
         # affected delivery, and must not misreport a durable preference as failed.
         try:
             if changed:
-                drain_delivery(session_factory=factory, scheduler=scheduler)
+                task_delivery.drain_delivery(session_factory=factory, scheduler=scheduler)
         except Exception:
             import logging
 
             logging.getLogger(__name__).exception(
                 "Queued task registration failed after capacity save"
             )
-        return DeliveryCapacityOut.model_validate(delivery_capacity(ctx.session, scheduler))
+        return DeliveryCapacityOut.model_validate(
+            task_delivery.delivery_capacity(ctx.session, scheduler)
+        )
 
     return WriteEnvelope(data=await run_in_threadpool(save))
 

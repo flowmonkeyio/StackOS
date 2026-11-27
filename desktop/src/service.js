@@ -10,15 +10,17 @@ let DAEMON_HOST = process.env.STACKOS_DESKTOP_DAEMON_HOST || "127.0.0.1";
 let DAEMON_PORT = Number.parseInt(process.env.STACKOS_DESKTOP_DAEMON_PORT || "5180", 10);
 let DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}/`;
 let HEALTH_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}/api/v1/health`;
-// An explicitly selected server is the app's sole navigation/session origin.
-// Local runtime setup is a separate concern and must not be a login prerequisite.
+// The renderer stays local; the selected server is only the fixed upstream.
 let SERVER_URL = process.env.STACKOS_SERVER_URL === undefined
   ? null : selectedServerUrl(process.env.STACKOS_SERVER_URL);
-let APP_URL = SERVER_URL || DAEMON_URL;
+let APP_URL = DAEMON_URL;
 let runtimeConfig = null;
 
 async function configureSelectedRuntime() {
-  if (process.env.STACKOS_ENV_FILE === undefined) return;
+  if (process.env.STACKOS_ENV_FILE === undefined) {
+    if (SERVER_URL) throw new Error("Select a private runtime environment file for the server catalogue.");
+    return;
+  }
   const result = await runStackos(["runtime-config"]);
   const config = parseJsonResult(result);
   if (!result.ok || !config || config.process_role !== "runtime" ||
@@ -28,16 +30,16 @@ async function configureSelectedRuntime() {
     throw new Error("Select a valid private runtime environment file without desktop listener overrides.");
   }
   SERVER_URL = selectedServerUrl(config.server_url);
-  APP_URL = SERVER_URL;
   DAEMON_HOST = config.host;
   DAEMON_PORT = config.port;
   DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}/`;
+  APP_URL = DAEMON_URL;
   HEALTH_URL = `${DAEMON_URL}api/v1/health`;
   runtimeConfig = config;
 }
 
 async function prepareConnectedRuntime(options = {}) {
-  if (!runtimeConfig) return { ok: true, browsingOnly: true };
+  if (!runtimeConfig) return { ok: false, phase: "configuration" };
   // Use the existing service and host-registration owners. No full install,
   // plugin/skill synchronization or application database is needed.
   const registration = await repairMcpRegistrations(options);
@@ -64,19 +66,6 @@ function isAppUrl(candidate) {
   }
 }
 
-async function checkSelectedServer() {
-  try {
-    const response = await fetch(new URL("/api/v1/auth/session", APP_URL), {
-      credentials: "omit", redirect: "error", signal: AbortSignal.timeout(5000)
-    });
-    const body = await response.json();
-    // No cookie is sent by the main process. A selected server must request
-    // user sign-in, never offer the standalone console-token fallback.
-    return response.status === 401 && body?.detail?.code === "session_expired_or_invalid";
-  } catch {
-    return false;
-  }
-}
 const INSTALL_STATE_FILE = "install-state.json";
 const PAYLOAD_BUILD_INFO_FILE = "build-info.json";
 const STACKOS_STATE_DIR =
@@ -1025,7 +1014,6 @@ module.exports = {
   configureSelectedRuntime,
   prepareConnectedRuntime,
   isAppUrl,
-  checkSelectedServer,
   get DAEMON_URL() { return DAEMON_URL; },
   get HEALTH_URL() { return HEALTH_URL; },
   authenticatedJsonGet,

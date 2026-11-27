@@ -175,12 +175,12 @@ separate. See the [current server feature map](server-placement.md).
 
 ### Browser and desktop server sign-in
 
-Open the selected StackOS server origin in a browser. For a source desktop
-launch, set `STACKOS_SERVER_URL` to that same exact origin before starting
-Electron. It accepts HTTPS or isolated loopback HTTP, with no path, credentials,
-query or fragment. A selected server opens directly without local install,
-database, daemon availability or notification startup. Its renderer receives no
-local maintenance or backup IPC. Connected runtime setup remains separate.
+Open the selected StackOS server origin in a browser. For desktop, select the
+computer's private runtime environment with `STACKOS_ENV_FILE` as described
+below. The desktop loads its packaged UI from that local runtime, then signs in
+through its finite local adapter to the selected server. `STACKOS_SERVER_URL`
+alone does not configure this mode. The renderer receives no local maintenance
+or backup IPC. Server outage leaves the local UI available with a retry state.
 
 Both clients use the same StackOS registration, email confirmation, sign-in,
 sign-out and password recovery endpoints. Open the email link on its selected
@@ -244,11 +244,20 @@ config or synchronize native configuration with the server.
 For a source desktop connected-service launch, set `STACKOS_ENV_FILE` to that
 same private runtime file before starting Electron. The desktop asks the CLI's
 `runtime-config` command for safe endpoint/listener settings, starts the local
-runtime through the normal service owner and opens the selected server login.
-It skips full standalone installation and leaves server browsing available
-when local execution needs attention. `STACKOS_SERVER_URL` alone continues to
-select server browsing without starting an executor. Missing/invalid selected
-files stop startup; they never open the installed standalone console.
+runtime through the normal service owner and opens the local packaged catalogue.
+It skips full standalone installation. Missing/invalid selected files or a failed
+local runtime stop startup; they never open a remote renderer or the installed
+standalone console. No application database, seed or scheduler is created by
+the runtime. A computer connection is not required for sign-in and listing;
+existing foreign/stale execution bindings still refuse startup.
+
+This bounded desktop surface displays only the current user's server projects,
+with refresh and pagination. Rows do not select or open projects. Home, project
+management, notifications, Accounts, tasks and other entity readers are outside
+this mode. Login, session status, renewal and logout reuse `ServerSession`;
+desktop sign-out also retires that environment's native CLI session after server
+confirmation. An unavailable server retains the native session on unconfirmed
+logout. Browser login on the server remains separate.
 
 These are source startup contracts. Main owns later packaged
 install/repair and installed-app restart proof; this source delivery does not
@@ -260,8 +269,8 @@ Keep `STACKOS_ENV_FILE` set to the computer's private runtime file. Run
 `stackos login` with the verified account, then
 `stackos connect --project-id <id> --folder /absolute/existing/folder`.
 The project console's **Local computer** panel shows authorization and these
-commands. The web and desktop login share the same server; a native client signs
-in separately so browser cookies never enter renderer-accessible storage.
+commands. Browser and native clients use the same server. Desktop and CLI share
+the native session; browser cookies never enter renderer-accessible storage.
 
 Native sign-in retains only an opaque StackOS cookie and CSRF token in a private
 `0600` client session file. CLI data requests go to the selected server; service,

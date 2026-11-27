@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { apiFetch } from '@/lib/client'
+import { useAuthStore } from '@/stores/auth'
 import { callOperation } from '@/lib/operations'
 import { parseStackOsDate } from '@/lib/stackos/time'
 import { changesOrder, type ReorderMove } from '@/components/ui/verticalReorder'
@@ -54,7 +55,7 @@ export const useProjectsStore = defineStore('projects', () => {
     return items.value.find((project) => project.id === activeProjectId.value) ?? null
   })
 
-  function _ingestPage(page: ProjectsPage, append: boolean): void {
+  function _ingestPage(page: ProjectsPage, append: boolean, select = true): void {
     const rows = (append ? [...items.value, ...page.items] : page.items).filter((project) => !isProjectDeleted(project.id))
     const current = new Map(items.value.map((project) => [project.id, project]))
     items.value = [...new Map(rows.map((project) => {
@@ -67,9 +68,50 @@ export const useProjectsStore = defineStore('projects', () => {
     nextCursor.value = page.next_cursor ?? null
     totalEstimate.value = Math.max(items.value.length, (page.total_estimate ?? items.value.length)
       - page.items.filter((project) => isProjectDeleted(project.id)).length)
-    if (activeProjectId.value === null && !managementPending.value) {
+    if (select && activeProjectId.value === null && !managementPending.value) {
       const firstLiveProject = items.value.find((project) => project.is_active)
       if (firstLiveProject) activeProjectId.value = firstLiveProject.id
+    }
+  }
+
+  let catalogueGeneration = 0
+  const catalogueLoaded = ref(false)
+  function clearCatalogue(): void {
+    catalogueGeneration++
+    items.value = []
+    totalEstimate.value = 0
+    nextCursor.value = activeProjectId.value = null
+    loading.value = false
+    error.value = null
+    catalogueLoaded.value = false
+  }
+
+  async function readCataloguePage(append = false): Promise<void> {
+    const auth = useAuthStore()
+    if (!auth.ready || auth.clientMode !== 'desktop-catalogue' || loading.value || (append && nextCursor.value === null)) return
+    const identity = auth.csrfToken
+    const generation = ++catalogueGeneration
+    const current = () => generation === catalogueGeneration && auth.ready && identity === auth.csrfToken
+    loading.value = true
+    error.value = null
+    // Clear stale rows immediately on a retry, so an outage cannot present
+    // previously fetched data as the current server catalogue.
+    const cursor = nextCursor.value
+    if (!append) { items.value = []; catalogueLoaded.value = false }
+    try {
+      const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT) })
+      if (append && cursor !== null) params.set('after', String(cursor))
+      const page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params}`)
+      if (current()) { _ingestPage(page, append, false); catalogueLoaded.value = true }
+    } catch (err) {
+      if (generation === catalogueGeneration) {
+        items.value = []
+        nextCursor.value = null
+        catalogueLoaded.value = false
+        error.value = err instanceof Error ? err.message : 'Could not load projects.'
+      }
+    } finally {
+      if (generation === catalogueGeneration) loading.value = false
     }
   }
 
@@ -266,6 +308,9 @@ export const useProjectsStore = defineStore('projects', () => {
 
   return {
     items,
+    clearCatalogue,
+    catalogueLoaded,
+    readCataloguePage,
     totalEstimate,
     nextCursor,
     loading,

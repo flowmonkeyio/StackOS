@@ -7,10 +7,15 @@ import io
 import json
 import os
 import plistlib
+import signal
+import socket
+import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
+import httpx
 import pytest
 import typer
 from fastapi import Request
@@ -40,6 +45,58 @@ def selected(tmp_path, monkeypatch):
     env_file.chmod(0o600)
     monkeypatch.setenv("STACKOS_ENV_FILE", str(env_file))
     return env_file
+
+
+def test_cold_canonical_runtime_cli_serves_local_ui_without_application_state(selected, tmp_path):
+    # A fresh CLI process must import the runtime before server/registry tests
+    # can accidentally warm the circular dependency that prevented startup.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    selected.write_text(selected.read_text().replace("STACKOS_PORT=19811", f"STACKOS_PORT={port}"))
+    settings = get_settings()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("STACKOS_", "PYTHON"))
+    }
+    env["STACKOS_ENV_FILE"] = str(selected)
+    log = tmp_path / "cold-runtime.log"
+    with log.open("w") as stream:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "stackos", "serve"],
+            cwd=Path(__file__).resolve().parents[2],
+            env=env,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=1
+            ) as client:
+                deadline = time.monotonic() + 15
+                while True:
+                    assert process.poll() is None, log.read_text()
+                    try:
+                        health = client.get("/api/v1/health")
+                        if health.status_code == 200:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    assert time.monotonic() < deadline, log.read_text()
+                    time.sleep(0.05)
+                assert health.json()["process_role"] == "runtime"
+                assert health.json()["environment_id"] == "startup-proof"
+                assert client.get("/").status_code == 200
+                bootstrap = client.get("/api/v1/auth/ui-token")
+                assert bootstrap.status_code == 401
+                assert bootstrap.json()["detail"]["client_mode"] == "desktop-catalogue"
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+    assert process.returncode in (0, -signal.SIGTERM), log.read_text()
+    assert not (settings.data_dir / "stackos.db").exists()
+    assert not settings.seed_path.exists()
 
 
 def test_serve_preserves_selection_and_uses_execution_app(selected, monkeypatch):
@@ -246,8 +303,17 @@ def test_runtime_app_has_no_canonical_routes_database_or_scheduler(selected):
             "server_url": settings.server_url,
             "connection_state": "not_connected",
         }
-        for route in ("/", "/mcp", "/api/v1/projects", "/api/v1/auth/ui-token"):
-            assert client.get(route).status_code == 404
+        for route in ("/mcp", "/api/v1/projects/1", "/api/v1/tasks"):
+            assert (
+                client.get(route, headers={"Host": f"{settings.host}:{settings.port}"}).status_code
+                == 404
+            )
+        local = {"Host": f"{settings.host}:{settings.port}"}
+        assert client.get("/", headers=local).status_code == 200
+        assert client.get("/api/v1/projects", headers=local).status_code == 401
+        bootstrap = client.get("/api/v1/auth/ui-token", headers=local)
+        assert bootstrap.status_code == 401
+        assert bootstrap.json()["detail"]["client_mode"] == "desktop-catalogue"
         assert not hasattr(application.state, "engine")
         assert not hasattr(application.state, "scheduler")
     assert not (settings.data_dir / "stackos.db").exists()

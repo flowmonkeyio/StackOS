@@ -19,12 +19,17 @@ import { useToastsStore } from '@/stores/toasts'
 import { useProjectsStore } from '@/stores/projects'
 
 async function start(): Promise<void> {
-  const app = createApp(App)
   const pinia = createPinia()
-  app.use(pinia)
-  const auth = useAuthStore()
+  const auth = useAuthStore(pinia)
   registerAuthStoreWithClient(auth)
   await auth.bootstrap()
+  if (auth.clientMode === 'desktop-catalogue') {
+    const { default: CatalogueRoot } = await import('./CatalogueRoot.vue')
+    createApp(CatalogueRoot).use(pinia).mount('#app')
+    return
+  }
+  const app = createApp(App)
+  app.use(pinia)
   router.beforeEach((to) => {
     if (auth.mode === 'server' && !auth.ready && to.name !== 'sign-in') return { path: '/sign-in', query: { returnTo: authDestination(to.fullPath) } }
     if (auth.ready && to.name === 'sign-in' && to.query.auth !== 'callback' && !to.query.flow) return authDestination(to.query.returnTo)

@@ -132,12 +132,17 @@ opening the desktop app alone does not establish its authenticated session.
 A provider-verified `UserPrincipal` is carried on request state and into operation
 context through the server-owned session; caller arguments cannot assert that
 identity. Unadapted consumers return `owner_boundary_required`. Native runtime
-admission and installed-product proof are separate work. Browser and desktop
-render the same server login UI; server-selected desktop pages receive no local
-maintenance/backup IPC. Desktop navigation and UI requests use the exact app
-origin, refusing alternate hosts, ports, schemes and credential-bearing URLs.
-Private-request 401s remove the authenticated shell; sign-in/sign-out use a fresh
-document so a previous user's project stores and streams cannot carry over.
+admission and installed-product proof are separate work. The selected desktop
+renders a bounded local sign-in/project catalogue, without local maintenance or
+backup IPC. The local adapter admits only auth bootstrap/session/login/refresh/
+logout and GET projects. It checks the exact selected local Host, port and Origin,
+refuses caller credentials and forwarding headers, and constructs fixed upstream
+requests without redirects. Project reads and session writes require the current
+native CSRF token before upstream credential attachment. Native session identity
+is rechecked after upstream work; delayed replaced-session results are refused.
+The renderer fences pending reads on logout, expiry and account changes, never
+selects a project and never mounts the full shell in catalogue mode. Upstream
+failure does not activate a local console token or application-data fallback.
 
 Native CLI/MCP clients sign in through the same StackOS endpoints. Their opaque
 StackOS session cookie and CSRF value stay in a private local `0600` file, bound

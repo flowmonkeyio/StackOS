@@ -26,7 +26,9 @@ login credentials and repository access stay on the connected computer.
 
 ```mermaid
 flowchart LR
-  UI[Browser or desktop] --> Server[Selected StackOS server]
+  UI[Server browser] --> Server[Selected StackOS server]
+  Desktop[Local desktop renderer] --> Catalogue[Finite local auth and catalogue adapter]
+  Catalogue --> Server
   Server --> State[Private state, receipts and files]
   Server --> Actions[Authorized provider actions]
   Runtime[Connected computer] -->|Authenticated outbound transport| Server
@@ -47,7 +49,7 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 
 | Area | Current behavior and remaining gap | Source owners |
 | --- | --- | --- |
-| Sign-in and private projects | Browser, desktop and native-client authentication, ownership and revocation are implemented. Project creation/list/read are supported; visible rename/delete controls still call denied `project.update/delete`. Adapt owner-aware updates and cleanup, including active connected work and retained files/history. Projects start fresh; signup does not adopt local projects. Hosted identity/origin configuration and installed onboarding remain unverified. | [Auth](../stackos/auth.py), [auth routes](../stackos/api/auth.py), [project access](../stackos/repositories/project_access.py), [project UI](../ui/src/stores/projects.ts), [setup](setup.md#browser-and-desktop-server-sign-in) |
+| Sign-in and private projects | Desktop uses a local packaged sign-in/read-only catalogue with shared native session custody and no project selection or shell readers. Server-browser project creation/list/read remain supported; its rename/delete controls still call denied `project.update/delete`. Adapt owner-aware updates and cleanup before admitting them. Projects start fresh; signup does not adopt local projects. Hosted identity/origin configuration and installed onboarding remain unverified. | [Auth](../stackos/auth.py), [local adapter](../stackos/local_runtime/catalogue.py), [project access](../stackos/repositories/project_access.py), [project UI](../ui/src/stores/projects.ts), [setup](setup.md#browser-and-desktop-server-sign-in) |
 | Database and durable state | Private PostgreSQL schema, migrations, typed JSON readers and current statistics queries are integrated. Runtime processes have no application database. Standalone SQLite remains separate. | [Database](../stackos/db/connection.py), [merge migration](../stackos/db/migrations/versions/0054_online_current_merge.py), [JSON expressions](../stackos/db/json_expressions.py) |
 | Overview and Project Home | Owned project summaries and project statistics are implemented. Server Overview hides global charts and machine diagnostics. Current screens still request denied `tracker.activeTasks*`, delivery-capacity and `projectSetup.get` operations. Cards, reads and permissions need coherent server behavior. | [Home](../ui/src/views/HomeView.vue), [Project Home](../ui/src/views/HomeConsoleView.vue), [active tasks](../ui/src/composables/useActiveTasks.ts), [operation admission](../stackos/repositories/project_access.py) |
 | Work, delivery and independent review | The existing controller dispatches connected delivery/review and retains receipts, measured usage and ordinary retry history. Newer inspection/context-edit/capacity controls are not all admitted remotely. Unknown outcomes require explicit reconciliation, never automatic replay. | [Delivery](../stackos/task_delivery.py), [exchange](../stackos/local_runtime/exchange.py), [host service](../stackos/host_mcp/service.py), [tracker operations](../stackos/operations/tracker/specs.py) |
