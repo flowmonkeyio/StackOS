@@ -200,7 +200,7 @@ def test_batch_save_atomic_commit_before_drain_and_noop(api, project_id, monkeyp
         if statement.startswith("INSERT INTO task_delivery_capacity"):
             writes.append(parameters)
 
-    monkeypatch.setattr(capacity, "drain_delivery", drain)
+    monkeypatch.setattr(capacity.task_delivery, "drain_delivery", drain)
     updates = {
         "updates": [
             {"project_id": project_id, "max_concurrent_tasks": 6},
