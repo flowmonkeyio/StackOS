@@ -15,6 +15,13 @@ login credentials and repository access stay on the connected computer.
 
 ## Allocation
 
+The selected computer serves its packaged catalogue during temporary upstream
+outage, including cold start with an existing valid folder binding. Its finite
+local-readiness probe checks local custody without contacting the server;
+`configured` is not execution authorization. Default health, Doctor and native
+execution retain current server checks. See [runtime readiness](setup.md) for
+the transport/502/503/504 boundary and preserved binding/report recovery.
+
 | Responsibility | Proposed location | Existing owner |
 | --- | --- | --- |
 | Projects, private ownership, templates, extensions, resources, runs, tickets, receipts and audit | Server, for projects deliberately created or moved there | Existing repositories, operation registry and grant checks |

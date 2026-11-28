@@ -7,7 +7,7 @@ One outbound consumer delegates finite invocations to the existing native host.
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from secrets import compare_digest
 from threading import Event, Thread
 
@@ -20,7 +20,12 @@ from starlette.types import Receive, Scope, Send
 from stackos.auth import ensure_token
 from stackos.config import Settings, get_settings
 from stackos.local_runtime.catalogue import mount_catalogue
-from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore, check_connection
+from stackos.local_runtime.connection import (
+    LocalBinding,
+    LocalConnectionStore,
+    UpstreamUnavailable,
+    check_connection,
+)
 from stackos.local_runtime.native import NativeAgentRunner
 from stackos.local_runtime.ui import _mount_ui
 from stackos.local_runtime.worker import OutboundWorker
@@ -52,7 +57,7 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                     ):
                         raise ValueError("computer binding changed; explicit attention required")
                     worker.exchange_once()
-            except httpx.TransportError:
+            except (httpx.TransportError, UpstreamUnavailable):
                 # Retain this worker and its exact pending report across a
                 # temporary network loss. A consumed launch is never reissued;
                 # a lost launch response becomes unknown on the next poll.
@@ -65,17 +70,26 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                 return
 
 
-def connection_state(settings: Settings, *, binding: LocalBinding | None = None) -> str:
+def local_binding(
+    settings: Settings, *, binding: LocalBinding | None = None
+) -> LocalBinding | None:
     store = LocalConnectionStore(settings.state_dir)
     binding = binding or store.load()
     if binding is None:
-        return "not_connected"
+        return None
     if (binding.environment_id, binding.server_url) != (
         settings.environment_id,
         settings.server_url,
     ):
         raise ValueError("saved computer binding differs from the selected environment/server")
     store.require_binding(binding)
+    return binding
+
+
+def connection_state(settings: Settings, *, binding: LocalBinding | None = None) -> str:
+    binding = local_binding(settings, binding=binding)
+    if binding is None:
+        return "not_connected"
     with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as client:
         check_connection(client, binding)
     return "authorized"
@@ -90,7 +104,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         settings.ensure_dirs()
         app.state.token = ensure_token(settings.token_path)
-        connection_state(settings)  # Refuse stale/foreign configuration before listening.
+        # Presentation can start offline; every execution exchange still
+        # requires current upstream authorization and intact local custody.
+        with suppress(httpx.TransportError, UpstreamUnavailable):
+            connection_state(settings)  # Refuse stale/foreign configuration before listening.
         stop = Event()
         consumer = Thread(
             target=consume_invocations,
@@ -182,10 +199,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/api/v1/health")
-    def health():
+    def health(request: Request):
+        if request.query_params and list(request.query_params.multi_items()) != [
+            ("readiness", "local")
+        ]:
+            raise HTTPException(400, "Unknown readiness mode")
         try:
-            binding = LocalConnectionStore(settings.state_dir).load()
-            state = connection_state(settings, binding=binding)
+            binding = local_binding(settings)
+            state = (
+                ("configured" if binding is not None else "not_connected")
+                if request.query_params.get("readiness") == "local"
+                else connection_state(settings, binding=binding)
+            )
         except (ValueError, OSError, httpx.HTTPError):
             raise HTTPException(503, "Selected computer connection needs attention") from None
         return {

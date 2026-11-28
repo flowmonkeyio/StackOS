@@ -71,7 +71,7 @@ async function checkRuntimeStartup() {
       return child;
     };
     http.get = (url, callback) => {
-      assert.equal(url, "http://127.0.0.1:19951/api/v1/health");
+      assert.equal(url, "http://127.0.0.1:19951/api/v1/health?readiness=local");
       const request = new EventEmitter();
       request.setTimeout = () => {};
       request.destroy = () => {};
@@ -90,7 +90,7 @@ async function checkRuntimeStartup() {
     assert.equal(service.APP_URL, "http://127.0.0.1:19951/");
     assert.equal(service.SERVER_URL, `${config.server_url}/`);
     assert.equal(service.DAEMON_URL, "http://127.0.0.1:19951/");
-    assert.equal(service.HEALTH_URL, "http://127.0.0.1:19951/api/v1/health");
+    assert.equal(service.HEALTH_URL, "http://127.0.0.1:19951/api/v1/health?readiness=local");
     assert.equal(service.daemonLogPath(), `${config.state_dir}/daemon.log`);
     assert.equal(service.authTokenPath(), `${config.state_dir}/auth.token`);
     assert.equal(service.isAppUrl(selected), false);

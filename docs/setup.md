@@ -232,6 +232,16 @@ with its selected server. Missing connection setup permits service startup;
 stale, foreign or changed-folder setup refuses execution readiness. Native
 invocations remain owned by the existing outbound worker and host runner.
 
+Selected-runtime desktop and CLI service probes use
+`/api/v1/health?readiness=local`. This finite mode validates local binding custody
+without upstream I/O and reports `configured` for a saved valid binding, never
+`authorized`. Default health, browser execution admission and Doctor retain
+current upstream authorization checks. Transport failure or HTTP 502/503/504
+allows local startup and the catalogue's retry UI; it grants no execution rights.
+Revoked/foreign identity, malformed replies and unsafe local custody still refuse
+startup. Recovery retains the same binding and pending invocation report; it
+requires current authorization before any poll, launch or report exchange.
+
 Runtime install/repair preserves native subscriptions, tools, skills and plugin
 configuration. It repairs StackOS host registration through `stackos.host_mcp`
 and can generate autostart through the existing launchd owner. Generated jobs

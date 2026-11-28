@@ -14,6 +14,7 @@ from stackos.host_mcp.result import AgentRunResult
 from stackos.local_runtime.connection import (
     LocalBinding,
     LocalConnectionStore,
+    UpstreamUnavailable,
     _call,
     check_connection,
 )
@@ -144,7 +145,7 @@ class OutboundWorker:
                     or response.get("invocation_id") != invocation_id
                 ):
                     return  # Keep native work alone; the result still needs reconciliation.
-            except httpx.HTTPError:
+            except (httpx.HTTPError, UpstreamUnavailable):
                 # Presence loss changes server observation, never native lifetime.
                 continue
             except (ValueError, OSError):

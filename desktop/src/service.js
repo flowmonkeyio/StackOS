@@ -34,7 +34,7 @@ async function configureSelectedRuntime() {
   DAEMON_PORT = config.port;
   DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}/`;
   APP_URL = DAEMON_URL;
-  HEALTH_URL = `${DAEMON_URL}api/v1/health`;
+  HEALTH_URL = `${DAEMON_URL}api/v1/health?readiness=local`;
   runtimeConfig = config;
 }
 

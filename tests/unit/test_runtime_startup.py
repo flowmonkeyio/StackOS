@@ -30,6 +30,240 @@ from stackos.local_runtime.service import create_app
 
 
 @pytest.fixture
+def saved_binding(selected):
+    settings = get_settings()
+    folder = selected.parent / "bound-folder"
+    folder.mkdir()
+    info = folder.stat()
+    binding = LocalBinding(
+        server_url=settings.server_url,
+        environment_id=settings.environment_id,
+        user_id="synthetic-owner",
+        project_id=1,
+        connection_id="synthetic-computer",
+        credential="synthetic-only",
+        root=str(folder),
+        root_device=info.st_dev,
+        root_inode=info.st_ino,
+    )
+    store = LocalConnectionStore(settings.state_dir)
+    with store.reserve() as stream:
+        stream.write(binding.model_dump_json().replace('"**********"', '"synthetic-only"'))
+    return settings, binding, store
+
+
+@pytest.mark.parametrize("outage", ["refused", "timeout", 502, 503, 504])
+def test_bound_outage_lifespan_local_readiness_and_recovery(saved_binding, monkeypatch, outage):
+    from stackos.local_runtime import service
+
+    settings, binding, store = saved_binding
+    before = store.path.read_bytes()
+    calls = []
+    online = False
+    original_client = httpx.Client
+
+    def respond(request):
+        calls.append(request.url.path)
+        if not online:
+            if outage == "refused":
+                raise httpx.ConnectError("synthetic refusal")
+            if outage == "timeout":
+                raise httpx.ReadTimeout("synthetic delayed transport")
+            return httpx.Response(outage)
+        return httpx.Response(
+            200,
+            json={
+                key: getattr(binding, key)
+                for key in (
+                    "server_url",
+                    "environment_id",
+                    "user_id",
+                    "project_id",
+                    "connection_id",
+                )
+            }
+            | {"status": "authorized"},
+        )
+
+    monkeypatch.setattr(
+        service.httpx,
+        "Client",
+        lambda **kw: original_client(**kw, transport=httpx.MockTransport(respond)),
+    )
+    monkeypatch.setattr(service, "consume_invocations", lambda *_: None)
+    for _ in range(2):  # A second actual lifespan models bound relaunch, not unbound startup.
+        with TestClient(
+            create_app(settings), base_url=f"http://{settings.host}:{settings.port}"
+        ) as client:
+            count = len(calls)
+            assert (
+                client.get("/api/v1/health?readiness=local").json()["connection_state"]
+                == "configured"
+            )
+            assert len(calls) == count  # Local readiness cannot inherit upstream latency.
+            assert client.get("/").status_code == 200
+            assert client.get("/api/v1/health").status_code == 503
+            assert client.get("/api/v1/health?readiness=unknown").status_code == 400
+            assert client.get("/api/v1/health?readiness=local&extra=1").status_code == 400
+            online = True
+            assert client.get("/api/v1/health").json()["connection_state"] == "authorized"
+            assert store.path.read_bytes() == before
+            online = False
+    assert not (settings.data_dir / "stackos.db").exists()
+
+
+@pytest.mark.parametrize("reply", [401, 403, 404, 302, "malformed", "foreign"])
+def test_bound_startup_does_not_convert_semantic_refusal_to_availability(
+    saved_binding, monkeypatch, reply
+):
+    from stackos.local_runtime import service
+
+    settings, _binding, store = saved_binding
+    before = store.path.read_bytes()
+    original_client = httpx.Client
+
+    def respond(request):
+        if isinstance(reply, int):
+            return httpx.Response(reply)
+        return httpx.Response(200, json=[] if reply == "malformed" else {"status": "authorized"})
+
+    monkeypatch.setattr(
+        service.httpx,
+        "Client",
+        lambda **kw: original_client(**kw, transport=httpx.MockTransport(respond)),
+    )
+    with pytest.raises(ValueError), TestClient(create_app(settings)):
+        pass
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", ["mode", "root", "malformed", "environment", "server"])
+def test_local_readiness_retains_binding_custody(saved_binding, monkeypatch, damage):
+    from stackos.local_runtime import service
+
+    settings, binding, store = saved_binding
+    monkeypatch.setattr(service, "consume_invocations", lambda *_: None)
+    monkeypatch.setattr(service, "check_connection", lambda *_: None)
+    with TestClient(create_app(settings)) as client:
+        if damage == "mode":
+            store.path.chmod(0o644)
+        elif damage == "root":
+            Path(binding.root).rename(Path(binding.root).with_name("old-root"))
+            Path(binding.root).mkdir()
+        elif damage == "malformed":
+            store.path.write_text("{invalid")
+        else:
+            data = json.loads(store.path.read_text())
+            data["environment_id" if damage == "environment" else "server_url"] = (
+                "foreign" if damage == "environment" else "http://127.0.0.1:19999"
+            )
+            store.path.write_text(json.dumps(data))
+        before = store.path.read_bytes()
+        assert client.get("/api/v1/health?readiness=local").status_code == 503
+        assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("outage", ["refused", "timeout", "maintenance"])
+def test_bound_cold_cli_and_desktop_local_readiness_within_launch_budget(
+    saved_binding, selected, outage
+):
+    import socketserver
+    from threading import Thread
+
+    settings, binding, store = saved_binding
+
+    class Unavailable(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(8192)
+            if outage == "timeout":
+                time.sleep(6)  # Real read timeout at the retained 5s upstream boundary.
+            else:
+                self.request.sendall(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+
+    class Server(socketserver.ThreadingTCPServer):
+        daemon_threads = True
+
+    upstream = Server(("127.0.0.1", 0), Unavailable)
+    server_port = upstream.server_address[1]
+    if outage == "refused":
+        upstream.server_close()
+    else:
+        Thread(target=upstream.serve_forever, daemon=True).start()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    selected.write_text(
+        selected.read_text().replace("19811", str(port)).replace("19810", str(server_port))
+    )
+    binding = binding.model_copy(update={"server_url": f"http://127.0.0.1:{server_port}"})
+    store.path.write_text(binding.model_dump_json().replace('"**********"', '"synthetic-only"'))
+    before = store.path.read_bytes()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("STACKOS_", "PYTHON"))
+    }
+    env["STACKOS_ENV_FILE"] = str(selected)
+    repo = Path(__file__).resolve().parents[2]
+    try:
+        started = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, "-m", "stackos", "start"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        elapsed = time.monotonic() - started
+        assert result.returncode == 0, result.stdout + result.stderr + settings.log_path.read_text()
+        assert elapsed < 20, f"unchanged launch budget exceeded: {elapsed}"
+        with httpx.Client(trust_env=False, timeout=1) as client:
+            probe_start = time.monotonic()
+            response = client.get(f"http://127.0.0.1:{port}/api/v1/health?readiness=local")
+            assert response.json()["connection_state"] == "configured"
+            assert time.monotonic() - probe_start < 1
+            assert client.get(f"http://127.0.0.1:{port}/").status_code == 200
+        script = """
+const assert = require('node:assert/strict');
+const service = require('./desktop/src/service');
+(async () => {
+  await service.configureSelectedRuntime();
+  assert.equal(service.APP_URL, 'http://127.0.0.1:PORT/');
+  assert.equal(service.HEALTH_URL, service.APP_URL + 'api/v1/health?readiness=local');
+  assert.equal((await service.checkHealth()).ok, true);
+})().catch(error => { console.error(error); process.exitCode=1; });
+""".replace("PORT", str(port))
+        desktop = subprocess.run(
+            ["node", "-e", script], cwd=repo, env=env, capture_output=True, text=True, timeout=10
+        )
+        assert desktop.returncode == 0, desktop.stdout + desktop.stderr
+        print(
+            json.dumps(
+                {
+                    "bound_cold_outage": outage,
+                    "cli_start_seconds": elapsed,
+                    "launch_budget_seconds": 20,
+                    "desktop_health_ok": True,
+                }
+            )
+        )
+        assert store.path.read_bytes() == before
+        assert not (settings.data_dir / "stackos.db").exists()
+    finally:
+        subprocess.run(
+            [sys.executable, "-m", "stackos", "stop"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            timeout=25,
+        )
+        if outage != "refused":
+            upstream.shutdown()
+            upstream.server_close()
+
+
+@pytest.fixture
 def selected(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
@@ -113,7 +347,7 @@ const service = require('./desktop/src/service.js');
   await service.configureSelectedRuntime();
   assert.equal(service.DAEMON_URL, 'http://127.0.0.1:19811/');
   assert.equal(service.APP_URL, service.DAEMON_URL);
-  assert.equal(service.HEALTH_URL, service.DAEMON_URL + 'api/v1/health');
+  assert.equal(service.HEALTH_URL, service.DAEMON_URL + 'api/v1/health?readiness=local');
   const later = await service.runStackos(['runtime-config']);
   assert.equal(later.ok, true, 'later file-selected CLI calls must remain valid');
   assert.equal(JSON.parse(later.stdout).port, 19811);

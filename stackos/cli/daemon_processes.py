@@ -51,8 +51,10 @@ def _daemon_health_ok(host: str, port: int, *, timeout: float = 0.5) -> bool:
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    request = Request(f"http://{host}:{port}/api/v1/health", method="GET")
     try:
+        settings = get_settings()
+        suffix = "?readiness=local" if settings.process_role == "runtime" else ""
+        request = Request(f"http://{host}:{port}/api/v1/health{suffix}", method="GET")
         with urlopen(request, timeout=timeout) as response:
             if (
                 os.environ.get("STACKOS_ENV_FILE")

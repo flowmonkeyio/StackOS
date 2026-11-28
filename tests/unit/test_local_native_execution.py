@@ -197,12 +197,16 @@ def test_runtime_consumer_uses_local_routes_and_stops_on_uncertainty(local, monk
     assert calls == ["poll"]  # No second poll, launch, signal or retry.
 
 
-def test_runtime_consumer_retains_worker_on_temporary_transport_loss(local, monkeypatch):
+@pytest.mark.parametrize("unavailable", ["transport", 502, 503, 504])
+def test_runtime_consumer_retains_worker_on_temporary_transport_loss(
+    local, monkeypatch, unavailable
+):
     from threading import Event
     from types import SimpleNamespace
 
     import httpx
 
+    from stackos.local_runtime.connection import UpstreamUnavailable
     from stackos.local_runtime.service import consume_invocations
 
     _, store, _ = local
@@ -223,12 +227,111 @@ def test_runtime_consumer_retains_worker_on_temporary_transport_loss(local, monk
         def exchange_once(self):
             self.calls += 1
             if self.calls == 1:
-                raise httpx.ReadError("temporary loss with retained report")
+                if unavailable == "transport":
+                    raise httpx.ReadError("temporary loss with retained report")
+                raise UpstreamUnavailable("temporary upstream availability loss")
             stop.set()
 
     monkeypatch.setattr("stackos.local_runtime.service.OutboundWorker", Consumer)
     consume_invocations(selected, stop)
     assert len(instances) == 1 and instances[0].calls == 2
+
+
+@pytest.mark.parametrize("unavailable", ["transport", 502, 503, 504])
+def test_pending_report_requires_current_authorization_after_outage(local, unavailable):
+    import httpx
+
+    from stackos.local_runtime.connection import UpstreamUnavailable
+    from stackos.local_runtime.exchange import InvocationReport
+
+    _, store, _ = local
+    binding = store.load()
+    phase = "outage"
+    calls = []
+
+    def respond(request):
+        name = request.url.path.split("localRuntime.")[1].split("/")[0]
+        calls.append(name)
+        if name == "status":
+            if phase == "outage":
+                if unavailable == "transport":
+                    raise httpx.ReadTimeout("synthetic timeout")
+                return httpx.Response(unavailable)
+            if phase == "revoked":
+                return httpx.Response(403)
+            return httpx.Response(
+                200,
+                json={
+                    key: getattr(binding, key)
+                    for key in (
+                        "server_url",
+                        "environment_id",
+                        "user_id",
+                        "project_id",
+                        "connection_id",
+                    )
+                }
+                | {"status": "authorized"},
+            )
+        assert name == "report"  # A pending result is never repolled or relaunched.
+        if phase == "report-loss":
+            if unavailable == "transport":
+                raise httpx.ReadTimeout("synthetic lost report response")
+            return httpx.Response(unavailable)
+        return httpx.Response(200, json={"invocation_id": "pending", "state": "unknown"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        worker = OutboundWorker(client, store, lambda *_: pytest.fail("no native launch"))
+        report = InvocationReport(invocation_id="pending", attempt=2, state="unknown")
+        worker._report = report
+        with pytest.raises((httpx.TransportError, UpstreamUnavailable)):
+            worker.exchange_once()
+        assert calls == ["status"] and worker._report is report
+        phase = "revoked"
+        with pytest.raises(ValueError):
+            worker.exchange_once()
+        assert calls == ["status", "status"] and worker._report is report
+        phase = "report-loss"
+        with pytest.raises((httpx.TransportError, UpstreamUnavailable)):
+            worker.exchange_once()
+        assert calls == ["status", "status", "status", "report"]
+        assert worker._report is report
+        phase = "online"
+        worker.exchange_once()
+        assert calls == ["status", "status", "status", "report", "status", "report"]
+
+
+@pytest.mark.parametrize("unavailable", ["transport", 502, 503, 504])
+def test_presence_retries_only_temporary_loss_then_refuses_revocation(local, unavailable):
+    import httpx
+
+    _, store, _ = local
+    calls = []
+
+    def respond(request):
+        assert request.url.path.endswith("localRuntime.poll/call")
+        calls.append("poll")
+        if len(calls) == 1:
+            if unavailable == "transport":
+                raise httpx.ReadTimeout("synthetic presence loss")
+            return httpx.Response(unavailable)
+        assert len(calls) == 2
+        return httpx.Response(403)
+
+    class Active:
+        def wait(self, _timeout):
+            return False
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        worker = OutboundWorker(client, store, lambda *_: pytest.fail("no new launch"))
+        binding = store.load()
+        worker._presence(
+            binding,
+            {"project_id": binding.project_id, "connection_id": binding.connection_id},
+            "pending",
+            Active(),
+        )
+        assert calls == ["poll", "poll"]
 
 
 @pytest.mark.parametrize("returned_id", [None, "", "replacement-session"])

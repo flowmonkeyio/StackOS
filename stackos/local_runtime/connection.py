@@ -119,6 +119,10 @@ class LocalConnectionStore:
         return self.require_folder(binding, Path(binding.root))
 
 
+class UpstreamUnavailable(ValueError):
+    """Finite temporary service unavailability; never authorization."""
+
+
 def _call(
     client, origin: str, name: str, arguments: dict[str, Any], credential: SecretStr | None = None
 ):
@@ -131,9 +135,14 @@ def _call(
         headers=headers,
         follow_redirects=False,
     )
+    if response.status_code in (502, 503, 504):
+        raise UpstreamUnavailable("selected server temporarily unavailable")
     if response.status_code != 200:
         raise ValueError(f"computer authorization {name} refused (HTTP {response.status_code})")
-    return response.json()
+    result = response.json()
+    if not isinstance(result, dict):
+        raise ValueError("invalid computer authorization response")
+    return result
 
 
 def check_connection(client, binding: LocalBinding) -> dict[str, Any]:
