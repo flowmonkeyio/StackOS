@@ -265,8 +265,12 @@ function runStackos(args, options = {}) {
   }
   const env = {
     ...process.env,
-    STACKOS_HOST: DAEMON_HOST,
-    STACKOS_PORT: String(DAEMON_PORT),
+    // A selected file owns its listener. Preserve genuine caller overrides so
+    // the canonical parser can reject conflicts; add defaults only without a file.
+    ...(process.env.STACKOS_ENV_FILE === undefined ? {
+      STACKOS_HOST: DAEMON_HOST,
+      STACKOS_PORT: String(DAEMON_PORT)
+    } : {}),
     PYTHONDONTWRITEBYTECODE: "1",
     PYTHONNOUSERSITE: "1",
     PYTHONUNBUFFERED: "1"

@@ -706,6 +706,12 @@ module is a dependency setup failure, not a successful scaffold-only check.
 Do not install dependencies concurrently with checks or packaging that use the
 same dependency directory.
 
+The maintained `tests/unit/test_runtime_startup.py` desktop-caller regression
+also requires Node and the prepared source Python environment. It calls
+`runStackos` through the actual CLI settings parser, proving selected-file
+listener propagation and rejection of genuine inherited field conflicts.
+It does not launch Electron, start an installed service or repair registrations.
+
 Release checks, once dependencies and signing are configured:
 
 ```bash

@@ -99,6 +99,55 @@ def test_cold_canonical_runtime_cli_serves_local_ui_without_application_state(se
     assert not settings.seed_path.exists()
 
 
+def test_desktop_run_stackos_uses_real_selected_parser_and_retains_user_conflicts(selected):
+    # Exercise the source desktop caller and the actual CLI parser together.
+    # Mocking spawn with successful runtime-config JSON masked generated overrides.
+    script = r"""
+const assert = require('node:assert/strict');
+const service = require('./desktop/src/service.js');
+(async () => {
+  const first = await service.runStackos(['runtime-config']);
+  assert.equal(first.commandMode, 'repo-venv');
+  assert.equal(first.ok, true, 'first file-selected runtime-config must succeed');
+  assert.equal(JSON.parse(first.stdout).port, 19811);
+  await service.configureSelectedRuntime();
+  assert.equal(service.DAEMON_URL, 'http://127.0.0.1:19811/');
+  assert.equal(service.APP_URL, service.DAEMON_URL);
+  assert.equal(service.HEALTH_URL, service.DAEMON_URL + 'api/v1/health');
+  const later = await service.runStackos(['runtime-config']);
+  assert.equal(later.ok, true, 'later file-selected CLI calls must remain valid');
+  assert.equal(JSON.parse(later.stdout).port, 19811);
+  for (const [key, value] of [['STACKOS_HOST', '127.0.0.1'], ['STACKOS_PORT', '19811']]) {
+    process.env[key] = value;
+    const conflict = await service.runStackos(['runtime-config']);
+    assert.equal(conflict.ok, false, 'genuine caller overrides must reach canonical rejection');
+    assert.equal(conflict.exitCode, 1);
+    assert.match(conflict.stderr, /selected settings file cannot be mixed/);
+    assert.equal(process.env[key], value);
+    delete process.env[key];
+  }
+  console.log('Real source desktop caller and selected settings parser checks passed');
+})().catch(() => {
+  console.error('Desktop selected settings regression failed'); process.exitCode = 1;
+});
+"""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("STACKOS_", "PYTHON"))
+    }
+    env["STACKOS_ENV_FILE"] = str(selected)
+    result = subprocess.run(
+        ["node", "-e", script],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_serve_preserves_selection_and_uses_execution_app(selected, monkeypatch):
     settings = get_settings()
     calls = []

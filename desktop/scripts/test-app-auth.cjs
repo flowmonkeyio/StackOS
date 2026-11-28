@@ -32,6 +32,8 @@ async function checkRuntimeStartup() {
   const { EventEmitter } = require("node:events");
   const originalSpawn = childProcess.spawn;
   const originalGet = http.get;
+  const originalHost = process.env.STACKOS_HOST;
+  const originalPort = process.env.STACKOS_PORT;
   const commands = [];
   const config = {
     process_role: "runtime", environment_id: "desktop-startup-proof",
@@ -39,6 +41,8 @@ async function checkRuntimeStartup() {
     state_dir: "/private/tmp/stackos-desktop-startup-proof/state"
   };
   delete process.env.STACKOS_SERVER_URL;
+  delete process.env.STACKOS_HOST;
+  delete process.env.STACKOS_PORT;
   process.env.STACKOS_ENV_FILE = "/private/tmp/stackos-desktop-startup-proof/runtime.env";
   let failConfig = false;
   let healthCalls = 0;
@@ -50,6 +54,10 @@ async function checkRuntimeStartup() {
       const actual = args.includes("-m") ? cliArgs : args;
       commands.push(actual);
       assert.equal(options.env.STACKOS_ENV_FILE, process.env.STACKOS_ENV_FILE);
+      // Before runtime-config and after its parsed listener is applied, do not
+      // generate field overrides. Inherited genuine conflicts remain intact.
+      assert.equal(options.env.STACKOS_HOST, process.env.STACKOS_HOST);
+      assert.equal(options.env.STACKOS_PORT, process.env.STACKOS_PORT);
       const child = new EventEmitter();
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
@@ -82,6 +90,7 @@ async function checkRuntimeStartup() {
     assert.equal(service.APP_URL, "http://127.0.0.1:19951/");
     assert.equal(service.SERVER_URL, `${config.server_url}/`);
     assert.equal(service.DAEMON_URL, "http://127.0.0.1:19951/");
+    assert.equal(service.HEALTH_URL, "http://127.0.0.1:19951/api/v1/health");
     assert.equal(service.daemonLogPath(), `${config.state_dir}/daemon.log`);
     assert.equal(service.authTokenPath(), `${config.state_dir}/auth.token`);
     assert.equal(service.isAppUrl(selected), false);
@@ -94,12 +103,46 @@ async function checkRuntimeStartup() {
     failConfig = true;
     await assert.rejects(service.configureSelectedRuntime(), /private runtime environment/);
     assert.equal(commands.at(-1)[0], "runtime-config");
+    process.env.STACKOS_HOST = "127.0.0.2";
+    process.env.STACKOS_PORT = "29999";
+    await service.runStackos(["runtime-config"]);
     console.log("Desktop runtime startup and wrong-target refusal checks passed");
   } finally {
     childProcess.spawn = originalSpawn;
     http.get = originalGet;
     delete process.env.STACKOS_ENV_FILE;
+    if (originalHost === undefined) delete process.env.STACKOS_HOST;
+    else process.env.STACKOS_HOST = originalHost;
+    if (originalPort === undefined) delete process.env.STACKOS_PORT;
+    else process.env.STACKOS_PORT = originalPort;
   }
+}
+
+function checkStandaloneListenerEnvironment() {
+  const script = `
+    const assert = require('node:assert/strict');
+    const { EventEmitter } = require('node:events');
+    require('node:child_process').spawn = (_command, _args, options) => {
+      assert.equal(options.env.STACKOS_ENV_FILE, undefined);
+      assert.equal(options.env.STACKOS_HOST, '127.0.0.7');
+      assert.equal(options.env.STACKOS_PORT, '19961');
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => {};
+      process.nextTick(() => child.emit('close', 0, null));
+      return child;
+    };
+    const service = require(${JSON.stringify(servicePath)});
+    assert.equal(service.DAEMON_URL, 'http://127.0.0.7:19961/');
+    assert.equal(service.APP_URL, service.DAEMON_URL);
+    assert.equal(service.HEALTH_URL, service.DAEMON_URL + 'api/v1/health');
+    service.runStackos(['--version']).then(result => assert.equal(result.ok, true))
+      .catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('STACKOS_')));
+  const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8',
+    env: { ...env, STACKOS_DESKTOP_DAEMON_HOST: '127.0.0.7', STACKOS_DESKTOP_DAEMON_PORT: '19961' } });
+  assert.equal(result.status, 0, result.stderr);
+  console.log('Standalone custom listener environment checks passed');
 }
 async function checkConnectedAvailabilityStartup() {
   const fs = require("node:fs");
@@ -183,5 +226,5 @@ async function checkConnectedAvailabilityStartup() {
   console.log("Connected main-process startup availability and refusal checks passed");
 }
 
-checkAdmission().then(checkRuntimeStartup).then(checkConnectedAvailabilityStartup)
+checkAdmission().then(checkRuntimeStartup).then(checkStandaloneListenerEnvironment).then(checkConnectedAvailabilityStartup)
   .catch((error) => { console.error(error); process.exitCode = 1; });
