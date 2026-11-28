@@ -712,6 +712,12 @@ also requires Node and the prepared source Python environment. It calls
 listener propagation and rejection of genuine inherited field conflicts.
 It does not launch Electron, start an installed service or repair registrations.
 
+`test-app-auth.cjs` also executes the main-process readiness and window-creation
+path with pending navigation promises. It checks that the initial splash,
+progress, and selected local workspace loads complete in order, and that genuine
+navigation failures produce an actionable startup error. This source regression
+does not replace installed-app startup and quit/relaunch observations.
+
 Release checks, once dependencies and signing are configured:
 
 ```bash

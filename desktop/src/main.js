@@ -53,10 +53,10 @@ function loadStackosDeepLink(candidate) {
       pendingDeepLink = candidate;
       return true;
     }
-    createWindow();
+    createWindow().then(() => loadStackosDeepLink(candidate)).catch(reportStartupFailure);
+    return true;
   }
-  loadingPageActive = false;
-  mainWindow.loadURL(targetUrl);
+  loadMainWindowUrl(targetUrl).catch(reportStartupFailure);
   mainWindow.show();
   mainWindow.focus();
   return true;
@@ -253,7 +253,7 @@ async function loadLoading(phase, progress) {
 
 function showStartupProgress(update, fallbackProgress = 5) {
   startupProgressQueue = startupProgressQueue
-    .catch(() => {})
+    .catch(reportStartupFailure)
     .then(async () => {
       const phase = typeof update === "string" ? update : update && update.phase;
       const requestedProgress =
@@ -261,6 +261,16 @@ function showStartupProgress(update, fallbackProgress = 5) {
       const progress = Math.max(lastLoadingProgress, Number(requestedProgress) || fallbackProgress);
       await loadLoading(phase || "Starting StackOS...", progress);
     });
+  return startupProgressQueue;
+}
+
+function loadMainWindowUrl(url) {
+  // Drain progress before leaving the splash, and retain this navigation in the
+  // same queue for a pending deep link or another startup navigation.
+  startupProgressQueue = startupProgressQueue.then(async () => {
+    loadingPageActive = false;
+    await mainWindow.loadURL(url);
+  });
   return startupProgressQueue;
 }
 
@@ -421,8 +431,7 @@ function failureCopy(title, payload) {
 async function loadFailure(title, payload) {
   const details = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
   const copy = failureCopy(title, payload);
-  loadingPageActive = false;
-  await mainWindow.loadURL(
+  await loadMainWindowUrl(
     `data:text/html;charset=utf-8,${encodeURIComponent(
       failureHtml(title, {
         summary: copy.summary,
@@ -435,7 +444,6 @@ async function loadFailure(title, payload) {
 
 async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   if (service.SERVER_URL) {
-    loadingPageActive = false;
     const runtime = await service.prepareConnectedRuntime({ onProgress: showStartupProgress });
     if (!runtime.ok) {
       await loadFailure("Selected StackOS runtime unavailable", "Check the private runtime environment and local service, then reopen StackOS.");
@@ -444,7 +452,7 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
     if (runtime.ok && !runtime.browsingOnly) {
       availabilityController.start();
     }
-    await mainWindow.loadURL(service.APP_URL);
+    await loadMainWindowUrl(service.APP_URL);
     if (pendingDeepLink) {
       const candidate = pendingDeepLink;
       pendingDeepLink = null;
@@ -482,8 +490,7 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   availabilityController.start();
 
   await showStartupProgress("Opening your workspace...", 94);
-  loadingPageActive = false;
-  await mainWindow.loadURL(service.DAEMON_URL);
+  await loadMainWindowUrl(service.DAEMON_URL);
   if (pendingDeepLink) {
     const candidate = pendingDeepLink;
     pendingDeepLink = null;
@@ -491,7 +498,7 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   }
 }
 
-function createWindow() {
+async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -526,8 +533,17 @@ function createWindow() {
 
   loadingPageActive = false;
   lastLoadingProgress = 0;
-  void loadLoading("Getting things ready...", 10);
+  // Initial splash and later progress share one owner. Await it before startup
+  // can navigate again; Electron rejects a load superseded while still pending.
+  await showStartupProgress("Getting things ready...", 10);
   return mainWindow;
+}
+
+function reportStartupFailure(error) {
+  console.error("StackOS startup navigation failed", error);
+  dialog.showErrorBox("StackOS could not open its workspace",
+    "Try reopening StackOS. If it fails again, run Service > Run Doctor.\n\n" +
+    String(error && error.message || error));
 }
 
 async function showCommandResult(title, result) {
@@ -785,15 +801,19 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("activate", () => {
+app.on("activate", async () => {
   if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-    if (pendingDeepLink) {
-      const candidate = pendingDeepLink;
-      pendingDeepLink = null;
-      loadStackosDeepLink(candidate);
-    } else {
-      prepareAndLoadStackOS();
+    try {
+      await createWindow();
+      if (pendingDeepLink) {
+        const candidate = pendingDeepLink;
+        pendingDeepLink = null;
+        loadStackosDeepLink(candidate);
+      } else {
+        await prepareAndLoadStackOS();
+      }
+    } catch (error) {
+      reportStartupFailure(error);
     }
   }
 });
@@ -810,7 +830,7 @@ app.whenReady().then(async () => {
   try {
     await service.configureSelectedRuntime();
   } catch {
-    createWindow();
+    await createWindow();
     await loadFailure("Selected runtime configuration unavailable", {
       summary: "The selected runtime environment could not be loaded.",
       repair: "Check STACKOS_ENV_FILE and reopen StackOS."
@@ -829,7 +849,7 @@ app.whenReady().then(async () => {
   });
   registerIpc();
   createMenu();
-  createWindow();
+  await createWindow();
   await prepareAndLoadStackOS();
   await startNotifications();
-});
+}).catch(reportStartupFailure);

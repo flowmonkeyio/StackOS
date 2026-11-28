@@ -160,7 +160,7 @@ async function checkConnectedAvailabilityStartup() {
     const contents = { mainFrame: frame };
     const app = new EventEmitter();
     const powerMonitor = new EventEmitter();
-    app.whenReady = () => ({ then() {} }); // Exercise the caller without installing/opening windows.
+    app.whenReady = () => new Promise(() => {}); // This focused caller check skips window startup.
     const selectedService = {
       SERVER_URL: selected + "/", APP_URL: local + "/",
       isAppUrl: (url) => new URL(url).origin === local,
@@ -226,5 +226,144 @@ async function checkConnectedAvailabilityStartup() {
   console.log("Connected main-process startup availability and refusal checks passed");
 }
 
-checkAdmission().then(checkRuntimeStartup).then(checkStandaloneListenerEnvironment).then(checkConnectedAvailabilityStartup)
+async function checkWindowStartupNavigation() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { EventEmitter } = require('node:events');
+  const source = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
+  const local = 'http://127.0.0.1:19951/';
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  for (const failure of [null, 'splash', 'workspace', 'workspace-aborted']) {
+    const loads = [], errors = [], dialogs = [], unhandled = [];
+    let pending, window, runtimeCalls = 0;
+    const onUnhandled = error => unhandled.push(error);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const app = new EventEmitter();
+      app.whenReady = () => Promise.resolve();
+      app.isReady = () => true;
+      app.setName = app.setAsDefaultProtocolClient = () => {};
+      app.getPath = () => '/private/tmp/stackos-window-startup-test';
+      class Window {
+        static getAllWindows() { return window?.destroyed ? [] : [window]; }
+        constructor() {
+          window = this;
+          this.webContents = { setWindowOpenHandler() {}, on() {},
+            executeJavaScript: async () => false };
+        }
+        isDestroyed() { return Boolean(this.destroyed); }
+        show() {}
+        focus() {}
+        loadURL(url) {
+          loads.push(url);
+          if (pending) {
+            pending.reject(new Error('ERR_ABORTED (-3): superseded navigation'));
+          }
+          return new Promise((resolve, reject) => { pending = { resolve, reject, url }; });
+        }
+      }
+      const service = {
+        SERVER_URL: selected, APP_URL: local,
+        setPackagedRuntime() {}, configureSelectedRuntime: async () => {},
+        prepareConnectedRuntime: async ({ onProgress }) => {
+          runtimeCalls++;
+          // The real service can report progress without waiting for its UI.
+          onProgress({ phase: 'Preparing runtime', progress: 30 });
+          onProgress({ phase: 'Runtime ready', progress: 90 });
+          return { ok: true };
+        }
+      };
+      const context = vm.createContext({ process, URL, __dirname: path.join(__dirname, '../src'),
+        console: { error: (...args) => errors.push(args) },
+        require(name) {
+          if (name === 'electron') return { app, BrowserWindow: Window,
+            ipcMain: { handle() {} }, Menu: { buildFromTemplate: x => x, setApplicationMenu() {} },
+            dialog: { showErrorBox: (...args) => dialogs.push(args) } };
+          if (name === './service') return service;
+          if (name === './deep-links') return require('../src/deep-links');
+          if (name === './menu-template') return { buildApplicationMenuTemplate: () => [] };
+          if (name === './updates') return { createUpdateController: () => ({}) };
+          if (name === './notifications') return { createNotificationController: () => ({}) };
+          if (name === './availability') return { createAvailabilityController: () => ({ start() {} }) };
+          if (name.startsWith('node:')) return require(name);
+          return {};
+        }
+      });
+      // No replacement of createWindow, mainWindow, loadLoading, loadFailure,
+      // prepareAndLoadStackOS, or the app readiness callback.
+      vm.runInContext(source, context, { filename: 'desktop/src/main.js' });
+      await tick();
+      assert.ok(window);
+      assert.equal(loads.length, 1, 'initial splash must own navigation until settled');
+      assert.equal(runtimeCalls, 0, 'startup must await initial splash');
+      if (failure === 'splash') {
+        pending.reject(new Error('ERR_FAILED: splash unavailable'));
+        pending = null;
+      } else {
+        // Drive pending loads deterministically; reject if another load starts
+        // before its predecessor settles, as Electron does on supersession.
+        for (let i = 0; i < 6; i++) {
+          const current = pending;
+          pending = null;
+          if (current) {
+            if (failure?.startsWith('workspace') && current.url === local) {
+              current.reject(new Error(failure === 'workspace-aborted'
+                ? 'ERR_ABORTED (-3): unsolicited navigation failure'
+                : 'ERR_CONNECTION_REFUSED: local runtime unavailable'));
+            } else current.resolve();
+          }
+          await tick();
+        }
+      }
+      await tick();
+      assert.equal(unhandled.length, 0, 'startup must handle navigation rejection');
+      if (failure) {
+        assert.ok(errors.length > 0);
+        assert.equal(dialogs.length, 1);
+        assert.match(dialogs[0][1], /Run Doctor/);
+        assert.match(dialogs[0][1], failure === 'splash' ? /ERR_FAILED/
+          : failure === 'workspace-aborted' ? /ERR_ABORTED/ : /ERR_CONNECTION_REFUSED/);
+      } else {
+        assert.equal(loads.at(-1), local);
+        assert.equal(loads.length, 4, 'initial splash, two progress loads, then local workspace');
+        assert.equal(errors.length, 0);
+        assert.equal(dialogs.length, 0);
+        // Closing the window and activating the retained app uses the same
+        // awaited splash/startup owners, without replacing any of them.
+        window.destroyed = true;
+        app.emit('activate');
+        await tick();
+        assert.equal(runtimeCalls, 1);
+        assert.ok(pending.url.startsWith('data:text/html'));
+        for (let i = 0; i < 6; i++) {
+          const current = pending;
+          pending = null;
+          current?.resolve();
+          await tick();
+        }
+        assert.equal(runtimeCalls, 2);
+        assert.equal(loads.at(-1), local);
+        // Two accepted local links also join the navigation queue.
+        app.emit('open-url', { preventDefault() {} }, 'stackos://sign-in');
+        app.emit('open-url', { preventDefault() {} }, 'stackos://sign-in');
+        await tick();
+        for (let i = 0; i < 3; i++) {
+          const current = pending;
+          pending = null;
+          current?.resolve();
+          await tick();
+        }
+        assert.equal(loads.at(-1), local + 'sign-in');
+        assert.equal(errors.length, 0);
+        assert.equal(unhandled.length, 0);
+      }
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+    }
+  }
+  console.log('Actual window/readiness startup navigation ordering and actionable failure checks passed');
+}
+
+checkAdmission().then(checkRuntimeStartup).then(checkStandaloneListenerEnvironment).then(checkConnectedAvailabilityStartup).then(checkWindowStartupNavigation)
   .catch((error) => { console.error(error); process.exitCode = 1; });
