@@ -33,7 +33,13 @@ import { boardFiltersFromEntry, clearBoardFilters, readBoardFilters, removeBoard
 import type { BoardFilterClause, BoardFilterField, BoardFilterState } from './task-tracker/boardFilters'
 import { useTaskBoardEdits } from './task-tracker/useTaskBoardEdits'
 import { currentFocusedDetail } from './task-tracker/detailUtils'
+import { defaultBoardFilters } from './task-tracker/boardFilters'
+import { useAuthStore } from '@/stores/auth'
+import { ApiError } from '@/lib/client'
 
+const props = defineProps<{ readOnlyBoard?: boolean }>()
+const auth = useAuthStore()
+const sessionIdentity = auth.csrfToken
 const route = useRoute()
 const router = useRouter()
 const { projectId } = useProjectRouteScope(route)
@@ -43,12 +49,12 @@ const snapshot = ref<TrackerSnapshot | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const mapTaskStorageKey = `stackos:work-map-task:${projectId.value}`
-const mapTaskKey = ref(queryText(route.query.task) || rememberedMapTask())
-const viewMode = computed<ViewMode>(() => route.query.view === 'graph' ? 'graph' : 'board')
-const boardFilters = ref(readBoardFilters(viewProjectId))
+const mapTaskKey = ref(props.readOnlyBoard ? '' : queryText(route.query.task) || rememberedMapTask())
+const viewMode = computed<ViewMode>(() => !props.readOnlyBoard && route.query.view === 'graph' ? 'graph' : 'board')
+const boardFilters = ref(props.readOnlyBoard ? defaultBoardFilters() : readBoardFilters(viewProjectId))
 const viewOptions = [{ key: 'board', label: 'Board' }, { key: 'graph', label: 'Graph' }]
-const detailTaskKey = computed(() => queryText(route.query.detail))
-const detailTicketKey = computed(() => queryText(route.query.ticket))
+const detailTaskKey = computed(() => props.readOnlyBoard ? '' : queryText(route.query.detail))
+const detailTicketKey = computed(() => props.readOnlyBoard ? '' : queryText(route.query.ticket))
 const detailSnapshot = ref<TrackerSnapshot | null>(null)
 let retainedDetail: TrackerSnapshot | null = null
 const detailLoading = ref(false)
@@ -68,7 +74,7 @@ const tasks = computed(() => snapshot.value?.tasks ?? [])
 const ticketsByTask = computed(() => groupTicketsByTask(snapshot.value?.tickets ?? []))
 const allTaskRows = computed(() => buildTaskProgressRows(tasks.value, ticketsByTask.value, { search: '', status: 'all', workflow: '', assignee: '' }))
 const taskRows = computed(() => projectBoardRows(allTaskRows.value, boardFilters.value))
-const boardEdits = useTaskBoardEdits({ rows: taskRows, projectId, currentScope, refresh: async (minRevision) => {
+const boardEdits = useTaskBoardEdits({ rows: taskRows, projectId, currentScope: () => !props.readOnlyBoard && currentScope(), refresh: async (minRevision) => {
   if (!await load({ restartStream: false, quiet: true, minRevision })) throw new Error('Could not refresh the board.')
 } })
 const activeTaskRow = computed(() => allTaskRows.value.find((row) => row.key === mapTaskKey.value) ?? null)
@@ -192,6 +198,7 @@ async function withCurrentDetailMetrics(taskKey: string, read: () => Promise<Tra
   } finally { pendingDetailMetrics.delete(pending) }
 }
 function refreshUsage(next?: UsageProjection): void {
+  if (props.readOnlyBoard) return
   if (!currentScope() || !next) return
   if (next.projection === 'ui') {
     const scope = next.projects?.find(scope => scope.project_id === projectId.value)
@@ -220,6 +227,7 @@ function refreshUsage(next?: UsageProjection): void {
 
 function currentScope(): boolean {
   return alive && projectId.value === viewProjectId && route.path === viewPath
+    && (!props.readOnlyBoard || (auth.ready && auth.csrfToken === sessionIdentity))
 }
 
 function load(options: LoadOptions = {}): Promise<boolean> {
@@ -300,7 +308,7 @@ async function runLoad(request: LoadRequest): Promise<void> {
 async function loadOnce(request: LoadRequest): Promise<boolean> {
   const options = request.options
   const sequence = ++loadSequence
-  const usageVersion = usageCheckpoint()
+  const usageVersion = props.readOnlyBoard ? 0 : usageCheckpoint()
   const requestedMetrics = metricGeneration
   const controller = new AbortController()
   loadController = controller
@@ -323,23 +331,27 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     // Do not publish a response known to predate the accepted mutation, or
     // refresh focused readers from it. runLoad obtains the required revision.
     if (options.minRevision !== undefined && next.tracker.rev < options.minRevision) return true
-    patchUsageAfter(next, projectId.value, usageVersion)
+    if (!props.readOnlyBoard) patchUsageAfter(next, projectId.value, usageVersion)
     snapshot.value = next
     error.value = null
     patchDetailMetrics(next)
     boardEdits.reconcile()
     if (viewMode.value === 'graph') mapTaskKey.value = resolveMapTaskKey()
-    else if (!queryText(route.query.task)) mapTaskKey.value = validRememberedMapTask()
+    else if (!props.readOnlyBoard && !queryText(route.query.task)) mapTaskKey.value = validRememberedMapTask()
     // Start the stream while this accepted request still owns the current scope.
     // Awaited map/detail work must never restart a stream after scope disposal.
-    if (options.restartStream !== false && !mapNeedsCanonicalRoute()) graph.restartStatusStream()
+    if (!props.readOnlyBoard && options.restartStream !== false && !mapNeedsCanonicalRoute()) graph.restartStatusStream()
     const detailKey = currentDetailTaskKey()
     // Focused readers own their loading/error state. A slow inspector must
     // not hold the project refresh queue or a completed Board edit open.
-    if (!options.metricsOnly) void refreshInspection(sequence, detailKey, options.refocus, options.taskKeys, options.minRevision)
+    if (!props.readOnlyBoard && !options.metricsOnly) void refreshInspection(sequence, detailKey, options.refocus, options.taskKeys, options.minRevision)
     return currentScope() && sequence === loadSequence
   } catch (cause) {
-    if (currentScope() && sequence === loadSequence) error.value = cause instanceof Error ? cause.message : 'Could not load work.'
+    if (currentScope() && sequence === loadSequence) {
+      if (props.readOnlyBoard && cause instanceof ApiError && [401, 403, 404].includes(cause.status)) snapshot.value = null
+      error.value = props.readOnlyBoard ? 'Work is unavailable. Any displayed snapshot is stale. Use Refresh to retry.'
+        : cause instanceof Error ? cause.message : 'Could not load work.'
+    }
     return false
   } finally {
     clearTimeout(timeout)
@@ -481,6 +493,7 @@ onBeforeRouteUpdate((to, from) => {
 onBeforeRouteLeave(() => taskDialog.value?.confirmLeave?.() ?? true)
 
 function navigate(changes: LocationQueryRaw, replace = false): void {
+  if (props.readOnlyBoard) return
   const query: LocationQueryRaw = { ...route.query, ...changes }
   for (const [key, value] of Object.entries(query)) if (value === '' || value == null) delete query[key]
   void router[replace ? 'replace' : 'push']({ query })
@@ -512,9 +525,10 @@ function updateDisplay(changes: Partial<Pick<BoardFilterState, 'completed' | 'hi
 function setBoardFilters(state: BoardFilterState): void {
   if (!currentScope()) return
   boardFilters.value = state
-  saveBoardFilters(viewProjectId, state)
+  if (!props.readOnlyBoard) saveBoardFilters(viewProjectId, state)
 }
 function consumeBoardEntry(): void {
+  if (props.readOnlyBoard) return
   if (!currentScope() || !('work_entry' in route.query)) return
   const state = boardFiltersFromEntry(route.query.work_entry)
   if (state) setBoardFilters(state)
@@ -542,6 +556,7 @@ function isCurrentNavigation(query: LocationQuery): boolean {
   return currentScope() && ['view', 'task', 'detail', 'ticket'].every(key => queryText(route.query[key]) === queryText(query[key]))
 }
 const removeRouteListener = router.afterEach(async (to, from, failure) => {
+  if (props.readOnlyBoard) return
   if (failure || to.path !== from.path || !currentScope()) return
   consumeBoardEntry()
   if (!snapshot.value) return
@@ -606,15 +621,16 @@ useProjectScopedLoader({
     :inert="detailTaskKey || detailTicketKey ? true : undefined"
     :aria-hidden="detailTaskKey || detailTicketKey ? true : undefined"
   >
-    <RunAbortDialog />
+    <RunAbortDialog v-if="!readOnlyBoard" />
     <ProjectPageHeader
       :project-id="projectId"
       title="Work"
-      description="What agents are building, what’s blocked, and how work gets verified."
+      :description="readOnlyBoard ? 'Read-only snapshot. Refresh to see current work.' : 'What agents are building, what’s blocked, and how work gets verified.'"
       :breadcrumbs="[{ label: 'Work' }]"
     >
       <template #actions>
         <DeliveryCapacityControl
+          v-if="!readOnlyBoard"
           :key="projectId"
           :project-id="projectId"
         />
@@ -628,6 +644,7 @@ useProjectScopedLoader({
           Refresh
         </UiButton>
         <UiSegmentedControl
+          v-if="!readOnlyBoard"
           :model-value="viewMode"
           label="Work view"
           :options="viewOptions"
@@ -696,6 +713,7 @@ useProjectScopedLoader({
         No tasks match these filters.
       </p>
       <TrackerBoardPanel
+        :read-only="readOnlyBoard"
         metric-demand-enabled
         :metrics-active="viewMode === 'board'"
         :rows="boardEdits.rows.value"
@@ -763,6 +781,7 @@ useProjectScopedLoader({
       </template>
     </template>
     <TrackerTaskDetailDialog
+      v-if="!readOnlyBoard"
       ref="taskDialog"
       :model-value="Boolean(detailTaskKey || detailTicketKey)"
       :task="detailTask"
@@ -799,6 +818,7 @@ useProjectScopedLoader({
       @inspect-result="inspectResult"
     />
     <TrackerTicketDetailPanel
+      v-if="!readOnlyBoard"
       :model-value="graphInspectorVisible"
       :ticket="graphDetailTicket"
       :parent-task="graphDetailTask"

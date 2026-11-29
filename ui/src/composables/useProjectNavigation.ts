@@ -54,6 +54,7 @@ export function useProjectNavigation() {
     return activeProject.value
   })
   const projectNavSections = computed<StackOsNavSection[]>(() => {
+    if (auth.clientMode === 'desktop-catalogue') return []
     const projectId = navigationProjectId.value
     if (projectId === null) return []
     const scopedPlugins =
@@ -61,6 +62,7 @@ export function useProjectNavigation() {
     return buildProjectNavSections(projectId, scopedPlugins)
   })
   async function refreshNavigationCatalog(projectId: number): Promise<boolean> {
+    if (auth.clientMode === 'desktop-catalogue') return true
     if (pluginProjectId.value === projectId) return true
     return catalog.refreshPlugins(projectId, { silent: true })
   }
@@ -114,7 +116,9 @@ export function useProjectNavigation() {
 
   async function selectProject(projectId: number): Promise<boolean> {
     if (projects.isProjectDeleted(projectId)) return false
-    const destination = projectSwitchDestination(route, projectId)
+    if (auth.clientMode === 'desktop-catalogue' && (!auth.ready || !projects.catalogueLoaded || !projects.getById(projectId))) return false
+    const destination = auth.clientMode === 'desktop-catalogue'
+      ? { path: `/projects/${projectId}/tasks` } : projectSwitchDestination(route, projectId)
     if (destination) {
       try {
         const failure = await router.push(destination)

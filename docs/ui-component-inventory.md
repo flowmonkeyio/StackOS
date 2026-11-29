@@ -493,6 +493,15 @@ test for cross-feature wiring, loading, and error-state truthfulness.
 
 ### Current decomposition map
 
+Desktop catalogue mode reuses `useProjectNavigation` for explicit Work selection
+without plugin navigation. `CatalogueRoot` admits only current catalogue members,
+retires views on auth changes and offers return/switch through the list.
+`TaskTrackerView.readOnlyBoard` keeps the existing board and bounded metric demand,
+uses ephemeral filters, and bypasses shared usage-cache merges, streams, capacity
+and detail/graph readers. `TrackerBoardPanel.readOnly` removes action children,
+menus and drag handles and renders static task titles. Standalone defaults retain
+their existing controls, persisted preferences and live updates.
+
 | File | Current ownership decision | Next safe seam |
 |---|---|---|
 | `composables/useProjectNavigation.ts` | Sole app-shell project selection lifecycle: route scope, navigation fallback, navigate-before-commit ordering, scoped plugin navigation, and project-keyed route remount state. | Keep feature data loading and route-query interpretation out. The route remains authoritative on project pages; the Projects store selection is only a global-page/navigation fallback. |

@@ -24,6 +24,48 @@ from stackos.local_runtime.connection import (
 )
 
 
+def catalogue_work_arguments(body: object) -> dict:
+    """Admit only the existing task-index read, before attaching credentials."""
+    from stackos.operations.tracker.schemas import TrackerGetInput
+
+    if not isinstance(body, dict) or set(body) != {"arguments"}:
+        raise ValueError("invalid work envelope")
+    args = body["arguments"]
+    keys = {
+        "project_id",
+        "response_mode",
+        "projection",
+        "task_index_only",
+        "include_graph",
+        "metric_demand",
+    }
+    if not isinstance(args, dict) or set(args) != keys:
+        raise ValueError("invalid work arguments")
+    if (
+        type(args["project_id"]) is not int
+        or not 1 <= args["project_id"] <= 2**53 - 1
+        or args["response_mode"] != "raw"
+        or args["projection"] != "ui"
+        or args["task_index_only"] is not True
+        or args["include_graph"] is not False
+    ):
+        raise ValueError("invalid work scope")
+    demand = args["metric_demand"]
+    if not isinstance(demand, dict) or set(demand) != {"task_keys", "ticket_keys"}:
+        raise ValueError("invalid metric demand")
+    task_keys = demand["task_keys"]
+    if (
+        demand["ticket_keys"] != []
+        or not isinstance(task_keys, list)
+        or len(task_keys) > 200
+        or any(not isinstance(key, str) or not key.strip() for key in task_keys)
+        or len(set(task_keys)) != len(task_keys)
+    ):
+        raise ValueError("invalid task demand")
+    TrackerGetInput.model_validate(args)
+    return args
+
+
 class NativeSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -139,11 +181,13 @@ class ServerSession:
 
     def catalogue_request(
         self,
-        action: Literal["session", "refresh", "logout", "projects"],
+        action: Literal["session", "refresh", "logout", "projects", "work"],
         *,
         csrf: str | None = None,
-        params: dict[str, str] | None = None,
+        params: dict | None = None,
     ) -> dict:
+        if action == "work":
+            params = catalogue_work_arguments({"arguments": params})
         saved = self.load()
         if action != "session" and not compare_digest(
             (csrf or "").encode(), saved.csrf_token.get_secret_value().encode()
@@ -151,16 +195,31 @@ class ServerSession:
             raise SessionFailure(401, "session_invalid_sign_in_required")
         headers = self._headers(saved)
         with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
-            if action in {"session", "projects"}:
-                identity = self._response(
-                    client.get(self.origin + "/api/v1/auth/session", headers=headers)
-                )
+
+            def read(method: str, path: str, **kwargs) -> dict:
+                try:
+                    response = client.request(method, self.origin + path, headers=headers, **kwargs)
+                except httpx.HTTPError:
+                    self.require_current(saved)
+                    raise
                 self.require_current(saved)
+                if (
+                    action == "work"
+                    and path == "/api/v1/operations/tracker.get/call"
+                    and response.status_code == 404
+                ):
+                    raise SessionFailure(404, "project_unavailable")
+                return self._response(response)
+
+            if action in {"session", "projects", "work"}:
+                identity = read("GET", "/api/v1/auth/session")
                 identity = self._identity(identity, saved)
                 if action == "session":
                     return identity
-                body = self._response(
-                    client.get(self.origin + "/api/v1/projects", headers=headers, params=params)
+                body = (
+                    read("POST", "/api/v1/operations/tracker.get/call", json={"arguments": params})
+                    if action == "work"
+                    else read("GET", "/api/v1/projects", params=params)
                 )
             else:
                 response = client.post(self.origin + "/api/v1/auth/" + action, headers=headers)

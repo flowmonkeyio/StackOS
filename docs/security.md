@@ -135,13 +135,18 @@ identity. Unadapted consumers return `owner_boundary_required`. Native runtime
 admission and installed-product proof are separate work. The selected desktop
 renders a bounded local sign-in/project catalogue, without local maintenance or
 backup IPC. The local adapter admits only auth bootstrap/session/login/refresh/
-logout and GET projects. It checks the exact selected local Host, port and Origin,
+logout, GET projects and one fixed `tracker.get` task-index UI read. That read
+requires a positive safe project ID, no graph, and at most 200 unique nonempty
+task metric keys with no ticket demand. Unknown arguments and oversized bodies
+are refused before credentials. It checks the exact selected local Host, port and Origin,
 refuses caller credentials and forwarding headers, and constructs fixed upstream
 requests without redirects. Project reads and session writes require the current
 native CSRF token before upstream credential attachment. Native session identity
 is rechecked after upstream work; delayed replaced-session results are refused.
 The renderer fences pending reads on logout, expiry and account changes, never
-selects a project and never mounts the full shell in catalogue mode. Upstream
+automatically selects a project and never mounts the full shell in catalogue mode.
+Explicit selection admits only the owned project's read-only Work snapshot;
+standalone preferences, usage streams, details and mutation controls are excluded. Upstream
 failure does not activate a local console token or application-data fallback.
 
 Native CLI/MCP clients sign in through the same StackOS endpoints. Their opaque

@@ -10,6 +10,8 @@ import { defaultBoardFilters, saveBoardFilters } from './task-tracker/boardFilte
 import dagre from '@dagrejs/dagre'
 import { defineComponent, inject } from 'vue'
 import { usageFeedKey } from '@/composables/useUsageFeed'
+import { subscribeUsageUpdates } from '@/lib/usageUpdates'
+import { useAuthStore } from '@/stores/auth'
 
 const FeedProbe = defineComponent({ setup() { return { feed: inject(usageFeedKey) } }, template: '<span data-feed>{{ feed?.status }}</span>' })
 
@@ -69,16 +71,21 @@ function scoped(snapshot: TrackerSnapshot, projectId: number): TrackerSnapshot {
     tickets: snapshot.tickets.map(ticket => ({ ...ticket, project_id: projectId })) }
 }
 
-async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false) {
+async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false, readOnlyBoard = false) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/projects/:id/tasks', component: TaskTrackerView },
+    { path: '/projects/:id/tasks', component: TaskTrackerView, props: { readOnlyBoard } },
     { path: '/other', component: { template: '<div>Other page</div>' } },
   ] })
   await router.push(url)
   await router.isReady()
+  const pinia = createPinia()
+  if (readOnlyBoard) {
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'; auth.clientMode = 'desktop-catalogue'; auth.csrfToken = 'csrf-a'; auth.state = { kind: 'ready' }
+  }
   const wrapper = mount({ template: '<RouterView :key="$route.params.id" />' }, {
     attachTo: realDialogs || realBoard ? document.body : undefined,
-    global: { plugins: [router, createPinia()], stubs: {
+    global: { plugins: [router, pinia], stubs: {
       ProjectPageHeader: { template: '<header><slot name="actions" /></header>' },
       DeliveryCapacityControl: realCapacity ? false : { name: 'DeliveryCapacityControl', props: ['projectId'], template: '<div data-test="queue-control" />' },
       TaskTrackerCommandPanel: realControls ? false : { name: 'TaskTrackerCommandPanel', props: ['viewMode','activeTaskKey','taskOptions','search','filtersActive','boardFilters','taskAgentStats','taskAutomated','taskDelivery','abortTarget'], template: '<nav />' },
@@ -96,6 +103,26 @@ async function render(url = '/projects/7/tasks', realDialogs = false, realContro
 const popup = () => new DOMWrapper(document.body)
 
 describe('Work board navigation', () => {
+  it('keeps the read-only index authoritative across a retained numeric-project usage channel', async () => {
+    const unsubscribe = subscribeUsageUpdates(7, { usage: () => {} })
+    const stream = mocks.stream.mock.lastCall![0]
+    let resolve!: (value: TrackerSnapshot) => void
+    mocks.callOperation.mockImplementation(() => new Promise<TrackerSnapshot>(done => { resolve = done }))
+    const { wrapper, board } = await render('/projects/7/tasks?view=graph&task=private&detail=private', false, true, true, true, true)
+    try {
+      expect(mocks.stream).toHaveBeenCalledTimes(1)
+      const authoritative = { ...taskA, agent_stats: null, active_execution: null, work_duration: null }
+      stream.onUsage({ tasks: [{ ...authoritative, agent_stats: agentStatsFixture().totals,
+        active_execution: { invocation_id: 'foreign-channel' }, work_duration: { total_seconds: 999 } }], tickets: [] })
+      resolve(projected(trackerSnapshot([authoritative], []), 'ui'))
+      await flushPromises()
+      expect(board().props('rows')[0].task).toMatchObject({ agent_stats: null, active_execution: null, work_duration: null })
+      expect(wrapper.find('[data-test="queue-control"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label^="Open graph"]').exists()).toBe(false)
+      expect(wrapper.find('[data-reorder-handle]').exists()).toBe(false)
+      expect(mocks.callOperation.mock.calls.every(([name, args]) => name === 'tracker.get' && args.task_index_only && !args.include_graph && args.metric_demand.ticket_keys.length === 0)).toBe(true)
+    } finally { wrapper.unmount(); unsubscribe() }
+  })
   it.each(['board', 'graph'])('keeps a real %s read failure stale until its replacement succeeds', async view => {
     const { wrapper } = await render(`/projects/7/tasks${view === 'graph' ? '?view=graph&task=task-a' : ''}`)
     try {

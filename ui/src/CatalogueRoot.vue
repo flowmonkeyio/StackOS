@@ -1,18 +1,40 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterView, useRoute, useRouter } from 'vue-router'
+import { useProjectNavigation } from '@/composables/useProjectNavigation'
 import { UiButton, UiFormField, UiInput } from '@/components/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
 
 const auth = useAuthStore()
 const projects = useProjectsStore()
+const route = useRoute()
+const router = useRouter()
+const navigation = useProjectNavigation()
+const selectedProject = computed(() => {
+  const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(route.path)
+  return auth.ready && !busy.value && projects.catalogueLoaded && !projects.error
+    && !Object.keys(route.query).length && !route.hash && match
+    ? projects.getById(Number(match[1])) : null
+})
 const email = ref('')
 const password = ref('')
 const busy = ref(false)
 const error = ref('')
+let catalogueIdentity = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+const retireIdentity = auth.$subscribe(() => {
+  const current = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+  if (current === catalogueIdentity) return
+  catalogueIdentity = current
+  projects.clearCatalogue()
+  void router.replace('/')
+}, { flush: 'sync' })
+onBeforeUnmount(retireIdentity)
 
 async function reconnect(): Promise<void> {
+  await router.replace('/')
   projects.clearCatalogue()
+  await router.replace('/')
   await auth.bootstrap()
   if (auth.ready) await projects.readCataloguePage()
 }
@@ -21,6 +43,7 @@ async function signIn(): Promise<void> {
   busy.value = true
   error.value = ''
   projects.clearCatalogue()
+  await router.replace('/')
   try {
     await auth.submit('login', { email: email.value, password: password.value })
     await reconnect()
@@ -44,10 +67,13 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
 </script>
 
 <template>
-  <main class="mx-auto min-h-screen max-w-3xl space-y-5 bg-bg-app px-5 py-8 text-fg-default">
+  <main
+    class="mx-auto min-h-screen space-y-5 bg-bg-app px-5 py-8 text-fg-default"
+    :class="selectedProject ? 'max-w-none' : 'max-w-3xl'"
+  >
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="t-h1">
-        StackOS projects
+        {{ selectedProject ? selectedProject.name : 'StackOS projects' }}
       </h1>
       <UiButton
         v-if="auth.csrfToken"
@@ -125,6 +151,21 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       </UiButton>
     </form>
     <section
+      v-else-if="selectedProject"
+      aria-label="Project work"
+    >
+      <UiButton @click="router.push('/')">
+        Return to projects
+      </UiButton>
+      <RouterView v-slot="{ Component }">
+        <component
+          :is="Component"
+          :key="`${auth.environmentId}:${auth.userId}:${selectedProject.id}`"
+          read-only-board
+        />
+      </RouterView>
+    </section>
+    <section
       v-else
       class="space-y-3"
       aria-label="Your projects"
@@ -168,7 +209,12 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
           :key="project.id"
           class="px-4 py-3"
         >
-          <span class="break-words font-medium">{{ project.name }}</span>
+          <UiButton
+            :disabled="busy"
+            @click="navigation.selectProject(project.id)"
+          >
+            {{ project.name }}
+          </UiButton>
           <span
             v-if="!project.is_active"
             class="ml-2 text-fg-muted"

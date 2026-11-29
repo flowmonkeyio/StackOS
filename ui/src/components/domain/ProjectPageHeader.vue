@@ -10,6 +10,7 @@ import UiBadge from '@/components/ui/UiBadge.vue'
 import UiBreadcrumbs from '@/components/ui/UiBreadcrumbs.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import { useProjectsStore } from '@/stores/projects'
+import { useAuthStore } from '@/stores/auth'
 
 interface BreadcrumbItem {
   label: string;
@@ -48,7 +49,7 @@ const breadcrumbItems = computed<BreadcrumbItem[]>(() => [
 ])
 
 async function ensureProject(): Promise<void> {
-  if (project.value) return
+  if (project.value || useAuthStore().clientMode === 'desktop-catalogue') return
   await projectsStore.refresh()
 }
 

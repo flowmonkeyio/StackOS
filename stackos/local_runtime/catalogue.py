@@ -9,11 +9,12 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse
 
-from stackos.cli.server_session import ServerSession, SessionFailure
+from stackos.cli.server_session import ServerSession, SessionFailure, catalogue_work_arguments
 from stackos.config import Settings
 
 CLIENT_MODE = "desktop-catalogue"
 AUTH_PATH = "/api/v1/auth/"
+WORK_PATH = "/api/v1/operations/tracker.get/call"
 
 
 def mount_catalogue(app: FastAPI, settings: Settings) -> None:
@@ -26,6 +27,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         AUTH_PATH + "refresh": "POST",
         AUTH_PATH + "logout": "POST",
         "/api/v1/projects": "GET",
+        WORK_PATH: "POST",
     }
 
     @app.middleware("http")
@@ -60,7 +62,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 != request.url.path
             ):
                 return denied(404, "route_not_available")
-            if request.url.path != AUTH_PATH + "login" and (
+            if request.url.path not in {AUTH_PATH + "login", WORK_PATH} and (
                 request.headers.get("content-length", "0") != "0"
                 or "transfer-encoding" in request.headers
             ):
@@ -83,7 +85,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         return response
 
     def invoke(
-        action: Literal["session", "refresh", "logout", "projects"],
+        action: Literal["session", "refresh", "logout", "projects", "work"],
         request: Request,
         params: dict | None = None,
     ) -> dict:
@@ -91,7 +93,9 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             body = selected.catalogue_request(
                 action, csrf=request.headers.get("x-csrf-token"), params=params
             )
-            return {**body, "client_mode": CLIENT_MODE} if action != "projects" else body
+            return (
+                {**body, "client_mode": CLIENT_MODE} if action not in {"projects", "work"} else body
+            )
         except SessionFailure as exc:
             raise HTTPException(exc.status, {"code": exc.code}) from None
         except (ValueError, OSError):
@@ -102,6 +106,23 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
     @app.get(AUTH_PATH + "ui-token")
     def bootstrap():
         raise HTTPException(401, {"code": "sign_in_required", "client_mode": CLIENT_MODE})
+
+    @app.post(WORK_PATH)
+    async def work(request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(400, {"code": "invalid_work_input"})
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 65536:
+                raise HTTPException(413, {"code": "invalid_work_input"})
+        try:
+            args = catalogue_work_arguments(json.loads(data))
+        except (ValueError, UnicodeError, TypeError):
+            raise HTTPException(400, {"code": "invalid_work_input"}) from None
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke, "work", request, args)
 
     @app.get(AUTH_PATH + "session")
     def session(request: Request):

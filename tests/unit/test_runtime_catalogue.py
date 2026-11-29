@@ -73,6 +73,14 @@ def catalogue(settings, monkeypatch):
                 200,
                 json={"items": [{"id": 1, "name": "A"}], "next_cursor": None, "total_estimate": 1},
             )
+        if request.url.path.endswith("tracker.get/call"):
+            if state["replace"]:
+                save("b")
+            if state.get("work_failure"):
+                return httpx.Response(
+                    state["work_failure"], json={"detail": "retired private error"}
+                )
+            return httpx.Response(200, json={"data": {"tracker": {"project_id": 1}, "tasks": []}})
         if request.url.path.endswith("logout"):
             if state["replace"]:
                 save("b")
@@ -208,15 +216,23 @@ def test_local_denials_precede_credential_attachment(
     assert state["calls"] == []
 
 
-@pytest.mark.parametrize("action", ["projects", "logout"])
+@pytest.mark.parametrize("action", ["projects", "logout", "work"])
 def test_delayed_old_user_response_and_logout_cannot_cross_replacement(catalogue, action):
     client, native, state, save = catalogue
     save("a")
     state["replace"] = True
     method = client.get if action == "projects" else client.post
     response = method(
-        "/api/v1/" + ("projects" if action == "projects" else "auth/logout"),
+        "/api/v1/"
+        + (
+            {
+                "projects": "projects",
+                "logout": "auth/logout",
+                "work": "operations/tracker.get/call",
+            }[action]
+        ),
         headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
+        **({"json": {"arguments": work_arguments()}} if action == "work" else {}),
     )
     assert response.status_code == 401 and "items" not in response.json()
     assert native.load().user_id == "b"
@@ -245,3 +261,115 @@ def test_outage_preserves_native_logout_and_invalid_session_is_signed_out(catalo
         == 200
     )
     assert not native.path.exists()
+
+
+def work_arguments():
+    return {
+        "project_id": 1,
+        "response_mode": "raw",
+        "projection": "ui",
+        "task_index_only": True,
+        "include_graph": False,
+        "metric_demand": {"task_keys": [], "ticket_keys": []},
+    }
+
+
+@pytest.mark.parametrize("status", [200, 403, 503])
+def test_work_replaced_session_fences_success_and_error(catalogue, status):
+    client, native, state, save = catalogue
+    save("a")
+    state.update(replace=True, work_failure=None if status == 200 else status)
+    response = client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
+        json={"arguments": work_arguments()},
+    )
+    assert response.status_code == 401
+    assert "retired" not in response.text
+    assert native.load().user_id == "b"
+
+
+def test_work_missing_project_is_not_a_transport_outage(catalogue):
+    client, _, state, save = catalogue
+    save("a")
+    state["work_failure"] = 404
+    response = client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
+        json={"arguments": work_arguments()},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "project_unavailable"
+
+
+@pytest.mark.parametrize(
+    "headers,query,status",
+    [
+        ({"Host": "foreign.test"}, "", 421),
+        ({"Origin": "http://foreign.test"}, "", 403),
+        ({"X-CSRF-Token": "wrong"}, "", 401),
+        ({"Authorization": "Bearer caller"}, "", 403),
+        ({"Cookie": "caller=value"}, "", 403),
+        ({"Forwarded": "host=foreign"}, "", 403),
+        ({"X-Forwarded-Host": "foreign"}, "", 403),
+        ({}, "?include_graph=true", 400),
+    ],
+)
+def test_work_local_admission_precedes_attachment(catalogue, headers, query, status):
+    client, _, state, save = catalogue
+    save("a")
+    response = client.post(
+        "/api/v1/operations/tracker.get/call" + query,
+        headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a", **headers},
+        json={"arguments": work_arguments()},
+    )
+    assert response.status_code == status
+    assert state["calls"] == []
+
+
+def test_finite_work_read_uses_current_native_owner(catalogue):
+    client, native, state, save = catalogue
+    save("a")
+    before = native.load()
+    response = client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
+        json={"arguments": work_arguments()},
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["tasks"] == []
+    assert [r.url.path for r in state["calls"]] == [
+        "/api/v1/auth/session",
+        "/api/v1/operations/tracker.get/call",
+    ]
+    assert native.load() == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"project_id": True},
+        {"project_id": 0},
+        {"project_id": "1"},
+        {"projection": "full"},
+        {"include_graph": True},
+        {"task_index_only": False},
+        {"task_key": "private"},
+        {"run_token": "private"},
+        {"owner": "foreign"},
+        {"metric_demand": {"task_keys": ["a", "a"], "ticket_keys": []}},
+        {"metric_demand": {"task_keys": [""], "ticket_keys": []}},
+        {"metric_demand": {"task_keys": [], "ticket_keys": ["private"]}},
+        {"metric_demand": {"task_keys": [str(i) for i in range(201)], "ticket_keys": []}},
+    ],
+)
+def test_work_input_denied_before_credentials(catalogue, change):
+    client, _, state, save = catalogue
+    save("a")
+    response = client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
+        json={"arguments": {**work_arguments(), **change}},
+    )
+    assert response.status_code == 400
+    assert state["calls"] == []

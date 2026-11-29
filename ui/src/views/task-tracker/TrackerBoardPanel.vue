@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
   editPending?: boolean; editPendingColumns?: string[]; editError?: string | null; interactionKey?: string
   metricsActive?: boolean
   metricDemandEnabled?: boolean
+  readOnly?: boolean
 }>(), { metricsActive: true, selectedTaskKey: undefined, editPendingColumns: undefined, editError: null, interactionKey: undefined })
 const emit = defineEmits<{
   (e: 'openTask', key: string): void; (e: 'refresh'): void
@@ -66,6 +67,7 @@ const rowLabel = (row: TaskProgressRow) => `task #${row.id}`
 // Titles, usage, heartbeats and their updated_at values do not change drag eligibility.
 const rowVersion = (row: TaskProgressRow) => JSON.stringify([row.task.project_id, row.task.tracker_id, row.task.status, row.task.board_column, row.task.lane_key, row.task.order_index, row.task.priority_key])
 function priorityItems(row: TaskProgressRow) {
+  if (props.readOnly) return []
   const items: DropdownItem[] = taskPriorities.map(priority => ({ key: priority, label: priority.toUpperCase(), disabled: columnPending(row.task.board_column!) || row.task.priority_key === priority,
     onSelect: () => emit('priority', { taskKey: row.key, priority }) }))
   if (canPlaceTask(row.task)) {
@@ -120,8 +122,8 @@ function priorityItems(row: TaskProgressRow) {
         :item-label="rowLabel"
         :item-version="rowVersion"
         :scope-key="`${interactionKey}:${column.status}`"
-        :disabled="columnPending(column.status)"
-        @move="$emit('move', { taskKey: $event.itemKey, anchorKey: $event.anchorKey, placement: $event.placement })"
+        :disabled="readOnly || columnPending(column.status)"
+        @move="!readOnly && $emit('move', { taskKey: $event.itemKey, anchorKey: $event.anchorKey, placement: $event.placement })"
       >
         <template #default="{ item: row, handle }">
           <div
@@ -135,8 +137,16 @@ function priorityItems(row: TaskProgressRow) {
               :aria-busy="columnPending(column.status) || undefined"
             >
               <span class="tracker-board__identity tracker-board__identity--header">
-                <UiReorderHandle v-bind="handle" />
+                <UiReorderHandle
+                  v-if="!readOnly"
+                  v-bind="handle"
+                />
+                <TaskPriorityBadge
+                  v-if="readOnly"
+                  :priority="row.task.priority_key"
+                />
                 <UiDropdownMenu
+                  v-if="!readOnly"
                   :items="priorityItems(row)"
                   :aria-label="`Priority for task #${row.id}`"
                 >
@@ -184,16 +194,18 @@ function priorityItems(row: TaskProgressRow) {
                   variant="outline"
                 >{{ state(row).label }}</UiBadge>
                 <RunAbortAction
+                  v-if="!readOnly"
                   class="tracker-board__actions"
                   :target="taskRunAbortTarget(row.task)"
                   @refresh="$emit('refresh')"
                 />
               </span>
-              <button
-                type="button"
+              <component
+                :is="readOnly ? 'div' : 'button'"
+                :type="readOnly ? undefined : 'button'"
                 class="tracker-board__open focus-ring"
-                :aria-label="`Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
-                @click="$emit('openGraph', row.key)"
+                :aria-label="readOnly ? undefined : `Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
+                @click="!readOnly && $emit('openGraph', row.key)"
               >
                 <span
                   class="tracker-board__title"
@@ -225,7 +237,7 @@ function priorityItems(row: TaskProgressRow) {
                   class="tracker-board__blocked"
                   :title="blocker(row)!"
                 >{{ blocker(row) }}</span>
-              </button>
+              </component>
             </div>
           </div>
         </template>

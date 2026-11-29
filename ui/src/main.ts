@@ -25,7 +25,18 @@ async function start(): Promise<void> {
   await auth.bootstrap()
   if (auth.clientMode === 'desktop-catalogue') {
     const { default: CatalogueRoot } = await import('./CatalogueRoot.vue')
-    createApp(CatalogueRoot).use(pinia).mount('#app')
+    const projects = useProjectsStore(pinia)
+    router.beforeEach(to => {
+      if (to.path === '/' && !Object.keys(to.query).length && !to.hash) return true
+      const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(to.path)
+      return auth.ready && match && Number.isSafeInteger(Number(match[1]))
+        && projects.catalogueLoaded && projects.getById(Number(match[1]))
+        && !Object.keys(to.query).length && !to.hash ? true : '/'
+    })
+    const app = createApp(CatalogueRoot).use(pinia).use(router)
+    await router.replace('/')
+    await router.isReady()
+    app.mount('#app')
     return
   }
   const app = createApp(App)
