@@ -56,9 +56,7 @@ def catalogue_work_arguments(body: object) -> dict:
         raise ValueError("invalid metric demand")
     task_keys = demand["task_keys"]
     if focused and (
-        not isinstance(args["task_key"], str)
-        or not args["task_key"].strip()
-        or task_keys != []
+        not isinstance(args["task_key"], str) or not args["task_key"].strip() or task_keys != []
     ):
         raise ValueError("invalid focused task")
     if (

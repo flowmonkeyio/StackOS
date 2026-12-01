@@ -288,7 +288,8 @@ def test_focused_work_read_uses_current_native_owner(catalogue):
     )
     assert response.status_code == 200
     assert [r.url.path for r in state["calls"]] == [
-        "/api/v1/auth/session", "/api/v1/operations/tracker.get/call"
+        "/api/v1/auth/session",
+        "/api/v1/operations/tracker.get/call",
     ]
     assert json.loads(state["calls"][-1].content) == {"arguments": args}
     assert native.load() == before
@@ -303,10 +304,12 @@ def test_work_replaced_session_fences_success_and_error(catalogue, status, focus
     response = client.post(
         "/api/v1/operations/tracker.get/call",
         headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
-        json={"arguments": {
-            **work_arguments(),
-            **({"task_key": "task-a", "task_index_only": False} if focused else {}),
-        }},
+        json={
+            "arguments": {
+                **work_arguments(),
+                **({"task_key": "task-a", "task_index_only": False} if focused else {}),
+            }
+        },
     )
     assert response.status_code == 401
     assert "retired" not in response.text
@@ -346,10 +349,12 @@ def test_work_local_admission_precedes_attachment(catalogue, headers, query, sta
     response = client.post(
         "/api/v1/operations/tracker.get/call" + query,
         headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a", **headers},
-        json={"arguments": {
-            **work_arguments(),
-            **({"task_key": "task-a", "task_index_only": False} if focused else {}),
-        }},
+        json={
+            "arguments": {
+                **work_arguments(),
+                **({"task_key": "task-a", "task_index_only": False} if focused else {}),
+            }
+        },
     )
     assert response.status_code == status
     assert state["calls"] == []
@@ -403,23 +408,40 @@ def test_work_input_denied_before_credentials(catalogue, change):
     assert state["calls"] == []
 
 
-@pytest.mark.parametrize("change", [
-    {"task_key": None}, {"task_key": ""}, {"task_key": "  "}, {"task_key": []},
-    {"task_key": ["task-a"]}, {"task_key": 1}, {"task_index_only": True},
-    {"task_index_only": 0}, {"include_graph": True}, {"projection": "full"},
-    {"project_id": 2**53}, {"project_id": True}, {"run_plan_id": 1},
-    {"metric_demand": {"task_keys": ["task-a"], "ticket_keys": []}},
-    {"metric_demand": {"task_keys": [], "ticket_keys": ["ticket-a"]}},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"task_key": None},
+        {"task_key": ""},
+        {"task_key": "  "},
+        {"task_key": []},
+        {"task_key": ["task-a"]},
+        {"task_key": 1},
+        {"task_index_only": True},
+        {"task_index_only": 0},
+        {"include_graph": True},
+        {"projection": "full"},
+        {"project_id": 2**53},
+        {"project_id": True},
+        {"run_plan_id": 1},
+        {"metric_demand": {"task_keys": ["task-a"], "ticket_keys": []}},
+        {"metric_demand": {"task_keys": [], "ticket_keys": ["ticket-a"]}},
+    ],
+)
 def test_focused_input_denied_before_credentials(catalogue, change):
     client, _, state, save = catalogue
     save("a")
     response = client.post(
         "/api/v1/operations/tracker.get/call",
         headers={"Origin": "http://127.0.0.1:19511", "X-CSRF-Token": "csrf-a"},
-        json={"arguments": {
-            **work_arguments(), "task_key": "task-a", "task_index_only": False, **change,
-        }},
+        json={
+            "arguments": {
+                **work_arguments(),
+                "task_key": "task-a",
+                "task_index_only": False,
+                **change,
+            }
+        },
     )
     assert response.status_code == 400
     assert state["calls"] == []
