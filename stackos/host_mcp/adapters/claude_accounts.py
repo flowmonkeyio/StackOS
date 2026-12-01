@@ -216,10 +216,18 @@ class ClaudeAccounts:
         self._save_login(env, paths.metadata, saved_env, profile.directory / ".claude.json")
 
     @staticmethod
-    def _save_login(source_env, source_metadata, target_env, target_metadata) -> None:
+    def _read_login(source_env, source_metadata) -> tuple[object, object]:
         source, _ = credentials.read_store(source_env)
         oauth = source.get("claudeAiOauth")
-        account = read_native_object(source_metadata, _MAX_CONFIG_BYTES).get("oauthAccount")
+        try:
+            account = read_native_object(source_metadata, _MAX_CONFIG_BYTES).get("oauthAccount")
+        except FileNotFoundError:
+            account = None
+        return oauth, account
+
+    @staticmethod
+    def _save_login(source_env, source_metadata, target_env, target_metadata) -> None:
+        oauth, account = ClaudeAccounts._read_login(source_env, source_metadata)
         if not isinstance(oauth, dict) or not oauth or not isinstance(account, dict):
             raise ClaudeAccountError("Claude subscription credentials are unavailable.")
         ClaudeAccounts._write_login(target_env, target_metadata, oauth, account)
@@ -251,6 +259,27 @@ class ClaudeAccounts:
         self, profile: NativeAccountProfile | None, outgoing: NativeAccountProfile | None
     ) -> None:
         binary, env, paths = self._native()
+        if profile is not None and profile.directory is None:
+            raise ClaudeAccountError("Claude selection requires a private saved profile.")
+        native_login = self._read_login(env, paths.metadata)
+        target_env = _identity_env(binary, profile) if profile is not None else None
+        target_metadata = (
+            profile.directory / ".claude.json"
+            if profile is not None and profile.directory is not None
+            else None
+        )
+        target_login = (
+            self._read_login(target_env, target_metadata) if target_env is not None else None
+        )
+        selected = self.read_identity(profile) if profile is not None else None
+        if profile is not None:
+            if not isinstance(selected, NativeIdentity):
+                raise HostAccountError("identity_unverified", status=selected)
+            if (
+                profile.expected_identity is not None
+                and selected.principal_key != profile.expected_identity.principal_key
+            ):
+                raise HostAccountError("selected_identity_changed")
         active = _identity(_status(binary, env), paths)
         if outgoing is None:
             if active != "needs_sign_in" or profile is None:
@@ -258,35 +287,40 @@ class ClaudeAccounts:
                     "Adopt the current Claude login before switching accounts."
                 )
         else:
-            previous = self.read_identity(outgoing)
+            previous = outgoing.expected_identity or self.read_identity(outgoing)
+            if not isinstance(active, NativeIdentity):
+                raise HostAccountError("native_identity_unverified", status=active)
             if (
                 outgoing.directory is None
-                or not isinstance(active, NativeIdentity)
                 or not isinstance(previous, NativeIdentity)
                 or active.principal_key != previous.principal_key
             ):
-                raise ClaudeAccountError(
-                    "The native Claude login changed outside account selection."
-                )
-            self._save_login(
-                env,
-                paths.metadata,
+                raise HostAccountError("native_identity_changed")
+        for login in (native_login if outgoing is not None else None, target_login):
+            if login is not None and (
+                not isinstance(login[0], dict) or not login[0] or not isinstance(login[1], dict)
+            ):
+                raise HostAccountError("native_credentials_unavailable")
+        # Native probes can refresh or replace the login. Keep their verified
+        # payloads, and reject changed sources before writing either account.
+        if native_login != self._read_login(env, paths.metadata) or (
+            target_env is not None and target_login != self._read_login(target_env, target_metadata)
+        ):
+            raise HostAccountError("native_credentials_changed")
+        if outgoing is not None:
+            assert outgoing.directory is not None
+            self._write_login(
                 _identity_env(binary, outgoing),
                 outgoing.directory / ".claude.json",
+                *native_login,
             )
         if profile is None:
             self._write_login(env, paths.metadata, None, None)
             return
-        selected = self.read_identity(profile)
-        if profile.directory is None or not isinstance(selected, NativeIdentity):
-            raise ClaudeAccountError("Claude could not verify the selected native account.")
+        assert profile.directory is not None and isinstance(selected, NativeIdentity)
         if not isinstance(active, NativeIdentity) or selected.principal_key != active.principal_key:
-            self._save_login(
-                _identity_env(binary, profile),
-                profile.directory / ".claude.json",
-                env,
-                paths.metadata,
-            )
+            assert target_login is not None
+            self._write_login(env, paths.metadata, *target_login)
 
     def read_identity(self, profile: NativeAccountProfile) -> NativeIdentity | NativeIdentityIssue:
         binary = claude_mcp.resolve_claude_bin()

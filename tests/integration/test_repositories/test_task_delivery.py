@@ -5363,7 +5363,22 @@ def test_tracker_defaults_preserve_unrelated_configuration_and_are_readable(sess
 def test_project_defaults_merge_by_role_and_freeze_before_launch(
     session, project_id, tmp_path, monkeypatch
 ):
+    from dataclasses import replace
+
     from stackos import task_delivery
+    from stackos.host_mcp import service
+
+    # Role merging uses a fixed catalog, independent of the locally installed CLI.
+    lookup = service._definition_by_key
+    definition = replace(
+        lookup("antigravity"),
+        native_models=lambda _cli: ("gemini-3.8-flash-low", "gemini-3.8-flash-high"),
+    )
+    monkeypatch.setattr(
+        service,
+        "_definition_by_key",
+        lambda key: definition if key == "antigravity" else lookup(key),
+    )
 
     prepared_task(session, project_id)
     repo = TrackerRepository(session)

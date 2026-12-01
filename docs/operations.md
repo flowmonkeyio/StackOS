@@ -1051,16 +1051,30 @@ The inventory is the read response body. Writes return the corresponding
 receipt under `data`. Enrollment expires after 15 minutes. A matching native
 principal and workspace keeps its account reference. A healthy saved profile
 is reused, and a newly verified sign-in can replace an unusable saved profile.
-A successful replacement through enrollment returns `enrolled`. A failed
-recheck of an adopted native default updates the saved verification status.
-Inventory and refresh report that state alongside the last verified display
-email. Equal emails can have distinct account references.
+A successful replacement through enrollment returns `enrolled`. Re-adopting a
+native default checks both the live login and its saved profile. An unusable
+saved profile can be replaced only after a staged capture verifies the recorded
+principal and workspace. A failed live-identity or unrecoverable saved-profile
+recheck records its status. Failed capture or verification preserves the prior
+binding. On persistence failure, rollback restores prior metadata when possible;
+a verified profile still referenced on disk is retained. The live login alone
+cannot mark a stale saved profile verified. Inventory reports the cached
+verification status alongside the last verified display email; refresh checks
+the saved profile again. Equal emails can have distinct account references.
 
 Only an explicit select call changes the desired account reference. Replacing
 the selected account's underlying profile advances its revision so consumers
 can detect stale work. Revision 0 with a null reference uses the native default.
 Each native client determines the account used by its session. Native profile
 references, principals and workspace identifiers stay inside host management.
+
+Codex, Claude Code and Grok validate the live outgoing login against the
+registry's recorded principal and workspace. Its old saved credentials need not
+still authenticate before saving native refreshes. Each adapter also verifies
+the selected saved login against its recorded identity before replacing native
+credentials. Reselecting the current account can repair a stale saved profile
+from the verified live login, using the same replacement revision rules as
+re-adoption.
 
 `pending_cleanups` lists finalized enrollments whose native cleanup is still
 unconfirmed. After reopening the console, retry cancellation with the listed
@@ -1102,11 +1116,17 @@ restarted manually, then resumed in their original conversation. The console
 shows switching progress immediately and confirms selection before refreshing
 quotas; its success message explains the restart requirement. Avoid concurrent
 native login changes during selection.
-If the actual native principal differs from the outgoing saved account, selection
-fails instead of saving credentials under the wrong account.
+If the actual native principal or workspace differs from the outgoing account's
+recorded identity, selection fails before saving credentials under that account.
 
 Codex adoption and switching require file mode. Keychain, automatic store
 selection, ephemeral storage and competing credential overrides fail closed.
+The shared console reports fixed selection reasons for an unverified live login
+(`native_identity_unverified`), a live or selected identity mismatch
+(`native_identity_changed` or `selected_identity_changed`), a concurrent
+credential change (`native_credentials_changed`), and missing selected
+credentials (`native_credentials_unavailable`). These fixed messages and reason
+codes contain no native credential payload or exception text.
 
 Claude Code enrollment starts first-party subscription sign-in in a private
 profile with both `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` set.

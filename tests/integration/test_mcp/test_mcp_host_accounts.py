@@ -205,6 +205,68 @@ def test_console_selection_diagnostics_preserve_generation(
         assert private not in emitted_log.read_text()
 
 
+@pytest.mark.parametrize(
+    "host_key,label", [("codex", "Codex"), ("claude-code", "Claude Code"), ("grok", "Grok")]
+)
+@pytest.mark.parametrize(
+    "reason,identity_status,explanation",
+    [
+        ("native_identity_changed", None, "current native login"),
+        ("native_identity_unverified", "needs_sign_in", "could not be verified"),
+        ("selected_identity_changed", None, "selected account"),
+        ("native_credentials_changed", None, "changed during selection"),
+        ("native_credentials_unavailable", None, "credentials are unavailable"),
+    ],
+)
+def test_console_native_failure_keeps_safe_reason_and_selection(
+    account_adapters,
+    emitted_log,
+    account_console,
+    monkeypatch,
+    host_key,
+    label,
+    reason,
+    identity_status,
+    explanation,
+):
+    native = account_adapters[host_key]
+    host = {"host_key": host_key}
+    account = _account_data(account_console("adoptAccount", **host))
+    marker = "PRIVATE_NATIVE_STDERR_identity@example.test"
+
+    def fail_activation(*_args):
+        try:
+            raise RuntimeError(marker)
+        except RuntimeError as exc:
+            raise HostAccountError(reason, status=identity_status) from exc
+
+    monkeypatch.setattr(native, "activate", fail_activation)
+    response = account_console(
+        "selectAccount", **host, account_ref=account["account_ref"], expected_revision=0
+    )
+    assert response.status_code == 422
+    expected_data = {"code": reason}
+    if identity_status is not None:
+        expected_data["identity_status"] = identity_status
+    assert response.json()["data"] == expected_data
+    assert label in response.json()["detail"]
+    assert explanation in response.json()["detail"]
+    state = account_console("listAccounts").json()["hosts"][host_key]
+    assert state["desired"] == {"account_ref": None, "revision": 0}
+    assert not native.activations
+    events = [
+        json.loads(line) for line in emitted_log.read_text().splitlines() if line.startswith("{")
+    ]
+    rejected = [event for event in events if event.get("event") == "host_account.rejected"]
+    assert len(rejected) == 1
+    assert rejected[0]["reason"] == reason
+    assert rejected[0]["identity_status"] == identity_status
+    assert rejected[0]["request_id"] == response.headers["x-request-id"]
+    public = response.text + emitted_log.read_text()
+    for private in (marker, A.email, A.principal, A.workspace):
+        assert private not in public
+
+
 @pytest.mark.parametrize("conflict", [False, True])
 def test_console_failure_correlates_with_actual_emitted_log(
     account_adapters, emitted_log, mcp_client, account_console, monkeypatch, conflict
@@ -298,8 +360,9 @@ def _enroll_in_console(console, adapter, identity):
     return arguments, receipt, profile
 
 
+@pytest.mark.parametrize("readopt_stale_default", [False, True])
 def test_console_select_activates_real_disposable_codex_store(
-    account_console, tmp_path, monkeypatch
+    account_console, mcp_settings, tmp_path, monkeypatch, readopt_stale_default
 ):
     home = tmp_path / "native-codex"
     home.mkdir(mode=0o700)
@@ -317,8 +380,12 @@ def test_console_select_activates_real_disposable_codex_store(
         codex_accounts, "_config", lambda *_a, **_k: {"cli_auth_credentials_store": "file"}
     )
 
+    invalid_credentials = set()
+
     def identity(_binary, env, **_kwargs):
         data = (Path(env["CODEX_HOME"]) / "auth.json").read_text()
+        if data in invalid_credentials:
+            return "needs_sign_in"
         return A if data.endswith("A") else B
 
     monkeypatch.setattr(codex_accounts, "native_identity", identity)
@@ -341,12 +408,41 @@ def test_console_select_activates_real_disposable_codex_store(
     _account_data(account_console("addAccount", **enrollment))
     b = _account_data(account_console("completeAccountEnrollment", **enrollment))["account_ref"]
     auth.write_text("renewed A")
+    invalid_credentials.add("original A")
+    store = service.host_accounts(mcp_settings.data_dir)
+    saved_a = store._account_profile(store._load().hosts["codex"].accounts[a])
+    assert native.read_identity(saved_a) == "needs_sign_in"
+    if readopt_stale_default:
+        adopted = _account_data(account_console("adoptAccount", **host))
+        assert (adopted["account_ref"], adopted["identity_status"]) == (a, "verified")
+        saved_a = store._account_profile(store._load().hosts["codex"].accounts[a])
+        assert native.read_identity(saved_a) == A
+        assert auth.read_text() == "renewed A"
     _account_data(account_console("selectAccount", **host, account_ref=b, expected_revision=0))
     assert auth.read_text() == "original B"
     auth.write_text("renewed B")
-    _account_data(account_console("selectAccount", **host, account_ref=a, expected_revision=1))
+    invalid_credentials.add("original B")
+    # Reselecting the live account must recover its stale saved copy as well.
+    selected = _account_data(
+        account_console("selectAccount", **host, account_ref=b, expected_revision=1)
+    )
+    assert selected == {"account_ref": b, "revision": 2}
+    assert auth.read_text() == "renewed B"
+    stale = account_console("selectAccount", **host, account_ref=a, expected_revision=1)
+    assert stale.status_code == 409
+    assert stale.json()["data"]["code"] == "stale_selection"
+    assert auth.read_text() == "renewed B"
+    selected = _account_data(
+        account_console(
+            "selectAccount", **host, account_ref=a, expected_revision=selected["revision"]
+        )
+    )
     assert auth.read_text() == "renewed A"
-    _account_data(account_console("selectAccount", **host, account_ref=b, expected_revision=2))
+    _account_data(
+        account_console(
+            "selectAccount", **host, account_ref=b, expected_revision=selected["revision"]
+        )
+    )
     assert auth.read_text() == "renewed B"
     assert conversation.read_text() == "original conversation"
     assert config.read_text() == "original settings"
@@ -427,7 +523,9 @@ def test_console_recovers_expired_enrollment_profile(
         account_console("selectAccount", **host, account_ref=b_ref, expected_revision=revision)
     )
     assert selected == {"account_ref": b_ref, "revision": 2}
-    assert service.host_accounts(mcp_settings.data_dir).resolve("codex").profile == replacement
+    assert service.host_accounts(mcp_settings.data_dir).resolve("codex").profile == replace(
+        replacement, expected_identity=B
+    )
 
 
 @pytest.mark.parametrize("retained_profile", ["expired", "missing", "healthy"])
@@ -454,7 +552,7 @@ def test_console_adopts_working_default_for_existing_account(
     )
     resolved = service.host_accounts(mcp_settings.data_dir).resolve("codex")
     if retained_profile == "healthy":
-        assert resolved.profile == profile
+        assert resolved.profile == replace(profile, expected_identity=B)
     else:
         assert resolved.profile.directory.is_dir()
         assert resolved.profile.ref != profile.ref
@@ -649,7 +747,7 @@ def test_console_enrolls_and_selects_through_the_registered_host_adapter(
     }
     assert data("selectAccount", {**b, "expected_revision": 2})["revision"] == 2
     resolved = service.host_accounts(mcp_settings.data_dir).resolve("codex")
-    assert resolved.profile == profile
+    assert resolved.profile == replace(profile, expected_identity=B)
     assert resolved.principal_key == B.principal_key
     assert resolved.desired.revision == 2
     assert not adapter.discarded
@@ -722,8 +820,10 @@ def test_native_identity_keys_refresh_and_restart(tmp_path):
     assert restarted.resolve("codex").principal_key == other_workspace.principal_key
 
     adapter.identities[profile.ref] = "expired"
+    # Neither the saved nor the live login can establish the identity for repair.
+    adapter.default = "expired"
     assert store.refresh("codex", b.account_ref).identity_status == "expired"
-    with pytest.raises(HostAccountError, match="identity_unverified") as rejected:
+    with pytest.raises(HostAccountError, match="native_identity_unverified") as rejected:
         store.select("codex", b.account_ref, 2)
     assert rejected.value.status == "expired"
     assert store.resolve("codex").desired.account_ref == b.account_ref

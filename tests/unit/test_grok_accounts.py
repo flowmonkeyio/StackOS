@@ -95,6 +95,132 @@ def test_native_transport_swap_preserves_outgoing_refresh_and_home(registry):
     assert conversation.read_text() == "conversation C"
 
 
+def _expire_saved_a(home, monkeypatch):
+    renewed = credential(home / "auth.json", "a", refreshed=True)
+    original_identity = grok.native_identity
+
+    def identity(binary, environment):
+        content = json.loads(grok._auth_path(environment).read_bytes())["chosen"]
+        if content["principalId"] == "a" and content["refresh_token"] == "original":
+            return "needs_sign_in"
+        return original_identity(binary, environment)
+
+    monkeypatch.setattr(grok, "native_identity", identity)
+    return renewed
+
+
+@pytest.mark.parametrize("recovery", ["switch", "reselect", "adopt"])
+def test_stale_saved_profile_recovers_from_verified_live_login(registry, monkeypatch, recovery):
+    store, home, a, b, adapter = registry
+    if recovery == "reselect":
+        store.select("grok", a, 0)
+    renewed = _expire_saved_a(home, monkeypatch)
+    previous = store._load().hosts["grok"]
+    old = store._account_profile(previous.accounts[a])
+    assert adapter.read_identity(old) == "needs_sign_in"
+    if recovery == "reselect":
+        assert store.select("grok", a, 1).revision == 2
+    elif recovery == "adopt":
+        assert store.adopt("grok").account_ref == a
+        assert store._load().hosts["grok"].desired.revision == 0
+    revision = store._load().hosts["grok"].desired.revision
+    assert store.select("grok", b, revision).revision == revision + 1
+    assert json.loads((home / "auth.json").read_bytes())["chosen"]["principalId"] == "b"
+    store.select("grok", a, revision + 1)
+    assert (home / "auth.json").read_bytes() == renewed
+
+
+@pytest.mark.parametrize("field", ["principalId", "teamId"])
+def test_stale_outgoing_rejects_changed_native_identity_before_saved_write(
+    registry, monkeypatch, field
+):
+    store, home, a, b, _ = registry
+    _expire_saved_a(home, monkeypatch)
+    previous = store._load()
+    outgoing = store._account_profile(previous.hosts["grok"].accounts[a])
+    old = (outgoing.directory / "auth.json").read_bytes()
+    native = json.loads((home / "auth.json").read_bytes())
+    native["chosen"][field] = "foreign"
+    (home / "auth.json").write_text(json.dumps(native))
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        store.select("grok", b, 0)
+    assert store._load() == previous
+    assert (outgoing.directory / "auth.json").read_bytes() == old
+    assert json.loads((home / "auth.json").read_bytes()) == native
+
+
+def test_target_identity_drift_is_rejected_before_outgoing_write(registry, monkeypatch):
+    store, home, a, b, _ = registry
+    previous = store._load()
+    outgoing = store._account_profile(previous.hosts["grok"].accounts[a])
+    target = store._account_profile(previous.hosts["grok"].accounts[b])
+    old = (outgoing.directory / "auth.json").read_bytes()
+    original = (home / "auth.json").read_bytes()
+    read_identity = grok.native_identity
+    reads = 0
+
+    def drift(binary, env):
+        nonlocal reads
+        result = read_identity(binary, env)
+        if grok._auth_path(env) == target.directory / "auth.json":
+            reads += 1
+            if reads == 2:
+                return result.model_copy(update={"workspace": "foreign"})
+        return result
+
+    monkeypatch.setattr(grok, "native_identity", drift)
+    with pytest.raises(HostAccountError, match="selected_identity_changed"):
+        store.select("grok", b, 0)
+    assert store._load() == previous
+    assert (home / "auth.json").read_bytes() == original
+    assert (outgoing.directory / "auth.json").read_bytes() == old
+
+
+def test_unanchored_adapter_still_requires_saved_outgoing_identity(registry, monkeypatch):
+    store, home, a, b, adapter = registry
+    renewed = _expire_saved_a(home, monkeypatch)
+    previous = store._load().hosts["grok"]
+    outgoing = store._account_profile(previous.accounts[a])
+    target = store._account_profile(previous.accounts[b])
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        adapter.activate(
+            NativeAccountProfile(target.ref, target.directory),
+            NativeAccountProfile(outgoing.ref, outgoing.directory),
+        )
+    assert (home / "auth.json").read_bytes() == renewed
+    assert adapter.read_identity(outgoing) == "needs_sign_in"
+
+
+@pytest.mark.parametrize("after_replace", [False, True])
+def test_stale_reselect_registry_failure_restores_usable_profile(
+    registry, monkeypatch, after_replace
+):
+    store, home, a, b, _ = registry
+    store.select("grok", a, 0)
+    renewed = _expire_saved_a(home, monkeypatch)
+    previous = store._load()
+    real_save = store._save
+    failed = False
+
+    def fail_once(state):
+        nonlocal failed
+        if not failed:
+            failed = True
+            if after_replace:
+                real_save(state)
+            raise OSError("disposable registry save failure")
+        real_save(state)
+
+    monkeypatch.setattr(store, "_save", fail_once)
+    with pytest.raises(HostAccountError, match="account_store_unavailable"):
+        store.select("grok", a, 1)
+    assert store._load() == previous
+    assert (home / "auth.json").read_bytes() == renewed
+    store.select("grok", b, 1)
+    store.select("grok", a, 2)
+    assert (home / "auth.json").read_bytes() == renewed
+
+
 def test_failed_atomic_swap_keeps_native_auth_and_selection(registry, monkeypatch):
     store, home, a, b, _ = registry
     store.select("grok", a, 0)
@@ -121,7 +247,7 @@ def test_foreign_native_principal_does_not_overwrite_outgoing(registry):
     saved = store.resolve("grok").profile.directory / "auth.json"
     original = saved.read_bytes()
     foreign = credential(home / "auth.json", "foreign")
-    with pytest.raises(HostAccountError, match="activation_failed"):
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
         store.select("grok", b, 1)
     assert saved.read_bytes() == original
     assert (home / "auth.json").read_bytes() == foreign
@@ -277,10 +403,32 @@ def test_changed_native_credentials_during_identity_check_are_not_saved(registry
         return identity
 
     monkeypatch.setattr(grok, "native_identity", change)
-    with pytest.raises(HostAccountError, match="activation_failed"):
+    with pytest.raises(HostAccountError, match="native_credentials_changed"):
         store.select("grok", b, 1)
     assert saved.read_bytes() == original
     assert store.resolve("grok").desired.account_ref == a
+
+
+def test_target_credentials_changed_during_probe_are_not_activated(registry, monkeypatch):
+    store, home, a, b, adapter = registry
+    state = store._load().hosts["grok"]
+    outgoing = store._account_profile(state.accounts[a])
+    target = store._account_profile(state.accounts[b])
+    original = (home / "auth.json").read_bytes()
+    saved = (outgoing.directory / "auth.json").read_bytes()
+    read_identity = grok.native_identity
+
+    def change(binary, env):
+        result = read_identity(binary, env)
+        if grok._auth_path(env) == target.directory / "auth.json":
+            credential(target.directory / "auth.json", "foreign")
+        return result
+
+    monkeypatch.setattr(grok, "native_identity", change)
+    with pytest.raises(HostAccountError, match="native_credentials_changed"):
+        adapter.activate(target, outgoing)
+    assert (home / "auth.json").read_bytes() == original
+    assert (outgoing.directory / "auth.json").read_bytes() == saved
 
 
 def test_first_activation_and_internal_rollback_preserve_saved_login(registry):

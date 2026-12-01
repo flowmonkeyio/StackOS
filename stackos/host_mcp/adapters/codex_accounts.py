@@ -194,6 +194,8 @@ class CodexAccounts:
                 raise CodexAccountError("Adopt the current Codex login before switching accounts.")
             _private_directory(outgoing.directory, "unsafe_profile")
         binary, env = self._resolve()
+        original = _credential(home)
+        selected = _credential(target) if target is not None else None
         # _file_home already verified the native credential mode for this swap.
         # Probe each saved identity directly instead of launching another native
         # config reader for each profile. Keep all identity checks fresh.
@@ -204,37 +206,48 @@ class CodexAccounts:
             else None
         )
         previous = (
-            native_identity(binary, _profile_env(env, outgoing.directory), overrides=overrides)
+            outgoing.expected_identity
+            or native_identity(binary, _profile_env(env, outgoing.directory), overrides=overrides)
             if outgoing is not None
             else None
         )
         active = native_identity(binary, env)
         if profile is not None and not isinstance(expected, NativeIdentity):
-            raise CodexAccountError("Codex could not verify the account before switching.")
-        original = _credential(home)
+            raise HostAccountError("identity_unverified", status=expected)
+        if (
+            profile is not None
+            and profile.expected_identity is not None
+            and isinstance(expected, NativeIdentity)
+            and expected.principal_key != profile.expected_identity.principal_key
+        ):
+            raise HostAccountError("selected_identity_changed")
         if outgoing is None:
             if active != "needs_sign_in" or original is not None or target is None:
                 raise CodexAccountError("Adopt the current Codex login before switching accounts.")
+        elif not isinstance(active, NativeIdentity):
+            raise HostAccountError("native_identity_unverified", status=active)
         elif (
             not isinstance(previous, NativeIdentity)
-            or not isinstance(active, NativeIdentity)
             or previous.principal_key != active.principal_key
         ):
-            raise CodexAccountError("The native Codex login changed outside account selection.")
-        selected = _credential(target) if target is not None else None
+            raise HostAccountError("native_identity_changed")
         if target is not None and selected is None:
-            raise CodexAccountError("Codex native credentials are unavailable.")
+            raise HostAccountError("native_credentials_unavailable")
         with _native_lock(home):
             if _credential(home) != original or (
                 target is not None and _credential(target) != selected
             ):
-                raise CodexAccountError("Codex credentials changed during selection. Retry.")
+                raise HostAccountError("native_credentials_changed")
             if outgoing is not None and outgoing.directory is not None:
                 _write_credential(outgoing.directory, _read_credential(home))
             if target is None:
                 (home / "auth.json").unlink()
             # Reselecting the active identity must retain its renewed credentials.
-            elif not isinstance(active, NativeIdentity) or expected != active:
+            elif (
+                not isinstance(active, NativeIdentity)
+                or not isinstance(expected, NativeIdentity)
+                or expected.principal_key != active.principal_key
+            ):
                 _write_credential(home, _read_credential(target))
 
     def read_identity(self, profile: NativeAccountProfile) -> NativeIdentity | NativeIdentityIssue:
