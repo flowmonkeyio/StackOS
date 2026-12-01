@@ -498,8 +498,13 @@ without plugin navigation. `CatalogueRoot` admits only current catalogue members
 retires views on auth changes and offers return/switch through the list.
 `TaskTrackerView.readOnlyBoard` keeps the existing board and bounded metric demand,
 uses ephemeral filters, and bypasses shared usage-cache merges, streams, capacity
-and detail/graph readers. `TrackerBoardPanel.readOnly` removes action children,
-menus and drag handles and renders static task titles. Standalone defaults retain
+and graph/context/history/results/file readers. An exact `?detail=<taskKey>` route
+opens the existing dialog through a fresh, membership-checked focused UI read;
+Refresh refetches, and close/scope changes retire pending results.
+`TrackerBoardPanel.readOnly` removes action children, menus and drag handles while
+keeping task titles as keyboard-accessible inspection buttons.
+`TrackerTaskDetailDialog.readOnly` shows Goal, Description and static ticket
+statuses with Refresh/Close, omitting editing and deeper inspection. Standalone defaults retain
 their existing controls, persisted preferences and live updates.
 
 | File | Current ownership decision | Next safe seam |
