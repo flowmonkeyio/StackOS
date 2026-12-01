@@ -263,11 +263,13 @@ existing foreign/stale execution bindings still refuse startup.
 
 This bounded desktop surface lists the current user's server projects with
 refresh and pagination. Explicit selection opens the existing read-only Work
-board; return to projects to switch. Entry and sign-in never select a project
+board; return to projects to switch. Select a task by pointer or keyboard to read
+its Goal, Description and static ticket statuses in the existing dialog. Refresh
+fetches the current task; Close or Escape returns to the board. Entry and sign-in never select a project
 automatically. Work is a manual-refresh snapshot with ephemeral display filters;
 missing metrics remain unavailable. A server outage labels retained work stale
 and provides Refresh, while identity failure clears it. Home, project management,
-notifications, Accounts, task details, graph and execution controls remain outside
+notifications, Accounts, graph/ticket drilldown, history/results/context/files and execution controls remain outside
 this mode. Login, session status, renewal and logout reuse `ServerSession`;
 desktop sign-out also retires that environment's native CLI session after server
 confirmation. An unavailable server retains the native session on unconfirmed

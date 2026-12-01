@@ -112,7 +112,7 @@ it.each(['success', 'error'])('selects the real read-only Work composition and f
   const snapshot = (projectId: number, title: string) => ({
     tracker: { id: projectId, project_id: projectId, rev: 1 }, projection: 'ui',
     tasks: [{ id: projectId, project_id: projectId, tracker_id: projectId, key: 'same-key', title,
-      goal: 'Owned work', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
+      goal: 'Owned work', description: 'Server task description', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
       order_index: 0, source_kind: 'manual', metadata_json: null, active_execution: null,
       agent_stats: null, ticket_summary: { total_count: 2, terminal_count: 1, blocked_count: 0, status_counts: { complete: 1, 'in-progress': 1 }, assignees: [], search_text: '' } }],
     tickets: [], dependencies: [], lanes: [], priorities: [], links: [], graph: null,
@@ -140,6 +140,13 @@ it.each(['success', 'error'])('selects the real read-only Work composition and f
   expect(wrapper.text()).toContain('Read-only snapshot')
   expect(wrapper.findAll('[data-reorder-handle], [aria-label^="Change priority"], [aria-label^="Open graph"]')).toHaveLength(0)
   expect(wrapper.text()).not.toContain('Task details')
+  await wrapper.get('[aria-label="Inspect task #1: Alpha task"]').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ detail: 'same-key' })
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Owned work')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Server task description')
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('More details')
+  await router.push('/projects/1/tasks'); await flushPromises()
   delay = true
   await click('Refresh')
   await click('Return to projects')
@@ -151,7 +158,10 @@ it.each(['success', 'error'])('selects the real read-only Work composition and f
   expect(wrapper.text()).not.toContain('Work is unavailable')
   expect(wrapper.text()).toContain('Beta task')
   expect(calls.every(call => call.path.startsWith('/api/v1/projects?') || call.path === '/api/v1/operations/tracker.get/call')).toBe(true)
-  for (const call of calls.filter(call => call.args)) expect(call.args).toEqual({
+  for (const call of calls.filter(call => call.args)) expect(call.args).toEqual(call.args?.task_key ? {
+    response_mode: 'raw', project_id: 1, task_key: 'same-key', task_index_only: false, include_graph: false,
+    projection: 'ui', metric_demand: { task_keys: [], ticket_keys: [] },
+  } : {
     response_mode: 'raw', project_id: expect.any(Number), task_index_only: true, include_graph: false,
     projection: 'ui', metric_demand: { task_keys: expect.any(Array), ticket_keys: [] },
   })

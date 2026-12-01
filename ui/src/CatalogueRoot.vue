@@ -14,7 +14,9 @@ const navigation = useProjectNavigation()
 const selectedProject = computed(() => {
   const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(route.path)
   return auth.ready && !busy.value && projects.catalogueLoaded && !projects.error
-    && !Object.keys(route.query).length && !route.hash && match
+    && (Object.keys(route.query).length === 0 || (Object.keys(route.query).length === 1
+      && typeof route.query.detail === 'string' && !!route.query.detail.trim()))
+    && !route.hash && match
     ? projects.getById(Number(match[1])) : null
 })
 const email = ref('')

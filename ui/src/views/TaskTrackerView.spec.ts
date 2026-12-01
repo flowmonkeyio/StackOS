@@ -103,6 +103,95 @@ async function render(url = '/projects/7/tasks', realDialogs = false, realContro
 const popup = () => new DOMWrapper(document.body)
 
 describe('Work board navigation', () => {
+  it.each(['success', 'error'])('retires read-only reads on task switch and close, including late %s', async outcome => {
+    const normal = mocks.callOperation.getMockImplementation()!
+    const pending: Array<{ resolve: (value: TrackerSnapshot) => void; reject: (error: Error) => void }> = []
+    mocks.callOperation.mockImplementation((name, args) => args.task_key
+      ? new Promise((resolve, reject) => pending.push({ resolve, reject })) : normal(name, args))
+    const { wrapper, router, dialog } = await render('/projects/7/tasks?detail=task-a', false, false, false, false, true)
+    try {
+      expect(pending).toHaveLength(1)
+      await router.push('/projects/7/tasks?detail=task-b'); await flushPromises()
+      expect(pending).toHaveLength(2)
+      pending[1]!.resolve(projected(trackerSnapshot([taskB], [ticketB]), 'ui'))
+      await flushPromises()
+      expect(dialog().props('task').key).toBe('task-b')
+      if (outcome === 'success') pending[0]!.resolve(projected(trackerSnapshot([taskA], [ticketA]), 'ui'))
+      else pending[0]!.reject(new ApiError('Retired private failure', 403, {}))
+      await flushPromises()
+      expect(dialog().props('task').key).toBe('task-b')
+      expect(dialog().props('error')).toBeNull()
+      await router.push('/projects/7/tasks?detail=task-a'); await flushPromises()
+      await router.push('/projects/7/tasks'); await flushPromises()
+      await router.push('/projects/7/tasks?detail=task-a'); await flushPromises()
+      expect(pending).toHaveLength(4)
+      pending[2]!.resolve(projected(trackerSnapshot([taskA], [ticketA]), 'ui'))
+      await flushPromises()
+      expect(dialog().props('task')).toBeNull()
+      pending[3]!.resolve(projected(trackerSnapshot([taskA], [ticketA]), 'ui'))
+      await flushPromises()
+      expect(dialog().props('task').key).toBe('task-a')
+    } finally { wrapper.unmount() }
+  })
+  it('marks retained read-only content stale on transport failure and clears it on refusal', async () => {
+    const { wrapper, dialog } = await render('/projects/7/tasks?detail=task-a', false, false, false, false, true)
+    try {
+      expect(dialog().props('task').key).toBe('task-a')
+      mocks.callOperation.mockRejectedValue(new ApiError('Private upstream failure', 503, {}))
+      dialog().vm.$emit('retry'); await flushPromises()
+      expect(dialog().props('task').key).toBe('task-a')
+      expect(dialog().props('error')).toContain('stale')
+      mocks.callOperation.mockRejectedValue(new ApiError('Private missing target', 404, {}))
+      dialog().vm.$emit('retry'); await flushPromises()
+      expect(dialog().props('task')).toBeNull()
+      expect(dialog().props('error')).not.toContain('stale')
+      dataMock([{ ...taskA, description: 'Recovered task' }], [ticketA])
+      dialog().vm.$emit('retry'); await flushPromises()
+      expect(dialog().props('task').description).toBe('Recovered task')
+    } finally { wrapper.unmount() }
+  })
+  it.each(['tracker', 'task', 'ticket', 'missing'])('rejects a mismatched read-only %s response', async mismatch => {
+    const normal = mocks.callOperation.getMockImplementation()!
+    mocks.callOperation.mockImplementation(async (name, args) => {
+      const next = await normal(name, args)
+      if (!args.task_key) return next
+      if (mismatch === 'tracker') next.tracker.project_id = 99
+      if (mismatch === 'task') next.tasks[0].project_id = 99
+      if (mismatch === 'ticket') next.tickets[0].task_id = 99
+      if (mismatch === 'missing') next.tasks = []
+      return next
+    })
+    const { wrapper, dialog } = await render('/projects/7/tasks?detail=task-a', false, false, false, false, true)
+    try {
+      expect(dialog().props('task')).toBeNull()
+      expect(dialog().props('error')).toContain('unavailable')
+    } finally { wrapper.unmount() }
+  })
+  it('opens and refreshes only the selected read-only task through a fresh UI read', async () => {
+    const { wrapper, router } = await render('/projects/7/tasks', true, true, true, true, true)
+    try {
+      await wrapper.get('[aria-label="Inspect task #1: Alpha task"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ detail: 'task-a' })
+      expect(popup().text()).toContain(taskA.goal)
+      expect(popup().text()).toContain(taskA.description)
+      expect(popup().text()).toContain(ticketA.title)
+      expect(popup().find('[data-edit-content]').exists()).toBe(false)
+      expect(popup().text()).not.toContain('More details')
+      expect(popup().text()).not.toContain('View graph')
+      const reads = () => mocks.callOperation.mock.calls.filter(([, args]) => args.task_key)
+      expect(reads()).toHaveLength(1)
+      expect(reads()[0]![1]).toEqual({ project_id: 7, task_key: 'task-a', task_index_only: false,
+        projection: 'ui', include_graph: false, metric_demand: { task_keys: [], ticket_keys: [] } })
+      dataMock([{ ...taskA, description: 'Fresh server description' }, taskB])
+      await popup().findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      expect(popup().text()).toContain('Fresh server description')
+      expect(reads()).toHaveLength(2)
+      expect(mocks.callOperation.mock.calls.every(([name]) => name === 'tracker.get')).toBe(true)
+      expect(mocks.stream).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
   it('keeps the read-only index authoritative across a retained numeric-project usage channel', async () => {
     const unsubscribe = subscribeUsageUpdates(7, { usage: () => {} })
     const stream = mocks.stream.mock.lastCall![0]

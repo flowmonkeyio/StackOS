@@ -47,6 +47,7 @@ import type {
 const props = withDefaults(
   defineProps<{
     modelValue: boolean
+    readOnly?: boolean
     task: TrackerTask | null
     tickets?: TrackerTicket[]
     loading?: boolean
@@ -71,6 +72,7 @@ const props = withDefaults(
   }>(),
   {
     contexts: () => [],
+    readOnly: false,
     tickets: () => [],
     loading: false,
     error: null,
@@ -333,7 +335,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
     ref="frame"
     :model-value="modelValue"
     :title="ticketKey ? ticket?.title ?? 'Ticket details' : selectedResult?.title ?? task?.title ?? 'Task detail'"
-    :description="ticketKey ? ticketKey : task ? `Task #${task.id}` : undefined"
+    :description="ticketKey ? ticketKey : task ? readOnly ? `Project #${task.project_id} · Task #${task.id} · ${task.key}` : `Task #${task.id}` : undefined"
     size="lg"
     layout="detail"
     scroll-body
@@ -386,7 +388,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           <span>{{ completedCount }} of {{ tickets.length }} tickets complete</span>
         </div>
         <AgentUsageSummary
-          v-if="isAutomaticDeliveryTask(task)"
+          v-if="!readOnly && isAutomaticDeliveryTask(task)"
           :metrics="task.agent_stats"
           :active="!!task.active_execution"
           compact
@@ -394,6 +396,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           title="Task total usage"
         />
         <ActiveExecutionLine
+          v-if="!readOnly"
           :item="task"
           :execution="task.active_execution"
           :last-execution="task.agent_stats?.last_execution"
@@ -402,7 +405,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           focusable
         />
         <UiCallout
-          v-if="taskDeliveryState(task)?.status === 'stopped'"
+          v-if="!readOnly && taskDeliveryState(task)?.status === 'stopped'"
           tone="warning"
           density="compact"
         >
@@ -427,13 +430,24 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             </UiButton>
           </details>
         </UiCallout>
+        <section
+          v-if="readOnly"
+          class="space-y-2 border-t border-subtle pt-4"
+        >
+          <h3 class="t-h3 text-fg-strong">
+            Goal
+          </h3>
+          <p class="whitespace-pre-wrap break-words text-sm leading-5 text-fg-default">
+            {{ task.goal || 'No goal yet.' }}
+          </p>
+        </section>
         <section class="space-y-2 border-t border-subtle pt-4">
           <div class="flex items-center justify-between gap-3">
             <h3 class="t-h3 text-fg-strong">
               Description
             </h3>
             <UiButton
-              v-if="refreshContent && !content.editing"
+              v-if="!readOnly && refreshContent && !content.editing"
               variant="secondary"
               size="sm"
               icon-left="edit"
@@ -493,6 +507,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
               Tickets <span class="ml-2 text-xs font-normal text-fg-muted">{{ completedCount }} of {{ tickets.length }} complete</span>
             </h3>
             <UiButton
+              v-if="!readOnly"
               variant="secondary"
               size="sm"
               icon-left="git-branch"
@@ -511,14 +526,16 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
               aria-label="Task tickets"
               tabindex="0"
             >
-              <button
+              <component
+                :is="readOnly ? 'div' : 'button'"
                 v-for="row in tickets"
                 :key="row.key"
-                type="button"
-                class="focus-ring flex h-10 w-full items-center gap-3 border-b border-subtle px-3 text-left text-sm last:border-b-0 hover:bg-bg-surface-alt"
-                @click="$emit('openTicket', row)"
+                :type="readOnly ? undefined : 'button'"
+                class="flex w-full items-center gap-3 border-b border-subtle px-3 text-left text-sm last:border-b-0"
+                :class="readOnly ? 'min-h-10 py-2' : 'h-10 focus-ring hover:bg-bg-surface-alt'"
+                @click="!readOnly && $emit('openTicket', row)"
               >
-                <span class="shrink-0 font-mono text-xs text-fg-muted">#{{ row.id }}</span>
+                <span class="shrink-0 font-mono text-xs text-fg-muted">{{ readOnly ? row.key : `#${row.id}` }}</span>
                 <span
                   class="min-w-0 flex-1 truncate text-fg-default"
                   :title="row.title"
@@ -534,7 +551,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                   domain="tracker"
                   :status="row.status"
                 />
-              </button>
+              </component>
             </div>
           </div>
           <p
@@ -545,7 +562,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           </p>
         </section>
         <section
-          v-if="refreshContent || operatorInputs.length"
+          v-if="!readOnly && (refreshContent || operatorInputs.length)"
           class="space-y-3 border-t border-subtle pt-4"
         >
           <h3 class="t-h3 text-fg-strong">
@@ -584,7 +601,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           </UiFormField>
         </section>
         <section
-          v-if="followups.length"
+          v-if="!readOnly && followups.length"
           class="space-y-3 border-t border-subtle pt-4"
         >
           <UiSectionHeader
@@ -628,6 +645,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           </ol>
         </section>
         <details
+          v-if="!readOnly"
           class="border-t border-subtle pt-4"
           @toggle="$emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
         >
@@ -953,12 +971,14 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           </div>
         </details>
         <TrackerTaskResults
+          v-if="!readOnly"
           :state="results"
           @open="openResult($event); $emit('inspectResult', $event)"
           @more="$emit('moreResults')"
           @retry="$emit('retryResults')"
         />
         <TrackerTaskHistory
+          v-if="!readOnly"
           :key="`${task.project_id}:${task.key}`"
           :state="activity"
           @more="$emit('moreHistory')"
@@ -967,7 +987,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
       </div>
     </div>
     <div
-      v-if="selectedResult && !ticketKey"
+      v-if="!readOnly && selectedResult && !ticketKey"
       class="min-w-0 space-y-3"
       data-task-result-detail
     >
@@ -999,7 +1019,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
       </template>
     </div>
     <TrackerTicketDetailContent
-      v-if="ticketKey"
+      v-if="!readOnly && ticketKey"
       :key="ticketKey"
       :ticket="ticket"
       :parent-task="task"
@@ -1065,11 +1085,20 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         Status is managed by agents.
       </p>
       <RunAbortAction
-        v-if="!ticketKey && !selectedResult && !content.locked"
+        v-if="!readOnly && !ticketKey && !selectedResult && !content.locked"
         :target="taskRunAbortTarget(task)"
         placement="top-end"
         @refresh="$emit('retry')"
       />
+      <UiButton
+        v-if="readOnly"
+        variant="secondary"
+        size="sm"
+        :disabled="loading"
+        @click="$emit('retry')"
+      >
+        {{ loading ? 'Refreshing…' : 'Refresh' }}
+      </UiButton>
       <UiButton
         variant="secondary"
         size="sm"
@@ -1078,7 +1107,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         Close
       </UiButton>
       <UiButton
-        v-if="!ticketKey && !selectedResult && task && refreshContent"
+        v-if="!readOnly && !ticketKey && !selectedResult && task && refreshContent"
         size="sm"
         :disabled="!content.canSave"
         :loading="content.saving"

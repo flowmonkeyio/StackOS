@@ -93,6 +93,58 @@ def create_project(api, slug):
     return response.json()["data"]["id"]
 
 
+def test_focused_ui_task_read_keeps_actual_owner_project_and_task_membership(private_api):
+    from stackos.repositories.tracker import TrackerRepository
+
+    api, _, _, login = private_api
+    login("u1")
+    p1 = create_project(api, "inspection-one")
+    p2 = create_project(api, "inspection-two")
+    login("u2")
+    foreign = create_project(api, "inspection-foreign")
+    with Session(api.app.state.engine) as session:
+        repo = TrackerRepository(session)
+        for project_id in (p1, p2, foreign):
+            repo.create_task(
+                project_id=project_id, key="same-key", title=f"Project {project_id}",
+                goal="Goal", description="Description",
+            )
+            repo.create_ticket(
+                project_id=project_id, task_key="same-key", key="child", title="Child",
+            )
+        repo.create_task(project_id=p2, key="other-only", title="Other project only")
+    login("u1")
+
+    def read(project_id, key):
+        return api.post("/api/v1/operations/tracker.get/call", json={"arguments": {
+            "project_id": project_id, "task_key": key, "projection": "ui", "response_mode": "raw",
+            "task_index_only": False, "include_graph": False,
+            "metric_demand": {"task_keys": [], "ticket_keys": []},
+        }})
+
+    for project_id in (p1, p2):
+        response = read(project_id, "same-key")
+        assert response.status_code == 200
+        body = response.json()
+        data = body.get("data", body)
+        assert data["projection"] == "ui" and data["tracker"]["project_id"] == project_id
+        assert len(data["tasks"]) == 1
+        task = data["tasks"][0]
+        assert task["title"] == f"Project {project_id}" and task["goal"] == "Goal"
+        assert task["description"] == "Description" and "context_json" not in task
+        assert all(
+            row["project_id"] == project_id and row["task_id"] == task["id"]
+            and row["task_key"] == "same-key" for row in data["tickets"]
+        )
+    assert read(foreign, "same-key").status_code == 404
+    for key in ("other-only", "deleted-or-missing"):
+        response = read(p1, key)
+        assert response.status_code in (200, 404)
+        if response.status_code == 200:
+            body = response.json()
+            assert body.get("data", body)["tasks"] == []
+
+
 def test_online_browser_metadata_retains_owner_and_credential_boundaries(private_api, monkeypatch):
     api, _settings, _users, login = private_api
 

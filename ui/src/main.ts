@@ -31,7 +31,9 @@ async function start(): Promise<void> {
       const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(to.path)
       return auth.ready && match && Number.isSafeInteger(Number(match[1]))
         && projects.catalogueLoaded && projects.getById(Number(match[1]))
-        && !Object.keys(to.query).length && !to.hash ? true : '/'
+        && (Object.keys(to.query).length === 0 || (Object.keys(to.query).length === 1
+          && typeof to.query.detail === 'string' && !!to.query.detail.trim()))
+        && !to.hash ? true : '/'
     })
     const app = createApp(CatalogueRoot).use(pinia).use(router)
     await router.replace('/')

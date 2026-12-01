@@ -201,11 +201,11 @@ function priorityItems(row: TaskProgressRow) {
                 />
               </span>
               <component
-                :is="readOnly ? 'div' : 'button'"
-                :type="readOnly ? undefined : 'button'"
+                :is="'button'"
+                type="button"
                 class="tracker-board__open focus-ring"
-                :aria-label="readOnly ? undefined : `Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
-                @click="!readOnly && $emit('openGraph', row.key)"
+                :aria-label="readOnly ? `Inspect task #${row.id}: ${row.task.title}` : `Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
+                @click="readOnly ? $emit('openTask', row.key) : $emit('openGraph', row.key)"
               >
                 <span
                   class="tracker-board__title"

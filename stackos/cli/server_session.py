@@ -25,7 +25,7 @@ from stackos.local_runtime.connection import (
 
 
 def catalogue_work_arguments(body: object) -> dict:
-    """Admit only the existing task-index read, before attaching credentials."""
+    """Admit the finite index or focused UI read before attaching credentials."""
     from stackos.operations.tracker.schemas import TrackerGetInput
 
     if not isinstance(body, dict) or set(body) != {"arguments"}:
@@ -39,14 +39,15 @@ def catalogue_work_arguments(body: object) -> dict:
         "include_graph",
         "metric_demand",
     }
-    if not isinstance(args, dict) or set(args) != keys:
+    if not isinstance(args, dict) or set(args) not in (keys, keys | {"task_key"}):
         raise ValueError("invalid work arguments")
+    focused = "task_key" in args
     if (
         type(args["project_id"]) is not int
         or not 1 <= args["project_id"] <= 2**53 - 1
         or args["response_mode"] != "raw"
         or args["projection"] != "ui"
-        or args["task_index_only"] is not True
+        or args["task_index_only"] is not (not focused)
         or args["include_graph"] is not False
     ):
         raise ValueError("invalid work scope")
@@ -54,6 +55,12 @@ def catalogue_work_arguments(body: object) -> dict:
     if not isinstance(demand, dict) or set(demand) != {"task_keys", "ticket_keys"}:
         raise ValueError("invalid metric demand")
     task_keys = demand["task_keys"]
+    if focused and (
+        not isinstance(args["task_key"], str)
+        or not args["task_key"].strip()
+        or task_keys != []
+    ):
+        raise ValueError("invalid focused task")
     if (
         demand["ticket_keys"] != []
         or not isinstance(task_keys, list)
