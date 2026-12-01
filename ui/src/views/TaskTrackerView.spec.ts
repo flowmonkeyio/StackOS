@@ -12,6 +12,7 @@ import { defineComponent, inject } from 'vue'
 import { usageFeedKey } from '@/composables/useUsageFeed'
 import { subscribeUsageUpdates } from '@/lib/usageUpdates'
 import { useAuthStore } from '@/stores/auth'
+import { useStackOsResourcesStore } from '@/stores/stackosResources'
 
 const FeedProbe = defineComponent({ setup() { return { feed: inject(usageFeedKey) } }, template: '<span data-feed>{{ feed?.status }}</span>' })
 
@@ -103,6 +104,46 @@ async function render(url = '/projects/7/tasks', realDialogs = false, realContro
 const popup = () => new DOMWrapper(document.body)
 
 describe('Work board navigation', () => {
+  describe.each([true, false])('programmatic inspector events with readOnlyBoard=%s', readOnlyBoard => {
+    it.each([
+      ['moreResults', 'tracker.taskResults'],
+      ['retryResults', 'tracker.taskResults'],
+      ['moreHistory', 'tracker.taskActivity'],
+      ['retryHistory', 'tracker.taskActivity'],
+    ])('respects the reader boundary for %s', async (event, operation) => {
+      const normal = mocks.callOperation.getMockImplementation()!
+      mocks.callOperation.mockImplementation(async (name, args) => {
+        const page = await normal(name, args)
+        return name === operation ? { ...page, next_cursor: args.cursor ? null : 'next-page' } : page
+      })
+      const { wrapper, dialog } = await render('/projects/7/tasks?detail=task-a', true, false, false, false, readOnlyBoard)
+      try {
+        expect(dialog().props('task').key).toBe('task-a')
+        expect(dialog().props('readOnly')).toBe(readOnlyBoard)
+        mocks.callOperation.mockClear()
+        dialog().vm.$emit(event)
+        await flushPromises()
+        expect(mocks.callOperation.mock.calls.map(([name]) => name)).toEqual(readOnlyBoard ? [] : [operation])
+        if (!readOnlyBoard) expect(mocks.callOperation.mock.lastCall?.[1]).toMatchObject({
+          project_id: 7, task_key: 'task-a', cursor: event.startsWith('more') ? 'next-page' : null,
+        })
+      } finally { wrapper.unmount() }
+    })
+    it('respects the reader boundary for inspectResult', async () => {
+      const { wrapper, dialog } = await render('/projects/7/tasks?detail=task-a', true, false, false, false, readOnlyBoard)
+      const refresh = vi.spyOn(useStackOsResourcesStore(), 'refreshSchemas').mockResolvedValue(undefined)
+      try {
+        expect(dialog().props('task').key).toBe('task-a')
+        dialog().vm.$emit('inspectResult', { source_kind: 'resource_record' })
+        await flushPromises()
+        if (readOnlyBoard) expect(refresh).not.toHaveBeenCalled()
+        else {
+          expect(refresh).toHaveBeenCalledTimes(1)
+          expect(refresh).toHaveBeenCalledWith(7)
+        }
+      } finally { refresh.mockRestore(); wrapper.unmount() }
+    })
+  })
   it.each(['success', 'error'])('retires read-only reads on task switch and close, including late %s', async outcome => {
     const normal = mocks.callOperation.getMockImplementation()!
     const pending: Array<{ resolve: (value: TrackerSnapshot) => void; reject: (error: Error) => void }> = []

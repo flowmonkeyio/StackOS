@@ -70,6 +70,7 @@ const activity = reactive(useTaskActivity({ projectId, taskKey: inspectionTaskKe
 const results = reactive(useTaskResults({ projectId, taskKey: inspectionTaskKey }))
 const resultResources = useStackOsResourcesStore()
 function inspectResult(source: LibrarySource): void {
+  if (props.readOnlyBoard) return
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
@@ -863,10 +864,10 @@ useProjectScopedLoader({
       @open-ticket="openTicket"
       @back-to-task="navigate({ ticket: undefined })"
       @retry="loadDetail(detailTaskKey)"
-      @more-results="results.more"
-      @retry-results="results.retry"
-      @more-history="activity.more"
-      @retry-history="activity.retry"
+      @more-results="!readOnlyBoard && results.more()"
+      @retry-results="!readOnlyBoard && results.retry()"
+      @more-history="!readOnlyBoard && activity.more()"
+      @retry-history="!readOnlyBoard && activity.retry()"
       @inspect-result="inspectResult"
     />
     <TrackerTicketDetailPanel
