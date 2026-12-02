@@ -85,9 +85,10 @@ This section adopts the accepted project 1 `engineering-decision` record 26
 (resource 52, external ID `workflow949-horizontal-contract-v1`, HCv1,
 SHA256 `7b54a40aab825f844290b324f4f26fb87852ec88855f51ed8818eceae068c5cc`).
 The record is decision history; this document owns the maintained contract and
-the capability map above. H1 implements shared transport for the existing
-Projects and Work reads only. The rules for future mutations below are design
-requirements, not shipped mutation admission, installed activation or hosting.
+the capability map above. H1 implements shared Projects and Work read transport.
+H2 adds exactly `tracker.updateTaskContent` as the first verified-owner semantic
+write. Its source implementation is separate from installed activation or hosting;
+the selected-server inspector remains read-only.
 
 ### Placement and finite transport
 
@@ -122,8 +123,12 @@ URLs, paths, methods and credentials are never accepted.
 
 `ServerSession.data_request` shares selected target, native cookie/CSRF,
 identity validation, timeout/no-redirect/no-environment-proxy policy, response
-decoding and post-response fencing for Projects GET and the two admitted
-`tracker.get` POST shapes. Auth/session/refresh/logout retain their separate
+decoding and post-response fencing for Projects GET, the two admitted
+`tracker.get` POST shapes, and the exact `tracker.updateTaskContent` POST.
+Content requires the canonical raw arguments envelope, rejects duplicate JSON
+keys and uses a 512 KiB body cap for both 20,000-character fields, including
+escaped Unicode. The read and login limits remain separate.
+Auth/session/refresh/logout retain their separate
 decoder and CLI logout caller. Native availability, maintenance and filesystem
 authority stay outside the data path. CLI `_api_request` retains its separate
 presentation/local-browser routing responsibility.
@@ -185,7 +190,7 @@ ownership before admitting an operation.
 | Bound computer | Finite runtime credential, connection and exact invocation scope | No arbitrary entity edits or another computer's work |
 | Standalone console | Existing trusted local-console policy in standalone mode | No server ownership bypass |
 
-For a future direct human mutation, reuse the existing Account pattern: server
+Direct human task-content mutation reuses the existing Account pattern: server
 role, verified matching principal, REST, `verified-user`, no run token, persisted
 ownership and operation constraints. Never set `trusted_local_admin` for that
 user or relax principal-plus-admin rejection. Workflow writes retain grants.
@@ -193,8 +198,14 @@ Share identical predicates only at their existing permission owner when actual
 selected consumers demonstrate the need. Principal-derived future human audit
 identity is `server-user:<environment_id>:<user_id>` in the existing actor field;
 standalone retains `local-user:operator`. Caller labels are annotations, never
-authenticated identity. Task-content input accepts no caller actor. H2 must
-implement and prove any selected application of these rules.
+authenticated identity. Task-content input accepts no caller actor. Its exact
+`direct-human-content-write` policy admits no other operation. Ownership and
+availability are refreshed inside the existing reserved transaction before task
+or receipt lookup. The stable authenticated environment/user is included only in
+server fingerprints; local fingerprint bytes and historical receipts stay intact.
+Server receipts persist only the five-field task-content projection described in
+[task content](task-tracker.md#ui). Native publication strictly checks the target,
+digest, actor and advancing timestamp; malformed success is an uncertain 503.
 
 One semantic request keeps its transaction at the owning repository; SQL calls
 do not cross the transport. Each mutation packet must identify transaction owner

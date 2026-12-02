@@ -1015,7 +1015,7 @@ def operation_specs() -> list[OperationSpec]:
                 cli=OperationSurface(enabled=True, command="ops call tracker.updateTaskContent"),
             ),
             mutating=True,
-            grant_policy="local-admin-console-write",
+            grant_policy="direct-human-content-write",
             idempotency_policy="handler",
             response_policy=OperationResponsePolicy(
                 default_mode="raw",

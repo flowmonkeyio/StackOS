@@ -560,7 +560,7 @@ export interface paths {
         };
         /**
          * Global Context Timeline Stream
-         * @description The same local-admin tracker transport for Overview's global usage scope.
+         * @description The shared tracker transport for Overview's authorized project scope.
          */
         get: operations["global_context_timeline_stream_api_v1_context_timeline_stream_get"];
         put?: never;
@@ -10506,6 +10506,22 @@ export interface components {
             /** Task Key */
             task_key: string;
         };
+        /** TrackerServerTaskContentOut */
+        TrackerServerTaskContentOut: {
+            /** Description */
+            description: string | null;
+            /** Id */
+            id: number;
+            /** Key */
+            key: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** TrackerSnapshotOut */
         TrackerSnapshotOut: {
             /** Dependencies */
@@ -10653,7 +10669,8 @@ export interface components {
             request_sha256: string;
             /** Rev */
             rev: number;
-            task: components["schemas"]["TrackerTaskOut"];
+            /** Task */
+            task: components["schemas"]["TrackerTaskOut"] | components["schemas"]["TrackerServerTaskContentOut"];
         };
         /** TrackerTaskInputOut */
         TrackerTaskInputOut: {
@@ -12729,6 +12746,7 @@ export type SchemaTrackerMetricDemand = components['schemas']['TrackerMetricDema
 export type SchemaTrackerPlaceTaskInput = components['schemas']['TrackerPlaceTaskInput'];
 export type SchemaTrackerPriorityOut = components['schemas']['TrackerPriorityOut'];
 export type SchemaTrackerReorderTaskInput = components['schemas']['TrackerReorderTaskInput'];
+export type SchemaTrackerServerTaskContentOut = components['schemas']['TrackerServerTaskContentOut'];
 export type SchemaTrackerSnapshotOut = components['schemas']['TrackerSnapshotOut'];
 export type SchemaTrackerSummaryOut = components['schemas']['TrackerSummaryOut'];
 export type SchemaTrackerTaskActivityInput = components['schemas']['TrackerTaskActivityInput'];

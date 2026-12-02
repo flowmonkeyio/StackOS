@@ -1668,7 +1668,11 @@ files are optional and no other project is changed by this handoff.
 ## Human task content
 
 `tracker.updateTaskContent` is an exact-path browser-safe REST/CLI operation
-with MCP disabled and `local-admin-console-write` authority. Its strict input
+with MCP disabled and exact `direct-human-content-write` authority. Standalone
+retains authenticated local-console access. On a selected server, only a verified,
+environment-matching REST user without a run token may write a currently owned
+project/task. Runtime credentials and workflow grants cannot impersonate this path.
+Its strict input
 accepts an existing project/task, `expected_updated_at`, a stable
 `idempotency_key`, and `description` and/or `additional_input`. It cannot write
 task title, goal, lifecycle, ownership, dependencies, run bindings or arbitrary
@@ -1676,7 +1680,11 @@ JSON. The handler derives the operator actor and atomically persists the
 content, tracker revision and intent-bound retry receipt. Stale snapshots and
 reused keys with changed intent return structured conflicts without mutation.
 The raw-only response keeps the saved task, revision, input receipt and replay
-status; ACK and compact modes are not available. See [task content](task-tracker.md#ui)
+status; ACK and compact modes are not available. The server task contains exactly
+`id`, `project_id`, `key`, `description`, and `updated_at`; standalone retains the
+full task. Server intent hashes and actors bind authenticated environment/user,
+independently of session cookies. Existing local receipts are never adopted as
+server receipts. See [task content](task-tracker.md#ui)
 for storage and UI behavior. Broader tracker operations remain agent/controller
 surfaces and do not become browser-safe through this exception.
 

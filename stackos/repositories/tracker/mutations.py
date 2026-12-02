@@ -49,6 +49,7 @@ from stackos.repositories.tracker.schema import (
     TrackerListItemResultOut,
     TrackerMutationOut,
     TrackerReopenOut,
+    TrackerServerTaskContentOut,
     TrackerTaskBoardOut,
     TrackerTaskContentOut,
     TrackerTaskInputOut,
@@ -62,6 +63,7 @@ from stackos.repositories.tracker.utils import (
     _slug,
     _status_value,
     _utcnow,
+    content_request_sha256,
 )
 from stackos.repositories.tracker.workflow import (
     is_workflow_step_mirror_ticket,
@@ -719,19 +721,24 @@ class TrackerMutationMixin:
             if expected_updated_at.tzinfo is not None
             else expected_updated_at
         )
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                {
-                    "project_id": project_id,
-                    "task_key": task_key,
-                    "expected_updated_at": expected.isoformat(),
-                    "description": description,
-                    "additional_input": additional_input,
-                },
-                sort_keys=True,
-                ensure_ascii=False,
-            ).encode()
-        ).hexdigest()
+        from stackos.repositories.project_access import user_principal
+        from stackos.repositories.projects import ProjectRepository
+
+        principal = user_principal(self._s)
+        actor = (
+            f"server-user:{principal.environment_id}:{principal.user_id}"
+            if principal is not None
+            else "local-user:operator"
+        )
+        fingerprint = content_request_sha256(
+            project_id=project_id,
+            task_key=task_key,
+            expected_updated_at=expected,
+            description=description,
+            additional_input=additional_input,
+            environment_id=principal.environment_id if principal else None,
+            user_id=principal.user_id if principal else None,
+        )
         operation = "tracker.updateTaskContent"
         try:
             # Reserve before reading the task, revision or receipt, including
@@ -742,6 +749,7 @@ class TrackerMutationMixin:
             else:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
+            ProjectRepository(self._s).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})
@@ -762,6 +770,10 @@ class TrackerMutationMixin:
                         data={"task_key": task_key, "idempotency_key": idempotency_key},
                     )
                 replay = Envelope[TrackerTaskContentOut].model_validate(saved)
+                if principal is not None and not isinstance(
+                    replay.data.task, TrackerServerTaskContentOut
+                ):
+                    raise ConflictError("invalid server task content receipt")
                 replay.data.replayed = True
                 self._s.commit()
                 return replay
@@ -798,7 +810,7 @@ class TrackerMutationMixin:
                     id=idempotency_key,
                     text=_clean_text(additional_input),
                     created_at=now,
-                    actor="local-user:operator",
+                    actor=actor,
                 )
                 context["operator_inputs"] = [*existing, appended.model_dump(mode="json")]
                 task.context_json = context
@@ -810,7 +822,7 @@ class TrackerMutationMixin:
             self._s.add(task)
             self._record_revision(
                 tracker,
-                actor="local-user:operator",
+                actor=actor,
                 change_kind="content",
                 entity_kind="task",
                 entity_id=task.id,
@@ -823,7 +835,17 @@ class TrackerMutationMixin:
             )
             result = Envelope(
                 data=TrackerTaskContentOut(
-                    task=self._task_out(task),
+                    task=(
+                        TrackerServerTaskContentOut(
+                            id=task.id,
+                            project_id=project_id,
+                            key=task.key,
+                            description=task.description,
+                            updated_at=task.updated_at,
+                        )
+                        if principal is not None
+                        else self._task_out(task)
+                    ),
                     rev=tracker.rev,
                     input=appended,
                     idempotency_key=idempotency_key,

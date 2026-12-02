@@ -23,6 +23,38 @@ from stackos.local_runtime.connection import (
     server_origin,
 )
 
+CONTENT_PATH: Literal["/api/v1/operations/tracker.updateTaskContent/call"] = (
+    "/api/v1/operations/tracker.updateTaskContent/call"
+)
+
+
+def catalogue_content_arguments(body: object) -> dict:
+    """Validate this single content intent before opening private session state."""
+    from stackos.operations.tracker.schemas import TrackerUpdateTaskContentInput
+
+    if not isinstance(body, dict) or set(body) != {"arguments"}:
+        raise ValueError("invalid content envelope")
+    args = body["arguments"]
+    required = {"project_id", "task_key", "expected_updated_at", "idempotency_key", "response_mode"}
+    if (
+        not isinstance(args, dict)
+        or not required <= set(args)
+        or set(args) - required - {"description", "additional_input"}
+    ):
+        raise ValueError("invalid content arguments")
+    if (
+        type(args["project_id"]) is not int
+        or not 1 <= args["project_id"] <= 2**53 - 1
+        or not isinstance(args["task_key"], str)
+        or not args["task_key"].strip()
+        or not isinstance(args["expected_updated_at"], str)
+        or args["response_mode"] != "raw"
+    ):
+        raise ValueError("invalid content scope")
+    TrackerUpdateTaskContentInput.model_validate(args)
+    json.dumps(args, ensure_ascii=False).encode("utf-8")
+    return args
+
 
 def catalogue_work_arguments(body: object) -> dict:
     """Admit the finite index or focused UI read before attaching credentials."""
@@ -243,15 +275,22 @@ class ServerSession:
     def data_request(
         self,
         method: Literal["GET", "POST"],
-        path: Literal["/api/v1/projects", "/api/v1/operations/tracker.get/call"],
+        path: Literal[
+            "/api/v1/projects",
+            "/api/v1/operations/tracker.get/call",
+            "/api/v1/operations/tracker.updateTaskContent/call",
+        ],
         *,
         csrf: str | None,
         params: dict | None = None,
     ) -> dict:
-        """Invoke one already admitted data read; never replay an uncertain response."""
+        """Invoke one admitted data request; never replay an uncertain response."""
         if (method, path) == ("POST", "/api/v1/operations/tracker.get/call"):
             params = catalogue_work_arguments({"arguments": params})
             payload: dict[str, Any] = {"json": {"arguments": params}}
+        elif (method, path) == ("POST", CONTENT_PATH):
+            params = catalogue_content_arguments({"arguments": params})
+            payload = {"json": {"arguments": params}}
         elif (method, path) == ("GET", "/api/v1/projects"):
             payload = {"params": params}
         else:
@@ -269,12 +308,19 @@ class ServerSession:
                 self.require_current(saved)
                 if path == "/api/v1/operations/tracker.get/call" and response.status_code == 404:
                     raise SessionFailure(404, "project_unavailable")
-                return self._data_response(response, saved, path)
+                return self._data_response(response, saved, path, params=params)
             finally:
                 # Fence exceptions too, including a lost response or retired canonical error.
                 self.require_current(saved)
 
-    def _data_response(self, response: httpx.Response, saved: NativeSession, path: str) -> dict:
+    def _data_response(
+        self,
+        response: httpx.Response,
+        saved: NativeSession,
+        path: str,
+        *,
+        params: dict | None = None,
+    ) -> dict:
         from pydantic import ValidationError
         from pydantic_core import ErrorType
 
@@ -285,6 +331,8 @@ class ServerSession:
         from stackos.validation_errors import safe_validation_errors
 
         if response.status_code == 200:
+            if path == CONTENT_PATH:
+                return self._content_response(response, saved, params or {})
             return self._response(response)
         try:
             raw = response.json()
@@ -352,13 +400,50 @@ class ServerSession:
         projected: dict = {}
         if path == "/api/v1/operations/tracker.get/call" and data.get("operation") == "tracker.get":
             projected["operation"] = "tracker.get"
-        if safe_token(data.get("expected_etag")) and safe_token(data.get("current_etag")):
+        if path == CONTENT_PATH:
+            from datetime import UTC, datetime
+
+            from stackos.operations.tracker.schemas import TrackerUpdateTaskContentInput
+
+            if data.get("operation") == "tracker.updateTaskContent":
+                projected["operation"] = "tracker.updateTaskContent"
+            for key in ("task_key", "idempotency_key"):
+                if isinstance(data.get(key), str) and data[key] == (params or {}).get(key):
+                    projected[key] = data[key]
+            if data.get("field") == "context_json.operator_inputs":
+                projected["field"] = data["field"]
+            for key in ("expected_updated_at", "current_updated_at"):
+                try:
+                    value = data[key]
+                    if not isinstance(value, str) or len(value) > 40:
+                        continue
+                    parsed_time = datetime.fromisoformat(value)
+                    if key == "expected_updated_at":
+                        expected_time = datetime.fromisoformat((params or {})[key])
+                        if parsed_time.tzinfo:
+                            parsed_time = parsed_time.astimezone(UTC).replace(tzinfo=None)
+                        if expected_time.tzinfo:
+                            expected_time = expected_time.astimezone(UTC).replace(tzinfo=None)
+                        if parsed_time != expected_time:
+                            continue
+                    projected[key] = value
+                except (KeyError, ValueError, TypeError):
+                    pass
+            if data.get("next_operations") == ["tracker.get"]:
+                projected["next_operations"] = ["tracker.get"]
+        if (
+            path != CONTENT_PATH
+            and safe_token(data.get("expected_etag"))
+            and safe_token(data.get("current_etag"))
+        ):
             projected.update({key: data[key] for key in ("expected_etag", "current_etag")})
         errors = data.get("errors")
         if isinstance(errors, list) and all(isinstance(item, dict) for item in errors):
             fields = {"body", "query"} | (
                 set(TrackerGetInput.model_fields) | {"arguments", "task_keys", "ticket_keys"}
                 if path == "/api/v1/operations/tracker.get/call"
+                else set(TrackerUpdateTaskContentInput.model_fields) | {"arguments"}
+                if path == CONTENT_PATH
                 else {"limit", "after", "active_only"}
             )
             types = get_args(ErrorType)
@@ -383,6 +468,107 @@ class ServerSession:
         ids = response.headers.get_list("x-request-id")
         request_id = ids[0] if len(ids) == 1 and safe_token(ids[0]) else None
         raise SessionFailure(response.status_code, "server_error", body=body, request_id=request_id)
+
+    def _content_response(
+        self, response: httpx.Response, saved: NativeSession, params: dict
+    ) -> dict:
+        """Publish only a complete, request-bound canonical server content receipt."""
+        from datetime import UTC, datetime
+
+        from stackos.artifacts.redaction import redact_secrets
+        from stackos.repositories.tracker.schema import (
+            TrackerServerTaskContentOut,
+            TrackerTaskInputOut,
+        )
+        from stackos.repositories.tracker.utils import _clean_text, content_request_sha256
+        from stackos.secret_refs import redact_secret_values
+
+        def timestamp(value):
+            if not isinstance(value, str):
+                raise ValueError
+            parsed = datetime.fromisoformat(value)
+            return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+        try:
+            body = response.json()
+            if not isinstance(body, dict) or set(body) != {"data", "run_id", "project_id"}:
+                raise ValueError
+            data = body["data"]
+            if not isinstance(data, dict) or set(data) != {
+                "task",
+                "rev",
+                "input",
+                "idempotency_key",
+                "request_sha256",
+                "replayed",
+            }:
+                raise ValueError
+            task = data["task"]
+            if not isinstance(task, dict) or set(task) != set(
+                TrackerServerTaskContentOut.model_fields
+            ):
+                raise ValueError
+            TrackerServerTaskContentOut.model_validate(task)
+            if (
+                body["run_id"] is not None
+                or type(body["project_id"]) is not int
+                or body["project_id"] != params["project_id"]
+                or type(task["id"]) is not int
+                or task["id"] <= 0
+                or type(task["project_id"]) is not int
+                or task["project_id"] != params["project_id"]
+                or task["key"] != params["task_key"]
+                or (task["description"] is not None and not isinstance(task["description"], str))
+                or (isinstance(task["description"], str) and len(task["description"]) > 20000)
+                or (
+                    "description" in params
+                    and task["description"] != _clean_text(params["description"])
+                )
+                or type(data["rev"]) is not int
+                or data["rev"] <= 0
+                or type(data["replayed"]) is not bool
+                or data["idempotency_key"] != params["idempotency_key"]
+                or timestamp(task["updated_at"]) <= timestamp(params["expected_updated_at"])
+            ):
+                raise ValueError
+            expected_hash = content_request_sha256(
+                project_id=params["project_id"],
+                task_key=params["task_key"],
+                expected_updated_at=datetime.fromisoformat(params["expected_updated_at"]),
+                description=params.get("description"),
+                additional_input=params.get("additional_input"),
+                environment_id=saved.environment_id,
+                user_id=saved.user_id,
+            )
+            if data["request_sha256"] != expected_hash:
+                raise ValueError
+            item = data["input"]
+            if "additional_input" not in params:
+                if item is not None:
+                    raise ValueError
+            else:
+                if (
+                    not isinstance(item, dict)
+                    or set(item) != set(TrackerTaskInputOut.model_fields)
+                    or not all(isinstance(item[key], str) for key in item)
+                    or item["id"] != params["idempotency_key"]
+                    or item["actor"] != f"server-user:{saved.environment_id}:{saved.user_id}"
+                    or item["text"] != _clean_text(params["additional_input"])
+                    or timestamp(item["created_at"]) != timestamp(task["updated_at"])
+                ):
+                    raise ValueError
+                TrackerTaskInputOut.model_validate(item)
+            cookie = saved.cookie.get_secret_value()
+            safe = redact_secrets(
+                redact_secret_values(
+                    body, (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
+                )
+            )
+            if safe != body:
+                raise ValueError
+            return body
+        except (ValueError, TypeError, KeyError, OverflowError):
+            raise SessionFailure(503, "server_unavailable") from None
 
     def load(self) -> NativeSession:
         LocalConnectionStore(self.settings.state_dir)._directory()

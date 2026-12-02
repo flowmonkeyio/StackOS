@@ -68,7 +68,11 @@ def catalogue(settings, monkeypatch):
         assert request.headers["cookie"] == "".join(
             [session_cookie_name(selected), "=opaque-", user]
         )
-        if request.url.path in {"/api/v1/projects", "/api/v1/operations/tracker.get/call"}:
+        if request.url.path in {
+            "/api/v1/projects",
+            "/api/v1/operations/tracker.get/call",
+            "/api/v1/operations/tracker.updateTaskContent/call",
+        }:
             if state.get("data_replace"):
                 save("b")
             if state.get("data_network"):
@@ -90,6 +94,10 @@ def catalogue(settings, monkeypatch):
                     state["work_failure"], json={"detail": "retired private error"}
                 )
             return httpx.Response(200, json={"data": {"tracker": {"project_id": 1}, "tasks": []}})
+        if request.url.path.endswith("tracker.updateTaskContent/call"):
+            return httpx.Response(
+                200, json=content_receipt(json.loads(request.content)["arguments"])
+            )
         if request.url.path.endswith("logout"):
             if state["replace"]:
                 save("b")
@@ -114,6 +122,363 @@ def data_read(client, action):
         headers=headers,
         json={"arguments": work_arguments()},
     )
+
+
+def test_content_path_reaches_native_once(catalogue, monkeypatch):
+    client, _native, _state, save = catalogue
+    save("a")
+    calls = []
+    monkeypatch.setattr(
+        ServerSession,
+        "data_request",
+        lambda self, method, path, **kw: calls.append((method, path, kw)) or {"accepted": True},
+    )
+    response = client.post(
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={
+            "arguments": {
+                "project_id": 1,
+                "task_key": "task",
+                "expected_updated_at": "2026-12-01T00:00:00",
+                "idempotency_key": "intent",
+                "description": "Updated",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert response.status_code == 200
+    assert len(calls) == 1
+
+
+def content_arguments(**updates):
+    return {
+        "project_id": 1,
+        "task_key": "task",
+        "expected_updated_at": "2026-12-01T00:00:00",
+        "idempotency_key": "intent",
+        "description": "Updated",
+        "additional_input": "Input",
+        "response_mode": "raw",
+        **updates,
+    }
+
+
+def content_receipt(args):
+    from datetime import datetime
+
+    from stackos.repositories.tracker.schema import (
+        TrackerServerTaskContentOut,
+        TrackerTaskContentOut,
+        TrackerTaskInputOut,
+    )
+    from stackos.repositories.tracker.utils import content_request_sha256
+
+    data = TrackerTaskContentOut(
+        task=TrackerServerTaskContentOut(
+            id=1,
+            project_id=args["project_id"],
+            key=args["task_key"],
+            description=args.get("description", "Original"),
+            updated_at="2026-12-01T00:00:01",
+        ),
+        rev=2,
+        input=TrackerTaskInputOut(
+            id=args["idempotency_key"],
+            text=args["additional_input"],
+            created_at="2026-12-01T00:00:01",
+            actor="server-user:catalogue-test:a",
+        )
+        if "additional_input" in args
+        else None,
+        idempotency_key=args["idempotency_key"],
+        request_sha256=content_request_sha256(
+            project_id=args["project_id"],
+            task_key=args["task_key"],
+            expected_updated_at=datetime.fromisoformat(args["expected_updated_at"]),
+            description=args.get("description"),
+            additional_input=args.get("additional_input"),
+            environment_id="catalogue-test",
+            user_id="a",
+        ),
+    )
+    return {"data": data.model_dump(mode="json"), "run_id": None, "project_id": args["project_id"]}
+
+
+def content_call(client, args=None, **kwargs):
+    return client.post(
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        headers={
+            "Origin": str(client.base_url).rstrip("/"),
+            "X-CSRF-Token": "csrf-a",
+            **kwargs.pop("headers", {}),
+        },
+        json={"arguments": content_arguments() if args is None else args},
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"actor": "spoof"},
+        {"run_token": None},
+        {"expected_etag": None},
+        {"description": None},
+        {"additional_input": " "},
+        {"description": 3},
+        {"project_id": True},
+        {"project_id": 2**53},
+        {"response_mode": "compact"},
+        {"task_key": " "},
+        {"expected_updated_at": 123},
+    ],
+)
+def test_content_invalid_arguments_never_load_session(catalogue, monkeypatch, change):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid request opened private session")
+    )
+    assert content_call(client, content_arguments(**change)).status_code == 400
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "authorization",
+        "cookie",
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    ],
+)
+def test_content_caller_headers_never_load_session(catalogue, monkeypatch, header):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("caller credentials opened session")
+    )
+    assert content_call(client, headers={header: "denied"}).status_code == 403
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"arguments":{},"arguments":{}}',
+        '{"arguments":{"project_id":1,"project_id":2}}',
+        "{",
+        '{"arguments":{},"extra":1}',
+    ],
+)
+def test_content_invalid_json_never_load_session(catalogue, monkeypatch, body):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid body opened session")
+    )
+    response = client.post(
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "Content-Type": "application/json"},
+        content=body,
+    )
+    assert response.status_code == 400
+    assert state["calls"] == []
+
+
+def test_content_escaped_unicode_limits_and_exact_receipt(catalogue):
+    client, _native, state, save = catalogue
+    save("a")
+    args = content_arguments(description="😀" * 20000, additional_input="😀" * 20000)
+    response = client.post(
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        headers={
+            "Origin": str(client.base_url).rstrip("/"),
+            "X-CSRF-Token": "csrf-a",
+            "Content-Type": "application/json",
+        },
+        content=json.dumps({"arguments": args}, ensure_ascii=True),
+    )
+    assert response.status_code == 200
+    assert response.json() == content_receipt(args)
+    assert len(state["calls"]) == 2
+    assert sum(r.method == "POST" for r in state["calls"]) == 1
+    assert content_call(client, content_arguments(description="a" * 20001)).status_code == 400
+    too_large = client.post(
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "Content-Type": "application/json"},
+        content=" " * (512 * 1024 + 1),
+    )
+    assert too_large.status_code == 413
+    assert len(state["calls"]) == 2
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("request_sha256", "0" * 64),
+        ("idempotency_key", "other"),
+        ("rev", True),
+        ("replayed", 1),
+        ("unknown", "private"),
+    ],
+)
+def test_content_mismatched_receipt_is_uncertain(catalogue, field, value):
+    client, _native, state, save = catalogue
+    save("a")
+    body = content_receipt(content_arguments())
+    body["data"][field] = value
+    state["data_response"] = httpx.Response(200, json=body)
+    response = content_call(client)
+    assert response.status_code == 503
+    assert sum(r.method == "POST" for r in state["calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    "target,field,value",
+    [
+        ("task", "project_id", 2),
+        ("task", "key", "foreign"),
+        ("task", "id", True),
+        ("task", "updated_at", "2026-12-01T00:00:00"),
+        ("task", "context_json", {}),
+        ("input", "actor", "local-user:operator"),
+        ("input", "id", "other"),
+        ("input", "created_at", "2026-12-01T00:00:02"),
+        ("input", "text", "csrf-a"),
+    ],
+)
+def test_content_wrong_task_or_input_is_uncertain(catalogue, target, field, value):
+    client, _native, state, save = catalogue
+    save("a")
+    body = content_receipt(content_arguments())
+    body["data"][target][field] = value
+    state["data_response"] = httpx.Response(200, json=body)
+    response = content_call(client)
+    assert response.status_code == 503
+    assert sum(r.method == "POST" for r in state["calls"]) == 1
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "network"])
+def test_content_replaced_identity_retires_all_outcomes(catalogue, outcome):
+    client, native, state, save = catalogue
+    save("a")
+    state["data_replace"] = True
+    if outcome == "error":
+        state["data_response"] = httpx.Response(409, json={"detail": "retired"})
+    if outcome == "network":
+        state["data_network"] = True
+    assert content_call(client).status_code == 401
+    assert native.load().user_id == "b"
+    assert sum(r.method == "POST" for r in state["calls"]) == 1
+
+
+def test_content_lost_response_has_no_automatic_write_retry(catalogue):
+    client, _native, state, save = catalogue
+    save("a")
+    state["data_network"] = True
+    assert content_call(client).status_code == 503
+    assert sum(r.method == "POST" for r in state["calls"]) == 1
+    # Controlled transport loss only; a real committed lost reply belongs to the verifier.
+    state.pop("data_network")
+    assert content_call(client).status_code == 200
+    assert sum(r.method == "POST" for r in state["calls"]) == 2
+
+
+def test_content_canonical_conflict_projection_is_request_bound(catalogue):
+    import asyncio
+
+    from stackos.api.errors import conflict_handler
+    from stackos.repositories.base import ConflictError
+
+    client, _native, state, save = catalogue
+    save("a")
+    from starlette.requests import Request
+
+    canonical = asyncio.run(
+        conflict_handler(
+            Request(
+                {
+                    "type": "http",
+                    "path": "/api/v1/operations/tracker.updateTaskContent/call",
+                    "headers": [],
+                    "query_string": b"",
+                }
+            ),
+            ConflictError(
+                "task changed; refresh its details before saving again",
+                data={
+                    "task_key": "task",
+                    "expected_updated_at": "2026-12-01T00:00:00",
+                    "current_updated_at": "2026-12-01T00:00:01",
+                    "next_operations": ["tracker.get"],
+                    "idempotency_key": "foreign-intent",
+                    "task": {"private": "never publish"},
+                },
+            ),
+        )
+    )
+    state["data_response"] = httpx.Response(
+        canonical.status_code,
+        content=canonical.body,
+        headers={"x-request-id": "content-conflict-1"},
+    )
+    result = content_call(client)
+    assert result.status_code == 409
+    assert result.headers["x-request-id"] == "content-conflict-1"
+    assert result.json()["data"] == {
+        "task_key": "task",
+        "expected_updated_at": "2026-12-01T00:00:00",
+        "current_updated_at": "2026-12-01T00:00:01",
+        "next_operations": ["tracker.get"],
+    }
+    assert "foreign-intent" not in result.text and "never publish" not in result.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/operations/tracker.updateTaskContent/call?query=1",
+        "/api/v1/operations/tracker%2eupdateTaskContent/call",
+    ],
+)
+def test_content_nonliteral_target_has_no_upstream(catalogue, path):
+    client, _native, state, _save = catalogue
+    assert client.post(
+        path,
+        headers={"Origin": str(client.base_url).rstrip("/")},
+        json={"arguments": content_arguments()},
+    ).status_code in {400, 404}
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "headers,status",
+    [
+        ({"Host": "foreign.test"}, 421),
+        ({"Origin": "http://foreign.test"}, 403),
+        ({"X-CSRF-Token": "wrong"}, 401),
+    ],
+)
+def test_content_local_target_and_csrf_refusals(catalogue, headers, status):
+    client, _native, state, save = catalogue
+    save("a")
+    assert content_call(client, headers=headers).status_code == status
+    assert state["calls"] == []
+
+
+def test_content_missing_input_or_extra_envelope_is_uncertain(catalogue):
+    client, _native, state, save = catalogue
+    save("a")
+    body = content_receipt(content_arguments())
+    body["data"]["input"] = None
+    state["data_response"] = httpx.Response(200, json=body)
+    assert content_call(client).status_code == 503
+    body = content_receipt(content_arguments())
+    body["unknown"] = "extra"
+    state["data_response"] = httpx.Response(200, json=body)
+    assert content_call(client).status_code == 503
+    assert sum(r.method == "POST" for r in state["calls"]) == 2
 
 
 @pytest.mark.parametrize("action", ["projects", "work"])

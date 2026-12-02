@@ -106,7 +106,11 @@ async def call_operation(
         spec.surfaces.rest.browser_safe
         and not spec.surfaces.mcp.enabled
         and (
-            (spec.grant_policy == "local-admin-console-write" and not spec.read_only)
+            (
+                spec.name == "tracker.updateTaskContent"
+                and spec.grant_policy == "direct-human-content-write"
+            )
+            or (spec.grant_policy == "local-admin-console-write" and not spec.read_only)
             or (spec.grant_policy == "local-admin-console-read" and spec.read_only)
         )
     )
@@ -118,7 +122,13 @@ async def call_operation(
                 "local-admin-backup-read",
                 "local-admin-backup-write",
             }
-            or console_contract
+            or (
+                console_contract
+                and (
+                    spec.name != "tracker.updateTaskContent"
+                    or settings.process_role == "standalone"
+                )
+            )
             or (
                 spec.name
                 in {

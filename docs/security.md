@@ -626,10 +626,18 @@ evidence, and terminates only registered StackOS-owned automated invocations;
 external agent sessions receive a status change only. This permission does not
 grant workflow action approvals or enable starting, reopening, or advancing runs.
 `tracker.updateTaskContent` is MCP-disabled and uses the exact-path
-`local-admin-console-write` boundary. It permits only description correction
+`direct-human-content-write` boundary. Standalone keeps its local-console
+authority. Server access requires the typed environment-matching verified user,
+REST `verified-user` scope, no run token, and current persisted project/task
+ownership. It never grants that user local-admin authority. The existing reserved
+content transaction refreshes ownership/availability before reading a task or
+replaying a receipt. It permits only description correction
 and appended operator input on an existing project task. Server-owned actor,
 timestamp checks, intent-bound retry receipts and tracker revisions prevent
 this content path from becoming a lifecycle or arbitrary-JSON patch surface.
+The server stores a narrow five-field task receipt; the native adapter validates
+its exact shape, target, principal-bound digest, input actor and advancing time.
+Uncertain or malformed write responses are sanitized without automatic retry.
 It cannot access
 MCP, arbitrary mutating operation calls, tracker lifecycle writes, or general
 mutation routes. The

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +43,34 @@ DEPENDENCY_PATCH_FIELDS = {
 
 def _utcnow() -> datetime:
     return datetime.now(tz=UTC).replace(tzinfo=None)
+
+
+def content_request_sha256(
+    *,
+    project_id: int,
+    task_key: str,
+    expected_updated_at: datetime,
+    description: str | None,
+    additional_input: str | None,
+    environment_id: str | None = None,
+    user_id: str | None = None,
+) -> str:
+    """Canonical content intent; the standalone bytes remain unchanged."""
+    expected = expected_updated_at
+    if expected.tzinfo is not None:
+        expected = expected.astimezone(UTC).replace(tzinfo=None)
+    intent = {
+        "project_id": project_id,
+        "task_key": task_key,
+        "expected_updated_at": expected.isoformat(),
+        "description": description,
+        "additional_input": additional_input,
+    }
+    if environment_id is not None and user_id is not None:
+        intent["authenticated_identity"] = {"environment_id": environment_id, "user_id": user_id}
+    return hashlib.sha256(
+        json.dumps(intent, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
 
 
 def _jsonable(value: Any) -> Any:

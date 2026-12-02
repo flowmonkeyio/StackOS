@@ -991,8 +991,18 @@ class TrackerTaskInputOut(BaseModel):
     actor: str
 
 
+class TrackerServerTaskContentOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    project_id: int
+    key: str
+    description: str | None
+    updated_at: datetime
+
+
 class TrackerTaskContentOut(BaseModel):
-    task: TrackerTaskOut
+    task: TrackerTaskOut | TrackerServerTaskContentOut
     rev: int
     input: TrackerTaskInputOut | None = None
     idempotency_key: str

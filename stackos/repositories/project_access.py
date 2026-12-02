@@ -196,6 +196,7 @@ PROJECT_PREPARATION_OPERATIONS = frozenset(
     }
 )
 _PROJECT_OPERATIONS = PROJECT_PREPARATION_OPERATIONS | {
+    "tracker.updateTaskContent",
     # Existing setup/discovery and execution owners retain their own grants,
     # Account attachments, payload-secret resolution and direct-action policy.
     "action.list",

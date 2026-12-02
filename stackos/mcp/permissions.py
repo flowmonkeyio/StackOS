@@ -799,6 +799,24 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     generic mutation tools so a stored run plan, not agent discretion, defines
     what can be called.
     """
+    if tool_name == "tracker.updateTaskContent":
+        from stackos.repositories.project_access import user_principal
+
+        settings = ctx.extras.get("settings")
+        principal = user_principal(ctx.session)
+        if (
+            principal is None
+            or ctx.principal != principal
+            or settings is None
+            or settings.process_role != "server"
+            or settings.environment_id != principal.environment_id
+            or ctx.extras.get("surface") != "rest"
+            or ctx.extras.get("auth_scope") != "verified-user"
+            or ctx.run_token is not None
+            or ctx.session.info.get("local_runtime_connection_id") is not None
+        ):
+            raise ToolNotGrantedError("task content requires direct verified owner authority")
+        return
     from stackos.auth_providers.repository.access import ACCOUNT_SETUP_OPERATIONS
 
     if tool_name in ACCOUNT_SETUP_OPERATIONS and ctx.principal is not None:

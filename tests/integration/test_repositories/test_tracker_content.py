@@ -38,6 +38,48 @@ def _save(session, project_id, task, intent="input-1", **content):
     )
 
 
+@pytest.mark.asyncio
+async def test_verified_owner_content_dispatch(session, project_id, settings):
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Project
+    from stackos.operations.dispatcher import OperationDispatcher
+    from stackos.operations.registry import build_operation_registry
+
+    task = _create(session, project_id)
+    project = session.get(Project, project_id)
+    project.owner_user_id = "owner-a"
+    project.environment_id = "content-test"
+    session.add(project)
+    session.commit()
+    session.info["user_principal"] = UserPrincipal("owner-a", "content-test")
+    selected = settings.model_copy(
+        update={"process_role": "server", "environment_id": "content-test"}
+    )
+    result = await OperationDispatcher(build_operation_registry()).dispatch(
+        "tracker.updateTaskContent",
+        {
+            "project_id": project_id,
+            "task_key": task.key,
+            "expected_updated_at": task.updated_at.isoformat(),
+            "idempotency_key": "server-intent",
+            "additional_input": "Owner input",
+            "response_mode": "raw",
+        },
+        session=session,
+        surface="rest",
+        settings=selected,
+        auth_scope="verified-user",
+    )
+    assert result.payload["data"]["input"]["actor"] == "server-user:content-test:owner-a"
+    assert set(result.payload["data"]["task"]) == {
+        "id",
+        "project_id",
+        "key",
+        "description",
+        "updated_at",
+    }
+
+
 def test_content_save_preserves_execution_and_appends_audited_input(session, project_id):
     task = _create(session, project_id)
     before = task.model_dump(exclude={"description", "context_json", "updated_at"})
@@ -91,6 +133,49 @@ def test_retry_is_intent_bound_and_stale_content_fails_without_writes(session, p
         )
         == 1
     )
+
+
+def test_legacy_local_fingerprint_and_receipt_cannot_be_adopted(session, project_id):
+    import hashlib
+    import json
+
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Project
+    from stackos.repositories.tracker.schema import TrackerTaskContentOut, TrackerTaskOut
+
+    task = _create(session, project_id)
+    local = _save(session, project_id, task, additional_input="Once")
+    expected_hash = hashlib.sha256(
+        json.dumps(
+            {
+                "project_id": project_id,
+                "task_key": task.key,
+                "expected_updated_at": task.updated_at.isoformat(),
+                "description": None,
+                "additional_input": "Once",
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
+    assert local.data.request_sha256 == expected_hash
+    round_trip = TrackerTaskContentOut.model_validate_json(local.data.model_dump_json())
+    assert isinstance(round_trip.task, TrackerTaskOut)
+    assert round_trip.task == local.data.task
+    stored_before = session.exec(select(IdempotencyKey)).one().model_dump(mode="json")
+    project = session.get(Project, project_id)
+    project.owner_user_id = "owner"
+    project.environment_id = "content-test"
+    session.add(project)
+    session.commit()
+    session.info["user_principal"] = UserPrincipal("owner", "content-test")
+    with pytest.raises(ConflictError):
+        _save(session, project_id, task, additional_input="Once")
+    assert session.exec(select(IdempotencyKey)).one().model_dump(mode="json") == stored_before
+    session.info.clear()
+    replay = _save(session, project_id, task, additional_input="Once")
+    assert replay.data.replayed is True
+    assert replay.data.task == local.data.task
 
 
 def test_content_save_redacts_text_in_task_history_and_raw_receipt(session, project_id):
@@ -241,3 +326,281 @@ def test_concurrent_saves_serialize_and_reject_the_stale_writer(session, project
             )
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def content_postgres_engine(monkeypatch):
+    import os
+
+    from stackos.config import get_settings
+    from stackos.db.connection import make_settings_engine
+    from stackos.db.migrate import upgrade_to_head
+
+    env_file = os.environ.get("STACKOS_TEST_POSTGRES_ENV_FILE")
+    if not env_file:
+        pytest.skip("real Postgres requires explicit STACKOS_TEST_POSTGRES_ENV_FILE")
+    monkeypatch.setenv("STACKOS_ENV_FILE", env_file)
+    selected = get_settings()
+    assert selected.process_role == "server"
+    upgrade_to_head(selected)
+    engine = make_settings_engine(selected)
+    assert engine.dialect.name == "postgresql"
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def content_postgres_target(content_postgres_engine):
+    from uuid import uuid4
+
+    from sqlalchemy import delete
+
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Project
+    from stackos.repositories.projects import ProjectRepository
+
+    principal = UserPrincipal(str(uuid4()), "stackos-h2-955")
+    with Session(content_postgres_engine) as writer:
+        writer.info["user_principal"] = principal
+        project_id = (
+            ProjectRepository(writer)
+            .create(slug="content-" + uuid4().hex, name="Content proof", domain="example.test")
+            .data.id
+        )
+        task = _create(writer, project_id)
+    try:
+        yield project_id, task, principal
+    finally:
+        with Session(content_postgres_engine) as cleanup:
+            cleanup.execute(delete(Project).where(Project.id == project_id))
+            cleanup.commit()
+
+
+def _content_counts(engine, project_id):
+    from stackos.db.models import TaskTracker, TrackerTask
+
+    with Session(engine) as reader:
+        task = reader.exec(select(TrackerTask).where(TrackerTask.project_id == project_id)).one()
+        tracker = reader.exec(select(TaskTracker).where(TaskTracker.project_id == project_id)).one()
+        revisions = reader.exec(
+            select(TrackerRevision).where(
+                TrackerRevision.project_id == project_id, TrackerRevision.change_kind == "content"
+            )
+        ).all()
+        receipts = reader.exec(
+            select(IdempotencyKey).where(IdempotencyKey.project_id == project_id)
+        ).all()
+        return (
+            task.model_dump(mode="json"),
+            tracker.rev,
+            [r.model_dump(mode="json") for r in revisions],
+            [r.response_json for r in receipts],
+        )
+
+
+@pytest.mark.parametrize("identical", [False, True], ids=["distinct-intents", "identical-intent"])
+def test_postgres_content_contention(
+    content_postgres_engine, content_postgres_target, identical, record_property
+):
+    from threading import Event
+    from time import monotonic
+
+    from sqlalchemy import event
+
+    project_id, task, principal = content_postgres_target
+    before = _content_counts(content_postgres_engine, project_id)
+    barrier = Barrier(2)
+    first_locked, second_attempting, overlap_observed = Event(), Event(), Event()
+    backend_pids = {}
+
+    def submit(index):
+        with Session(content_postgres_engine) as writer:
+            writer.info.update(
+                user_principal=principal, server_environment_id=principal.environment_id
+            )
+            connection = writer.connection()
+            backend_pids[index] = connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+
+            def before_lock(conn, cursor, statement, parameters, context, executemany):
+                if statement.startswith("LOCK TABLE tracker_tasks") and index == 2:
+                    assert first_locked.wait(timeout=10)
+                    second_attempting.set()
+
+            def after_lock(conn, cursor, statement, parameters, context, executemany):
+                if statement.startswith("LOCK TABLE tracker_tasks") and index == 1:
+                    first_locked.set()
+                    assert second_attempting.wait(timeout=10)
+                    deadline = monotonic() + 10
+                    with content_postgres_engine.connect().execution_options(
+                        isolation_level="AUTOCOMMIT"
+                    ) as observer:
+                        while monotonic() < deadline:
+                            waiting = observer.exec_driver_sql(
+                                "SELECT wait_event_type FROM pg_stat_activity WHERE pid=%s",
+                                (backend_pids[2],),
+                            ).scalar_one()
+                            if waiting == "Lock":
+                                overlap_observed.set()
+                                return
+                            overlap_observed.wait(timeout=0.01)
+                    pytest.fail(
+                        "second actual PostgreSQL writer never waited on the held reservation"
+                    )
+
+            event.listen(connection, "before_cursor_execute", before_lock)
+            event.listen(connection, "after_cursor_execute", after_lock)
+            barrier.wait(timeout=10)
+            try:
+                return _save(
+                    writer,
+                    project_id,
+                    task,
+                    "same" if identical else f"intent-{index}",
+                    additional_input="Once" if identical else f"Input {index}",
+                ).data
+            except ConflictError:
+                return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, [1, 2]))
+    assert overlap_observed.is_set()
+    assert sum(row is not None for row in results) == (2 if identical else 1)
+    if identical:
+        assert sorted(row.replayed for row in results) == [False, True]
+        assert results[0].task == results[1].task
+    after = _content_counts(content_postgres_engine, project_id)
+    record_property(
+        "postgres_content",
+        {
+            "dialect": content_postgres_engine.dialect.name,
+            "project_id": project_id,
+            "task_id": task.id,
+            "user_id": principal.user_id,
+            "environment_id": principal.environment_id,
+            "identical": identical,
+            "overlapping_postgresql_lock_wait_observed": overlap_observed.is_set(),
+            "revision_before": before[1],
+            "revision_after": after[1],
+            "content_revisions": len(after[2]),
+            "receipts": len(after[3]),
+            "inputs": len(after[0]["context_json"]["operator_inputs"]),
+        },
+    )
+    assert after[1] == before[1] + 1
+    assert len(after[2]) == len(after[3]) == 1
+    assert len(after[0]["context_json"]["operator_inputs"]) == 1
+    assert after[2][0]["actor"] == f"server-user:{principal.environment_id}:{principal.user_id}"
+    assert set(after[3][0]["data"]["task"]) == {
+        "id",
+        "project_id",
+        "key",
+        "description",
+        "updated_at",
+    }
+    assert {k: v for k, v in after[0].items() if k not in {"context_json", "updated_at"}} == {
+        k: v for k, v in before[0].items() if k not in {"context_json", "updated_at"}
+    }
+
+
+@pytest.mark.parametrize("stage", ["revision-flushed", "receipt-flushed"])
+def test_postgres_content_rollback(
+    content_postgres_engine, content_postgres_target, monkeypatch, stage, record_property
+):
+    from sqlalchemy import event
+
+    project_id, task, principal = content_postgres_target
+    before = _content_counts(content_postgres_engine, project_id)
+    with Session(content_postgres_engine) as writer:
+        writer.info.update(user_principal=principal, server_environment_id=principal.environment_id)
+        repo = TrackerRepository(writer)
+        if stage == "revision-flushed":
+            original = repo._record_revision
+
+            def fail_after_revision(*args, **kwargs):
+                original(*args, **kwargs)
+                assert writer.exec(
+                    select(TrackerRevision).where(
+                        TrackerRevision.project_id == project_id,
+                        TrackerRevision.change_kind == "content",
+                    )
+                ).one()
+                raise RuntimeError("injected after revision flush")
+
+            monkeypatch.setattr(repo, "_record_revision", fail_after_revision)
+        else:
+
+            def fail_after_receipt(session):
+                session.flush()
+                assert session.exec(
+                    select(IdempotencyKey).where(IdempotencyKey.project_id == project_id)
+                ).one()
+                raise RuntimeError("injected after receipt flush")
+
+            event.listen(writer, "before_commit", fail_after_receipt)
+        with pytest.raises(RuntimeError, match="injected"):
+            repo.update_task_content(
+                project_id=project_id,
+                task_key=task.key,
+                expected_updated_at=task.updated_at,
+                idempotency_key="rollback",
+                description="Changed",
+                additional_input="Once",
+            )
+    assert _content_counts(content_postgres_engine, project_id) == before
+    with Session(content_postgres_engine) as retry:
+        retry.info["user_principal"] = principal
+        saved = _save(
+            retry, project_id, task, "rollback", description="Changed", additional_input="Once"
+        )
+        assert saved.data.replayed is False
+        replay = _save(
+            retry, project_id, task, "rollback", description="Changed", additional_input="Once"
+        )
+        assert replay.data.replayed is True and replay.data.rev == saved.data.rev
+    after = _content_counts(content_postgres_engine, project_id)
+    record_property(
+        "postgres_content",
+        {
+            "dialect": content_postgres_engine.dialect.name,
+            "project_id": project_id,
+            "task_id": task.id,
+            "stage": stage,
+            "fresh_reader_full_rollback": True,
+            "revision_before": before[1],
+            "revision_after_retry": after[1],
+            "content_revisions": len(after[2]),
+            "receipts": len(after[3]),
+        },
+    )
+    assert after[1] == before[1] + 1
+    assert len(after[2]) == len(after[3]) == 1
+
+
+def test_postgres_content_current_owner_before_replay(
+    content_postgres_engine, content_postgres_target
+):
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Project
+
+    project_id, task, principal = content_postgres_target
+    with Session(content_postgres_engine) as writer:
+        writer.info["user_principal"] = principal
+        original = _save(writer, project_id, task, additional_input="Once")
+    with Session(content_postgres_engine) as retained:
+        retained.info["user_principal"] = principal
+        assert retained.get(Project, project_id).owner_user_id == principal.user_id
+        with Session(content_postgres_engine) as transfer:
+            project = transfer.get(Project, project_id)
+            project.owner_user_id = "new-owner"
+            transfer.add(project)
+            transfer.commit()
+        with pytest.raises(NotFoundError):
+            _save(retained, project_id, task, additional_input="Once")
+        retained.info["user_principal"] = UserPrincipal("new-owner", principal.environment_id)
+        with pytest.raises(ConflictError):
+            _save(retained, project_id, task, additional_input="Once")
+    after = _content_counts(content_postgres_engine, project_id)
+    assert len(after[2]) == len(after[3]) == 1
+    assert after[3][0]["data"]["request_sha256"] == original.data.request_sha256

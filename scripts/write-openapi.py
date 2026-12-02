@@ -45,6 +45,7 @@ def main() -> int:
                 "tracker.updateTaskPriority",
                 "tracker.reorderTask",
                 "tracker.placeTask",
+                "tracker.updateTaskContent",
                 "project.move",
                 "project.update",
                 "project.delete",

@@ -9,7 +9,13 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse
 
-from stackos.cli.server_session import ServerSession, SessionFailure, catalogue_work_arguments
+from stackos.cli.server_session import (
+    CONTENT_PATH,
+    ServerSession,
+    SessionFailure,
+    catalogue_content_arguments,
+    catalogue_work_arguments,
+)
 from stackos.config import Settings
 
 CLIENT_MODE = "desktop-catalogue"
@@ -28,6 +34,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         AUTH_PATH + "logout": "POST",
         "/api/v1/projects": "GET",
         WORK_PATH: "POST",
+        CONTENT_PATH: "POST",
     }
 
     @app.middleware("http")
@@ -62,12 +69,12 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 != request.url.path
             ):
                 return denied(404, "route_not_available")
-            if request.url.path not in {AUTH_PATH + "login", WORK_PATH} and (
+            if request.url.path not in {AUTH_PATH + "login", WORK_PATH, CONTENT_PATH} and (
                 request.headers.get("content-length", "0") != "0"
                 or "transfer-encoding" in request.headers
             ):
                 return denied(400, "body_not_available")
-            if any(
+            if any(key.startswith("x-forwarded-") for key in request.headers) or any(
                 key in request.headers
                 for key in (
                     "authorization",
@@ -85,23 +92,31 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         return response
 
     def invoke(
-        action: Literal["session", "refresh", "logout", "projects", "work"],
+        action: Literal["session", "refresh", "logout", "projects", "work", "content"],
         request: Request,
         params: dict | None = None,
     ) -> dict | JSONResponse:
         try:
             csrf = request.headers.get("x-csrf-token")
-            if action == "projects" or action == "work":
+            if action == "projects" or action == "work" or action == "content":
                 method: Literal["GET", "POST"]
-                path: Literal["/api/v1/projects", "/api/v1/operations/tracker.get/call"]
+                path: Literal[
+                    "/api/v1/projects",
+                    "/api/v1/operations/tracker.get/call",
+                    "/api/v1/operations/tracker.updateTaskContent/call",
+                ]
                 method, path = (
                     ("GET", "/api/v1/projects") if action == "projects" else ("POST", WORK_PATH)
                 )
+                if action == "content":
+                    path = CONTENT_PATH
                 body = selected.data_request(method, path, csrf=csrf, params=params)
             else:
                 body = selected.catalogue_request(action, csrf=csrf)
             return (
-                {**body, "client_mode": CLIENT_MODE} if action not in {"projects", "work"} else body
+                {**body, "client_mode": CLIENT_MODE}
+                if action not in {"projects", "work", "content"}
+                else body
             )
         except SessionFailure as exc:
             if exc.body is not None:
@@ -136,6 +151,34 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         from starlette.concurrency import run_in_threadpool
 
         return await run_in_threadpool(invoke, "work", request, args)
+
+    @app.post(CONTENT_PATH)
+    async def content(request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(400, {"code": "invalid_content_input"})
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 512 * 1024:
+                raise HTTPException(413, {"code": "invalid_content_input"})
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate content key")
+                result[key] = value
+            return result
+
+        try:
+            args = catalogue_content_arguments(json.loads(data, object_pairs_hook=unique_object))
+        except (ValueError, UnicodeError, TypeError):
+            raise HTTPException(400, {"code": "invalid_content_input"}) from None
+        if len(request.headers.getlist("x-csrf-token")) != 1:
+            raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke, "content", request, args)
 
     @app.get(AUTH_PATH + "session")
     def session(request: Request):

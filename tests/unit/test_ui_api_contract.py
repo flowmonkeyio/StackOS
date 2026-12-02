@@ -110,6 +110,13 @@ def test_ui_generation_includes_registry_owned_durable_contracts(
     assert writer["main"]() == 0
     schemas = json.loads(target.read_text())["components"]["schemas"]
     generated = API_TS.read_text()
+    content = schemas["TrackerTaskContentOut"]["properties"]["task"]["anyOf"]
+    assert {item["$ref"].rsplit("/", 1)[-1] for item in content} == {
+        "TrackerTaskOut",
+        "TrackerServerTaskContentOut",
+    }
+    assert schemas["TrackerServerTaskContentOut"]["additionalProperties"] is False
+    assert "TrackerServerTaskContentOut" in generated
     for model in (
         ProjectDeleteConfirmation,
         ProjectDeleteInput,

@@ -3369,7 +3369,7 @@ with server-owned `id`, `text`, `created_at` and `actor` fields while preserving
 the task's other context. The existing tracker revision history records the
 before/after state. No new task store or schema migration is required.
 
-This is an exact-path browser-safe, MCP-disabled local console operation, not
+This is an exact-path browser-safe, MCP-disabled human content operation, not
 permission to expose the broader `tracker.updateTask` patch surface. It accepts
 no actor, run token, arbitrary JSON or execution fields. A serialized transaction
 checks the task timestamp and saves content, revision and the canonical raw
@@ -3378,6 +3378,24 @@ timestamp; the UI keeps the draft for review after refresh. Identical retries
 return the original receipt with `replayed=true`; a reused key with different
 intent fails. Content editing never resumes work or changes lifecycle, and
 workflow mirroring preserves these description/input additions.
+
+Standalone keeps the full task receipt, `local-user:operator` actor and original
+intent fingerprint. A selected server admits the same operation only for its
+verified current project owner, through direct REST without run authority.
+Its actor is `server-user:<environment_id>:<user_id>`, derived from authentication.
+The server intent additionally binds that stable identity; replacing a cookie for
+the same user permits explicit identical replay. Changed identity, payload,
+target or timestamp conflicts within the existing project/operation/key scope.
+The same key in another owned project is independently scoped. Current ownership
+is checked before replay, and legacy local receipts are never relabeled.
+
+The canonical server receipt contains `task`, `rev`, `input`, `idempotency_key`,
+`request_sha256` and `replayed` within `data`, with `run_id=null` and `project_id`.
+Its task contains only `id`, `project_id`, `key`, `description` and `updated_at`.
+The selected-server inspector remains read-only: this transport admission does
+not enable its editor, save controls or input-history controls. A lost reply
+requires deliberate same-intent reconciliation; the transport never retries a
+write automatically or treats retirement of a session as transaction rollback.
 
 ## Graph Projection
 

@@ -459,7 +459,20 @@ async def tracker_update_task_content(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerTaskContentOut]:
-    if ctx.extras.get("surface") != "rest" or ctx.extras.get("trusted_local_admin") is not True:
+    from stackos.repositories.project_access import user_principal
+
+    principal = user_principal(ctx.session) if ctx.session is not None else None
+    if ctx.principal is not None or principal is not None:
+        from stackos.mcp.permissions import check_call_grant
+
+        if ctx.extras.get("trusted_local_admin"):
+            raise ValidationError("verified users do not have local-admin authority")
+        check_call_grant("tracker.updateTaskContent", ctx, inp)
+    elif (
+        ctx.extras.get("surface") != "rest"
+        or ctx.extras.get("trusted_local_admin") is not True
+        or getattr(ctx.extras.get("settings"), "process_role", "standalone") != "standalone"
+    ):
         raise ValidationError("task content edits require the authenticated local console")
     env = TrackerRepository(ctx.session).update_task_content(
         project_id=inp.project_id,
