@@ -1773,42 +1773,46 @@ def _same_directory(left: Path, right: Path) -> bool:
 
 
 def connection_execution_state(session: Session, connection, exchange) -> dict:
-    """Join transport observations to existing task uncertainty, never replay it."""
-    observed = exchange.snapshot(connection)
-    unresolved = []
-    for task in session.exec(
-        select(TrackerTask).where(TrackerTask.project_id == connection.project_id)
-    ).all():
-        state = (task.metadata_json or {}).get("delivery", {})
-        if state.get("connection_id") != connection.id:
-            continue
-        invocation_id = state.get("uncertain_invocation")
-        if (
-            state.get("needs_attention")
-            or (invocation_id and invocation_id != observed["invocation_id"])
-            or (invocation_id and observed["needs_attention"])
-            or (invocation_id and state.get("status") == "stopped")
-        ):
-            unresolved.append(
-                {
-                    "task_key": task.key,
-                    "handoff_id": state.get("handoff_id"),
-                    "invocation_id": invocation_id,
-                }
-            )
-    if unresolved:
-        observed.update(connection_state="needs_attention", needs_attention=True)
-        if observed["invocation_id"] is None:
-            observed["last_known_state"] = "unknown"
-    observed["unresolved_tasks"] = unresolved
-    observed["needed_action"] = (
-        "Confirm the native outcome and that owned work has stopped; reconcile explicitly."
-        if observed["needs_attention"]
-        else "Restore the connection and wait for the retained result; do not relaunch."
-        if observed["connection_state"] == "disconnected"
-        else None
-    )
-    return observed
+    """Join transport and durable uncertainty at one publication/retirement boundary."""
+    # Publication persists its marker before offering the handoff. Readers must
+    # not join either half of that transition to a different exchange snapshot.
+    # Keep the existing order: managed_launch_lock, then exchange._lock.
+    with managed_launch_lock:
+        observed = exchange.snapshot(connection)
+        unresolved = []
+        for task in session.exec(
+            select(TrackerTask).where(TrackerTask.project_id == connection.project_id)
+        ).all():
+            state = (task.metadata_json or {}).get("delivery", {})
+            if state.get("connection_id") != connection.id:
+                continue
+            invocation_id = state.get("uncertain_invocation")
+            if (
+                state.get("needs_attention")
+                or (invocation_id and invocation_id != observed["invocation_id"])
+                or (invocation_id and observed["needs_attention"])
+                or (invocation_id and state.get("status") == "stopped")
+            ):
+                unresolved.append(
+                    {
+                        "task_key": task.key,
+                        "handoff_id": state.get("handoff_id"),
+                        "invocation_id": invocation_id,
+                    }
+                )
+        if unresolved:
+            observed.update(connection_state="needs_attention", needs_attention=True)
+            if observed["invocation_id"] is None:
+                observed["last_known_state"] = "unknown"
+        observed["unresolved_tasks"] = unresolved
+        observed["needed_action"] = (
+            "Confirm the native outcome and that owned work has stopped; reconcile explicitly."
+            if observed["needs_attention"]
+            else "Restore the connection and wait for the retained result; do not relaunch."
+            if observed["connection_state"] == "disconnected"
+            else None
+        )
+        return observed
 
 
 def mark_interrupted_connected_deliveries(session: Session) -> int:

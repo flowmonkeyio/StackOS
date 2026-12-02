@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.local_runtime.exchange import InvocationReport
 from stackos.mcp.contract import MCPInput
 from stackos.operations.spec import (
@@ -121,10 +122,13 @@ def _exchange_connection(inp, ctx):
 
 async def poll(inp, ctx, _emit):
     row = _exchange_connection(inp, ctx)
-    observed = _execution_state(ctx, row)
-    return ctx.extras["local_invocations"].poll(
-        row, inp.invocation_id, allow_dispatch=not observed["unresolved_tasks"]
-    )
+    # Keep the dispatch decision in the same publication/retirement boundary as
+    # its observation. Neither call waits for native work or stop confirmation.
+    with managed_launch_lock:
+        observed = _execution_state(ctx, row)
+        return ctx.extras["local_invocations"].poll(
+            row, inp.invocation_id, allow_dispatch=not observed["unresolved_tasks"]
+        )
 
 
 async def report(inp, ctx, _emit):

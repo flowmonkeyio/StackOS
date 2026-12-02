@@ -32,6 +32,232 @@ pytest_plugins = [
 ]
 
 
+@pytest.mark.parametrize("ordering", ["marker-before-offer", "snapshot-before-marker"])
+@pytest.mark.parametrize("reader", ["poll", "status", "list", "schedule-state", "worker"])
+def test_publication_and_execution_read_are_coherent(
+    connected, tmp_path, monkeypatch, ordering, reader
+):
+    """Real controller publication and readers, with both torn joins forced.
+
+    The probe wraps the existing RLock (no replacement synchronization). It
+    releases the test barrier when a competing acquisition actually blocks, or
+    when the unprotected operation completes. No timing selects the ordering.
+    """
+    from stackos import task_delivery
+    from stackos.local_runtime import exchange as transport
+    from stackos.operations import local_runtime
+    from tests.integration.test_routes.test_connected_delivery import poll
+
+    store = local_store(connected, tmp_path) if reader == "worker" else None
+    client, identity, computer, args, jobs = workflow(connected, monkeypatch)
+    exchange = client.app.state.operation_services["local_invocations"]
+    progress, paused = Event(), Event()
+    real_lock = task_delivery.managed_launch_lock
+    snapshots = []
+    published = []
+    native_calls = []
+
+    def native(command, root, binding):
+        native_calls.append(command)
+        # A known failed result ends this fixture without accepting a candidate
+        # or dispatching review. The actual native process stop is tested below.
+        return AgentRunResult(1, "publication-session", error="Fixture result")
+
+    worker = OutboundWorker(client, store, native) if store else None
+
+    class ObservedLock:
+        def __enter__(self):
+            if not real_lock.acquire(blocking=False):
+                progress.set()
+                real_lock.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            real_lock.release()
+
+    lock = ObservedLock()
+    monkeypatch.setattr(task_delivery, "managed_launch_lock", lock)
+    monkeypatch.setattr(transport, "managed_launch_lock", lock)
+    monkeypatch.setattr(local_runtime, "managed_launch_lock", lock)
+    original_offer, original_snapshot = exchange.offer, exchange.snapshot
+
+    def offering(connection, invocation, launch):
+        # invoke has already committed before_offer's durable marker.
+        with Session(client.app.state.engine) as session:
+            state = (
+                TrackerRepository(session)
+                .get(project_id=identity["project_id"], task_key=args["task_key"])
+                .tasks[0]
+                .metadata_json["delivery"]
+            )
+            assert state["uncertain_invocation"] == invocation.invocation_id
+        if ordering == "marker-before-offer":
+            paused.set()
+            assert progress.wait(8), "reader neither completed nor contended for publication lock"
+        handoff = original_offer(connection, invocation, launch)
+        published.append(invocation.invocation_id)
+        if ordering == "snapshot-before-marker":
+            progress.set()
+        return handoff
+
+    def snapshot(connection):
+        observed = original_snapshot(connection)
+        if ordering == "snapshot-before-marker" and not paused.is_set():
+            snapshots.append(observed.copy())
+            paused.set()
+            assert progress.wait(8), "publisher neither completed nor contended for reader lock"
+        return observed
+
+    monkeypatch.setattr(exchange, "offer", offering)
+    monkeypatch.setattr(exchange, "snapshot", snapshot)
+
+    def read():
+        try:
+            if worker is not None:
+                deadline = time.monotonic() + 8
+                while True:
+                    response = worker.exchange_once()
+                    if response["state"] != "idle":
+                        assert response["state"] == "completed", response
+                        return response
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            if reader == "schedule-state":
+                # The schedule admission reader uses this exact canonical owner.
+                with Session(client.app.state.engine) as session:
+                    from stackos.db.models import LocalRuntimeConnection
+
+                    connection = session.get(LocalRuntimeConnection, identity["connection_id"])
+                    return task_delivery.connection_execution_state(session, connection, exchange)
+            response = (
+                poll(client, identity, computer)
+                if reader == "poll"
+                else call(
+                    client,
+                    reader,
+                    **(identity if reader == "status" else {"project_id": identity["project_id"]}),
+                )
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["items"][0] if reader == "list" else response.json()
+        finally:
+            progress.set()
+
+    fn, job = jobs[0]
+    with ThreadPoolExecutor() as pool:
+        controller = observation = None
+        try:
+            if ordering == "marker-before-offer":
+                controller = pool.submit(fn, **job["kwargs"])
+                assert paused.wait(8)
+                observation = pool.submit(read)
+            else:
+                observation = pool.submit(read)
+                assert paused.wait(8)
+                controller = pool.submit(fn, **job["kwargs"])
+            observed = observation.result(timeout=10)
+            assert not observed.get("needs_attention", False), observed
+            if reader not in {"poll", "worker"}:
+                assert observed["unresolved_tasks"] == []
+            if ordering == "snapshot-before-marker":
+                assert snapshots[0]["invocation_id"] is None
+        finally:
+            progress.set()
+            # Retain uncertainty rather than inventing successful native work.
+            deadline = time.monotonic() + 8
+            while controller is not None and not controller.done():
+                handoff = exchange._calls.get(identity["connection_id"])
+                if handoff:
+                    handoff.call.cancelled.set()
+                    handoff.ready.set()
+                    break
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            if controller is not None:
+                controller.result(timeout=10)
+            if observation is not None:
+                observation.result(timeout=10)
+    assert len(published) == 1 and len(jobs) == 1
+    if worker is not None:
+        assert len(native_calls) == 1
+        assert native_calls[0]["invocation_id"] == published[0]
+        assert native_calls[0]["scope"]["attempt"] == 1
+
+
+def test_poll_decision_cannot_outlive_its_execution_observation(connected, monkeypatch):
+    """A stopped-task writer cannot slip between a clean read and dispatch."""
+    from stackos import task_delivery
+    from stackos.host_mcp.agent_execution import managed_launch_lock
+    from stackos.operations import local_runtime
+
+    client, _, identity = connected
+    _exchange, connection, invocation, _, handoff = offer(connected)
+    with Session(client.app.state.engine) as session:
+        TrackerRepository(session).create_task(
+            project_id=identity["project_id"],
+            key=invocation.scope.task_key,
+            title="Publishing",
+            metadata_json={
+                "delivery": {
+                    "connection_id": connection.id,
+                    "status": "running",
+                    "uncertain_invocation": invocation.invocation_id,
+                }
+            },
+        )
+    observed, writer_progress = Event(), Event()
+    writer_saw = []
+    original = local_runtime._execution_state
+
+    def reading(ctx, row):
+        result = original(ctx, row)
+        observed.set()
+        assert writer_progress.wait(8)
+        return result
+
+    def stop_task():
+        acquired = managed_launch_lock.acquire(blocking=False)
+        if not acquired:
+            writer_progress.set()
+            managed_launch_lock.acquire()
+        try:
+            writer_saw.append(handoff.state)
+            with Session(client.app.state.engine) as session:
+                task_delivery._update_delivery(
+                    TrackerRepository(session),
+                    identity["project_id"],
+                    invocation.scope.task_key,
+                    status="stopped",
+                    needs_attention=True,
+                )
+        finally:
+            managed_launch_lock.release()
+            writer_progress.set()
+
+    monkeypatch.setattr(local_runtime, "_execution_state", reading)
+    with ThreadPoolExecutor() as pool:
+        polling = pool.submit(call, client, "poll", **identity)
+        writer = None
+        try:
+            assert observed.wait(8)
+            writer = pool.submit(stop_task)
+            response = polling.result(timeout=10)
+            assert response.status_code == 200, response.text
+            assert response.json()["state"] == "launch"
+            writer.result(timeout=10)
+            assert writer_saw == ["dispatched"]
+        finally:
+            writer_progress.set()
+            polling.result(timeout=10)
+            if writer is not None:
+                writer.result(timeout=10)
+    monkeypatch.setattr(local_runtime, "_execution_state", original)
+    assert call(client, "poll", **identity, invocation_id=invocation.invocation_id).json() == {
+        "state": "unknown",
+        "needs_attention": True,
+    }
+
+
 def test_dispatched_remote_work_never_claims_prevented_without_local_confirmation(connected):
     exchange, connection, invocation, _, _ = offer(connected)
     exchange.poll(connection, None)
@@ -502,7 +728,13 @@ def test_controller_rest_worker_confirms_owned_stop(connected, tmp_path, monkeyp
             controller = pool.submit(fn, **job["kwargs"])
             consumer = pool.submit(consume)
             try:
-                assert running.wait(8)
+                deadline = time.monotonic() + 8
+                while not running.wait(0.01):
+                    for name, future in (("controller", controller), ("consumer", consumer)):
+                        if future.done():
+                            future.result()  # Surface the actual background exception promptly.
+                            pytest.fail(f"{name} retired before the native child started")
+                    assert time.monotonic() < deadline, "Native child did not start"
                 aborted = client.post(
                     "/api/v1/operations/runPlan.abort/call",
                     json={

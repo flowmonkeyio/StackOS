@@ -223,6 +223,15 @@ ordering, native sessions, repair counts and uncertainty reconciliation. Offline
 or unsupported execution is explicit: no catch-up replay, duplicate scheduler,
 unknown-outcome relaunch or implicit kill.
 
+Connected publication persists the task uncertainty marker before offering the
+in-memory invocation. The canonical execution-state reader joins both under
+the existing `managed_launch_lock`; poll retains that lock through its dispatch
+decision. Status, list and schedule admission share that reader. Lock order is
+`managed_launch_lock` before the exchange lock, with neither held over native
+result or stop waits. A publishing invocation must not appear unresolved, while
+genuine missing, stopped or mismatched work still fences dispatch and preserves
+the exact owned-stop relay.
+
 A local path is not a server file reference. Durable references need managed
 server custody, project ownership and content identity; publication/upload uses
 the existing file owner with authorized transfer/checksum proof. Downloads keep
