@@ -40,6 +40,11 @@ _log = get_logger(__name__)
 _SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
+def is_safe_request_id(value: str) -> bool:
+    """Whether a correlation ID is one bounded ASCII token."""
+    return _SAFE_REQUEST_ID.fullmatch(value) is not None
+
+
 class ErrorResponse(BaseModel):
     """Uniform error envelope; same shape for REST + MCP per PLAN.md L740-L763."""
 
@@ -87,7 +92,7 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         """Bind a request-id and propagate it back to the client."""
         inbound = request.headers.get("x-request-id", "")
-        rid = inbound if _SAFE_REQUEST_ID.fullmatch(inbound) else str(uuid.uuid4())
+        rid = inbound if is_safe_request_id(inbound) else str(uuid.uuid4())
         token = request_id_var.set(rid)
         try:
             response = await call_next(request)

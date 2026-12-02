@@ -68,6 +68,13 @@ def catalogue(settings, monkeypatch):
         assert request.headers["cookie"] == "".join(
             [session_cookie_name(selected), "=opaque-", user]
         )
+        if request.url.path in {"/api/v1/projects", "/api/v1/operations/tracker.get/call"}:
+            if state.get("data_replace"):
+                save("b")
+            if state.get("data_network"):
+                raise httpx.ReadTimeout("private lost response", request=request)
+            if "data_response" in state:
+                return state["data_response"]
         if request.url.path.endswith("projects"):
             if state["replace"]:
                 save("b")
@@ -96,6 +103,258 @@ def catalogue(settings, monkeypatch):
     mount_catalogue(app, selected)
     with TestClient(app, base_url="http://127.0.0.1:19511") as client:
         yield client, native, state, save
+
+
+def data_read(client, action):
+    headers = {"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"}
+    if action == "projects":
+        return client.get("/api/v1/projects", headers=headers)
+    return client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers=headers,
+        json={"arguments": work_arguments()},
+    )
+
+
+@pytest.mark.parametrize("action", ["projects", "work"])
+@pytest.mark.parametrize("status", [409, 412, 422])
+def test_canonical_error_preserves_reviewed_body_and_request_id(catalogue, action, status):
+    # Real canonical producer, substituted upstream HTTP only; no mutation is admitted.
+    import asyncio
+
+    from stackos.api.errors import conflict_handler, validation_handler
+    from stackos.repositories.base import ConflictError, ValidationError
+
+    client, _, state, save = catalogue
+    save("a")
+    if status == 422:
+        produced = asyncio.run(
+            validation_handler(
+                httpx.Request("GET", "/"),
+                ValidationError(
+                    "operation input validation failed", data={"operation": "tracker.get"}
+                ),
+            )
+        )
+    else:
+        produced = asyncio.run(
+            conflict_handler(
+                httpx.Request("GET", "/"),
+                ConflictError(
+                    "project cursor no longer matches the list; refresh the first page",
+                    data={"expected_etag": "1:1", "current_etag": "1:2"} if status == 412 else {},
+                ),
+            )
+        )
+    state["data_response"] = httpx.Response(
+        produced.status_code,
+        content=produced.body,
+        headers={"x-request-id": "h1-proof:1", "set-cookie": "private", "x-private": "private"},
+    )
+    response = data_read(client, action)
+    assert response.status_code == status
+    expected = json.loads(produced.body)
+    if action == "projects":
+        expected["data"] = None if status == 422 else expected["data"]
+    assert response.json() == expected
+    assert response.headers["x-request-id"] == "h1-proof:1"
+    assert "set-cookie" not in response.headers and "x-private" not in response.headers
+    assert len(state["calls"]) == 2
+
+
+@pytest.mark.parametrize("action", ["projects", "work"])
+def test_data_consumers_share_native_invocation(catalogue, monkeypatch, action):
+    client, _, _, save = catalogue
+    save("a")
+    calls = []
+    original = ServerSession.data_request
+
+    def invoke(self, method, path, **kwargs):
+        calls.append((method, path))
+        return original(self, method, path, **kwargs)
+
+    monkeypatch.setattr(ServerSession, "data_request", invoke)
+    assert data_read(client, action).status_code == 200
+    assert calls == [
+        ("GET", "/api/v1/projects")
+        if action == "projects"
+        else ("POST", "/api/v1/operations/tracker.get/call")
+    ]
+
+
+@pytest.mark.parametrize(
+    "status,code", [(409, -32008), (412, -32008), (422, -32602), (403, -32007)]
+)
+def test_canonical_error_unsafe_optional_fields_keep_class(catalogue, status, code):
+    client, _, state, save = catalogue
+    save("a")
+    private = "opaque-a csrf-a /private/customer/path Bearer private-token"
+    state["data_response"] = httpx.Response(
+        status,
+        json={
+            "detail": private,
+            "code": code,
+            "retryable": True,
+            "retry_after": -1,
+            "hint": private,
+            "extra": private,
+            "data": {
+                "operation": "tracker.get",
+                "input": private,
+                "cookie": private,
+                "expected_etag": "opaque-a",
+                "current_etag": "1:2",
+                "errors": [
+                    {
+                        "loc": ["body", "arguments", "project_id", 1, private],
+                        "type": "int_type",
+                        "msg": private,
+                        "input": private,
+                        "ctx": {"x": private},
+                    },
+                    {"loc": private, "type": private, "msg": private},
+                ],
+            },
+        },
+        headers={"x-request-id": "csrf-a"},
+    )
+    response = data_read(client, "work")
+    assert response.status_code == status
+    body = response.json()
+    assert body["code"] == code and body["retryable"] is True
+    assert body["detail"] in {
+        "request conflict",
+        "stale precondition",
+        "invalid request",
+        "permission refusal",
+    }
+    assert body["hint"] is None and body["retry_after"] is None
+    assert body["data"] == {
+        "operation": "tracker.get",
+        "errors": [
+            {
+                "loc": ["body", "arguments", "project_id", 1, "field"],
+                "type": "int_type",
+                "msg": "Invalid value",
+            },
+            {"loc": ["field"], "type": "validation_error", "msg": "Invalid value"},
+        ],
+    }
+    assert "x-request-id" not in response.headers
+    for marker in ("opaque-a", "csrf-a", "/private", "private-token", "extra", "cookie"):
+        assert marker not in response.text
+
+
+@pytest.mark.parametrize("request_id", ["", "invalid id", "x" * 129, "csrf-a", "opaque-a", "a,b"])
+def test_canonical_error_invalid_request_id_is_omitted(catalogue, request_id):
+    client, _, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(
+        412,
+        json={"detail": "unsupported", "code": -32008, "retryable": False},
+        headers={"x-request-id": request_id},
+    )
+    response = data_read(client, "projects")
+    assert response.status_code == 412
+    assert "x-request-id" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        {"expected_etag": "1:1"},
+        {"expected_etag": "1:1", "current_etag": "unsafe/path"},
+        {"expected_etag": "x" * 129, "current_etag": "1:2"},
+        {"expected_etag": "1:1", "current_etag": "prefix-csrf-a"},
+    ],
+)
+def test_canonical_error_unsupported_etag_pair_is_optional(catalogue, pair):
+    client, _, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(
+        412,
+        json={"detail": "private", "code": -32008, "data": pair, "retry_after": 3},
+    )
+    response = data_read(client, "projects")
+    assert response.status_code == 412
+    assert response.json()["data"] is None
+    assert response.json()["retry_after"] == 3
+
+
+def test_canonical_error_project_not_found_is_controlled(catalogue):
+    client, _, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(
+        404,
+        json={"detail": "private target", "code": -32004, "data": {"id_or_slug": 999}},
+    )
+    response = data_read(client, "projects")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "unavailable target"
+    assert response.json()["data"] is None
+
+
+def test_canonical_error_duplicate_request_id_is_omitted(catalogue):
+    client, _, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(
+        409,
+        json={"detail": "unsupported", "code": -32008},
+        headers=[("x-request-id", "first"), ("x-request-id", "second")],
+    )
+    response = data_read(client, "projects")
+    assert response.status_code == 409
+    assert "x-request-id" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (500, {"detail": "private exception", "code": -32603, "data": {"error": "private"}}),
+        (412, {"detail": "private", "code": "-32008"}),
+        (422, {"detail": "private", "code": -32602, "retryable": "true"}),
+        (409, {"detail": "private", "code": -32602}),
+        (409, {"detail": {"code": "private"}}),
+        (403, {"detail": {"code": ["private"]}}),
+        (422, ["private"]),
+        (201, {}),
+        (200, []),
+    ],
+)
+def test_canonical_error_malformed_unknown_and_internal_fail_closed(catalogue, status, body):
+    client, _, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(status, json=body)
+    response = data_read(client, "work")
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "server_unavailable"}}
+
+
+@pytest.mark.parametrize("action", ["projects", "work"])
+@pytest.mark.parametrize("failure", ["network", "html", "auth", "canonical", "success"])
+def test_data_late_outcomes_and_uncertainty_never_replay(catalogue, action, failure):
+    client, native, state, save = catalogue
+    save("a")
+    state["data_network"] = failure == "network"
+    state["data_response"] = {
+        "html": httpx.Response(502, text="<html>private</html>"),
+        "auth": httpx.Response(401, json={"detail": {"code": "session_invalid"}}),
+        "canonical": httpx.Response(
+            422, json={"detail": "request validation failed", "code": -32602}
+        ),
+        "success": httpx.Response(200, json={"data": "current"}),
+        "network": httpx.Response(200),
+    }[failure]
+    response = data_read(client, action)
+    assert response.status_code == {"auth": 401, "canonical": 422, "success": 200}.get(failure, 503)
+    assert len(state["calls"]) == 2  # one session check and exactly one data submission
+    state["calls"].clear()
+    state["data_replace"] = True
+    response = data_read(client, action)
+    assert response.status_code == 401
+    assert response.json() == {"detail": {"code": "session_invalid_sign_in_required"}}
+    assert len(state["calls"]) == 2
+    assert native.load().user_id == "b"
 
 
 @pytest.mark.parametrize(

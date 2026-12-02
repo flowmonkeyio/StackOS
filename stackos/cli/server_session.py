@@ -10,7 +10,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from secrets import compare_digest
-from typing import Literal
+from typing import Any, Literal, get_args
 
 import httpx
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -84,10 +84,14 @@ class NativeSession(BaseModel):
 class SessionFailure(ValueError):
     """Safe finite native-session failure; never expose provider response text."""
 
-    def __init__(self, status: int, code: str):
+    def __init__(
+        self, status: int, code: str, *, body: dict | None = None, request_id: str | None = None
+    ):
         super().__init__(code)
         self.status = status
         self.code = code
+        self.body = body
+        self.request_id = request_id
 
 
 class ServerSession:
@@ -186,13 +190,12 @@ class ServerSession:
 
     def catalogue_request(
         self,
-        action: Literal["session", "refresh", "logout", "projects", "work"],
+        action: Literal["session", "refresh", "logout"],
         *,
         csrf: str | None = None,
-        params: dict | None = None,
     ) -> dict:
-        if action == "work":
-            params = catalogue_work_arguments({"arguments": params})
+        if action not in {"session", "refresh", "logout"}:
+            raise ValueError("unsupported auth action")
         saved = self.load()
         if action != "session" and not compare_digest(
             (csrf or "").encode(), saved.csrf_token.get_secret_value().encode()
@@ -208,24 +211,11 @@ class ServerSession:
                     self.require_current(saved)
                     raise
                 self.require_current(saved)
-                if (
-                    action == "work"
-                    and path == "/api/v1/operations/tracker.get/call"
-                    and response.status_code == 404
-                ):
-                    raise SessionFailure(404, "project_unavailable")
                 return self._response(response)
 
-            if action in {"session", "projects", "work"}:
+            if action == "session":
                 identity = read("GET", "/api/v1/auth/session")
-                identity = self._identity(identity, saved)
-                if action == "session":
-                    return identity
-                body = (
-                    read("POST", "/api/v1/operations/tracker.get/call", json={"arguments": params})
-                    if action == "work"
-                    else read("GET", "/api/v1/projects", params=params)
-                )
+                return self._identity(identity, saved)
             else:
                 response = client.post(self.origin + "/api/v1/auth/" + action, headers=headers)
                 # An authoritative expired session is already revoked. Network
@@ -249,6 +239,150 @@ class ServerSession:
                         raise SessionFailure(401, "session_invalid_sign_in_required")
                     return {"status": "authenticated", "csrf_token": body["csrf_token"]}
             return body
+
+    def data_request(
+        self,
+        method: Literal["GET", "POST"],
+        path: Literal["/api/v1/projects", "/api/v1/operations/tracker.get/call"],
+        *,
+        csrf: str | None,
+        params: dict | None = None,
+    ) -> dict:
+        """Invoke one already admitted data read; never replay an uncertain response."""
+        if (method, path) == ("POST", "/api/v1/operations/tracker.get/call"):
+            params = catalogue_work_arguments({"arguments": params})
+            payload: dict[str, Any] = {"json": {"arguments": params}}
+        elif (method, path) == ("GET", "/api/v1/projects"):
+            payload = {"params": params}
+        else:
+            raise ValueError("unsupported data route")
+        saved = self.load()
+        if not compare_digest((csrf or "").encode(), saved.csrf_token.get_secret_value().encode()):
+            raise SessionFailure(401, "session_invalid_sign_in_required")
+        with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+            try:
+                headers = self._headers(saved)
+                identity = client.get(self.origin + "/api/v1/auth/session", headers=headers)
+                self.require_current(saved)
+                self._identity(self._response(identity), saved)
+                response = client.request(method, self.origin + path, headers=headers, **payload)
+                self.require_current(saved)
+                if path == "/api/v1/operations/tracker.get/call" and response.status_code == 404:
+                    raise SessionFailure(404, "project_unavailable")
+                return self._data_response(response, saved, path)
+            finally:
+                # Fence exceptions too, including a lost response or retired canonical error.
+                self.require_current(saved)
+
+    def _data_response(self, response: httpx.Response, saved: NativeSession, path: str) -> dict:
+        from pydantic import ValidationError
+        from pydantic_core import ErrorType
+
+        from stackos.api.errors import ErrorResponse, is_safe_request_id
+        from stackos.artifacts.redaction import redact_secrets
+        from stackos.operations.tracker.schemas import TrackerGetInput
+        from stackos.secret_refs import redact_secret_values
+        from stackos.validation_errors import safe_validation_errors
+
+        if response.status_code == 200:
+            return self._response(response)
+        try:
+            raw = response.json()
+        except ValueError:
+            raise SessionFailure(503, "server_unavailable") from None
+        if not isinstance(raw, dict):
+            raise SessionFailure(503, "server_unavailable")
+        if isinstance(raw.get("detail"), dict):
+            # Auth refuses remain distinct, but only recognized finite codes survive.
+            code = raw["detail"].get("code")
+            if (
+                response.status_code in {401, 403, 429}
+                and isinstance(code, str)
+                and code
+                in {
+                    "session_expired_or_invalid",
+                    "session_invalid",
+                    "session_invalid_sign_in_required",
+                    "authentication_failed",
+                    "password_reset_required",
+                    "retry_later",
+                }
+            ):
+                raise SessionFailure(response.status_code, code)
+            raise SessionFailure(503, "server_unavailable")
+        # Optional diagnostics may be unsafe without invalidating a known error class.
+        candidate = {key: value for key, value in raw.items() if key in ErrorResponse.model_fields}
+        retry_after = candidate.get("retry_after")
+        if retry_after is not None and (type(retry_after) is not int or retry_after < 0):
+            candidate["retry_after"] = None
+        candidate["data"] = raw.get("data") if isinstance(raw.get("data"), dict) else None
+        candidate["hint"] = None
+        try:
+            error = ErrorResponse.model_validate(candidate, strict=True)
+        except ValidationError:
+            raise SessionFailure(503, "server_unavailable") from None
+        classes = {
+            (409, -32008): "request conflict",
+            (412, -32008): "stale precondition",
+            (422, -32602): "invalid request",
+            (404, -32004): "unavailable target",
+            (403, -32007): "permission refusal",
+        }
+        controlled = classes.get((response.status_code, error.code))
+        if controlled is None:
+            raise SessionFailure(503, "server_unavailable")
+        details = {
+            "project cursor no longer matches the list; refresh the first page",
+            "operation input validation failed",
+            "request validation failed",
+            "UI discovery uses task scope; filter its complete lightweight facts",
+            "task_index_only requires include_graph=false",
+        }
+        cookie = saved.cookie.get_secret_value()
+        secrets = (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
+
+        def safe_token(value: object) -> bool:
+            return (
+                isinstance(value, str)
+                and is_safe_request_id(value)
+                and not any(secret and secret in value for secret in secrets)
+            )
+
+        data = error.data or {}
+        projected: dict = {}
+        if path == "/api/v1/operations/tracker.get/call" and data.get("operation") == "tracker.get":
+            projected["operation"] = "tracker.get"
+        if safe_token(data.get("expected_etag")) and safe_token(data.get("current_etag")):
+            projected.update({key: data[key] for key in ("expected_etag", "current_etag")})
+        errors = data.get("errors")
+        if isinstance(errors, list) and all(isinstance(item, dict) for item in errors):
+            fields = {"body", "query"} | (
+                set(TrackerGetInput.model_fields) | {"arguments", "task_keys", "ticket_keys"}
+                if path == "/api/v1/operations/tracker.get/call"
+                else {"limit", "after", "active_only"}
+            )
+            types = get_args(ErrorType)
+            projected["errors"] = [
+                {
+                    "loc": [
+                        part
+                        if type(part) is int or (isinstance(part, str) and part in fields)
+                        else "field"
+                        for part in item["loc"]
+                    ],
+                    "type": item["type"] if item["type"] in types else "validation_error",
+                    "msg": "Invalid value",
+                }
+                for item in safe_validation_errors(errors)
+            ]
+        body = error.model_dump(mode="json")
+        body.update(
+            detail=error.detail if error.detail in details else controlled, data=projected or None
+        )
+        body = redact_secrets(redact_secret_values(body, secrets))
+        ids = response.headers.get_list("x-request-id")
+        request_id = ids[0] if len(ids) == 1 and safe_token(ids[0]) else None
+        raise SessionFailure(response.status_code, "server_error", body=body, request_id=request_id)
 
     def load(self) -> NativeSession:
         LocalConnectionStore(self.settings.state_dir)._directory()

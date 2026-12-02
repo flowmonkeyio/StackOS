@@ -79,6 +79,191 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 | Backups, restore and cutover | Existing backups are standalone-only. Server custody needs coordinated database, encryption-seed and managed-file backup/restore. Startup still schedules the standalone backup runner, which rejects this role; correct that bounded registration gap. No historical import or automatic rollback exists. | [Backup service](../stackos/backups/service.py), [startup](../stackos/server.py), [availability](backups.md#availability), [setup limits](setup.md#first-connected-flow-and-manual-attention) |
 | Install, repair, upgrades and release | Runtime startup/install/repair use existing CLI, launchd and host-registration owners. Public deployment and server/runtime upgrade coordination remain separate work. Installed app handoff/lifecycle proof are still required. | [Lifecycle](../stackos/cli/local_commands.py), [desktop service](../desktop/src/service.js), [distribution](desktop-distribution.md), [release signoff](release-signoff.md) |
 
+## Desktop/server module contract (HCv1)
+
+This section adopts the accepted project 1 `engineering-decision` record 26
+(resource 52, external ID `workflow949-horizontal-contract-v1`, HCv1,
+SHA256 `7b54a40aab825f844290b324f4f26fb87852ec88855f51ed8818eceae068c5cc`).
+The record is decision history; this document owns the maintained contract and
+the capability map above. H1 implements shared transport for the existing
+Projects and Work reads only. The rules for future mutations below are design
+requirements, not shipped mutation admission, installed activation or hosting.
+
+### Placement and finite transport
+
+In a deliberately selected server environment, existing server repositories own
+entities, relationships, schedules, requests, run/ticket state, receipts and
+audit. The computer owns packaged UI/local API, native harnesses, subscriptions,
+Git, adapted guidance, repository files, browser profiles and machine credentials.
+Existing server delivery/schedule owners sequence work; the computer performs
+explicit native invocations and returns observations. There is one controller
+per behavior. Provider Account custody remains an explicit choice; moving
+metadata never moves credentials. Custody/offline webhook choices gate their
+affected modules only.
+
+Standalone is explicitly selected. Server outage must never select standalone
+SQLite, create a shadow application database or queue hidden writes. Local
+readiness during outage grants no server execution authority.
+
+The default entity path is:
+
+`existing UI module -> callOperation/apiFetch -> finite local adapter -> ServerSession -> canonical operation -> existing repository`.
+
+UI modules choose operations and arguments, never upstream URLs, cookies, a
+second HTTP client or a remote repository facade. Existing project/auth REST
+routes remain explicit exceptions. New entity admission uses its registered
+operation contract. `local_runtime/catalogue.py` owns exact local method/path,
+canonical input schema and narrower presentation restrictions; being read-only,
+server-admitted or project-scoped does not automatically admit an operation.
+Validate canonical raw path, Host/Origin, CSRF, body/query limits, unsupported
+fields and caller credential/forwarding headers before attaching native
+credentials. Unsupported requests make zero upstream calls. Arbitrary upstream
+URLs, paths, methods and credentials are never accepted.
+
+`ServerSession.data_request` shares selected target, native cookie/CSRF,
+identity validation, timeout/no-redirect/no-environment-proxy policy, response
+decoding and post-response fencing for Projects GET and the two admitted
+`tracker.get` POST shapes. Auth/session/refresh/logout retain their separate
+decoder and CLI logout caller. Native availability, maintenance and filesystem
+authority stay outside the data path. CLI `_api_request` retains its separate
+presentation/local-browser routing responsibility.
+
+### Results and lifetimes
+
+Use existing output policy, `ErrorResponse` and UI `ApiError`; add no error
+language or success-header API. Current success support remains HTTP200 JSON
+objects. Other success contracts require deliberate proof before admission.
+Safe canonical status, code, diagnostics and the existing error request ID
+survive; arbitrary upstream responses/headers, HTML, exception text, paths,
+cookies and auth material do not. Canonical shape alone does not prove safety.
+
+H1 strictly consumes declared core error types and recognizes 409/412 with
+code -32008, 422/-32602, 404/-32004 and 403/-32007. Work404 retains
+`project_unavailable` so its UI clears private content. Recognized auth
+401/403/429 string codes stay separate. Unknown/malformed/internal500 errors
+become sanitized503. Known4xx with unsafe optional diagnostics keeps its4xx
+with controlled detail. Only reviewed literal read-producer details survive;
+other prose becomes a fixed class message and unsupported hints become null.
+Boolean `retryable` and null/nonnegative integer `retry_after` are descriptive,
+never replay authorization.
+
+Data projection is deliberately small: the matching Work `tracker.get`
+operation name; structural validation `loc/type/msg` with known schema/wrapper
+locations, recognized Pydantic error types and controlled messages; and paired
+`expected_etag/current_etag` tokens matching
+`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. Unknown fields, submitted input/context,
+private prose and unsupported token pairs are omitted. Apply existing exact
+native cookie/value/CSRF and generic redactors after projection. Intentional
+auth CSRF output stays separate. Only one bounded, noncredential upstream
+`x-request-id` may accompany a canonical error; invalid/multiple IDs are omitted,
+never replaced to imply upstream correlation. New diagnostics require deliberate
+admission with their actual producer and consumer, not guessed universal support.
+
+Every pending request belongs to environment/user/session/project and, where
+applicable, entity/generation. Native identity is checked after success and
+failure; retired outcomes cannot publish into or sign out a replacement session.
+Existing UI lifetime owners retire old success and error on account/project/task
+change, close/unmount and newer reads. Clear private state on auth/ownership
+loss; label retained content stale during transient outage. Refresh stays explicit
+unless an existing admitted subscription owns updates. Add no global cache or
+event/state owner. The existing content conflict branch already used409 status;
+H1 adds safe fields and412/422 transport, not a new content-edit experience.
+
+### Authority and future semantic writes
+
+`OperationSpec -> OperationDispatcher -> project/Account access -> applicable grants -> repository`
+remains the server path. Resolve principal/environment at the server; derive
+scope from persisted owners and actual controls, including nested/bulk child
+references. Supplied project IDs, actor labels and business JSON grant nothing.
+Foreign and missing targets remain indistinguishable. Adapt missing scope
+ownership before admitting an operation.
+
+| Caller | Authority | Boundary |
+| --- | --- | --- |
+| Signed-in human | Verified environment-matching principal, admitted REST contract, persisted owner and operation rules | No local-admin/machine authority or unrestricted workflow writes |
+| Workflow/agent | Existing project/run/active-step grants and admitted surface | A cookie or actor label grants no human-console authority |
+| Bound computer | Finite runtime credential, connection and exact invocation scope | No arbitrary entity edits or another computer's work |
+| Standalone console | Existing trusted local-console policy in standalone mode | No server ownership bypass |
+
+For a future direct human mutation, reuse the existing Account pattern: server
+role, verified matching principal, REST, `verified-user`, no run token, persisted
+ownership and operation constraints. Never set `trusted_local_admin` for that
+user or relax principal-plus-admin rejection. Workflow writes retain grants.
+Share identical predicates only at their existing permission owner when actual
+selected consumers demonstrate the need. Principal-derived future human audit
+identity is `server-user:<environment_id>:<user_id>` in the existing actor field;
+standalone retains `local-user:operator`. Caller labels are annotations, never
+authenticated identity. Task-content input accepts no caller actor. H2 must
+implement and prove any selected application of these rules.
+
+One semantic request keeps its transaction at the owning repository; SQL calls
+do not cross the transport. Each mutation packet must identify transaction owner
+and atomic entity/revision/audit/receipt changes, precondition (or reason none
+exists), stable-intent/fingerprint and changed-intent rejection, replay result,
+in-flight/timeout/unknown-outcome reconciliation, and external-effect owners.
+Generic dispatcher idempotency reserves before a committing handler and records
+afterward without a general payload fingerprint: it is not atomic mutation plus
+receipt or a universal exactly-once guarantee. Reuse stronger existing serialized
+content/Board mutation and revision/receipt guarantees where needed; prove the
+claimed database path. SQLite tests cannot prove PostgreSQL locking.
+
+Transport never automatically retries writes after renewal, timeout or lost
+response. Bounded GET/HEAD renewal remains; operation POST is not inferred safe
+from its name. Explicit retry reuses intent only where its owner guarantees it;
+otherwise reconcile uncertainty first. Preserve delivery sessions, source and
+candidate identity, cancellation history and repair allowances under their
+existing lifecycle owner.
+
+### Native execution, files and adoption
+
+The server selects the available computer and explicit invocation; existing
+connection/exchange/native owners validate environment/user/project/folder and
+invocation. The computer launches/resumes/stops its process. Preserve receipt
+ordering, native sessions, repair counts and uncertainty reconciliation. Offline
+or unsupported execution is explicit: no catch-up replay, duplicate scheduler,
+unknown-outcome relaunch or implicit kill.
+
+A local path is not a server file reference. Durable references need managed
+server custody, project ownership and content identity; publication/upload uses
+the existing file owner with authorized transfer/checksum proof. Downloads keep
+explicit local destinations and verification. Metadata migration moves neither
+bytes nor credentials. Current connected Codex, one binding and download support
+do not imply other harnesses, multiple projects, arbitrary upload or every
+recovery transition.
+
+Each bounded module packet carries exact source/HC revision, existing caller,
+operation/repository, admitted controls/fields/authority, local/server effects,
+read lifetime or mutation guarantees, response/error contract, affected retained
+consumers, actual prerequisites, decisive owner/foreign/failure proof and
+exclusions. Update affected existing schemas/adapters/tests/docs together.
+The 22-family map above distinguishes desktop admission gaps from server
+capability; broad historical counts do not confer whole-family acceptance.
+
+After H1, H2 is an operation-specific verified-owner mutation application, not a
+platform-wide refactor or automatic task-edit selection. Prove its first selected
+application with owner/foreign, stale/conflict, intent-reuse and actual database
+checks before depending on it. Entity modules then follow their applicable
+H1/H2 prerequisites. Execution and files are separate branches; schedules need
+execution admission, not the full task/review/artifact demo. Activation does not
+depend on Patterns; plain-text sends do not depend on upload, attachments do;
+webhook verification depends on custody, not all outgoing sends.
+
+Integrated acceptance combines relevant entity/execution/file behavior, restore
+against final schemas/custody, and packaged lifecycle proof. Refresh changed
+evidence. Hosted workflow798 follows local acceptance and explicit deployment
+inputs/authority. Scope/import choices remain release decisions. Required proof
+distinguishes precredential zero-call denials, real owner/foreign/missing/child
+and wrong-environment checks, safe versus malformed errors, late identity
+outcomes, no automatic replay, retained standalone/native authority and any
+claimed database concurrency/atomicity. Mocked transport cannot prove server
+ownership or transactions. Final signoff, fresh payload and actual consumer
+proof remain separate from ticket-local checks and independent review.
+
+No generic proxy, repository/CRUD framework, registry, scheduler, controller,
+cache/sync/event bus or artifact system is introduced. No blanket operation
+enablement follows this contract. Custody, Patterns, harness, import, execution
+and hosting gaps remain with their affected owners and scoped future delivery.
+
 ## What blocks a hosted deployment
 
 Current [settings](../stackos/config.py) accept only an isolated local Supabase

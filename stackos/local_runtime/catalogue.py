@@ -14,7 +14,7 @@ from stackos.config import Settings
 
 CLIENT_MODE = "desktop-catalogue"
 AUTH_PATH = "/api/v1/auth/"
-WORK_PATH = "/api/v1/operations/tracker.get/call"
+WORK_PATH: Literal["/api/v1/operations/tracker.get/call"] = "/api/v1/operations/tracker.get/call"
 
 
 def mount_catalogue(app: FastAPI, settings: Settings) -> None:
@@ -88,15 +88,28 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         action: Literal["session", "refresh", "logout", "projects", "work"],
         request: Request,
         params: dict | None = None,
-    ) -> dict:
+    ) -> dict | JSONResponse:
         try:
-            body = selected.catalogue_request(
-                action, csrf=request.headers.get("x-csrf-token"), params=params
-            )
+            csrf = request.headers.get("x-csrf-token")
+            if action == "projects" or action == "work":
+                method: Literal["GET", "POST"]
+                path: Literal["/api/v1/projects", "/api/v1/operations/tracker.get/call"]
+                method, path = (
+                    ("GET", "/api/v1/projects") if action == "projects" else ("POST", WORK_PATH)
+                )
+                body = selected.data_request(method, path, csrf=csrf, params=params)
+            else:
+                body = selected.catalogue_request(action, csrf=csrf)
             return (
                 {**body, "client_mode": CLIENT_MODE} if action not in {"projects", "work"} else body
             )
         except SessionFailure as exc:
+            if exc.body is not None:
+                return JSONResponse(
+                    exc.body,
+                    status_code=exc.status,
+                    headers={"x-request-id": exc.request_id} if exc.request_id else {},
+                )
             raise HTTPException(exc.status, {"code": exc.code}) from None
         except (ValueError, OSError):
             raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from None

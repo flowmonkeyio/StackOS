@@ -37,6 +37,32 @@ def save(selected):
     return session
 
 
+@pytest.mark.parametrize("status", [200, 401, 503])
+def test_cli_logout_uses_retained_native_auth_path(selected, monkeypatch, status):
+    from stackos.cli import local_commands
+
+    native = save(selected)
+    calls = []
+    original = httpx.Client
+
+    def upstream(request):
+        calls.append(request)
+        assert request.method == "POST"
+        assert str(request.url) == selected.server_url + "/api/v1/auth/logout"
+        assert request.headers["cookie"].endswith("=opaque-cookie")
+        assert request.headers["x-csrf-token"] == "csrf"
+        return httpx.Response(status, json={"status": "signed_out"})
+
+    monkeypatch.setattr(local_commands, "get_settings", lambda: selected)
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(upstream), **kw)
+    )
+    result = CliRunner().invoke(app, ["logout"])
+    assert result.exit_code == (1 if status == 503 else 0)
+    assert native.path.exists() is (status == 503)
+    assert len(calls) == 1
+
+
 @pytest.fixture
 def native_bridge(selected, tmp_path, monkeypatch):
     """Run the real stdio loop/session/folder owners with substituted HTTP transport."""
