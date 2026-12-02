@@ -419,7 +419,9 @@ class ServerSession:
                         continue
                     parsed_time = datetime.fromisoformat(value)
                     if key == "expected_updated_at":
-                        expected_time = datetime.fromisoformat((params or {})[key])
+                        expected_time = TrackerUpdateTaskContentInput.model_validate(
+                            params or {}
+                        ).expected_updated_at
                         if parsed_time.tzinfo:
                             parsed_time = parsed_time.astimezone(UTC).replace(tzinfo=None)
                         if expected_time.tzinfo:
@@ -476,6 +478,7 @@ class ServerSession:
         from datetime import UTC, datetime
 
         from stackos.artifacts.redaction import redact_secrets
+        from stackos.operations.tracker.schemas import TrackerUpdateTaskContentInput
         from stackos.repositories.tracker.schema import (
             TrackerServerTaskContentOut,
             TrackerTaskInputOut,
@@ -490,6 +493,10 @@ class ServerSession:
             return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
 
         try:
+            # Admission and the repository use this model's datetime semantics,
+            # including canonical numeric timestamp strings. Keep the submitted
+            # arguments intact while interpreting their timestamp identically.
+            submitted = TrackerUpdateTaskContentInput.model_validate(params)
             body = response.json()
             if not isinstance(body, dict) or set(body) != {"data", "run_id", "project_id"}:
                 raise ValueError
@@ -528,13 +535,14 @@ class ServerSession:
                 or data["rev"] <= 0
                 or type(data["replayed"]) is not bool
                 or data["idempotency_key"] != params["idempotency_key"]
-                or timestamp(task["updated_at"]) <= timestamp(params["expected_updated_at"])
+                or timestamp(task["updated_at"])
+                <= timestamp(submitted.expected_updated_at.isoformat())
             ):
                 raise ValueError
             expected_hash = content_request_sha256(
                 project_id=params["project_id"],
                 task_key=params["task_key"],
-                expected_updated_at=datetime.fromisoformat(params["expected_updated_at"]),
+                expected_updated_at=submitted.expected_updated_at,
                 description=params.get("description"),
                 additional_input=params.get("additional_input"),
                 environment_id=saved.environment_id,

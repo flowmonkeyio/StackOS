@@ -135,15 +135,17 @@ identity. Unadapted consumers return `owner_boundary_required`. Native runtime
 admission and installed-product proof are separate work. The selected desktop
 renders a bounded local sign-in/project catalogue, without local maintenance or
 backup IPC. The local adapter admits only auth bootstrap/session/login/refresh/
-logout, GET projects and two finite `tracker.get` UI read shapes. The task-index read
+logout, GET projects, two finite `tracker.get` UI read shapes, and the sole
+`tracker.updateTaskContent` human write described below. All other operation
+writes remain unavailable through this adapter. The task-index read
 requires a positive safe project ID, no graph, and at most 200 unique nonempty
 task metric keys with no ticket demand. The focused read requires one nonempty
 scalar `task_key`, `task_index_only=false`, no graph and empty task/ticket metric
 demand. Both use `projection=ui`; unknown arguments and oversized bodies
 are refused before credentials. It checks the exact selected local Host, port and Origin,
 refuses caller credentials and forwarding headers, and constructs fixed upstream
-requests without redirects. Project reads and session writes require the current
-native CSRF token before upstream credential attachment. Native session identity
+requests without redirects. Project/Work reads, the content write and session
+writes require the current native CSRF token before upstream credential attachment. Native session identity
 is rechecked after upstream work; delayed replaced-session results are refused.
 The renderer fences pending reads on logout, expiry and account changes, never
 automatically selects a project and never mounts the full shell in catalogue mode.

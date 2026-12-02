@@ -400,6 +400,118 @@ def _content_counts(engine, project_id):
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unit", ["seconds", "milliseconds"])
+async def test_postgres_content_numeric_timestamp_receipt_and_replay(
+    content_postgres_engine, content_postgres_target, unit
+):
+    from datetime import datetime
+    from decimal import Decimal
+
+    import httpx
+    from pydantic import SecretStr
+    from starlette.requests import Request
+
+    from stackos.api.errors import conflict_handler
+    from stackos.cli.server_session import (
+        CONTENT_PATH,
+        NativeSession,
+        ServerSession,
+        SessionFailure,
+        catalogue_content_arguments,
+    )
+    from stackos.config import get_settings
+    from stackos.operations.dispatcher import OperationDispatcher
+    from stackos.operations.registry import build_operation_registry
+
+    project_id, task, principal = content_postgres_target
+    delta = task.updated_at - datetime(1970, 1, 1)
+    seconds = Decimal(delta.days * 86400 + delta.seconds) + Decimal(delta.microseconds) / 1000000
+    submitted = str(seconds if unit == "seconds" else seconds * 1000)
+    args = {
+        "project_id": project_id,
+        "task_key": task.key,
+        "expected_updated_at": submitted,
+        "idempotency_key": "numeric-intent",
+        "additional_input": "Numeric timestamp input",
+        "response_mode": "raw",
+    }
+    assert catalogue_content_arguments({"arguments": args}) == args
+    selected = get_settings()
+    assert selected.environment_id == principal.environment_id
+    native = ServerSession(selected)
+    saved = NativeSession(
+        server_url=native.origin,
+        environment_id=principal.environment_id,
+        user_id=principal.user_id,
+        cookie=SecretStr("opaque-synthetic-cookie"),
+        csrf_token=SecretStr("synthetic-csrf"),
+    )
+    dispatcher = OperationDispatcher(build_operation_registry())
+    with Session(content_postgres_engine) as writer:
+        writer.info["user_principal"] = principal
+        first = await dispatcher.dispatch(
+            "tracker.updateTaskContent",
+            args,
+            session=writer,
+            surface="rest",
+            settings=selected,
+            auth_scope="verified-user",
+        )
+    # Observe actual commit before decoding; a decoder failure cannot hide rollback.
+    persisted = _content_counts(content_postgres_engine, project_id)
+    assert len(persisted[2]) == len(persisted[3]) == 1
+    assert (
+        native._content_response(httpx.Response(200, json=first.payload), saved, args)
+        == first.payload
+    )
+    with Session(content_postgres_engine) as retry:
+        retry.info["user_principal"] = principal
+        replay = await dispatcher.dispatch(
+            "tracker.updateTaskContent",
+            args,
+            session=retry,
+            surface="rest",
+            settings=selected,
+            auth_scope="verified-user",
+        )
+    assert replay.payload["data"]["replayed"] is True
+    assert (
+        native._content_response(httpx.Response(200, json=replay.payload), saved, args)
+        == replay.payload
+    )
+    stale_args = {**args, "idempotency_key": "numeric-stale"}
+    with Session(content_postgres_engine) as stale:
+        stale.info["user_principal"] = principal
+        with pytest.raises(ConflictError) as error:
+            await dispatcher.dispatch(
+                "tracker.updateTaskContent",
+                stale_args,
+                session=stale,
+                surface="rest",
+                settings=selected,
+                auth_scope="verified-user",
+            )
+    response = await conflict_handler(
+        Request({"type": "http", "path": CONTENT_PATH, "headers": [], "query_string": b""}),
+        error.value,
+    )
+    with pytest.raises(SessionFailure) as projected:
+        native._data_response(
+            httpx.Response(response.status_code, content=response.body),
+            saved,
+            CONTENT_PATH,
+            params=stale_args,
+        )
+    assert projected.value.status == 409
+    assert (
+        projected.value.body["data"]["expected_updated_at"]
+        == error.value.data["expected_updated_at"]
+    )
+    assert projected.value.body["data"]["next_operations"] == ["tracker.get"]
+    assert _content_counts(content_postgres_engine, project_id) == persisted
+
+
 @pytest.mark.parametrize("identical", [False, True], ids=["distinct-intents", "identical-intent"])
 def test_postgres_content_contention(
     content_postgres_engine, content_postgres_target, identical, record_property

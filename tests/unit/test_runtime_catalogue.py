@@ -218,6 +218,42 @@ def content_call(client, args=None, **kwargs):
     )
 
 
+@pytest.mark.parametrize("submitted", ["1796083200", "1796083200.123456", "1796083200123"])
+def test_content_canonical_numeric_timestamp_success_replay_and_diagnostics(catalogue, submitted):
+    from stackos.api.errors import ErrorResponse
+    from stackos.operations.tracker.schemas import TrackerUpdateTaskContentInput
+
+    client, _native, state, save = catalogue
+    save("a")
+    args = content_arguments(expected_updated_at=submitted)
+    parsed = TrackerUpdateTaskContentInput.model_validate(args)
+    canonical = {**args, "expected_updated_at": parsed.expected_updated_at.isoformat()}
+    receipt = content_receipt(canonical)
+    state["data_response"] = httpx.Response(200, json=receipt)
+    assert content_call(client, args).json() == receipt
+    receipt["data"]["replayed"] = True
+    state["data_response"] = httpx.Response(200, json=receipt)
+    assert content_call(client, args).json() == receipt
+    error = ErrorResponse(
+        detail="task changed; refresh its details before saving again",
+        code=-32008,
+        data={
+            "task_key": args["task_key"],
+            "expected_updated_at": canonical["expected_updated_at"],
+            "current_updated_at": "2026-12-01T00:00:01",
+            "next_operations": ["tracker.get"],
+        },
+    )
+    state["data_response"] = httpx.Response(409, json=error.model_dump(mode="json"))
+    conflict = content_call(client, args)
+    assert conflict.status_code == 409
+    assert conflict.json()["data"]["expected_updated_at"] == canonical["expected_updated_at"]
+    assert conflict.json()["data"]["next_operations"] == ["tracker.get"]
+    writes = [request for request in state["calls"] if request.method == "POST"]
+    assert len(writes) == 3
+    assert all(json.loads(request.content)["arguments"] == args for request in writes)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -232,6 +268,7 @@ def content_call(client, args=None, **kwargs):
         {"response_mode": "compact"},
         {"task_key": " "},
         {"expected_updated_at": 123},
+        {"expected_updated_at": "not-a-timestamp"},
     ],
 )
 def test_content_invalid_arguments_never_load_session(catalogue, monkeypatch, change):
