@@ -6,7 +6,8 @@ import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Event
+from threading import Event, Lock
+from time import monotonic
 
 import pytest
 from sqlmodel import Session
@@ -606,11 +607,32 @@ def test_original_phase_session_and_attempt_resume(
     git(root, "commit", "--allow-empty", "-m", "baseline")
     head = git(root, "rev-parse", "HEAD")
     ready = Event()
+    cleanup = Event()
+    control_lock = Lock()
+    controls = []
+    callback_errors = []
     launches = []
     interrupted = False
     continued = False
 
-    def execute(_directory, _instructions, prompt, _schema, *, on_session, process_control, **kw):
+    def execute(*args, process_control, **kwargs):
+        if continued:
+            return execute_phase(*args, process_control=process_control, **kwargs)
+        with control_lock:
+            controls.append(process_control)
+            cleaning_up = cleanup.is_set()
+        if cleaning_up:
+            process_control.stop()
+            raise RuntimeError("Fixture callback arrived after cleanup")
+        try:
+            return execute_phase(*args, process_control=process_control, **kwargs)
+        except BaseException as error:
+            callback_errors.append(error)
+            raise
+
+    def execute_phase(
+        _directory, _instructions, prompt, _schema, *, on_session, process_control, **kw
+    ):
         nonlocal interrupted
         packet = json.loads(prompt)
         current = packet["phase"]
@@ -618,7 +640,7 @@ def test_original_phase_session_and_attempt_resume(
         thread = f"original-{current}"
         if phase == "prevented" and not continued:
             ready.set()
-            assert process_control.cancelled.wait(5)
+            process_control.cancelled.wait()
             process_control.spawn([sys.executable, "-c", "raise SystemExit('must never launch')"])
         on_session(thread)
         if not continued:
@@ -634,17 +656,21 @@ def test_original_phase_session_and_attempt_resume(
                     result=generic_result("repair", outputs={"commit_sha": head}),
                 )
             process = process_control.spawn(
-                [sys.executable, "-c", "import time; print('ready',flush=True); time.sleep(30)"],
+                [sys.executable, "-c", "import sys; print('ready',flush=True); sys.stdin.read()"],
                 cwd=root,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,
             )
-            assert process.stdout.readline().strip() == "ready"
-            process.stdout.close()
-            if current == "delivery":
-                (root / "owned.txt").write_text("interrupted native work")
-            ready.set()
-            process.wait(timeout=10)
+            try:
+                assert process.stdout.readline().strip() == "ready"
+                if current == "delivery":
+                    (root / "owned.txt").write_text("interrupted native work")
+                ready.set()
+                process.wait()
+            finally:
+                process.stdout.close()
+                process.stdin.close()
             return AgentRunResult(1, thread_id=thread, error="upgrade interruption")
         if current == "delivery" and git(root, "status", "--porcelain", "--", "owned.txt"):
             git(root, "add", "owned.txt")
@@ -683,9 +709,41 @@ def test_original_phase_session_and_attempt_resume(
         submit(session, project_id, root, old, task_key=task_key, **scope)
         with ThreadPoolExecutor() as workers:
             running = workers.submit(old.run)
-            assert ready.wait(5)
-            receipt = prepare(session, old)
-            running.result(timeout=5)
+            # One watchdog diagnoses a hang; readiness is still the real native
+            # session + persisted process + child handshake boundary above.
+            deadline = monotonic() + 60
+
+            def observe():
+                if callback_errors:
+                    raise callback_errors[0]
+                session.expire_all()
+                task = repo.get(project_id=project_id, task_key=task_key).tasks[0]
+                state = (task.metadata_json or {}).get("delivery", {})
+                diagnostic = f"phase={phase}, launches={launches!r}, delivery={state!r}"
+                if running.done():
+                    running.result()
+                    pytest.fail(f"Worker settled before upgrade cancellation: {diagnostic}")
+                assert state.get("status") != "stopped", diagnostic
+                assert monotonic() < deadline, f"Upgrade fixture watchdog expired: {diagnostic}"
+
+            try:
+                while not ready.wait(0.05):
+                    observe()
+                observe()
+                receipt = prepare(session, old)
+                running.result(timeout=max(0, deadline - monotonic()))
+                # The prevented case deliberately raises at the fenced spawn.
+                if callback_errors and phase != "prevented":
+                    raise callback_errors[0]
+            finally:
+                # Registering controls and closing admission are atomic. stop()
+                # fences a registered callback even if it has not spawned yet.
+                with control_lock:
+                    cleanup.set()
+                    owned = list(controls)
+                outcomes = [control.stop() for control in owned]
+                running.result(timeout=max(0, deadline - monotonic()))
+                assert all(outcome in {"stopped", "prevented"} for outcome in outcomes), outcomes
         session.expire_all()
         before = deepcopy(repo.brief(project_id=project_id, ticket_key=ticket_key).ticket)
         old_evidence = before.completion_evidence_json["automatic_delivery"]
@@ -731,6 +789,98 @@ def test_original_phase_session_and_attempt_resume(
             assert evidence["delivery"] == old_evidence["delivery"]
             assert sum(p == "delivery" for p, _, _ in launches) == 2  # first and second tickets
         assert evidence["upgrade_interruptions"][-1]["phase"] == resumed_phase
+
+
+def test_continuation_fixture_waits_for_delayed_native_readiness(
+    delivery_engine, project_id, tmp_path, monkeypatch
+):
+    native_edge = use_codex_native
+    delayed = []
+
+    def install(patch, execute):
+        def native(*args, on_session, **kwargs):
+            def session_ready(thread):
+                on_session(thread)
+                if not delayed:
+                    delayed.append(monotonic())
+                    # Deliberately inject latency past the former five-second
+                    # assumption, before process persistence and readiness.
+                    Event().wait(5.1)
+                    delayed.append(monotonic())
+
+            return execute(*args, on_session=session_ready, **kwargs)
+
+        native_edge(patch, native)
+
+    monkeypatch.setattr(sys.modules[__name__], "use_codex_native", install)
+    test_original_phase_session_and_attempt_resume(
+        delivery_engine, project_id, tmp_path, monkeypatch, "repair", False
+    )
+    assert delayed[1] - delayed[0] > 5
+
+
+@pytest.mark.parametrize("after_spawn", [False, True])
+def test_continuation_fixture_propagates_callback_failure_and_retires_child(
+    delivery_engine, project_id, tmp_path, monkeypatch, after_spawn
+):
+    from stackos.host_mcp.agent_execution import ManagedProcessControl
+
+    original_spawn = ManagedProcessControl.spawn
+    processes = []
+    controls = []
+
+    def broken_spawn(control, *args, **kwargs):
+        controls.append(control)
+        if after_spawn:
+            processes.append(original_spawn(control, *args, **kwargs))
+        raise RuntimeError("injected pre-readiness callback failure")
+
+    monkeypatch.setattr(ManagedProcessControl, "spawn", broken_spawn)
+    started = monotonic()
+    with pytest.raises(RuntimeError, match="injected pre-readiness callback failure"):
+        test_original_phase_session_and_attempt_resume(
+            delivery_engine, project_id, tmp_path, monkeypatch, "delivery", False
+        )
+    assert monotonic() - started < 60
+    assert controls and all(control.cancelled.is_set() for control in controls)
+    assert len(processes) == int(after_spawn)
+    assert all(process.poll() is not None for process in processes)
+    for process in processes:
+        process.stdout.close()
+        process.stdin.close()
+
+
+def test_continuation_fixture_cleanup_fences_a_late_spawn(
+    delivery_engine, project_id, tmp_path, monkeypatch
+):
+    from stackos.host_mcp.agent_execution import InvocationCancelled, ManagedProcessControl
+
+    original_spawn = ManagedProcessControl.spawn
+    prevented = []
+
+    def late_spawn(control, *args, **kwargs):
+        # Publish an owned fixture failure while this callback is still before
+        # spawn. The controller must observe it and fence this exact control.
+        with Session(delivery_engine) as session:
+            task_delivery._update_delivery(
+                TrackerRepository(session),
+                project_id,
+                "deliver",
+                status="stopped",
+                reason="injected failure before late spawn",
+            )
+        control.cancelled.wait()
+        with pytest.raises(InvocationCancelled):
+            original_spawn(control, *args, **kwargs)
+        prevented.append(control.identity)
+        raise RuntimeError("late spawn was fenced")
+
+    monkeypatch.setattr(ManagedProcessControl, "spawn", late_spawn)
+    with pytest.raises(AssertionError, match="injected failure before late spawn"):
+        test_original_phase_session_and_attempt_resume(
+            delivery_engine, project_id, tmp_path, monkeypatch, "delivery", False
+        )
+    assert prevented == [None]
 
 
 @pytest.mark.parametrize("phase", ["delivery", "review", "repair"])
