@@ -172,9 +172,9 @@ def test_target_postflight_finish_and_queue_across_actual_app_lifespans(
     tmp_path,
     monkeypatch,
 ):
-    from threading import Event
-    from time import monotonic, sleep
+    from threading import Condition
 
+    from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
     from fastapi.testclient import TestClient
 
     from stackos.host_mcp.result import AgentRunResult
@@ -195,15 +195,20 @@ def test_target_postflight_finish_and_queue_across_actual_app_lifespans(
     git(root, "config", "user.email", "fixture@example.test")
     git(root, "commit", "--allow-empty", "-m", "baseline")
     head = git(root, "rev-parse", "HEAD")
-    done, launches = Event(), []
+    launches = []
+    settled = Condition()
+    job_events = {}
+
+    def observe(event):
+        with settled:
+            job_events[event.job_id] = event
+            settled.notify_all()
 
     def native(_directory, _instructions, prompt, _schema, *, on_session, **_kwargs):
         packet = json.loads(prompt)
         identity = f"{packet['brief']['ticket']['key']}-{packet['phase']}"
         launches.append(identity)
         on_session(identity)
-        if identity == "second-review":
-            done.set()
         return AgentRunResult(
             0, thread_id=identity, result=generic_result(outputs={"commit_sha": head})
         )
@@ -217,6 +222,7 @@ def test_target_postflight_finish_and_queue_across_actual_app_lifespans(
             )
             scheduler = client.app.state.scheduler
             scheduler.pause()
+            scheduler.add_listener(observe, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
             status = call(
                 client, "upgradeStatus", {"upgrade_id": "target-fixture"} if generation else {}
             ).json()
@@ -270,24 +276,40 @@ def test_target_postflight_finish_and_queue_across_actual_app_lifespans(
                 }
             assert repeated == first
             assert not launches
-            scheduler.resume()
-            assert done.wait(5)
-            deadline = monotonic() + 5
             with Session(client.app.state.engine) as session:
-                while True:
-                    session.expire_all()
-                    task = (
-                        TrackerRepository(session)
-                        .get(project_id=project_id, task_key="deliver")
-                        .tasks[0]
-                    )
-                    if (
-                        task.metadata_json["delivery"]["status"] == "complete"
-                        or monotonic() >= deadline
-                    ):
-                        break
-                    sleep(0.02)
-                assert task.metadata_json["delivery"]["status"] == "complete"
+                queued = TrackerRepository(session).get(project_id=project_id, task_key="deliver")
+                delivery = queued.tasks[0].metadata_json["delivery"]
+                job_ref = delivery["job_ref"]
+                assert delivery["status"] == "queued"
+                assert delivery["upgrade_checkpoint"]["status"] == "consumed"
+            scheduler.resume()
+            # Observe actual callback retirement, not entry into the last native
+            # phase. The finite watchdog detects hangs, not a five-second SLA.
+            with settled:
+                completed = settled.wait_for(lambda ref=job_ref: ref in job_events, timeout=60)
+            with Session(client.app.state.engine) as session:
+                snapshot = TrackerRepository(session).get(project_id=project_id, task_key="deliver")
+                task = snapshot.tasks[0]
+                delivery = task.metadata_json["delivery"]
+                diagnostics = {
+                    "job_ref": job_ref,
+                    "launches": launches,
+                    "task_status": task.status,
+                    "delivery_status": delivery["status"],
+                    "delivery_reason": delivery.get("reason"),
+                    "tickets": [
+                        (ticket.key, ticket.status, ticket.blocker_reason)
+                        for ticket in snapshot.tickets
+                    ],
+                }
+                event = job_events.get(job_ref)
+                assert completed, diagnostics
+                assert event.code == EVENT_JOB_EXECUTED, (event.exception, diagnostics)
+                assert task.status == "complete", diagnostics
+                assert task.metadata_json["delivery"]["status"] == "complete", diagnostics
+                assert not task.metadata_json["delivery"]["slot_reserved"], diagnostics
+                assert task.metadata_json["delivery"]["upgrade_checkpoint"]["status"] == "consumed"
+                assert all(ticket.status == "complete" for ticket in snapshot.tickets), diagnostics
             assert launches == [
                 "first-delivery",
                 "first-review",

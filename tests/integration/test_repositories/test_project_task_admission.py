@@ -246,7 +246,9 @@ def test_independent_projects_execute_beyond_old_pool_and_lower_without_preempti
             with lock:
                 starts.append(key)
             started[key].set()
-            assert release[key].wait(30), key
+            # Setup and inspection may take arbitrarily long; only the test
+            # controller (or its finally cleanup) may return this capacity.
+            release[key].wait()
             with Session(delivery_engine) as session:
                 task_delivery._update_delivery(
                     TrackerRepository(session), project, key, status="complete"
@@ -293,13 +295,30 @@ def test_independent_projects_execute_beyond_old_pool_and_lower_without_preempti
                     for row in task_delivery.delivery_capacity(session, scheduler)["projects"]
                 }
 
+        def diagnostics():
+            return {
+                "starts": starts,
+                "released": [key for key, event in release.items() if event.is_set()],
+                "retired": [key for key, event in retired.items() if event.is_set()],
+                "errors": errors,
+                "counts": counts(),
+            }
+
+        def assert_held(keys):
+            assert all(started[key].is_set() for key in keys), diagnostics()
+            assert not any(release[key].is_set() or retired[key].is_set() for key in keys), (
+                diagnostics()
+            )
+            assert errors == [], diagnostics()
+
         try:
             for project, keys in [(project_id, first_keys), (other, other_keys)]:
                 for key in keys:
                     await asyncio.to_thread(start, project, key)
             for key in first_keys[:17] + other_keys:
-                assert await asyncio.to_thread(started[key].wait, 5), key
-            assert len(starts) == 33
+                assert await asyncio.to_thread(started[key].wait, 5), diagnostics()
+            assert_held(first_keys[:17] + other_keys)
+            assert len(starts) == 33, diagnostics()
             assert not started[first_keys[-1]].is_set()
             assert counts() == {project_id: (17, 1), other: (16, 0)}
 
@@ -324,22 +343,30 @@ def test_independent_projects_execute_beyond_old_pool_and_lower_without_preempti
                         == before[key]
                     )
             assert counts() == {project_id: (17, 1), other: (16, 0)}
+            assert_held(first_keys[:17] + other_keys)
             for key in first_keys[:16]:
                 release[key].set()
             for key in first_keys[:16]:
-                assert await asyncio.to_thread(retired[key].wait, 5)
+                assert await asyncio.to_thread(retired[key].wait, 5), diagnostics()
             assert counts() == {project_id: (1, 1), other: (16, 0)}
+            assert_held([first_keys[16], *other_keys])
             assert not started[first_keys[-1]].is_set()
             release[first_keys[16]].set()
-            assert await asyncio.to_thread(started[first_keys[-1]].wait, 5)
+            assert await asyncio.to_thread(started[first_keys[-1]].wait, 5), diagnostics()
             assert counts() == {project_id: (1, 0), other: (16, 0)}
+            assert_held([first_keys[-1], *other_keys])
         finally:
             for event in release.values():
                 event.set()
+            # APScheduler shutdown notification alone need not mean its running
+            # callbacks have retired. Join each actually started callback first.
+            for key, event in started.items():
+                if event.is_set():
+                    assert await asyncio.to_thread(retired[key].wait, 5), diagnostics()
             stopped = asyncio.Event()
             scheduler.add_listener(lambda _: stopped.set(), EVENT_SCHEDULER_SHUTDOWN)
             scheduler.shutdown(wait=True)
             await asyncio.wait_for(stopped.wait(), 5)
-        assert errors == []
+        assert errors == [], diagnostics()
 
     asyncio.run(scenario())

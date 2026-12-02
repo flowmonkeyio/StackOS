@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
+from threading import Condition, Event
 
 import pytest
-from apscheduler.events import EVENT_JOB_EXECUTED
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
@@ -933,7 +934,9 @@ def test_real_operation_returns_while_scheduler_delivers(
             **scope,
         )
 
-    entered, release, finished = Event(), Event(), Event()
+    entered, release = Event(), Event()
+    settled = Condition()
+    job_events = {}
     calls = []
 
     def run_agent(
@@ -955,7 +958,8 @@ def test_real_operation_returns_while_scheduler_delivers(
             (json.loads(prompt)["brief"]["ticket"]["key"], "delivery" if delivery else "review")
         )
         entered.set()
-        assert release.wait(5), "Test did not release the background agent"
+        # Only the controller may release this hold, including on assertion failure.
+        release.wait()
         result = generic_result(
             outputs={}
             if packet["workflow_step"]
@@ -978,10 +982,13 @@ def test_real_operation_returns_while_scheduler_delivers(
         ),
     )
     monkeypatch.setattr(task_delivery, "run_agent", service.run_agent)
-    api.app.state.scheduler.add_listener(
-        lambda event: finished.set() if event.job_id.startswith("task-delivery:") else None,
-        EVENT_JOB_EXECUTED,
-    )
+
+    def observe(event):
+        with settled:
+            job_events[event.job_id] = event
+            settled.notify_all()
+
+    api.app.state.scheduler.add_listener(observe, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
     arguments = {
         "task_key": task_key,
         **scope,
@@ -1007,10 +1014,15 @@ def test_real_operation_returns_while_scheduler_delivers(
         readback = operation("tracker.get", task_key=task_key, response_mode="raw")
         assert readback["tracker"]["config_json"] == configured["config_json"]
         assert readback["tracker"]["rev"] == configured["rev"]
+    caller = ThreadPoolExecutor(max_workers=1)
     try:
-        receipt = operation("tracker.startDelivery", **arguments)
+        # A blocking-return regression must fail at the controller, which still
+        # owns release in finally; it must never rely on the held worker expiring.
+        receipt = caller.submit(operation, "tracker.startDelivery", **arguments).result(timeout=5)
         assert receipt["status"] == "queued"
-        assert entered.wait(5) and not finished.is_set()
+        assert entered.wait(5)
+        assert receipt["job_ref"] not in job_events
+        assert not release.is_set()
         active = operation("tracker.get", task_key=task_key, response_mode="raw")
         assert active["tasks"][0]["active_execution"]["agent"] == "builder"
         first = next(ticket for ticket in active["tickets"] if ticket["key"] == "first")
@@ -1026,10 +1038,30 @@ def test_real_operation_returns_while_scheduler_delivers(
             "tracker.startDelivery", {"project_id": project_id, **arguments}
         )
         assert duplicate["data"]["job_ref"] == receipt["job_ref"]
+        assert receipt["job_ref"] not in job_events
+        assert calls == [("first", "delivery")]
     finally:
         release.set()
-    assert finished.wait(5), "Scheduled delivery did not finish"
+        caller.shutdown(wait=True)
+    # A hang watchdog for the whole real delivery/review pipeline, not an SLA.
+    with settled:
+        completed = settled.wait_for(lambda: receipt["job_ref"] in job_events, timeout=60)
     snapshot = operation("tracker.get", task_key=task_key, response_mode="raw")
+    event = job_events.get(receipt["job_ref"])
+    task = snapshot["tasks"][0]
+    diagnostics = {
+        "job_ref": receipt["job_ref"],
+        "calls": calls,
+        "task_status": task["status"],
+        "delivery_status": task["metadata_json"]["delivery"]["status"],
+        "delivery_reason": task["metadata_json"]["delivery"].get("reason"),
+        "tickets": [
+            (ticket["key"], ticket["status"], ticket.get("blocker_reason"))
+            for ticket in snapshot["tickets"]
+        ],
+    }
+    assert completed, diagnostics
+    assert event.code == EVENT_JOB_EXECUTED, (event.exception, diagnostics)
     assert snapshot["tasks"][0]["active_execution"] is None
     assert all(ticket["active_execution"] is None for ticket in snapshot["tickets"])
     with Session(api.app.state.engine) as reader:
@@ -1042,8 +1074,8 @@ def test_real_operation_returns_while_scheduler_delivers(
     assert [event.metadata_json["active"] for event in lifetime] == [True, False] * (
         5 if workflow else 4
     )
-    assert snapshot["tasks"][0]["status"] == "complete"
-    assert snapshot["tasks"][0]["metadata_json"]["delivery"]["status"] == "complete"
+    assert snapshot["tasks"][0]["status"] == "complete", diagnostics
+    assert snapshot["tasks"][0]["metadata_json"]["delivery"]["status"] == "complete", diagnostics
     reviewer = snapshot["tasks"][0]["metadata_json"]["delivery"]["agents"]["review_agent"]
     assert {key: reviewer[key] for key in ("name", "instructions", "host_key")} == {
         "name": "reviewer",
