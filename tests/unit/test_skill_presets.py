@@ -212,9 +212,7 @@ def test_codex_sdlc_orchestrator_tracks_source_and_existing_project_references()
     workflow = yaml.safe_load(
         (root / "plugins/engineering/workflows/tracked-delivery.yaml").read_text()
     )
-    workflow_match = re.search(
-        rf"Workflow: `{re.escape(workflow['key'])}` v(\d+\.\d+\.\d+)", text
-    )
+    workflow_match = re.search(rf"Workflow: `{re.escape(workflow['key'])}` v(\d+\.\d+\.\d+)", text)
     assert workflow_match
     assert_workflow_adoption(workflow["key"], workflow_match[1], workflow["version"])
     assert "Requirement: required main-agent guidance" in text
