@@ -12,6 +12,7 @@ import httpx
 import pytest
 from sqlalchemy import event
 from sqlmodel import Session
+from starlette.responses import StreamingResponse
 
 from stackos.api import context
 from stackos.context import ContextRepository
@@ -193,24 +194,64 @@ async def test_stream_end_during_projection_retires_owned_session_without_late_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("listener_delay", [0, 0.05], ids=["immediate", "delayed-listener"])
 async def test_http_disconnect_during_read_closes_worker_without_publishing(
-    api, project_id, monkeypatch
+    api, project_id, monkeypatch, listener_delay, record_property
 ):
     """Real authenticated ASGI stream dispatch and its disconnect cancellation scope."""
     engine = api.app.state.engine
     with Session(engine) as session:
         seed_statistics_workload(session, project_id, tasks=1, receipts=1)
-    entered, release = threading.Event(), threading.Event()
+    entered, release, closed = (threading.Event() for _ in range(3))
+    disconnected, listener_done = asyncio.Event(), asyncio.Event()
+    held_sessions, phases = [], []
     original = context.usage_refresh
+    original_listener = StreamingResponse.listen_for_disconnect
 
-    def slow(*args, **kwargs):
+    def note(phase):
+        phases.append(phase)
+
+    class OwnedSession(Session):
+        def close(self):
+            super().close()
+            if held_sessions and self is held_sessions[0]:
+                note("held-session-closed")
+                closed.set()
+
+    def slow(session, *args, **kwargs):
+        held_sessions.append(session)
+        note("worker-entered")
         entered.set()
         assert release.wait(2)
-        return original(*args, **kwargs)
+        try:
+            return original(session, *args, **kwargs)
+        finally:
+            note("projection-finished")
 
+    async def listen(self, receive):
+        # Exercise scheduling beyond the old 10ms assumption, but always call
+        # the real listener. Its return precedes the real task-group cancel.
+        await disconnected.wait()
+        await asyncio.sleep(listener_delay)
+        await original_listener(self, receive)
+        note("disconnect-observed")
+        listener_done.set()
+
+    monkeypatch.setattr(context, "Session", OwnedSession)
     monkeypatch.setattr(context, "usage_refresh", slow)
-    incoming, messages = asyncio.Queue(), []
-    await incoming.put({"type": "http.request", "body": b"", "more_body": False})
+    monkeypatch.setattr(StreamingResponse, "listen_for_disconnect", listen)
+    messages = []
+    initial_request = True
+
+    async def receive():
+        nonlocal initial_request
+        if initial_request:
+            initial_request = False
+            return {"type": "http.request", "body": b"", "more_body": False}
+        # Like an ASGI server's closed connection, wake every pending consumer
+        # and keep returning disconnect to later Request/middleware consumers.
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         messages.append(message)
@@ -231,20 +272,30 @@ async def test_http_disconnect_during_read_closes_worker_without_publishing(
         "client": ("127.0.0.1", 1234),
         "server": ("127.0.0.1", 5180),
     }
-    request = asyncio.create_task(api.app(scope, incoming.get, send))
-    try:
+    request = asyncio.create_task(api.app(scope, receive, send))
+
+    async def observe(signal, phase):
         async with asyncio.timeout(1):
-            while not entered.is_set():
+            while not signal.is_set():
                 if request.done():
                     request.result()
-                    pytest.fail(f"Stream did not reach projection: {messages!r}")
+                    pytest.fail(f"Stream ended before {phase}: {phases!r}, {messages!r}")
                 await asyncio.sleep(0.001)
-        await incoming.put({"type": "http.disconnect"})
-        # Let the actual streaming response observe disconnect while the worker
-        # owns its Session, then allow that read to finish normally.
-        await asyncio.sleep(0.01)
+
+    try:
+        await observe(entered, "projection")
+        note("connection-closed")
+        disconnected.set()
+        await observe(listener_done, "disconnect observation")
+        assert not release.is_set() and not closed.is_set(), phases
+        note("worker-released")
         release.set()
         await asyncio.wait_for(request, 1)
+        note("request-completed")
+        assert await asyncio.to_thread(closed.wait, 1), phases
+        assert len(held_sessions) == 1
+        assert phases.index("disconnect-observed") < phases.index("worker-released")
+        assert phases.index("worker-released") < phases.index("held-session-closed")
         assert any(message.get("status") == 200 for message in messages)
         assert not any(b"tracker-usage" in message.get("body", b"") for message in messages)
         assert engine.pool.checkedout() == 0
@@ -253,6 +304,9 @@ async def test_http_disconnect_during_read_closes_worker_without_publishing(
         if not request.done():
             request.cancel()
         await asyncio.gather(request, return_exceptions=True)
+        cleanup_closed = not entered.is_set() or await asyncio.to_thread(closed.wait, 1)
+        record_property("disconnect_phases", json.dumps(phases))
+        assert cleanup_closed, phases
 
 
 @pytest.mark.parametrize("history", [200, 20_000])
