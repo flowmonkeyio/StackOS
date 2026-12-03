@@ -92,7 +92,11 @@ def disconnect_computer(project_id: Annotated[int | None, typer.Option()] = None
     """Revoke this computer's connection, retaining local identity if the server is unavailable."""
     import httpx
 
-    from stackos.local_runtime.connection import LocalConnectionStore, disconnect
+    from stackos.local_runtime.connection import (
+        DisconnectPersistenceError,
+        LocalConnectionStore,
+        disconnect,
+    )
 
     from .server_session import ServerSession
 
@@ -112,8 +116,14 @@ def disconnect_computer(project_id: Annotated[int | None, typer.Option()] = None
         with httpx.Client(headers=selected.headers(), timeout=15, follow_redirects=False) as client:
             disconnect(client, store, project_id=project_id)
         typer.echo("Computer authorization revoked.")
+    except DisconnectPersistenceError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
     except (ValueError, OSError, httpx.HTTPError):
-        typer.echo("Disconnection not confirmed; local binding retained.", err=True)
+        typer.echo(
+            "Disconnection not confirmed; check server authorization and local binding state.",
+            err=True,
+        )
         raise typer.Exit(1) from None
 
 

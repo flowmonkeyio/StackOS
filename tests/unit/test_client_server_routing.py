@@ -270,6 +270,96 @@ def test_multi_binding_exact_selection_and_pinned_bridge(native_bridge, monkeypa
     assert store.load() == a
 
 
+@pytest.mark.parametrize("binding_count", [1, 2])
+@pytest.mark.parametrize("failure", ["before", "after", "unreadable", "unexpected"])
+def test_multi_binding_disconnect_publication_reporting(
+    native_bridge, monkeypatch, binding_count, failure
+):
+    import os
+    import stat
+    from pathlib import Path
+
+    settings = daemon_commands.get_settings()
+    store = LocalConnectionStore(settings.state_dir)
+    a = store.load()
+    _folder, other, state = native_bridge
+    info = other.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 13,
+            "connection_id": "b",
+            "credential": SecretStr("b-secret"),
+            "root": str(other),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+        }
+    )
+    records = [a] if binding_count == 1 else [a, b]
+    with store.mutation():
+        store.replace(records)
+    target = records[-1]
+    expected = records[:-1]
+    before = store.path.read_bytes()
+    native_path = ServerSession(settings).path
+    native_before = native_path.read_bytes()
+    real_fsync, real_unlink = os.fsync, Path.unlink
+    real_load = LocalConnectionStore.load_all
+    published = False
+
+    def fsync(fd):
+        nonlocal published
+        if failure != "before" and stat.S_ISDIR(os.fstat(fd).st_mode):
+            published = True
+            raise OSError("injected directory fsync failure")
+        return real_fsync(fd)
+
+    def replace(*args):
+        raise OSError("injected failure before atomic replacement")
+
+    def unlink(path, *args, **kwargs):
+        if failure == "before" and path == store.path:
+            raise OSError("injected failure before last-binding unlink")
+        return real_unlink(path, *args, **kwargs)
+
+    def load(selected):
+        if published and failure == "unreadable":
+            raise OSError("injected unreadable persistence")
+        if published and failure == "unexpected":
+            return [target.model_copy(update={"connection_id": "unexpected"})]
+        return real_load(selected)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("stackos.cli.local_commands.get_settings", lambda: settings)
+        patch.setattr(os, "fsync", fsync)
+        patch.setattr(LocalConnectionStore, "load_all", load)
+        if failure == "before":
+            if binding_count == 1:
+                patch.setattr(Path, "unlink", unlink)
+            else:
+                patch.setattr(os, "replace", replace)
+        result = CliRunner().invoke(app, ["disconnect", "--project-id", str(target.project_id)])
+
+    assert result.exit_code == 1
+    assert len(state["revokes"]) == 1
+    assert state["revokes"][0]["connection_id"] == target.connection_id
+    assert "authorization revoked" in result.output.lower()
+    assert "disconnection not confirmed" not in result.output.lower()
+    if failure == "before":
+        assert store.path.read_bytes() == before
+        assert store.load_all() == records
+        assert "local binding retained" in result.output.lower()
+    else:
+        assert store.load_all() == expected
+        assert "local binding retained" not in result.output.lower()
+        if failure == "after":
+            assert "local binding removed" in result.output.lower()
+            assert "durability" in result.output.lower()
+        else:
+            assert "state is uncertain" in result.output.lower()
+            assert "local binding removed" not in result.output.lower()
+    assert native_path.read_bytes() == native_before
+
+
 def test_native_session_is_private_and_wrong_environment_refuses(selected):
     session = save(selected)
     assert session.path.stat().st_mode & 0o777 == 0o600

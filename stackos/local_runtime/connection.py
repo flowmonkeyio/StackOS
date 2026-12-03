@@ -375,6 +375,10 @@ def connect(
     return binding
 
 
+class DisconnectPersistenceError(ValueError):
+    """Confirmed revocation with a separate, safely described local write failure."""
+
+
 def disconnect(client, store: LocalConnectionStore, *, project_id: int | None = None) -> None:
     # The owner's session may revoke an already-revoked connection. Use it when
     # available; never erase local identity on unconfirmed network failure.
@@ -392,4 +396,23 @@ def disconnect(client, store: LocalConnectionStore, *, project_id: int | None = 
                 "connection_id": binding.connection_id,
             },
         )
-        store.replace([b for b in records if b != binding])
+        remaining = [b for b in records if b != binding]
+        try:
+            store.replace(remaining)
+        except (ValueError, OSError):
+            # Replacement (or last-binding unlink) can publish before directory
+            # fsync fails. Keep the mutation lock through the exact reread; do
+            # not infer rollback from an exception or repeat a confirmed revoke.
+            message = "local persistence state is uncertain"
+            try:
+                persisted = store.load_all()
+            except (ValueError, OSError):
+                pass
+            else:
+                if persisted == records:
+                    message = "local binding retained, but local persistence failed"
+                elif persisted == remaining:
+                    message = "local binding removed, but filesystem durability is unconfirmed"
+            raise DisconnectPersistenceError(
+                f"Computer authorization revoked; {message}. Reconciliation required."
+            ) from None

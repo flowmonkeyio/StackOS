@@ -311,6 +311,11 @@ that binding. With a singleton, omission preserves the existing behavior; with
 multiple bindings omission or an unknown target refuses without revocation or
 deletion. Failed/unconfirmed revocation retains local records. Disconnect never
 stops a running job; neither command changes browser sessions.
+After confirmed revocation, a local write failure is reported separately. An
+exact reread distinguishes a retained record from published removal with
+unconfirmed filesystem durability; unreadable or unexpected state remains
+uncertain. The command exits unsuccessfully for these local failures and does
+not retry revocation, reconnect, or claim rollback.
 
 Registered stdio MCP validates the current native session, computer authorization
 and exact existing folder before forwarding scoped operations. Workspace startup
