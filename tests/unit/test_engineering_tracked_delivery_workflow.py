@@ -5,13 +5,27 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
+import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
 from stackos.workflows.template_schema import validate_workflow_template_obj
+from tests.helpers.preset_adoption import assert_workflow_adoption
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / "plugins/engineering/workflows/tracked-delivery.yaml"
+
+
+def test_workflow_adoption_accepts_only_equal_or_reviewed_pending_versions() -> None:
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.9", "0.8.9")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.8", "0.8.9")
+    for key, local_version, source_version in (
+        ("unrelated.workflow", "0.8.8", "0.8.9"),
+        ("engineering.tracked-delivery", "0.8.7", "0.8.9"),
+        ("engineering.tracked-delivery", "0.8.8", "0.8.10"),
+    ):
+        with pytest.raises(AssertionError):
+            assert_workflow_adoption(key, local_version, source_version)
 
 
 def _workflow() -> dict:
@@ -76,7 +90,7 @@ def test_tracked_delivery_keeps_one_key_and_eleven_steps() -> None:
 
     assert validation.valid is True, validation.errors
     assert workflow["key"] == "engineering.tracked-delivery"
-    assert workflow["version"] == "0.8.8"
+    assert workflow["version"] == "0.8.9"
     assert [step["id"] for step in workflow["steps"]] == [
         "scope-work",
         "define-requirements",
