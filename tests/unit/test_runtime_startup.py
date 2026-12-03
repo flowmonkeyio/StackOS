@@ -112,6 +112,72 @@ def test_bound_outage_lifespan_local_readiness_and_recovery(saved_binding, monke
     assert not (settings.data_dir / "stackos.db").exists()
 
 
+def test_multi_binding_health_and_doctor(saved_binding, monkeypatch):
+    from stackos.local_runtime import service
+
+    settings, a, store = saved_binding
+    root = Path(a.root).parent / "b"
+    root.mkdir()
+    info = root.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 2,
+            "connection_id": "b",
+            "root": str(root),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+            "credential": __import__("pydantic").SecretStr("b-secret"),
+        }
+    )
+    with store.mutation():
+        store.replace([a, b])
+    calls = []
+
+    def check(client, binding):
+        calls.append(binding.connection_id)
+        if binding == b:
+            raise ValueError("revoked B")
+        return {"status": "authorized"}
+
+    monkeypatch.setattr(service, "check_connection", check)
+    monkeypatch.setattr(service, "consume_invocations", lambda *_: None)
+    with TestClient(create_app(settings)) as client:
+        response = client.get("/api/v1/health")
+        assert response.status_code == 503
+        assert "project_id" not in response.json()
+        assert response.json()["connections"][1]["connection_state"] == "needs_attention"
+        before = len(calls)
+        response = client.get("/api/v1/health?readiness=local")
+        assert response.status_code == 200
+        assert response.json()["connection_count"] == 2
+        assert len(calls) == before
+        exact = client.get("/api/v1/health", params={"connection_id": a.connection_id})
+        assert exact.status_code == 200
+        assert exact.json()["connection_id"] == a.connection_id
+        assert exact.json()["connection_state"] == "authorized"
+        before = len(calls)
+        assert client.get("/api/v1/health?connection_id=missing").status_code == 503
+        for query in (
+            "connection_id=",
+            "connection_id=b&readiness=local",
+            "connection_id=b&connection_id=b",
+        ):
+            assert client.get("/api/v1/health?" + query).status_code == 400
+        assert len(calls) == before
+        root.rmdir()
+        response = client.get("/api/v1/health?readiness=local")
+        assert response.status_code == 200
+        assert response.json()["connections"][1]["connection_state"] == "needs_attention"
+    monkeypatch.setattr(
+        "stackos.cli.doctor_commands.daemon_processes._daemon_health_ok", lambda *_: True
+    )
+    result = CliRunner().invoke(app, ["doctor", "--json"])
+    assert result.exit_code == 1
+    payload = json.loads(result.stdout)
+    assert payload["info"]["connection_count"] == 2
+    assert payload["info"]["connections"][0]["connection_state"] == "authorized"
+
+
 @pytest.mark.parametrize("reply", [401, 403, 404, 302, "malformed", "foreign"])
 def test_bound_startup_does_not_convert_semantic_refusal_to_availability(
     saved_binding, monkeypatch, reply
@@ -585,6 +651,8 @@ def test_runtime_app_has_no_canonical_routes_database_or_scheduler(selected):
             "environment_id": "startup-proof",
             "server_url": settings.server_url,
             "connection_state": "not_connected",
+            "connection_count": 0,
+            "connections": [],
         }
         for route in ("/mcp", "/api/v1/projects/1", "/api/v1/tasks"):
             assert (
@@ -693,6 +761,110 @@ async def test_native_proxy_retires_upstream_when_downstream_dies_before_body(
     with pytest.raises((RuntimeError, ExceptionGroup)):
         await response(scope, receive, send)
     assert closed == ["upstream", "client"]
+
+
+@pytest.mark.asyncio
+async def test_multi_binding_native_availability_fanout_and_generation(saved_binding, monkeypatch):
+    from stackos.local_runtime import service
+
+    settings, a, store = saved_binding
+    folder = Path(a.root).parent / "b"
+    folder.mkdir()
+    info = folder.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 2,
+            "connection_id": "b",
+            "root": str(folder),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+            "credential": __import__("pydantic").SecretStr("b-secret"),
+        }
+    )
+    opened = []
+    fail_a = asyncio.Event()
+
+    class Upstream:
+        def __init__(self, key):
+            self.key, self.closed = key, False
+
+        def raise_for_status(self):
+            if self.key == a.connection_id and fail_a.is_set():
+                raise httpx.HTTPStatusError(
+                    "revoked",
+                    request=httpx.Request("POST", settings.server_url),
+                    response=httpx.Response(403),
+                )
+
+        async def aclose(self):
+            self.closed = True
+
+        async def aiter_bytes(self):
+            if self.key == a.connection_id:
+                await fail_a.wait()
+                raise httpx.ReadError("lost A")
+            await asyncio.Event().wait()
+            yield b""
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def build_request(self, method, url, **kwargs):
+            credential = kwargs["headers"]["Authorization"]
+            return (
+                a.connection_id
+                if credential.endswith(a.credential.get_secret_value())
+                else b.connection_id
+            )
+
+        async def send(self, key, **kwargs):
+            response = Upstream(key)
+            opened.append(response)
+            return response
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(service.httpx, "AsyncClient", Client)
+    application = create_app(settings)
+    application.state.token = "native"
+    endpoint = next(
+        r.endpoint for r in application.routes if r.path == "/api/v1/desktop/availability"
+    )
+
+    def request():
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/desktop/availability",
+                "headers": [(b"authorization", b"Bearer native")],
+                "app": application,
+            }
+        )
+
+    old = await endpoint(request())
+    iterator = old.body_iterator
+    assert await anext(iterator) == b": presence\n\n"
+    with store.mutation():
+        store.replace([a, b])
+    await anext(iterator)
+    assert [r.key for r in opened] == [a.connection_id, b.connection_id]
+    old_b = opened[1]
+    fail_a.set()
+    await asyncio.sleep(0)
+    await anext(iterator)
+    assert not old_b.closed
+    newer = await endpoint(request())
+    new_b = opened[-1]
+    assert new_b.key == b.connection_id and new_b is not old_b
+    newer_iterator = newer.body_iterator
+    await anext(newer_iterator)
+    await iterator.aclose()
+    assert old_b.closed and not new_b.closed
+    await newer_iterator.aclose()
+    assert new_b.closed
 
 
 def test_foreign_saved_binding_refuses_startup_without_rebinding(selected):

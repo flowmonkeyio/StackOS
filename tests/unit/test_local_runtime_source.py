@@ -201,6 +201,37 @@ def test_source_rechecks_frozen_route_digest_and_host_availability(source, tmp_p
         check(source)
 
 
+def test_multi_binding_a_overlay_refuses_b_unchanged(source, tmp_path):
+    root, a, store, *_ = source
+    folder = tmp_path / "b"
+    git(tmp_path, "clone", "-q", str(root), str(folder))
+    info = folder.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 2,
+            "connection_id": "b",
+            "root": str(folder),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+            "credential": SecretStr("b-secret"),
+        }
+    )
+    with store.mutation():
+        store.replace([a, b])
+    route = tmp_path / "a-only.toml"
+    route.write_text(
+        f'[mcp_servers.stackos]\ncwd = "{root}"\n'
+        f'args = ["mcp-bridge", "--runtime", "codex", "--workspace-root", "{root}"]\n'
+    )
+    before = route.read_bytes()
+    reference = {"path": str(route), "sha256": hashlib.sha256(before).hexdigest()}
+    with pytest.raises(ValueError):
+        check_codex_source(store, b, mcp_config_ref=reference)
+    assert route.read_bytes() == before
+    store.require_binding(a)
+    assert check(source, mcp_config_ref=reference)["mcp_config_ref"] == reference
+
+
 def test_non_git_folder_has_no_invented_commit_and_explicit_candidate_refuses(source):
     root, binding, store, *_ = source
     # Keep the native fixture's cwd assertion and retire only this disposable repo's metadata.

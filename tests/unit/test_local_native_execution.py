@@ -168,7 +168,7 @@ def test_returned_candidate_is_checked_locally_and_failure_keeps_native_usage(lo
 
 
 def test_runtime_consumer_uses_local_routes_and_stops_on_uncertainty(local, monkeypatch):
-    from threading import Event
+    from threading import Event, Thread
     from types import SimpleNamespace
 
     from stackos.local_runtime.service import consume_invocations
@@ -181,19 +181,31 @@ def test_runtime_consumer_uses_local_routes_and_stops_on_uncertainty(local, monk
         native_mcp_config_ref={"local": "reference"},
     )
     calls = []
+    polled = Event()
 
     class Consumer:
-        def __init__(self, client, chosen_store, runner):
+        def __init__(self, client, chosen_store, runner, *, binding):
             assert chosen_store.path == store.path
             assert runner.mcp_config_ref == selected.native_mcp_config_ref
             assert runner.launch_allowed()
 
         def exchange_once(self):
             calls.append("poll")
+            polled.set()
             raise ValueError("uncertain; attention required")
 
     monkeypatch.setattr("stackos.local_runtime.service.OutboundWorker", Consumer)
-    consume_invocations(selected, Event())
+    stop = Event()
+    thread = Thread(target=consume_invocations, args=(selected, stop))
+    thread.start()
+    try:
+        assert polled.wait(3)
+        assert thread.is_alive()  # Supervisor remains available for siblings.
+        assert not stop.wait(1.1)
+    finally:
+        stop.set()
+        thread.join(3)
+    assert not thread.is_alive()
     assert calls == ["poll"]  # No second poll, launch, signal or retry.
 
 
@@ -220,7 +232,7 @@ def test_runtime_consumer_retains_worker_on_temporary_transport_loss(
     instances = []
 
     class Consumer:
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             self.calls = 0
             instances.append(self)
 
@@ -237,6 +249,116 @@ def test_runtime_consumer_retains_worker_on_temporary_transport_loss(
     assert len(instances) == 1 and instances[0].calls == 2
 
 
+def test_multi_binding_add_while_active_and_isolate_failure(local, monkeypatch):
+    from pathlib import Path
+    from threading import Event, Thread
+    from types import SimpleNamespace
+
+    from pydantic import SecretStr
+
+    from stackos.local_runtime import service
+    from stackos.local_runtime import worker as transport
+
+    root, store, _ = local
+    a = store.load()
+    folder = root.parent / "b"
+    folder.mkdir()
+    info = folder.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 2,
+            "connection_id": "b",
+            "credential": SecretStr("b-secret"),
+            "root": str(folder),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+        }
+    )
+    selected = SimpleNamespace(
+        state_dir=store.path.parent,
+        environment_id=a.environment_id,
+        server_url=a.server_url,
+        native_mcp_config_ref=None,
+    )
+    entered, release, completed = Event(), Event(), Event()
+    stop = Event()
+    reports, launches, runners, offered = [], [], [], set()
+
+    class Runner:
+        def __init__(self, *args, **kwargs):
+            runners.append(self)
+
+        def __call__(self, request, folder, binding):
+            launches.append((self, request, folder, binding))
+            if binding == a:
+                entered.set()
+                assert release.wait(8)
+            return AgentRunResult(
+                0,
+                thread_id="session-" + binding.connection_id,
+                result={"status": "success"},
+                usage={"input_tokens": binding.project_id},
+            )
+
+    def call(client, origin, name, args, credential=None):
+        identity = args["connection_id"]
+        bound = a if identity == a.connection_id else b
+        assert credential == bound.credential
+        assert args["project_id"] == bound.project_id
+        if name == "report":
+            reports.append((bound, args["report"]))
+            if bound == b:
+                completed.set()
+            return {
+                "invocation_id": args["report"]["invocation_id"],
+                "state": args["report"]["state"],
+            }
+        if "invocation_id" in args:
+            return {"invocation_id": args["invocation_id"], "state": "running"}
+        if identity in offered:
+            return {"state": "idle"}
+        offered.add(identity)
+        request = command(resume_thread_id="session-" + identity)
+        request["invocation_id"] = "invocation-" + identity
+        request["scope"]["project_id"] = bound.project_id
+        return request
+
+    monkeypatch.setattr(service, "NativeAgentRunner", Runner)
+    monkeypatch.setattr(transport, "check_connection", lambda *_: None)
+    monkeypatch.setattr(transport, "_call", call)
+    thread = Thread(target=service.consume_invocations, args=(selected, stop))
+    thread.start()
+    try:
+        assert entered.wait(3)
+        original_runner = launches[0][0]
+        with store.mutation():
+            store.replace([a, b])
+        assert completed.wait(4)  # B causally completes before A is released.
+        assert not release.is_set()
+        assert len(runners) == 2
+        assert launches[0][0] is original_runner
+        assert launches[0][3] == a and launches[1][3] == b
+        assert launches[0][2] == Path(a.root) and launches[1][2] == Path(b.root)
+        assert reports[0][0] == b
+        assert reports[0][1]["outcome"]["thread_id"] == "session-b"
+        release.set()
+        for _ in range(50):
+            if len(reports) == 2:
+                break
+            stop.wait(0.02)
+        assert reports[1][0] == a
+        assert reports[1][1]["outcome"]["thread_id"] == "session-" + a.connection_id
+        with store.mutation():
+            store.replace([b])
+        assert not stop.wait(1.1)
+        assert len(runners) == 2  # No recreation of retired A.
+    finally:
+        release.set()
+        stop.set()
+        thread.join(4)
+    assert not thread.is_alive()
+
+
 @pytest.mark.parametrize("unavailable", ["transport", 502, 503, 504])
 def test_pending_report_requires_current_authorization_after_outage(local, unavailable):
     import httpx
@@ -250,6 +372,12 @@ def test_pending_report_requires_current_authorization_after_outage(local, unava
     calls = []
 
     def respond(request):
+        assert request.headers["Authorization"] == "Bearer " + binding.credential.get_secret_value()
+        identity = json.loads(request.content)["arguments"]
+        assert (identity["project_id"], identity["connection_id"]) == (
+            binding.project_id,
+            binding.connection_id,
+        )
         name = request.url.path.split("localRuntime.")[1].split("/")[0]
         calls.append(name)
         if name == "status":
@@ -291,6 +419,26 @@ def test_pending_report_requires_current_authorization_after_outage(local, unava
         with pytest.raises(ValueError):
             worker.exchange_once()
         assert calls == ["status", "status"] and worker._report is report
+        # A pending report must remain A after a sibling appears in the store.
+        from pathlib import Path
+
+        from pydantic import SecretStr
+
+        folder = Path(binding.root).parent / "b"
+        folder.mkdir()
+        info = folder.stat()
+        b = binding.model_copy(
+            update={
+                "project_id": 2,
+                "connection_id": "b",
+                "root": str(folder),
+                "root_device": info.st_dev,
+                "root_inode": info.st_ino,
+                "credential": SecretStr("b-secret"),
+            }
+        )
+        with store.mutation():
+            store.replace([binding, b])
         phase = "report-loss"
         with pytest.raises((httpx.TransportError, UpstreamUnavailable)):
             worker.exchange_once()

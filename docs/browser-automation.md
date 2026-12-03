@@ -102,6 +102,10 @@ stop a server browser. The connected CLI/MCP adapter validates the signed-in
 owner, exact computer/project/folder binding and selected local runtime health,
 then uses the existing local browser runtime. Missing, revoked, closed or foreign
 connections refuse before native execution; no server fallback is available.
+With multiple retained bindings, project ID, exact folder and any captured
+connection must select the same record. Browser health requests use only
+`?connection_id=<captured-id>` and compare the full authorized identity. A
+sibling's aggregate failure cannot supply or replace that exact authorization.
 
 The selected computer supplies the executable, cwd, `BROWSE_STATE_FILE` and
 `CHROMIUM_PROFILE`. Server paths are never used as a native context. Local profile

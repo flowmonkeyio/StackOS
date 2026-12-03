@@ -88,7 +88,7 @@ def connect_computer(
 
 
 @app.command(name="disconnect")
-def disconnect_computer() -> None:
+def disconnect_computer(project_id: Annotated[int | None, typer.Option()] = None) -> None:
     """Revoke this computer's connection, retaining local identity if the server is unavailable."""
     import httpx
 
@@ -101,16 +101,16 @@ def disconnect_computer() -> None:
         if settings.process_role != "runtime":
             raise ValueError("select the computer's runtime environment file")
         selected = ServerSession(settings)
+        store = LocalConnectionStore(settings.state_dir)
+        binding = store.resolve(project_id=project_id)
+        saved = selected.load()
+        if binding and any(
+            getattr(binding, key) != getattr(saved, key)
+            for key in ("server_url", "environment_id", "user_id")
+        ):
+            raise ValueError("connection belongs to another identity")
         with httpx.Client(headers=selected.headers(), timeout=15, follow_redirects=False) as client:
-            store = LocalConnectionStore(settings.state_dir)
-            binding = store.load()
-            saved = selected.load()
-            if binding and any(
-                getattr(binding, key) != getattr(saved, key)
-                for key in ("server_url", "environment_id", "user_id")
-            ):
-                raise ValueError("connection belongs to another identity")
-            disconnect(client, store)
+            disconnect(client, store, project_id=project_id)
         typer.echo("Computer authorization revoked.")
     except (ValueError, OSError, httpx.HTTPError):
         typer.echo("Disconnection not confirmed; local binding retained.", err=True)

@@ -641,7 +641,23 @@ class ServerSession:
         folder: Path | None = None,
         expected_binding: LocalBinding | None = None,
     ) -> dict[str, str]:
+        binding = None
+        if require_connection:
+            store = LocalConnectionStore(self.settings.state_dir)
+            binding = store.resolve(
+                connection_id=expected_binding.connection_id if expected_binding else None,
+                folder=folder or Path.cwd(),
+            )
+            if binding is None:
+                raise ValueError("connect this computer and existing folder with `stackos connect`")
+            if expected_binding is not None and binding != expected_binding:
+                raise ValueError("computer binding changed; start a new bridge explicitly")
         saved = self.load()
+        if binding is not None and any(
+            getattr(binding, key) != getattr(saved, key)
+            for key in ("server_url", "environment_id", "user_id")
+        ):
+            raise ValueError("computer binding differs from the signed-in identity")
         headers = {
             "Origin": self.origin,
             "Cookie": saved.cookie.get_secret_value(),
@@ -659,19 +675,7 @@ class ServerSession:
             ):
                 raise ValueError("selected server session identity changed")
             if require_connection:
-                store = LocalConnectionStore(self.settings.state_dir)
-                binding = store.load()
-                if binding is None:
-                    raise ValueError(
-                        "connect this computer and existing folder with `stackos connect`"
-                    )
-                if expected_binding is not None and binding != expected_binding:
-                    raise ValueError("computer binding changed; start a new bridge explicitly")
-                if any(
-                    getattr(binding, key) != getattr(saved, key)
-                    for key in ("server_url", "environment_id", "user_id")
-                ):
-                    raise ValueError("computer binding differs from the signed-in identity")
-                store.require_folder(binding, folder or Path.cwd())
+                assert binding is not None
+                store.require_binding(binding)
                 check_connection(client, binding)
         return headers

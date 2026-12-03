@@ -226,20 +226,33 @@ service process and does not reconstruct native work after restart.
 
 The runtime service exposes local health only. It creates no application
 database, migrations, workflow scheduler, provider seed or fallback UI/server.
-The existing local connection file retains the computer credential and exact
-owner/environment/project/folder binding; startup validates a saved binding
-with its selected server. Missing connection setup permits service startup;
-stale, foreign or changed-folder setup refuses execution readiness. Native
-invocations remain owned by the existing outbound worker and host runner.
+The existing private `connection.json` retains a versioned collection of exact
+project/folder bindings for one server origin, environment and verified owner.
+Project, connection and physical folder identities are unique. Legacy singleton
+files read unchanged; explicit mutations atomically publish the collection under
+a stable private lock. A failure after replacement may leave the new collection
+published: connect rereads it before compensation and never revokes a persisted
+credential or claims an unconfirmed rollback.
+Missing connection setup permits service startup. With multiple bindings, a
+stale or changed-folder binding disables its own execution; healthy siblings
+and their existing workers remain usable. Unsafe or mixed whole-store identity
+refuses startup. Native invocations remain owned by binding-pinned instances of
+the existing outbound worker and host runner, with independent report lifetimes.
 
 Selected-runtime desktop and CLI service probes use
 `/api/v1/health?readiness=local`. This finite mode validates local binding custody
 without upstream I/O and reports `configured` for a saved valid binding, never
-`authorized`. Default health, browser execution admission and Doctor retain
-current upstream authorization checks. Transport failure or HTTP 502/503/504
+`authorized`. A locally usable sibling permits local readiness while the safe
+`connections` list marks other bindings needing attention. Default health and
+Doctor check every binding and fail on any scoped failure; multi-binding
+aggregates omit singular project/connection identity. Browser admission uses
+only `/api/v1/health?connection_id=<exact-id>` with current authorization and
+identity checks. Unknown, duplicate or combined query selectors refuse.
+Transport failure or HTTP 502/503/504
 allows local startup and the catalogue's retry UI; it grants no execution rights.
-Revoked/foreign identity, malformed replies and unsafe local custody still refuse
-startup. Recovery retains the same binding and pending invocation report; it
+Revoked/foreign identity and malformed replies disable their binding; all
+unusable bindings or unsafe local custody refuse startup. Recovery retains the
+same binding and pending invocation report; it
 requires current authorization before any poll, launch or report exchange.
 
 Runtime install/repair preserves native subscriptions, tools, skills and plugin
@@ -291,8 +304,13 @@ the native session; browser cookies never enter renderer-accessible storage.
 Native sign-in retains only an opaque StackOS cookie and CSRF token in a private
 `0600` client session file. CLI data requests go to the selected server; service,
 Git, subscriptions and host operations stay on this computer. `stackos logout`
-revokes the native session. `stackos disconnect` confirms computer revocation
-before removing its local binding. Neither command changes browser sessions.
+revokes the native session. Add another explicit project/folder with the same
+`connect` command; exact repeats reuse authorization and preserve every sibling.
+`stackos disconnect --project-id <id>` confirms revocation before removing only
+that binding. With a singleton, omission preserves the existing behavior; with
+multiple bindings omission or an unknown target refuses without revocation or
+deletion. Failed/unconfirmed revocation retains local records. Disconnect never
+stops a running job; neither command changes browser sessions.
 
 Registered stdio MCP validates the current native session, computer authorization
 and exact existing folder before forwarding scoped operations. Workspace startup
@@ -301,6 +319,8 @@ another project. Folder selection retains `--workspace-root`,
 `STACKOS_WORKSPACE_ROOT`, `CLAUDE_PROJECT_DIR`, then current-directory precedence.
 A live bridge retains its original connection identity; disconnecting or replacing
 that binding requires a new bridge, even when the folder or project is unchanged.
+Adding a sibling does not change that bridge. Project, connection and exact-folder
+selectors are conjunctive; no ancestor lookup or default project is inferred.
 The shared operation dispatcher still enforces ownership and
 run grants. Explicit download operations materialize authorized private files in
 new local destinations. Missing/expired sessions, revoked/foreign connections,

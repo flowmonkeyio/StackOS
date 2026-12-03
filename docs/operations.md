@@ -185,12 +185,18 @@ Select the computer's private runtime environment file, then use the existing CL
 export STACKOS_ENV_FILE=/absolute/private/runtime.env
 stackos login --email owner@example.test
 stackos connect --project-id 1 --folder /absolute/existing/project
+stackos connect --project-id 2 --folder /absolute/existing/other-project
+stackos disconnect --project-id 2
 ```
 
 The password is prompted locally and exchanged only with the selected StackOS
 server. The native session and computer credential have separate private local
-custody. Repeat `connect` to validate and reuse the exact binding; `disconnect`
-confirms server revocation before removing it. `logout` revokes the native
+custody. Repeat `connect` to validate and reuse the exact binding; add a distinct
+project/folder under the same owner/environment/origin without replacing siblings.
+`disconnect --project-id` confirms server revocation before removing only that
+binding; omission refuses ambiguous collections. Failed revocation preserves
+local records. Atomic-publication uncertainty is reread before compensation,
+never treated as confirmed rollback. `logout` revokes the native
 session independently. All commands retain the same selected environment.
 Native host startup and invocation exchange keep their existing owners. Server
 workspace IDs and paths never select local filesystem access. See
@@ -207,7 +213,7 @@ computer. The existing host/controller supplies `ActiveInvocation` and its exact
 attempt/scope, host, model and resume-session identity through `offer`; this is
 an internal handoff, with no enqueue operation for clients. Poll returns the
 finite host input once, without a server-selected folder or MCP config path.
-The runtime service attaches one outbound consumer. Its
+The runtime service retains one independent outbound consumer per exact binding. Its
 `OutboundWorker.exchange_once` uses the existing private folder binding and
 `NativeAgentRunner`, which checks the actual source/tools and delegates to
 `host_mcp.run_agent`. The worker passes the exact binding authenticated for its

@@ -32,12 +32,16 @@ class OutboundWorker:
         client,
         store: LocalConnectionStore,
         runner: Callable[[dict[str, Any], Path, LocalBinding], AgentRunResult] | None = None,
+        *,
+        binding: LocalBinding | None = None,
     ):
         if runner is None:
             from stackos.local_runtime.native import NativeAgentRunner
 
             runner = NativeAgentRunner(store)
         self.client, self.store, self.runner = client, store, runner
+        selected = binding or store.load()
+        self.binding = selected.model_copy(deep=True) if selected is not None else None
         self._lock = Lock()
         self._last_id: str | None = None
         self._report: InvocationReport | None = None
@@ -47,9 +51,10 @@ class OutboundWorker:
     def exchange_once(self) -> dict:
         """One poll/launch/report, or report retry, without an automatic I/O loop."""
         with self._lock:
-            binding = self.store.load()
+            binding = self.binding
             if binding is None:
                 raise ValueError("connect this computer before polling")
+            self.store.require_binding(binding)
             check_connection(self.client, binding)
             identity = {"project_id": binding.project_id, "connection_id": binding.connection_id}
             if self._report is not None and not self._acknowledged:

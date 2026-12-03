@@ -247,6 +247,8 @@ def connected_browser(tmp_path, monkeypatch, browser_operation_context):
     def respond(request):
         state["calls"].append(request)
         if request.url.port == settings.port:
+            if "health_response" in state:
+                return state["health_response"](request)
             return httpx.Response(
                 200,
                 json={
@@ -321,6 +323,53 @@ def test_connected_status_uses_local_context_and_rechecks_binding(connected_brow
     assert local_browser.browser_data_dir(settings, binding) != local_browser.browser_data_dir(
         settings, binding.model_copy(update={"user_id": "foreign"})
     )
+
+
+def test_multi_binding_browser_uses_exact_health(connected_browser, monkeypatch):
+    from pathlib import Path
+
+    from stackos.local_runtime import service
+
+    settings, a, _ref, state, _headers = connected_browser
+    folder = Path(a.root).parent / "other"
+    folder.mkdir()
+    info = folder.stat()
+    b = a.model_copy(
+        update={
+            "project_id": a.project_id + 1,
+            "connection_id": "b",
+            "root": str(folder),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+            "credential": SecretStr("b-secret"),
+        }
+    )
+    store = LocalConnectionStore(settings.state_dir)
+    with store.mutation():
+        store.replace([a, b])
+
+    def check(client, binding):
+        if binding == b:
+            raise ValueError("B revoked")
+
+    monkeypatch.setattr(service, "check_connection", check)
+
+    def actual_health(request):
+        assert dict(request.url.params) == {"connection_id": a.connection_id}
+        code, payload = service.connection_health(
+            settings, connection_id=request.url.params["connection_id"]
+        )
+        return httpx.Response(code, json=payload)
+
+    state["health_response"] = actual_health
+    assert service.connection_health(settings)[0] == 503
+    test_connected_status_uses_local_context_and_rechecks_binding(connected_browser, monkeypatch)
+    before = len(state["calls"])
+    with pytest.raises(ValueError):
+        local_browser.call_browser(
+            settings, "browser.session.list", {"project_id": b.project_id}, folder=Path(a.root)
+        )
+    assert len(state["calls"]) == before
 
 
 @pytest.mark.parametrize(

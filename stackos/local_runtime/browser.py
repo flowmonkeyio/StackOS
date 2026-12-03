@@ -67,7 +67,11 @@ def call_browser(
     response_mode = resolve_response_mode(spec, arguments, surface=surface)
     inp = spec.input_model.model_validate(arguments)
     store = LocalConnectionStore(settings.state_dir)
-    binding = store.load()
+    binding = store.resolve(
+        project_id=inp.project_id,
+        connection_id=expected_binding.connection_id if expected_binding else None,
+        folder=folder or Path.cwd(),
+    )
     if binding is None or (expected_binding is not None and binding != expected_binding):
         raise ValueError("selected computer binding unavailable")
     if (binding.server_url, binding.environment_id) != (
@@ -85,7 +89,10 @@ def call_browser(
     )
     with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
         # Do not silently execute when the selected local service is closed or foreign.
-        health = client.get(f"http://{settings.host}:{settings.port}/api/v1/health")
+        health = client.get(
+            f"http://{settings.host}:{settings.port}/api/v1/health",
+            params={"connection_id": binding.connection_id},
+        )
         health.raise_for_status()
         observed = health.json()
         if any(

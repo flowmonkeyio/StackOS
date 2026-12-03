@@ -202,6 +202,15 @@ identity. Changed, missing, expired, revoked and foreign bindings refuse reuse;
 they never implicitly rebind or create a project. Disconnect confirms server
 revocation before removing the local record. No local application database,
 scheduler, repository synchronization or host registration is created here.
+The same private file may retain multiple exact project/folder bindings for one
+origin/environment/owner. Collection validation rejects duplicate project,
+connection, canonical folder or device/inode identity and mixed owners/targets.
+Explicit selectors must all match one record before its credential is used.
+Private stable advisory locking serializes connect/disconnect read-modify-write;
+atomic replacement preserves siblings and legacy reads do not migrate state.
+After a publication/fsync error, compensation first rereads the exact collection:
+a persisted credential must not be revoked while still configured. Unreadable or
+unexpected publication remains explicit uncertainty, without guessed rollback.
 
 Invocation transport binds owner/environment/project/origin/computer plus the
 existing host invocation/attempt and exact resume session. Pending work is handed

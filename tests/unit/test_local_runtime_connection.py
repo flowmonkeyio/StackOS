@@ -170,6 +170,240 @@ def test_deliberate_local_binding_reuse_and_changed_folder_refusal(online, tmp_p
     assert not (store.path.parent / "stackos.db").exists()
 
 
+def test_multi_binding_add_reuse_and_targeted_disconnect(online, tmp_path):
+    client, selected, _state, project_id = online
+    other = client.post(
+        "/api/v1/projects", json={"slug": "other", "name": "Other", "domain": "other.test"}
+    ).json()["data"]["id"]
+    store = LocalConnectionStore(tmp_path / "runtime")
+    bindings = []
+    for pid in (project_id, other):
+        folder = tmp_path / str(pid)
+        folder.mkdir()
+        bindings.append(
+            connect(
+                client,
+                store,
+                server_url=ORIGIN,
+                environment_id=selected.environment_id,
+                project_id=pid,
+                folder=folder,
+            )
+        )
+    a, b = bindings
+    assert store.load_all() == bindings
+    assert store.resolve(project_id=project_id, folder=Path(a.root)) == a
+    with pytest.raises(ValueError):
+        store.load()
+    with pytest.raises(ValueError):
+        store.resolve(project_id=other, folder=Path(a.root))
+    assert (
+        connect(
+            client,
+            store,
+            server_url=ORIGIN,
+            environment_id=selected.environment_id,
+            project_id=project_id,
+            folder=Path(a.root),
+        )
+        == a
+    )
+    with pytest.raises(ValueError):
+        disconnect(client, store)
+    assert store.load_all() == bindings
+    csrf = client.headers["X-CSRF-Token"]
+    client.headers["X-CSRF-Token"] = "unconfirmed-revoke"
+    with pytest.raises(ValueError):
+        disconnect(client, store, project_id=other)
+    assert store.load_all() == bindings
+    client.headers["X-CSRF-Token"] = csrf
+    disconnect(client, store, project_id=other)
+    assert store.load() == a
+    store.require_binding(a)
+    with pytest.raises(ValueError):
+        store.require_binding(b)
+
+
+@pytest.mark.parametrize("after_replace", [False, True])
+def test_multi_binding_atomic_updates(online, tmp_path, monkeypatch, after_replace):
+    import json
+    import os
+    import stat
+
+    from stackos.local_runtime import connection
+
+    client, selected, _state, project_id = online
+    other = client.post(
+        "/api/v1/projects",
+        json={
+            "slug": "other",
+            "name": "Other",
+            "domain": "other.test",
+        },
+    ).json()["data"]["id"]
+    store = LocalConnectionStore(tmp_path / "runtime")
+    folder = tmp_path / "a"
+    folder.mkdir()
+    a = connect(
+        client,
+        store,
+        server_url=ORIGIN,
+        environment_id=selected.environment_id,
+        project_id=project_id,
+        folder=folder,
+    )
+    # Genuine legacy bytes remain unchanged on every read and exact reuse.
+    legacy = a.model_dump(mode="json")
+    legacy["credential"] = a.credential.get_secret_value()
+    store.path.write_text(json.dumps(legacy))
+    before = store.path.read_bytes()
+    assert store.load() == a
+    assert store.path.read_bytes() == before
+    folder_b = tmp_path / "b"
+    folder_b.mkdir()
+    original_fsync = os.fsync
+
+    def fsync(fd):
+        if after_replace and stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("injected directory fsync uncertainty")
+        return original_fsync(fd)
+
+    def replace(*args):
+        raise OSError("injected failure before publication")
+
+    monkeypatch.setattr(connection.os, "fsync", fsync)
+    if not after_replace:
+        monkeypatch.setattr(connection.os, "replace", replace)
+    with pytest.raises(OSError):
+        connect(
+            client,
+            store,
+            server_url=ORIGIN,
+            environment_id=selected.environment_id,
+            project_id=other,
+            folder=folder_b,
+        )
+    records = store.load_all()
+    assert records[0] == a
+    listed = call(client, "list", project_id=other).json()
+    # A published B must remain authorized. Only unpublished B is compensated.
+    if after_replace:
+        assert len(records) == 2
+        assert records[1].project_id == other
+        from stackos.local_runtime.connection import check_connection
+
+        check_connection(client, records[1])
+        assert json.loads(store.path.read_text())["schema_version"] == 1
+    else:
+        assert store.path.read_bytes() == before
+        assert len(records) == 1
+        assert listed["items"][0]["status"] == "revoked"
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["duplicate_project", "duplicate_folder", "mixed_owner", "mixed_origin", "version", "extra"],
+)
+def test_multi_binding_legacy_and_custody(online, tmp_path, mutation):
+    import json
+
+    client, selected, _state, project_id = online
+    folder = tmp_path / "a"
+    folder.mkdir()
+    store = LocalConnectionStore(tmp_path / "runtime")
+    a = connect(
+        client,
+        store,
+        server_url=ORIGIN,
+        environment_id=selected.environment_id,
+        project_id=project_id,
+        folder=folder,
+    )
+    payload = a.model_dump(mode="json")
+    payload["credential"] = "synthetic-secret"
+    b = payload | {
+        "connection_id": "b",
+        "project_id": project_id + 1,
+        "root": str(tmp_path / "b"),
+        "root_inode": a.root_inode + 1,
+    }
+    if mutation == "duplicate_project":
+        b["project_id"] = a.project_id
+    if mutation == "duplicate_folder":
+        b["root_inode"] = a.root_inode
+    if mutation == "mixed_owner":
+        b["user_id"] = "foreign"
+    if mutation == "mixed_origin":
+        b["server_url"] = "http://127.0.0.1:9999"
+    envelope = {"schema_version": 2 if mutation == "version" else 1, "bindings": [payload, b]}
+    if mutation == "extra":
+        envelope["active_project"] = a.project_id
+    store.path.write_text(json.dumps(envelope))
+    before = store.path.read_bytes()
+    with pytest.raises(ValueError):
+        store.load_all()
+    assert store.path.read_bytes() == before
+
+
+def test_multi_binding_concurrent_mutations_preserve_siblings(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from stackos.local_runtime.connection import LocalBinding
+
+    store = LocalConnectionStore(tmp_path / "runtime")
+    start = Barrier(2)
+    records = []
+    for pid in (1, 2):
+        root = tmp_path / str(pid)
+        root.mkdir()
+        info = root.stat()
+        records.append(
+            LocalBinding(
+                server_url=ORIGIN,
+                environment_id="fixture",
+                user_id="owner",
+                project_id=pid,
+                connection_id=str(pid),
+                credential="synthetic",
+                root=str(root),
+                root_device=info.st_dev,
+                root_inode=info.st_ino,
+            )
+        )
+
+    def add(binding):
+        start.wait(timeout=3)
+        # Separate store instances exercise the stable OS lock, not a Python mutex.
+        selected = LocalConnectionStore(store.path.parent)
+        with selected.mutation():
+            existing = selected.load_all()
+            selected.replace([*existing, binding])
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(add, records))
+    assert set(b.project_id for b in store.load_all()) == {1, 2}
+    lock = store.path.with_suffix(".lock").stat()
+    with store.mutation():
+        store.replace([records[0]])
+    assert store.path.with_suffix(".lock").stat().st_ino == lock.st_ino
+    with store.mutation():
+        store.replace([])
+    assert not store.path.exists()
+    assert store.path.with_suffix(".lock").stat().st_ino == lock.st_ino
+    # Duplicate envelope keys are not a way to smuggle a second interpretation.
+    store.path.write_text('{"schema_version":1,"schema_version":1,"bindings":[]}')
+    store.path.chmod(0o600)
+    with pytest.raises(ValueError, match="duplicate"):
+        store.load_all()
+    import os
+
+    store.path.unlink()
+    os.mkfifo(store.path, 0o600)
+    with pytest.raises(ValueError, match="private"):
+        store.load_all()  # Nonregular files refuse without waiting for a writer.
+
+
 def test_foreign_owner_environment_expiry_and_sibling_refuse(online):
     from stackos.db.models import LocalRuntimeConnection, Project
 

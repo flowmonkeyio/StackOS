@@ -204,10 +204,22 @@ heartbeat, lease, or occurrence replay is persisted.
 
 For a selected server, Electron holds the same endpoint on the runtime-only
 local service with its private disk token. That service forwards only the
-stream to the selected server using the bound computer credential. Server
+streams to the selected server using each retained binding's own credential.
+One physical local presence request notices added/removed bindings while keeping
+healthy upstream streams. Its cleanup owns only its request's streams; one
+binding's failure does not retire a sibling or a newer request. Server
 streams apply only to schedules selecting that connection ID; a browser user
 session cannot open them. The current invocation exchange also checks fresh
 computer polling, authorization and unresolved work at admission.
+
+`LocalConnectionStore` remains the sole local binding metadata owner. It retains
+one validated versioned collection at `connection.json`, with legacy singleton
+read compatibility, exact conjunctive selectors and serialized atomic mutations.
+The existing runtime transport retains independent client/worker/native-runner
+lifetimes pinned to each connection. Removal fences new launches without
+signaling an active job. Pending results and individual-job stop observations
+stay with their original invocation/attempt and credential; there is no new
+dispatcher, scheduler, process registry or per-binding native MCP configuration.
 
 `WorkflowScheduleRuntime` holds each current connection's opaque identity in daemon
 memory and uses the existing APScheduler memory jobstore. One stable job ID per

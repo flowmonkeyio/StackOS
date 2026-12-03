@@ -5,15 +5,18 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
+from threading import local as thread_local
 
 import pytest
+from pydantic import SecretStr
 from sqlmodel import Session
 
 from stackos.host_mcp import service as hosts
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.result import AgentRunResult, usage_snapshot
-from stackos.local_runtime.exchange import InvocationReport
+from stackos.local_runtime.exchange import InvocationCommand, InvocationReport
 from stackos.local_runtime.native import NativeAgentRunner
 from stackos.local_runtime.worker import OutboundWorker
 from stackos.repositories.base import ConflictError
@@ -314,12 +317,33 @@ def test_actual_local_owned_process_or_launch_stops_and_external_work_survives(
     The exchange's server invocation is separate from the real local host registry,
     as it is in deployment. Supabase HTTP is the shared synthetic fixture.
     """
-    exchange, connection, invocation, _, handoff = offer(connected)
+    exchange, connection, invocation, launch, handoff = offer(connected)
     store = local_store(connected, tmp_path)
     discovered, proceed, running = Event(), Event(), Event()
     processes = []
+    context = thread_local()
+    a = store.load()
+    folder_b = tmp_path / "chosen-b"
+    folder_b.mkdir()
+    info = folder_b.stat()
+    b = a.model_copy(
+        update={
+            "project_id": a.project_id + 1,
+            "connection_id": "sibling-b",
+            "credential": SecretStr("b-secret"),
+            "root": str(folder_b),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+        }
+    )
+    with store.mutation():
+        store.replace([a, b])
+    b_running = Event()
+    b_processes = []
 
     def discovery(*args, **kwargs):
+        if getattr(context, "binding", None) == "b":
+            return
         discovered.set()
         assert proceed.wait(10)
 
@@ -328,6 +352,12 @@ def test_actual_local_owned_process_or_launch_stops_and_external_work_survives(
             [sys.executable, "-E", "-c", "import sys; sys.stdin.read()"],
             stdin=subprocess.PIPE,
         )
+        if getattr(context, "binding", None) == "b":
+            b_processes.append(child)
+            b_running.set()
+            child.wait(timeout=20)
+            child.stdin.close()
+            return AgentRunResult(child.returncode, "sibling-session", result={"status": "success"})
         processes.append(child)
         running.set()
         child.wait(timeout=10)
@@ -353,11 +383,37 @@ def test_actual_local_owned_process_or_launch_stops_and_external_work_survives(
         [sys.executable, "-E", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
     )
     runner = NativeAgentRunner(store)
-    worker = OutboundWorker(connected[0], store, runner)
+    runner_b = NativeAgentRunner(store)
+    worker = OutboundWorker(connected[0], store, runner, binding=a)
+    request_b = InvocationCommand(
+        invocation_id="sibling-invocation",
+        state="launch",
+        needs_attention=False,
+        scope=replace(invocation.scope, project_id=b.project_id),
+        host_key="codex",
+        model="selected-model",
+        launch=launch.model_copy(update={"resume_thread_id": "sibling-session"}),
+    ).model_dump()
+
+    def run_b():
+        context.binding = "b"
+        return runner_b(request_b, Path(b.root), b)
+
     try:
         with ThreadPoolExecutor() as pool:
+            sibling_work = pool.submit(run_b)
+            assert b_running.wait(5)
+            # Wrong binding/invocation or stale attempt has no signal authority.
+            assert runner.stop("sibling-invocation", 2) == "unconfirmed"
+            assert (
+                runner_b.stop(invocation.invocation_id, invocation.scope.attempt) == "unconfirmed"
+            )
+            assert b_processes[0].poll() is None
             work = pool.submit(worker.exchange_once)
             assert discovered.wait(5)
+            assert (
+                runner.stop(invocation.invocation_id, invocation.scope.attempt + 1) == "unconfirmed"
+            )
             if not stop_before_registration:
                 proceed.set()
                 assert running.wait(5)
@@ -372,6 +428,10 @@ def test_actual_local_owned_process_or_launch_stops_and_external_work_survives(
                 "prevented" if stop_before_registration else "stopped"
             )
             assert work.result(timeout=10)["state"] == "stopped"
+            assert b_processes[0].poll() is None
+            b_processes[0].stdin.close()
+            result_b = sibling_work.result(timeout=5)
+            assert result_b.exit_code == 0 and result_b.thread_id == "sibling-session"
         assert len(processes) == (0 if stop_before_registration else 1)
         assert all(process.poll() is not None for process in processes)
         if not stop_before_registration:
@@ -383,6 +443,7 @@ def test_actual_local_owned_process_or_launch_stops_and_external_work_survives(
     finally:
         proceed.set()
         runner.stop(invocation.invocation_id, invocation.scope.attempt)
+        runner_b.stop("sibling-invocation", 2)
         external.communicate(timeout=5)
         sibling_child.communicate(timeout=5)
         hosts.shutdown_usage()

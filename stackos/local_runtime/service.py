@@ -1,7 +1,7 @@
 """Local execution service bootstrap. Application state stays on the server.
 
 Only connection configuration, native sessions, PID and logs belong here.
-One outbound consumer delegates finite invocations to the existing native host.
+Binding-pinned outbound consumers delegate finite invocations to the existing native host.
 """
 
 from __future__ import annotations
@@ -10,11 +10,12 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from secrets import compare_digest
 from threading import Event, Thread
+from typing import Any
 
 import anyio
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from stackos.auth import ensure_token
@@ -40,34 +41,118 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
     running native process. The thread owns its client until the last report.
     """
     store = LocalConnectionStore(settings.state_dir)
-    with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
-        runner = NativeAgentRunner(
-            store,
-            mcp_config_ref=settings.native_mcp_config_ref,
-            launch_allowed=lambda: not stop.is_set(),
-        )
-        worker = OutboundWorker(client, store, runner)
+    # Entries remain even after retirement: uncertainty never recreates a runner
+    # or replays an invocation for the same credential in this runtime lifetime.
+    consumers: dict[str, tuple[LocalBinding, Event, Thread]] = {}
+    workers: dict[str, OutboundWorker] = {}
+
+    def consume(binding: LocalBinding, retired: Event) -> None:
+        with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+            runner = NativeAgentRunner(
+                store,
+                mcp_config_ref=settings.native_mcp_config_ref,
+                launch_allowed=lambda: not stop.is_set() and not retired.is_set(),
+            )
+            worker = OutboundWorker(client, store, runner, binding=binding)
+            workers[binding.connection_id] = worker  # Retain pending outcomes after retirement.
+            while not stop.is_set() and not retired.is_set():
+                try:
+                    local_binding(settings, binding=binding)
+                    worker.exchange_once()
+                except (httpx.TransportError, UpstreamUnavailable):
+                    pass  # Retain the exact worker, pending report and runner.
+                except (ValueError, OSError, httpx.HTTPError):
+                    return
+                if retired.wait(1):
+                    return
+
+    try:
         while not stop.is_set():
             try:
-                binding = store.load()
-                if binding is not None:
-                    if (binding.environment_id, binding.server_url) != (
-                        settings.environment_id,
-                        settings.server_url,
-                    ):
-                        raise ValueError("computer binding changed; explicit attention required")
-                    worker.exchange_once()
-            except (httpx.TransportError, UpstreamUnavailable):
-                # Retain this worker and its exact pending report across a
-                # temporary network loss. A consumed launch is never reissued;
-                # a lost launch response becomes unknown on the next poll.
-                pass
-            except (ValueError, OSError, httpx.HTTPError):
-                # No automatic reissue, reconnect or process signal. The existing
-                # attempt/transport retains the uncertain outcome for its owner.
-                return
-            if stop.wait(1):
-                return
+                bindings = selected_bindings(settings)
+            except (ValueError, OSError):
+                return  # Whole-store integrity failure fences all admissions.
+            for binding, retired, _ in consumers.values():
+                if binding not in bindings:
+                    retired.set()  # Never signal an active native process.
+            for binding in bindings:
+                if binding.connection_id in consumers:
+                    continue
+                try:
+                    local_binding(settings, binding=binding)
+                except (ValueError, OSError):
+                    continue
+                retired = Event()
+                pinned = binding.model_copy(deep=True)
+                thread = Thread(
+                    target=consume,
+                    args=(pinned, retired),
+                    daemon=True,
+                    name=f"stackos-local-{binding.connection_id}",
+                )
+                consumers[binding.connection_id] = (pinned, retired, thread)
+                thread.start()
+            stop.wait(1)
+    finally:
+        for _, retired, _ in consumers.values():
+            retired.set()
+
+
+def selected_bindings(settings: Settings) -> list[LocalBinding]:
+    bindings = LocalConnectionStore(settings.state_dir).load_all()
+    if any(
+        (b.environment_id, b.server_url) != (settings.environment_id, settings.server_url)
+        for b in bindings
+    ):
+        raise ValueError("saved computer binding differs from selected environment/server")
+    return bindings
+
+
+def connection_health(
+    settings: Settings, *, local: bool = False, connection_id: str | None = None
+) -> tuple[int, dict[str, Any]]:
+    bindings = selected_bindings(settings)
+    if connection_id is not None:
+        bindings = [b for b in bindings if b.connection_id == connection_id]
+        if not bindings:
+            raise ValueError("unknown computer binding")
+    outcomes: list[dict[str, Any]] = []
+    for binding in bindings:
+        try:
+            local_binding(settings, binding=binding)
+            state = "configured" if local else connection_state(settings, binding=binding)
+        except (httpx.TransportError, UpstreamUnavailable):
+            state = "unavailable"
+        except (ValueError, OSError, httpx.HTTPError):
+            state = "needs_attention"
+        outcomes.append(
+            {
+                "connection_id": binding.connection_id,
+                "project_id": binding.project_id,
+                "connection_state": state,
+            }
+        )
+    good = "configured" if local else "authorized"
+    ok = not outcomes or (
+        any(o["connection_state"] == good for o in outcomes)
+        if local
+        else all(o["connection_state"] == good for o in outcomes)
+    )
+    state = (good if ok else "needs_attention") if outcomes else "not_connected"
+    body: dict[str, Any] = {
+        "status": "ok" if ok else "needs_attention",
+        "process_role": "runtime",
+        "environment_id": settings.environment_id,
+        "server_url": settings.server_url,
+        "connection_state": state,
+        "connection_count": len(outcomes),
+        "connections": outcomes,
+    }
+    if len(outcomes) == 1:
+        body.update(
+            connection_id=outcomes[0]["connection_id"], project_id=outcomes[0]["project_id"]
+        )
+    return (200 if ok else 503), body
 
 
 def local_binding(
@@ -106,8 +191,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.token = ensure_token(settings.token_path)
         # Presentation can start offline; every execution exchange still
         # requires current upstream authorization and intact local custody.
-        with suppress(httpx.TransportError, UpstreamUnavailable):
-            connection_state(settings)  # Refuse stale/foreign configuration before listening.
+        bindings = selected_bindings(settings)
+        usable = not bindings
+        for binding in bindings:
+            try:
+                connection_state(settings, binding=binding)
+                usable = True
+            except (httpx.TransportError, UpstreamUnavailable):
+                local_binding(settings, binding=binding)
+                usable = True
+            except (ValueError, OSError, httpx.HTTPError):
+                pass
+        if not usable:
+            raise ValueError("Selected computer connections need attention")
         stop = Event()
         consumer = Thread(
             target=consume_invocations,
@@ -134,50 +230,92 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.headers.get("Authorization", ""), f"Bearer {app.state.token}"
         ):
             raise HTTPException(403, "Native desktop authentication required")
-        store = LocalConnectionStore(settings.state_dir)
         try:
-            binding = store.load()
-            if binding is None:
+            initial = selected_bindings(settings)
+            if not initial:
                 raise ValueError("computer not connected")
-            if (binding.environment_id, binding.server_url) != (
-                settings.environment_id,
-                settings.server_url,
-            ):
-                raise ValueError("computer binding differs from selected environment")
-            store.require_binding(binding)
         except (ValueError, OSError):
             raise HTTPException(503, "Selected computer connection needs attention") from None
 
-        client = httpx.AsyncClient(
-            timeout=httpx.Timeout(5, read=None), follow_redirects=False, trust_env=False
-        )
-        upstream = None
-        try:
-            async with asyncio.timeout(5):
-                upstream = await client.send(
-                    client.build_request(
-                        "POST",
-                        binding.server_url + AVAILABILITY_PATH,
-                        headers={
-                            "Authorization": f"Bearer {binding.credential.get_secret_value()}",
-                            "Origin": binding.server_url,
-                        },
-                    ),
-                    stream=True,
-                )
-            upstream.raise_for_status()
-        except (httpx.HTTPError, TimeoutError):
-            with anyio.CancelScope(shield=True):
-                if upstream is not None:
-                    await upstream.aclose()
-                await client.aclose()
-            raise HTTPException(503, "Selected computer availability is unavailable") from None
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                await client.aclose()
-            raise
+        # All ownership is request-local. Older request cleanup cannot close a
+        # sibling or a newer physical-presence request's streams.
+        streams: dict[str, tuple[LocalBinding, httpx.AsyncClient, httpx.Response]] = {}
+        readers: dict[str, asyncio.Task] = {}
+        refused: set[str] = set()
 
-        response = upstream
+        async def close(key: str):
+            task = readers.pop(key, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            item = streams.pop(key, None)
+            if item is not None:
+                _, upstream_client, response = item
+                await response.aclose()
+                await upstream_client.aclose()
+
+        async def open_stream(binding: LocalBinding) -> bool:
+            upstream_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(5, read=None), follow_redirects=False, trust_env=False
+            )
+            response = None
+            try:
+                local_binding(settings, binding=binding)
+                async with asyncio.timeout(5):
+                    response = await upstream_client.send(
+                        upstream_client.build_request(
+                            "POST",
+                            binding.server_url + AVAILABILITY_PATH,
+                            headers={
+                                "Authorization": f"Bearer {binding.credential.get_secret_value()}",
+                                "Origin": binding.server_url,
+                            },
+                        ),
+                        stream=True,
+                    )
+                response.raise_for_status()
+                streams[binding.connection_id] = (binding, upstream_client, response)
+                return True
+            except (ValueError, OSError):
+                refused.add(binding.connection_id)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (502, 503, 504):
+                    refused.add(binding.connection_id)
+            except (httpx.HTTPError, TimeoutError):
+                pass
+            except BaseException:
+                with anyio.CancelScope(shield=True):
+                    if response is not None:
+                        await response.aclose()
+                    await upstream_client.aclose()
+                raise
+            with anyio.CancelScope(shield=True):
+                if response is not None:
+                    await response.aclose()
+                await upstream_client.aclose()
+            return False
+
+        async def read_stream(response):
+            try:
+                async for _ in response.aiter_bytes():
+                    pass
+            except httpx.HTTPError:
+                pass
+
+        async def cleanup():
+            with anyio.CancelScope(shield=True):
+                for key in list(streams):
+                    await close(key)
+
+        try:
+            for binding in initial:
+                await open_stream(binding)
+            if not streams:
+                raise HTTPException(503, "Selected computer availability is unavailable")
+        except BaseException:
+            await cleanup()
+            raise
 
         class AvailabilityStream(StreamingResponse):
             async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -186,13 +324,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 finally:
                     # Also retire upstream if the downstream dies while sending
                     # headers, before the body iterator has ever been entered.
-                    with anyio.CancelScope(shield=True):
-                        await response.aclose()
-                        await client.aclose()
+                    await cleanup()
 
         async def events():
-            async for chunk in response.aiter_bytes():
-                yield chunk
+            try:
+                while True:
+                    try:
+                        current = selected_bindings(settings)
+                    except (ValueError, OSError):
+                        return
+                    for key, (binding, _, response) in list(streams.items()):
+                        try:
+                            if binding not in current:
+                                raise ValueError("binding removed")
+                            local_binding(settings, binding=binding)
+                        except (ValueError, OSError):
+                            refused.add(key)
+                            await close(key)
+                            continue
+                        if key not in readers:
+                            readers[key] = asyncio.create_task(read_stream(response))
+                        elif readers[key].done():
+                            await close(key)
+                    for binding in current:
+                        if (
+                            binding.connection_id not in streams
+                            and binding.connection_id not in refused
+                        ):
+                            await open_stream(binding)
+                    if not streams:
+                        return
+                    yield b": presence\n\n"
+                    await asyncio.sleep(1)
+            finally:
+                await cleanup()
 
         return AvailabilityStream(
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"}
@@ -200,31 +365,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/health")
     def health(request: Request):
-        if request.query_params and list(request.query_params.multi_items()) != [
-            ("readiness", "local")
-        ]:
+        pairs = list(request.query_params.multi_items())
+        local = pairs == [("readiness", "local")]
+        exact = len(pairs) == 1 and pairs[0][0] == "connection_id" and bool(pairs[0][1])
+        if pairs and not local and not exact:
             raise HTTPException(400, "Unknown readiness mode")
         try:
-            binding = local_binding(settings)
-            state = (
-                ("configured" if binding is not None else "not_connected")
-                if request.query_params.get("readiness") == "local"
-                else connection_state(settings, binding=binding)
+            status, body = connection_health(
+                settings,
+                local=local,
+                connection_id=request.query_params.get("connection_id") if exact else None,
             )
         except (ValueError, OSError, httpx.HTTPError):
             raise HTTPException(503, "Selected computer connection needs attention") from None
-        return {
-            "status": "ok",
-            "process_role": "runtime",
-            "environment_id": settings.environment_id,
-            "server_url": settings.server_url,
-            "connection_state": state,
-            **(
-                {"connection_id": binding.connection_id, "project_id": binding.project_id}
-                if binding is not None
-                else {}
-            ),
-        }
+        return JSONResponse(body, status_code=status)
 
     mount_catalogue(app, settings)
     _mount_ui(app, settings)

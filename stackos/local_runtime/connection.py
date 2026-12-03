@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
@@ -25,6 +28,37 @@ class LocalBinding(BaseModel):
     root: str
     root_device: int
     root_inode: int
+
+
+class BindingCollection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_version: int
+    bindings: list[LocalBinding]
+
+    def validated(self) -> list[LocalBinding]:
+        if self.schema_version != 1:
+            raise ValueError("unsupported connection collection version")
+        common = {(b.server_url, b.environment_id, b.user_id) for b in self.bindings}
+        if len(common) > 1 or any(
+            len({key(b) for b in self.bindings}) != len(self.bindings)
+            for key in (
+                lambda b: b.project_id,
+                lambda b: b.connection_id,
+                lambda b: b.root,
+                lambda b: (b.root_device, b.root_inode),
+            )
+        ):
+            raise ValueError("conflicting computer binding collection")
+        for b in self.bindings:
+            if (
+                server_origin(b.server_url) != b.server_url
+                or not all(
+                    (b.environment_id, b.user_id, b.connection_id, b.credential.get_secret_value())
+                )
+                or not Path(b.root).is_absolute()
+            ):
+                raise ValueError("invalid computer binding identity")
+        return self.bindings
 
 
 def server_origin(value: str) -> str:
@@ -66,18 +100,99 @@ class LocalConnectionStore:
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("runtime state directory must be private and owned by this user")
 
-    def load(self) -> LocalBinding | None:
+    def load_all(self) -> list[LocalBinding]:
         self._directory()
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
-            return None
+            return []
         with os.fdopen(fd) as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ValueError("runtime connection file must be private and owned by this user")
+
             # A malformed/incomplete record stops; it never silently reconnects.
-            return LocalBinding.model_validate_json(stream.read())
+            def unique(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("duplicate computer binding field")
+                    result[key] = value
+                return result
+
+            raw = json.load(stream, object_pairs_hook=unique)
+            if isinstance(raw, dict) and "schema_version" not in raw and "bindings" not in raw:
+                return BindingCollection(
+                    schema_version=1, bindings=[LocalBinding.model_validate(raw)]
+                ).validated()
+            return BindingCollection.model_validate(raw).validated()
+
+    def resolve(
+        self,
+        *,
+        connection_id: str | None = None,
+        project_id: int | None = None,
+        folder: Path | None = None,
+    ) -> LocalBinding | None:
+        records = self.load_all()
+        root = str(chosen_folder(folder)[0]) if folder is not None else None
+        matches = [
+            b
+            for b in records
+            if (connection_id is None or b.connection_id == connection_id)
+            and (project_id is None or b.project_id == project_id)
+            and (root is None or b.root == root)
+        ]
+        explicit = any(v is not None for v in (connection_id, project_id, folder))
+        if len(matches) > 1 or (not matches and explicit):
+            raise ValueError("select one exact retained computer binding")
+        binding = matches[0] if matches else None
+        if binding is not None and folder is not None:
+            self.require_folder(binding, folder)
+        return binding
+
+    def load(self) -> LocalBinding | None:
+        return self.resolve()
+
+    @contextmanager
+    def mutation(self):
+        self._directory()
+        fd = os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("runtime connection lock must be private and owned by this user")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def replace(self, bindings: list[LocalBinding]) -> None:
+        """Caller holds mutation lock. Errors after replace do not imply rollback."""
+        BindingCollection(schema_version=1, bindings=bindings).validated()
+        self._directory()
+        if not bindings:
+            self.path.unlink(missing_ok=True)
+        else:
+            payloads = []
+            for b in bindings:
+                payload = b.model_dump(mode="json")
+                payload["credential"] = b.credential.get_secret_value()
+                payloads.append(payload)
+            fd, name = tempfile.mkstemp(prefix=".connection-", dir=self.path.parent)
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    json.dump({"schema_version": 1, "bindings": payloads}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(name, self.path)
+            finally:
+                Path(name).unlink(missing_ok=True)
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     @contextmanager
     def reserve(self):
@@ -109,7 +224,7 @@ class LocalConnectionStore:
         have the same display value. No binding field is exposed on refusal.
         """
         try:
-            current = self.load()
+            current = self.resolve(connection_id=binding.connection_id)
         except (ValueError, OSError):
             raise ValueError(
                 "local computer binding unavailable; reconciliation required"
@@ -187,16 +302,18 @@ def connect(
     identity = session_response.json()
     if identity.get("environment_id") != environment_id or not identity.get("user_id"):
         raise ValueError("signed-in environment differs from the selected environment")
-    binding = store.load()
-    if binding is not None:
-        expected = (origin, environment_id, identity["user_id"], project_id)
-        actual = (binding.server_url, binding.environment_id, binding.user_id, binding.project_id)
-        if actual != expected:
-            raise ValueError("existing local binding belongs to another owner/environment/project")
-        store.require_folder(binding, root)
-        check_connection(client, binding)
-        return binding
-    with store.reserve() as stream:
+    with store.mutation():
+        records = store.load_all()
+        expected_owner = (origin, environment_id, identity["user_id"])
+        if any((b.server_url, b.environment_id, b.user_id) != expected_owner for b in records):
+            raise ValueError("existing local binding belongs to another owner/environment")
+        for b in records:
+            if b.project_id == project_id:
+                store.require_folder(b, root)
+                check_connection(client, b)
+                return b
+            if b.root == str(root) or (b.root_device, b.root_inode) == (info.st_dev, info.st_ino):
+                raise ValueError("existing folder belongs to another project")
         issued = _call(client, origin, "authorize", {"project_id": project_id})
         binding = LocalBinding(
             **{
@@ -224,37 +341,55 @@ def connect(
                 raise ValueError("server authorization identity changed during connection")
             store.require_folder(binding, root)
             check_connection(client, binding)
-            payload = binding.model_dump(mode="json")
-            payload["credential"] = binding.credential.get_secret_value()
-            json.dump(payload, stream)
+            store.replace([*records, binding])
         except BaseException:
-            _call(
-                client,
-                origin,
-                "revoke",
-                {
-                    "project_id": binding.project_id,
-                    "connection_id": binding.connection_id,
-                },
-                binding.credential,
-            )
+            # A directory fsync may fail after atomic replace. Never revoke a
+            # credential still persisted locally, or guess after a failed read.
+            try:
+                persisted = store.load_all()
+            except (ValueError, OSError):
+                raise ValueError(
+                    "connection persistence uncertain; reconciliation required"
+                ) from None
+            if persisted == records:
+                try:
+                    _call(
+                        client,
+                        origin,
+                        "revoke",
+                        {
+                            "project_id": binding.project_id,
+                            "connection_id": binding.connection_id,
+                        },
+                        binding.credential,
+                    )
+                except (ValueError, httpx.HTTPError):
+                    raise ValueError(
+                        "connection compensation unconfirmed; reconciliation required"
+                    ) from None
+            elif persisted != [*records, binding]:
+                raise ValueError(
+                    "connection persistence uncertain; reconciliation required"
+                ) from None
             raise
     return binding
 
 
-def disconnect(client, store: LocalConnectionStore) -> None:
-    binding = store.load()
-    if binding is None:
-        return
+def disconnect(client, store: LocalConnectionStore, *, project_id: int | None = None) -> None:
     # The owner's session may revoke an already-revoked connection. Use it when
     # available; never erase local identity on unconfirmed network failure.
-    _call(
-        client,
-        binding.server_url,
-        "revoke",
-        {
-            "project_id": binding.project_id,
-            "connection_id": binding.connection_id,
-        },
-    )
-    store.path.unlink()
+    with store.mutation():
+        records = store.load_all()
+        binding = store.resolve(project_id=project_id)
+        if binding is None:
+            return
+        _call(
+            client,
+            binding.server_url,
+            "revoke",
+            {
+                "project_id": binding.project_id,
+                "connection_id": binding.connection_id,
+            },
+        )
+        store.replace([b for b in records if b != binding])

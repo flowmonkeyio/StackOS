@@ -87,6 +87,8 @@ def native_bridge(selected, tmp_path, monkeypatch):
         ),
         "forwarded_ids": [],
         "replace_after": None,
+        "add_after": None,
+        "revokes": [],
     }
 
     def replace(**changes):
@@ -100,6 +102,9 @@ def native_bridge(selected, tmp_path, monkeypatch):
     replace()
 
     def respond(request):
+        if request.url.path.endswith("localRuntime.revoke/call"):
+            state["revokes"].append(json.loads(request.content)["arguments"])
+            return httpx.Response(200, json={"status": "revoked"})
         if request.url.path == "/api/v1/auth/session":
             return httpx.Response(
                 200,
@@ -138,6 +143,8 @@ def native_bridge(selected, tmp_path, monkeypatch):
             }
         if message["id"] == 2 and state["replace_after"] is not None:
             replace(**state["replace_after"])
+        if message["id"] == 2 and state["add_after"] is not None:
+            state["add_after"]()
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 
     original = httpx.Client
@@ -214,6 +221,53 @@ def test_persistent_runtime_bridge_refuses_replacement_connection(
     assert "result" in responses[2]  # The established connection remains usable.
     assert state["forwarded_ids"] == [1, 2]  # Replacement cannot authorize the old process.
     assert "error" in responses[3]
+
+
+def test_multi_binding_exact_selection_and_pinned_bridge(native_bridge, monkeypatch):
+    folder, other, state = native_bridge
+    from stackos.cli.daemon_commands import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr("stackos.cli.local_commands.get_settings", lambda: settings)
+    store = LocalConnectionStore(settings.state_dir)
+    a = store.load()
+    info = other.stat()
+    b = a.model_copy(
+        update={
+            "project_id": 13,
+            "connection_id": "b",
+            "root": str(other),
+            "root_device": info.st_dev,
+            "root_inode": info.st_ino,
+            "credential": SecretStr("b-secret"),
+        }
+    )
+
+    def add():
+        with store.mutation():
+            store.replace([a, b])
+
+    state["add_after"] = add
+    monkeypatch.chdir(folder)
+    messages = [initialize(), *({"jsonrpc": "2.0", "id": n, "method": "ping"} for n in (2, 3))]
+    result = CliRunner().invoke(
+        app, ["mcp-bridge"], input="".join(json.dumps(m) + "\n" for m in messages)
+    )
+    assert result.exit_code == 0, result.output
+    assert state["forwarded_ids"] == [1, 2, 3]
+    assert store.resolve(project_id=12, folder=folder) == a
+    assert store.resolve(project_id=13, folder=other) == b
+    with pytest.raises(ValueError):
+        store.resolve(project_id=13, folder=folder)
+    # Ambiguous and unknown disconnects never send a revoke.
+    for args in (["disconnect"], ["disconnect", "--project-id", "999"]):
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 1
+    assert state["revokes"] == [] and store.load_all() == [a, b]
+    result = CliRunner().invoke(app, ["disconnect", "--project-id", "13"])
+    assert result.exit_code == 0, result.output
+    assert state["revokes"][0]["connection_id"] == b.connection_id
+    assert store.load() == a
 
 
 def test_native_session_is_private_and_wrong_environment_refuses(selected):

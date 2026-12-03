@@ -831,7 +831,7 @@ def mcp_bridge(
             if not local_workspace.get("cwd"):
                 raise ValueError("select an existing local workspace folder")
             selected_folder = Path(local_workspace["cwd"])
-            binding = LocalConnectionStore(settings.state_dir).load()
+            binding = LocalConnectionStore(settings.state_dir).resolve(folder=selected_folder)
             if binding is None:
                 raise ValueError("connect this computer and existing folder with `stackos connect`")
 

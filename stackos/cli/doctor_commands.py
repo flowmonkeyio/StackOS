@@ -713,11 +713,13 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
     if settings.process_role == "runtime":
         import httpx
 
-        from stackos.local_runtime.service import connection_state
+        from stackos.local_runtime.service import connection_health
 
         state = "needs_attention"
+        observed: dict[str, Any] = {}
         with suppress(ValueError, OSError, httpx.HTTPError):
-            state = connection_state(settings)
+            _, observed = connection_health(settings)
+            state = observed["connection_state"]
         daemon_up = daemon_processes._daemon_health_ok(settings.host, settings.port)
         checks = {
             "daemon_up": daemon_up,
@@ -733,6 +735,8 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
                 "environment_id": settings.environment_id,
                 "server_url": settings.server_url,
                 "connection_state": state,
+                "connection_count": observed.get("connection_count", 0),
+                "connections": observed.get("connections", []),
                 "application_database": False,
                 "workflow_scheduler": False,
             },
