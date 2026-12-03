@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -47,6 +48,72 @@ def startup(session, scheduler):
     task_delivery.continue_delivery(
         session_factory=lambda: Session(session.get_bind()), scheduler=scheduler
     )
+
+
+NATIVE_SETUP_TIMEOUT = 30
+
+
+def wait_for_native_setup(ready, work, diagnostics, *, timeout=NATIVE_SETUP_TIMEOUT):
+    """Session persistence is setup; a settled worker cannot reach the barrier."""
+    deadline = monotonic() + timeout
+    while not ready.is_set():
+        if work.done():
+            try:
+                work.result()
+            except Exception as error:
+                raise AssertionError(
+                    f"Native worker failed before session readiness: {diagnostics()}"
+                ) from error
+            pytest.fail(f"Native worker completed before session readiness: {diagnostics()}")
+        remaining = deadline - monotonic()
+        assert remaining > 0, f"Native session setup timed out after {timeout}s: {diagnostics()}"
+        ready.wait(min(0.05, remaining))
+
+
+def test_native_setup_wait_reaches_delayed_barrier_before_worker_completion():
+    ready, release = Event(), Event()
+
+    def worker():
+        Event().wait(0.03)
+        ready.set()
+        assert release.wait(1)
+
+    with ThreadPoolExecutor(1) as workers:
+        work = workers.submit(worker)
+        try:
+            wait_for_native_setup(ready, work, lambda: "delayed fixture", timeout=1)
+            assert ready.is_set() and not work.done()
+        finally:
+            release.set()
+        work.result(timeout=1)
+
+
+@pytest.mark.parametrize("outcome", ["completed", "error", "timeout"])
+def test_native_setup_wait_detects_missing_readiness(outcome):
+    from concurrent.futures import Future
+
+    def worker():
+        Event().wait(0.03)
+        if outcome == "error":
+            raise RuntimeError("native setup broke")
+
+    with ThreadPoolExecutor(1) as workers:
+        work = Future() if outcome == "timeout" else workers.submit(worker)
+        started = monotonic()
+        with pytest.raises(
+            (AssertionError, pytest.fail.Exception), match="fixture-state"
+        ) as failure:
+            wait_for_native_setup(
+                Event(),
+                work,
+                lambda: "fixture-state",
+                timeout=0.02 if outcome == "timeout" else NATIVE_SETUP_TIMEOUT,
+            )
+    if outcome == "error":
+        assert isinstance(failure.value.__cause__, RuntimeError)
+        assert str(failure.value.__cause__) == "native setup broke"
+    # Workers settling during setup must not consume the normal 30-second budget.
+    assert monotonic() - started < 1
 
 
 def test_new_generation_rejoins_authorized_queue_once_and_fences_old_callback(
@@ -393,7 +460,17 @@ def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
             with ThreadPoolExecutor(1) as workers:
                 work = workers.submit(old.run)
                 try:
-                    assert ready.wait(5), state(session, project_id)
+                    wait_for_native_setup(
+                        ready,
+                        work,
+                        lambda: {
+                            "phase": phase,
+                            "control": control,
+                            "calls": calls,
+                            "processes": [(child.pid, child.poll()) for child in processes],
+                            "delivery": state(session, project_id),
+                        },
+                    )
                     session.expire_all()
                     original = deepcopy(
                         repo.brief(

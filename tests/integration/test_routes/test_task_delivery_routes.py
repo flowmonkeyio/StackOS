@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Condition, Event
+from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
@@ -27,6 +29,85 @@ from tests.integration.test_repositories.test_task_delivery import (
     native_source_fixtures,  # noqa: F401 -- applies real native admission fixtures to route scenarios
     stopped_review_fixture,
 )
+
+SCHEDULER_SETUP_TIMEOUT = 30
+
+
+def wait_for_scheduler_entry(
+    entered, settled, job_events, job_ref, diagnostics, *, timeout=SCHEDULER_SETUP_TIMEOUT
+):
+    """Wait for native entry or the scheduler's terminal observation, whichever comes first."""
+    with settled:
+        observed = settled.wait_for(
+            lambda: entered.is_set() or job_ref in job_events, timeout=timeout
+        )
+        event = job_events.get(job_ref)
+
+    def details():
+        return {
+            "job_ref": job_ref,
+            "event_code": event.code if event else None,
+            "exception": repr(event.exception) if event else None,
+            "state": diagnostics(),
+        }
+
+    assert observed, f"Scheduler entry setup timed out after {timeout}s: {details()}"
+    assert entered.is_set(), f"Scheduler settled before native entry: {details()}"
+
+
+def test_scheduler_setup_wait_reaches_delayed_entry_before_job_completion():
+    entered, release, settled = Event(), Event(), Condition()
+
+    def job():
+        Event().wait(0.03)
+        with settled:
+            entered.set()
+            settled.notify_all()
+        assert release.wait(1)
+
+    with ThreadPoolExecutor(1) as workers:
+        work = workers.submit(job)
+        try:
+            wait_for_scheduler_entry(
+                entered, settled, {}, "delayed-job", lambda: "delayed fixture", timeout=1
+            )
+            assert entered.is_set() and not work.done()
+        finally:
+            release.set()
+        work.result(timeout=1)
+
+
+@pytest.mark.parametrize("outcome", ["completed", "error", "timeout"])
+def test_scheduler_setup_wait_detects_missing_entry(outcome):
+    events, settled = {}, Condition()
+
+    def job():
+        Event().wait(0.03)
+        with settled:
+            events["fixture-job"] = SimpleNamespace(
+                code=EVENT_JOB_ERROR if outcome == "error" else EVENT_JOB_EXECUTED,
+                exception=RuntimeError("scheduler setup broke") if outcome == "error" else None,
+            )
+            settled.notify_all()
+
+    with ThreadPoolExecutor(1) as workers:
+        if outcome != "timeout":
+            work = workers.submit(job)
+        started = monotonic()
+        with pytest.raises(AssertionError, match="fixture-state") as failure:
+            wait_for_scheduler_entry(
+                Event(),
+                settled,
+                events,
+                "fixture-job",
+                lambda: "fixture-state",
+                timeout=0.02 if outcome == "timeout" else SCHEDULER_SETUP_TIMEOUT,
+            )
+        if outcome != "timeout":
+            work.result(timeout=1)
+    if outcome == "error":
+        assert "scheduler setup broke" in str(failure.value)
+    assert monotonic() - started < 1
 
 
 @pytest.mark.parametrize("transport", ["rest", "mcp", "cli"])
@@ -957,7 +1038,9 @@ def test_real_operation_returns_while_scheduler_delivers(
         calls.append(
             (json.loads(prompt)["brief"]["ticket"]["key"], "delivery" if delivery else "review")
         )
-        entered.set()
+        with settled:
+            entered.set()
+            settled.notify_all()
         # Only the controller may release this hold, including on assertion failure.
         release.wait()
         result = generic_result(
@@ -1020,7 +1103,16 @@ def test_real_operation_returns_while_scheduler_delivers(
         # owns release in finally; it must never rely on the held worker expiring.
         receipt = caller.submit(operation, "tracker.startDelivery", **arguments).result(timeout=5)
         assert receipt["status"] == "queued"
-        assert entered.wait(5)
+        wait_for_scheduler_entry(
+            entered,
+            settled,
+            job_events,
+            receipt["job_ref"],
+            lambda: {
+                "calls": calls,
+                "snapshot": operation("tracker.get", task_key=task_key, response_mode="raw"),
+            },
+        )
         assert receipt["job_ref"] not in job_events
         assert not release.is_set()
         active = operation("tracker.get", task_key=task_key, response_mode="raw")
