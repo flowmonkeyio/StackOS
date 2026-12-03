@@ -309,8 +309,8 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     expected_versions = {
         "stackos.sdlc.requirements-flow-definer": "0.6.9",
         "stackos.sdlc.planning": "0.7.31",
-        "stackos.sdlc.delivery": "0.7.28",
-        "stackos.sdlc.delivery-reviewer": "0.6.30",
+        "stackos.sdlc.delivery": "0.7.29",
+        "stackos.sdlc.delivery-reviewer": "0.6.31",
     }
     assert set(actual) == set(expected) == set(expected_versions)
     for key, item in actual.items():
@@ -424,7 +424,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         compact_skill["key"] == full_skill["summary"]["key"] == "stackos.sdlc.delivery-orchestrator"
     )
-    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.35"
+    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.36"
     full_instructions = full_skill["preset"]["operating_contract"]["must_do"]
     # Skill lists are bounded navigation; raw retains the full contract.
     assert len(compact_skill["must_do"]) == 25

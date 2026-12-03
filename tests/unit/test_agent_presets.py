@@ -922,8 +922,8 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
         "planning": "0.7.31",
         "architecture": "0.6.10",
         "test-designer": "0.6.15",
-        "delivery": "0.7.28",
-        "delivery-reviewer": "0.6.30",
+        "delivery": "0.7.29",
+        "delivery-reviewer": "0.6.31",
     }
     presets = {
         key: loader.describe_preset(key=f"stackos.sdlc.{key}").preset for key in expected_versions
@@ -1204,6 +1204,13 @@ def test_sdlc_source_and_local_verification_repair_contracts() -> None:
                 "Integration-origin correction after child approval",
                 "may requeue at repair_count=3",
                 "no fourth ordinary repair",
+                "Select correction.work_intent from the target's remaining work",
+                "source_repair requires an actual source change",
+                "evidence_only covers dependent revalidation",
+                "no additional source change is required",
+                "arbitrary moved HEAD is ineligible",
+                "exact candidate_commit_sha and next target_attempt",
+                "full independent review scope and pending final signoff",
             ):
                 assert requirement in text, (role, requirement)
     reviewer = loader.describe_preset(key="stackos.sdlc.delivery-reviewer").preset

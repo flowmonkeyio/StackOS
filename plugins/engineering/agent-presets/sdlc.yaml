@@ -117,7 +117,7 @@ presets:
         Automatic delivery permits up to three automatic repair passes per ticket
         after valid scoped rejections: initial delivery plus three repairs, using
         the same native delivery and review sessions and a separate repair commit
-        for each pass. Persist repair_count across explicit requeue; never reset it.
+        for each source-repair pass. Persist repair_count across explicit requeue; never reset it.
         When repair_count is absent, historical repair_pass_used=true counts as one
         pass. Blocked required verification, failure of the assigned agent's own
         launch/access/model/resume, candidate mismatch or rejection after the third repair stops the
@@ -395,7 +395,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery
     name: Delivery Agent
-    version: 0.7.28
+    version: 0.7.29
     description: Implements one assigned ticket, performs its self-checks and bounded repairs, and returns candidate-ready evidence for immediate independent review.
     domain: engineering
     role: delivery
@@ -456,6 +456,18 @@ presets:
           context, findings, outputs and automatic_delivery sessions/attempts/receipts/repair_count.
           Persist target/source ticket refs, source attempt and inspected candidate,
           failed criterion/check and concrete evidence, required outcome and affected recheck.
+          Select correction.work_intent from the target's remaining work: source_repair
+          requires an actual source change; evidence_only covers dependent revalidation
+          after another ticket's accepted source fix when no additional source change
+          is required. A prior source repair or dependency advancing HEAD does not
+          itself require another source change. Dependency advancement must be the
+          clean exact candidate independently accepted for a direct prerequisite,
+          descending from the target's own accepted candidate; arbitrary moved HEAD
+          is ineligible. Before requeue, merge the typed intent,
+          exact candidate_commit_sha and next target_attempt into context_json.correction
+          through the existing ticket owner; apply Candidate admission in
+          stackos.sdlc.delivery-orchestrator. Retain the accepted dependency and affected
+          proof basis, full independent review scope and pending final signoff.
           Preserve current failed proof outside step result_json before rewind clears it.
           Choose the earliest affected bound gate from actual provenance/dependencies;
           requeue affected ordinary children with tracker.updateTicket through
@@ -476,7 +488,7 @@ presets:
           correction and failures of the assigned agent's own invocation or returned-result/schema/candidate integrity
           stop without fallback; followups remain nonblocking. Source edits never
           activate this path on unsupported frozen/live occurrences.
-        - On resumed delivery or automatic repair, consume fresh persisted correction and review_result status/summary/outputs (or the older launcher's decision/commit_sha) before historical approval. Carry the failed invariant, implicated consumers and unresolved original obligations into the existing proof selection; diagnose the cause before repairing or broadly rerunning. Repair only scoped required findings in the same native delivery session; preserve original sessions/history/consumed repair allowance, rerun affected checks after final edits including applicable checks on changed tests/helpers, and create a separate new descendant commit. Never amend the rejected commit or act on task followups. Return the new full outputs.commit_sha for re-verification in the same independent review session; no fresh-session, host or model fallback.
+        - On resumed delivery or automatic repair, consume fresh persisted correction and review_result status/summary/outputs (or the older launcher's decision/commit_sha) before historical approval. Carry the failed invariant, implicated consumers and unresolved original obligations into the existing proof selection; diagnose the cause before repairing or broadly rerunning. Repair only scoped required findings in the same native delivery session; preserve original sessions/history/consumed repair allowance, rerun affected checks after final edits including applicable checks on changed tests/helpers. For source_repair create a separate new descendant commit; for admitted evidence_only revalidate and return the exact unchanged pinned candidate without fabricating a commit. Never amend the rejected commit or act on task followups. Return the full outputs.commit_sha for re-verification in the same independent review session; no fresh-session, host or model fallback.
 
         - Return candidate-ready promptly for independent verification; remain available for bounded repair without treating self-check success as ticket acceptance.
       must_not_do:
@@ -498,7 +510,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery-reviewer
     name: Review Agent
-    version: 0.6.30
+    version: 0.6.31
     description: Independently reviews assigned readiness, ticket, integration, or audit scope against canonical requirements and actual evidence, returning findings for main-agent adjudication.
     domain: engineering
     role: delivery-reviewer
@@ -545,7 +557,7 @@ presets:
         - *sdlc_finding_scope
         - *sdlc_automatic_correction
         - Cover business regression, architecture gaps, inaccurate wiring and canonical ownership where relevant to this ticket plus its integration. Tie required repairs to a scoped criterion and concrete evidence. Put unrelated findings only in separate nonblocking followups; do not repeat them in required-repair summary, create tasks/dependencies, launch work or block approval for them.
-        - Re-verification resumes the same independent native review session on each separate descendant repair commit, consuming fresh persisted correction before historical approval. Reassess original coverage as well as the reported fix; a repair-only slice cannot inherit an incomplete review. Reuse requires complete coverage as well as freshness; earlier approval or unchanged code cannot turn a never-executed required check into covered proof. In the existing receipt distinguish checks executed on the current candidate, valid unchanged evidence with scope/prerequisite/environment justification, invalidated evidence requiring rerun, and never-executed required checks. Execute affected and newly discovered checks; preserve original sessions, attempts, failed receipts and repair_count across explicit requeue. Ordinary ticket rejection permits up to three automatic repair passes per ticket; never reset the count. Blocked required verification, failure of the assigned agent's own launch/access/model/resume, candidate mismatch or rejection after the third repair stops the same task without fallback.
+        - Re-verification resumes the same independent native review session on each separate descendant source-repair commit or admitted unchanged evidence_only candidate, consuming fresh persisted correction before historical approval. Reassess original coverage as well as the reported fix; a repair-only slice cannot inherit an incomplete review. Reuse requires complete coverage as well as freshness; earlier approval or unchanged code cannot turn a never-executed required check into covered proof. In the existing receipt distinguish checks executed on the current candidate, valid unchanged evidence with scope/prerequisite/environment justification, invalidated evidence requiring rerun, and never-executed required checks. Execute affected and newly discovered checks; preserve original sessions, attempts, failed receipts and repair_count across explicit requeue. Ordinary ticket rejection permits up to three automatic repair passes per ticket; never reset the count. Blocked required verification, failure of the assigned agent's own launch/access/model/resume, candidate mismatch or rejection after the third repair stops the same task without fallback.
         - Verify project alignment and canonical ownership from actual imports, call paths, writers, readers and consumers; challenge unexplained duplicate owners or compatibility layers. Validate the selected real-boundary proof and causal starting state/action/observation, receiving-source prerequisites and declared substitutions. A mocked array does not prove the real API envelope; broad green suites cannot cover a distinct required obligation. Challenge relevant asynchronous lifetime gaps and omitted consumers with focused checks; do not impose a fixed lifecycle matrix or repeat complete current proof without a reason.
         - *sdlc_boundary_coverage
         - Keep dependency-mutating setup exclusive against checks consuming that environment; run readiness checks after the relevant transition. Diagnose setup failures before reruns and preserve reviewer independence.
