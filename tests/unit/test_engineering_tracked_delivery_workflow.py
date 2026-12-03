@@ -184,6 +184,42 @@ def test_tracked_delivery_is_guidance_driven_with_concise_truth_contracts() -> N
         assert _output(workflow, key)["required"] is True
 
 
+def test_review_delivery_recovery_preserves_typed_candidate_admission() -> None:
+    workflow = _workflow()
+    review = next(step for step in workflow["steps"] if step["id"] == "review-delivery")
+    recovery = next(
+        policy["description"]
+        for policy in workflow["policies"]
+        if policy["key"] == "recovery_reconciliation"
+    )
+    correction = next(
+        instruction
+        for instruction in review["instructions"]
+        if "apply recovery_reconciliation" in instruction
+    )
+
+    # A step-specific descendant requirement must not override evidence-only admission.
+    assert "requires the independent exact descendant candidate" not in correction
+    assert "recovery_reconciliation" in review["policy_refs"]
+    for intent in ("source_repair", "evidence_only"):
+        assert intent in recovery
+        assert intent in correction
+    assert (
+        "For source_repair, require independent exact-SHA review of a separate descendant commit"
+        in correction
+    )
+    for requirement in (
+        "For admitted evidence_only, independently review the exact pinned candidate",
+        "unchanged from the target's accepted candidate",
+        "supported clean independently accepted direct-prerequisite admission",
+        "without fabricating a source commit",
+        "full original independent review scope and consumed repair allowance",
+        "Candidate validation stays with its existing runtime owner",
+        "arbitrary moved HEAD is ineligible",
+    ):
+        assert requirement in correction
+
+
 def test_bug_root_cause_contract_is_conditional_but_structured_when_used() -> None:
     workflow = _workflow()
     schema = _output(workflow, "impact_map")["schema"]
