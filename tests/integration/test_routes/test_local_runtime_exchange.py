@@ -22,7 +22,7 @@ from stackos.db.models import LocalRuntimeConnection
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.result import AgentRunResult
 from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
-from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore
+from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore, connect
 from stackos.local_runtime.exchange import InvocationExchange, NativeLaunch
 from stackos.local_runtime.worker import OutboundWorker
 from stackos.repositories.base import ConflictError, ValidationError
@@ -155,6 +155,38 @@ def local_store(connected, tmp_path):
             )
         )
     return store
+
+
+def add_local_sibling(connected, store, tmp_path):
+    """Authorize B through the same synthetic owner's real REST/store owners."""
+    client, settings, _identity = connected
+    headers = dict(client.headers)
+    try:
+        client.headers.pop("Authorization")
+        login = client.post(
+            "/api/v1/auth/login", json={"email": "owner@example.test", "password": "password123"}
+        )
+        assert login.status_code == 200, login.text
+        client.headers["X-CSRF-Token"] = login.json()["csrf_token"]
+        response = client.post(
+            "/api/v1/projects",
+            json={"slug": "sibling", "name": "Sibling", "domain": "sibling.test"},
+        )
+        assert response.status_code == 201, response.text
+        folder = tmp_path / "sibling"
+        folder.mkdir()
+        return connect(
+            client,
+            store,
+            server_url=ORIGIN,
+            environment_id=settings.environment_id,
+            project_id=response.json()["data"]["id"],
+            folder=folder,
+        )
+    finally:
+        client.cookies.clear()
+        client.headers.clear()
+        client.headers.update(headers)
 
 
 def test_duplicate_poll_and_terminal_result_are_consumed_once(connected):
@@ -435,6 +467,12 @@ def test_changed_local_folder_cannot_execute_and_valid_next_attempt_can(connecte
     client, _selected, _identity = connected
     exchange, connection, invocation, launch, handoff = offer(connected)
     store = local_store(connected, tmp_path)
+    a = store.load()
+    sibling = add_local_sibling(connected, store, tmp_path)
+    sibling_worker = OutboundWorker(
+        client, store, lambda *_: pytest.fail("B has no offered work"), binding=sibling
+    )
+    assert sibling_worker.exchange_once()["state"] == "idle"
     launches = []
 
     def runner(command, root, binding):
@@ -443,7 +481,7 @@ def test_changed_local_folder_cannot_execute_and_valid_next_attempt_can(connecte
         launches.append(root)
         return AgentRunResult(0, "exact-native-session", {"status": "success"})
 
-    worker = OutboundWorker(client, store, runner)
+    worker = OutboundWorker(client, store, runner, binding=a)
     assert worker.exchange_once()["state"] == "completed"
     invocation.finished = True
     exchange.release(connection, invocation)
@@ -467,9 +505,87 @@ def test_changed_local_folder_cannot_execute_and_valid_next_attempt_can(connecte
         process_control=ManagedProcessControl(),
     )
     uncertain = exchange.offer(connection, third, launch)
-    root = Path(store.load().root)
+    root = Path(a.root)
     root.rename(tmp_path / "original")
     root.mkdir()
+    requests = []
+
+    class Observe:
+        def post(self, url, **kwargs):
+            requests.append((url, kwargs))
+            return client.post(url, **kwargs)
+
+    worker.client = Observe()
     with pytest.raises(ValueError, match="folder binding changed"):
         worker.exchange_once()
-    assert len(launches) == 2 and uncertain.state == "unknown"
+    # The early local guard has not used any credential or accepted third's
+    # command. A pending server handoff is therefore truthful, not uncertainty.
+    assert requests == []
+    assert len(launches) == 2 and uncertain.state == "pending"
+    assert not uncertain.ready.is_set()
+    assert worker._last_id == next_call.invocation_id
+    assert sibling_worker.exchange_once()["state"] == "idle"
+    assert store.resolve(connection_id=sibling.connection_id) == sibling
+
+
+@pytest.mark.parametrize("change", ["folder", "binding"])
+def test_change_after_accepted_poll_reports_unknown_without_replay(connected, tmp_path, change):
+    client, _settings, identity = connected
+    exchange, connection, invocation, _launch, handoff = offer(connected)
+    store = local_store(connected, tmp_path)
+    a = store.load()
+    sibling = add_local_sibling(connected, store, tmp_path)
+    sibling_worker = OutboundWorker(
+        client, store, lambda *_: pytest.fail("B has no offered work"), binding=sibling
+    )
+    assert sibling_worker.exchange_once()["state"] == "idle"
+    requests, launches = [], []
+
+    class ChangeAfterPoll:
+        def post(self, url, **kwargs):
+            arguments = kwargs["json"]["arguments"]
+            assert arguments["project_id"] == identity["project_id"]
+            assert arguments["connection_id"] == identity["connection_id"]
+            assert kwargs["headers"]["Authorization"] == "Bearer " + a.credential.get_secret_value()
+            name = url.split("localRuntime.")[1].split("/")[0]
+            requests.append(name)
+            response = client.post(url, **kwargs)
+            if name == "poll" and response.json().get("state") == "launch":
+                assert handoff.state == "dispatched"  # Actual server acceptance precedes mutation.
+                if change == "folder":
+                    Path(a.root).rename(tmp_path / "original")
+                    Path(a.root).mkdir()
+                else:
+                    with store.mutation():
+                        store.replace(
+                            [a.model_copy(update={"credential": SecretStr("changed")}), sibling]
+                        )
+            return response
+
+    def runner(*args):
+        launches.append(args)
+        pytest.fail("changed accepted work must not enter the native runner")
+
+    worker = OutboundWorker(ChangeAfterPoll(), store, runner, binding=a)
+    with pytest.raises(ValueError, match="binding changed"):
+        worker.exchange_once()
+    assert requests == ["status", "poll", "report"]
+    assert not launches and handoff.state == "unknown" and handoff.ready.is_set()
+    assert handoff.report.invocation_id == invocation.invocation_id
+    assert handoff.report.attempt == invocation.scope.attempt
+    assert handoff.report.state == "unknown" and handoff.report.outcome is None
+    assert sibling_worker.exchange_once()["state"] == "idle"
+    assert store.resolve(connection_id=sibling.connection_id) == sibling
+    # Restoring the exact local identity cannot replay already consumed work.
+    if change == "folder":
+        Path(a.root).rmdir()
+        (tmp_path / "original").rename(a.root)
+    else:
+        with store.mutation():
+            store.replace([a, sibling])
+    for consumer in (worker, OutboundWorker(client, store, runner, binding=a)):
+        with pytest.raises(ValueError, match="reconciliation"):
+            consumer.exchange_once()
+    assert not launches and handoff.state == "unknown"
+    with pytest.raises(ConflictError):
+        exchange.release(connection, invocation)
