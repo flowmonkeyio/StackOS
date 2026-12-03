@@ -94,9 +94,19 @@ def worker(tmp_path, monkeypatch, host_key):
 
     definition = service._definition_by_key(host_key)
     monkeypatch.setattr(
-        service, "_definition_by_key", lambda _: replace(definition, run_agent=native)
+        service,
+        "_definition_by_key",
+        lambda _: replace(definition, run_agent=native, native_models=None, account_adapter=None),
     )
     monkeypatch.setattr(service, "agent_selection_error", lambda *a, **kw: None)
+
+    def reject_external_discovery(*args, **kwargs):
+        raise AssertionError(
+            "Account-switch fixture must not use external account or model discovery"
+        )
+
+    monkeypatch.setattr(service, "_catalog_account", reject_external_discovery)
+    monkeypatch.setattr(service, "execution_catalog", reject_external_discovery)
 
     def observe(call, active):
         transitions.append((active, call.projection(), deepcopy(call.usage)))
