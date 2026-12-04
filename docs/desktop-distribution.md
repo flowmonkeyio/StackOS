@@ -53,17 +53,15 @@ Build machines need:
 | Apple notarization credentials | Apple malware/trust ticket for non-App-Store distribution | public release |
 
 The payload builder builds the StackOS wheel and exports locked dependencies.
-For 2.1.45, `tool.uv.sources` and `uv.lock` pin `stackos-connectors` 0.2.9 to
-accepted Git commit `32416f21d53771e25ec52e357260b081db1e9887` from
-`https://github.com/flowmonkeyio/StackOSConnectors.git` while that version awaits
-separate PyPI publication. The frozen export retains that immutable source;
-uv fetches and builds it without a sibling checkout or local dependency path.
+For 2.1.50, host wheel metadata requires the published
+`stackos-connectors==0.2.10` package. `uv.lock` records its registry source and
+distribution hashes; the frozen export uses those accepted distributions
+without a Git override, sibling checkout, or local dependency path.
 The builder installs the exported dependencies, installs the host wheel without
 resolving dependencies again, and runs `pip check`. Provider schemas, documents
-and icons ship inside the connector wheel. Host wheel metadata still declares
-`stackos-connectors==0.2.9`; installing that wheel alone from a package index
-requires separate connector publication. This source pin does not publish either
-package. The payload contains neither
+and icons ship inside the connector wheel. Connector publication and verification
+precede the host dependency update; host packaging does not publish either
+Python package. The payload contains neither
 editable installs nor build-machine paths; the existing packaged CLI
 verification runs outside the repository with hostile ambient Python settings.
 
