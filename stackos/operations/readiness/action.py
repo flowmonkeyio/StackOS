@@ -188,7 +188,12 @@ def _missing_item(
             ui_url=_connections_url(project_id, provider_key),
             setup=provider_setup,
         )
-    if reason == "credential_not_connected":
+    if reason in {
+        "credential_not_connected",
+        "credential_scope_verification_required",
+        "credential_scopes_unknown",
+        "credential_scopes_missing",
+    }:
         required_for = _required_for(
             default="action_execution",
             optional_auth=optional_auth,
@@ -197,14 +202,29 @@ def _missing_item(
         return ReadinessMissingItemOut(
             kind="credential",
             code=reason,
-            message=f"Existing credential for {action_ref} is not connected.",
+            message={
+                "credential_not_connected": (
+                    f"Existing credential for {action_ref} is not connected."
+                ),
+                "credential_scope_verification_required": (
+                    f"Verify the Account's provider grants before executing {action_ref}."
+                ),
+                "credential_scopes_unknown": (
+                    f"Reconnect an Account to record provider grants required by {action_ref}."
+                ),
+                "credential_scopes_missing": (
+                    f"Reconnect an Account with the provider grants required by {action_ref}."
+                ),
+            }[reason],
             required_for=required_for,
             action_ref=action_ref,
             action_refs=[action_ref],
             workflow_key=workflow_key,
             provider_key=provider_key,
             credential_refs=credential_refs,
-            next_tool="account.test",
+            next_tool="account.test"
+            if reason in {"credential_not_connected", "credential_scope_verification_required"}
+            else "provider.describe",
             ui_url=_connections_url(project_id, provider_key),
             setup=provider_setup,
         )
@@ -381,12 +401,17 @@ def _next_step_arguments(
             }.items()
             if value is not None
         }
+    if tool == "provider.describe":
+        return {"key": missing.provider_key} if missing.provider_key else {}
     if tool in {"connection.list", "account.test"}:
         return {
             key: value
             for key, value in {
                 "project_id": project_id,
-                "provider_key": missing.provider_key,
+                "provider_key": missing.provider_key if tool != "account.test" else None,
+                "credential_ref": missing.credential_refs[0]
+                if tool == "account.test" and missing.credential_refs
+                else None,
             }.items()
             if value is not None
         }
