@@ -11,9 +11,11 @@ from starlette.responses import JSONResponse
 
 from stackos.cli.server_session import (
     CONTENT_PATH,
+    SCHEDULE_PATHS,
     ServerSession,
     SessionFailure,
     catalogue_content_arguments,
+    catalogue_schedule_arguments,
     catalogue_work_arguments,
 )
 from stackos.config import Settings
@@ -35,6 +37,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         "/api/v1/projects": "GET",
         WORK_PATH: "POST",
         CONTENT_PATH: "POST",
+        **dict.fromkeys(SCHEDULE_PATHS, "POST"),
     }
 
     @app.middleware("http")
@@ -69,7 +72,12 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 != request.url.path
             ):
                 return denied(404, "route_not_available")
-            if request.url.path not in {AUTH_PATH + "login", WORK_PATH, CONTENT_PATH} and (
+            if request.url.path not in {
+                AUTH_PATH + "login",
+                WORK_PATH,
+                CONTENT_PATH,
+                *SCHEDULE_PATHS,
+            } and (
                 request.headers.get("content-length", "0") != "0"
                 or "transfer-encoding" in request.headers
             ):
@@ -92,12 +100,15 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         return response
 
     def invoke(
-        action: Literal["session", "refresh", "logout", "projects", "work", "content"],
+        action: str,
         request: Request,
         params: dict | None = None,
     ) -> dict | JSONResponse:
         try:
             csrf = request.headers.get("x-csrf-token")
+            if action in SCHEDULE_PATHS:
+                body = selected.data_request("POST", action, csrf=csrf, params=params)
+                return body
             if action == "projects" or action == "work" or action == "content":
                 method: Literal["GET", "POST"]
                 path: Literal[
@@ -111,8 +122,15 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 if action == "content":
                     path = CONTENT_PATH
                 body = selected.data_request(method, path, csrf=csrf, params=params)
+            elif action in {"session", "refresh", "logout"}:
+                if action == "session":
+                    body = selected.catalogue_request("session", csrf=csrf)
+                elif action == "refresh":
+                    body = selected.catalogue_request("refresh", csrf=csrf)
+                else:
+                    body = selected.catalogue_request("logout", csrf=csrf)
             else:
-                body = selected.catalogue_request(action, csrf=csrf)
+                raise ValueError("unsupported catalogue request")
             return (
                 {**body, "client_mode": CLIENT_MODE}
                 if action not in {"projects", "work", "content"}
@@ -130,6 +148,38 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from None
         except httpx.HTTPError:
             raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
+
+    async def automation(request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(400, {"code": "invalid_automation_input"})
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 512 * 1024:
+                raise HTTPException(413, {"code": "invalid_automation_input"})
+
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate automation key")
+                result[key] = value
+            return result
+
+        try:
+            args = catalogue_schedule_arguments(
+                request.url.path, json.loads(data, object_pairs_hook=unique_object)
+            )
+        except (ValueError, UnicodeError, TypeError):
+            raise HTTPException(400, {"code": "invalid_automation_input"}) from None
+        if len(request.headers.getlist("x-csrf-token")) != 1:
+            raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke, request.url.path, request, args)
+
+    for path in SCHEDULE_PATHS:
+        app.add_api_route(path, automation, methods=["POST"])
 
     @app.get(AUTH_PATH + "ui-token")
     def bootstrap():

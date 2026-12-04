@@ -27,6 +27,62 @@ CONTENT_PATH: Literal["/api/v1/operations/tracker.updateTaskContent/call"] = (
     "/api/v1/operations/tracker.updateTaskContent/call"
 )
 
+SCHEDULE_PATHS = {
+    f"/api/v1/operations/{name}/call": name
+    for name in (
+        "schedule.list",
+        "schedule.set",
+        "schedule.toggle",
+        "schedule.remove",
+        "schedule.runs",
+        "workflowTemplate.list",
+        "localRuntime.list",
+    )
+}
+
+
+def catalogue_schedule_spec(path: str):
+    from stackos.operations import local_runtime, project_setup, workflow_templates
+
+    name = SCHEDULE_PATHS[path]
+    return next(
+        spec
+        for module in (project_setup, workflow_templates, local_runtime)
+        for spec in module.operation_specs()
+        if spec.name == name
+    )
+
+
+def catalogue_schedule_arguments(path: str, body: object) -> dict:
+    """Finite presentation inputs; business validation remains at the operation owner."""
+    if path not in SCHEDULE_PATHS or not isinstance(body, dict) or set(body) != {"arguments"}:
+        raise ValueError("invalid automation envelope")
+    args = body["arguments"]
+    name = SCHEDULE_PATHS[path]
+    fields = {"project_id", "response_mode"}
+    if name == "schedule.set":
+        from stackos.repositories.projects import ScheduleConfiguration
+
+        fields |= set(ScheduleConfiguration.model_fields)
+    elif name in {"schedule.toggle", "schedule.remove"}:
+        fields |= {"job_id"} | ({"enabled"} if name == "schedule.toggle" else set())
+    elif name == "schedule.runs":
+        fields |= {"limit", "after_id", "schedule_id"}
+    if not isinstance(args, dict) or set(args) - fields or args.get("response_mode") != "raw":
+        raise ValueError("invalid automation fields")
+    for key in ("project_id", "job_id", "after_id", "schedule_id", "limit"):
+        if key in args and (type(args[key]) is not int or not 1 <= args[key] <= 2**53 - 1):
+            raise ValueError("invalid automation identity")
+    if "project_id" not in args or ("enabled" in args and type(args["enabled"]) is not bool):
+        raise ValueError("invalid automation scope")
+    execution = args.get("execution_json")
+    if execution is not None and (
+        not isinstance(execution, dict) or set(execution) - {"connection_id", "host_key"}
+    ):
+        raise ValueError("computer configuration stays local")
+    catalogue_schedule_spec(path).input_model.model_validate(args, strict=True)
+    return args
+
 
 def catalogue_content_arguments(body: object) -> dict:
     """Validate this single content intent before opening private session state."""
@@ -275,11 +331,7 @@ class ServerSession:
     def data_request(
         self,
         method: Literal["GET", "POST"],
-        path: Literal[
-            "/api/v1/projects",
-            "/api/v1/operations/tracker.get/call",
-            "/api/v1/operations/tracker.updateTaskContent/call",
-        ],
+        path: str,
         *,
         csrf: str | None,
         params: dict | None = None,
@@ -290,6 +342,9 @@ class ServerSession:
             payload: dict[str, Any] = {"json": {"arguments": params}}
         elif (method, path) == ("POST", CONTENT_PATH):
             params = catalogue_content_arguments({"arguments": params})
+            payload = {"json": {"arguments": params}}
+        elif method == "POST" and path in SCHEDULE_PATHS:
+            params = catalogue_schedule_arguments(path, {"arguments": params})
             payload = {"json": {"arguments": params}}
         elif (method, path) == ("GET", "/api/v1/projects"):
             payload = {"params": params}
@@ -331,6 +386,8 @@ class ServerSession:
         from stackos.validation_errors import safe_validation_errors
 
         if response.status_code == 200:
+            if path in SCHEDULE_PATHS:
+                return self._schedule_response(response, saved, path, params or {})
             if path == CONTENT_PATH:
                 return self._content_response(response, saved, params or {})
             return self._response(response)
@@ -470,6 +527,129 @@ class ServerSession:
         ids = response.headers.get_list("x-request-id")
         request_id = ids[0] if len(ids) == 1 and safe_token(ids[0]) else None
         raise SessionFailure(response.status_code, "server_error", body=body, request_id=request_id)
+
+    def _schedule_response(self, response, saved, path, args) -> dict:
+        from pydantic import TypeAdapter
+
+        from stackos.artifacts.redaction import redact_secrets
+        from stackos.secret_refs import redact_secret_values
+
+        cookie = saved.cookie.get_secret_value()
+        secrets = (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
+
+        def safe(value):
+            return redact_secrets(redact_secret_values(value, secrets))
+
+        try:
+            raw = response.json()
+            name = SCHEDULE_PATHS[path]
+            if name == "schedule.list":
+                # The registered dispatcher serializes list handlers as {items: [...]};
+                # validate the actual wire contract as well as its canonical row model.
+                if not isinstance(raw, dict) or set(raw) != {"items"}:
+                    raise ValueError
+                encoded = json.dumps(raw["items"])
+            else:
+                encoded = response.content
+            result = TypeAdapter(catalogue_schedule_spec(path).output_model).validate_json(
+                encoded, strict=True
+            )
+            value = TypeAdapter(catalogue_schedule_spec(path).output_model).dump_python(
+                result, mode="json"
+            )
+            if name == "workflowTemplate.list":
+                if any(
+                    item["project_id"] not in {None, args["project_id"]}
+                    for item in value["templates"]
+                ):
+                    raise ValueError
+                return safe(
+                    {
+                        "templates": [
+                            {"key": item["key"], "name": item["name"]}
+                            for item in value["templates"]
+                        ],
+                        "include_shadowed": False,
+                    }
+                )
+            if name == "localRuntime.list":
+                if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+                    raise ValueError
+                items = []
+                for item in raw["items"]:
+                    if (
+                        type(item.get("project_id")) is not int
+                        or item.get("project_id") != args["project_id"]
+                        or item.get("user_id") != saved.user_id
+                        or item.get("environment_id") != saved.environment_id
+                        or item.get("server_url") != self.origin
+                        or not isinstance(item.get("connection_id"), str)
+                        or len(item["connection_id"]) != 36
+                        or item.get("status") not in {"authorized", "revoked", "expired"}
+                        or item.get("connection_state")
+                        not in {"connected", "disconnected", "needs_attention"}
+                    ):
+                        raise ValueError
+                    items.append(
+                        {
+                            key: item[key]
+                            for key in ("project_id", "connection_id", "status", "connection_state")
+                        }
+                    )
+                return safe({"items": items})
+            rows = (
+                value
+                if name == "schedule.list"
+                else value["items"]
+                if name == "schedule.runs"
+                else []
+            )
+            if name in {"schedule.set", "schedule.toggle", "schedule.remove"}:
+                if value["project_id"] != args["project_id"]:
+                    raise ValueError
+                rows = [value["data"]]
+            for row in rows:
+                if (
+                    type(row.get("project_id")) is not int
+                    or row["project_id"] != args["project_id"]
+                ):
+                    raise ValueError
+                if (
+                    name in {"schedule.toggle", "schedule.remove"}
+                    and row.get("id", row.get("job_id")) != args["job_id"]
+                ):
+                    raise ValueError
+                if name == "schedule.remove" and row.get("removed") is not True:
+                    raise ValueError
+                if name == "schedule.set":
+                    from stackos.repositories.projects import ScheduleConfiguration
+
+                    expected = ScheduleConfiguration.model_validate(
+                        {
+                            key: val
+                            for key, val in args.items()
+                            if key in ScheduleConfiguration.model_fields
+                        }
+                    ).model_dump(mode="json")
+                    if any(row[key] != expected[key] for key in expected):
+                        raise ValueError
+                if name == "schedule.toggle" and row["enabled"] is not args["enabled"]:
+                    raise ValueError
+                if (
+                    name == "schedule.runs"
+                    and args.get("schedule_id") is not None
+                    and row["schedule_id"] != args["schedule_id"]
+                ):
+                    raise ValueError
+                execution = row.get("execution_json")
+                if execution:
+                    # Legacy local targets are never disclosed through the catalogue.
+                    row["execution_json"] = {
+                        k: v for k, v in execution.items() if k in {"connection_id", "host_key"}
+                    }
+            return safe({"items": value} if name == "schedule.list" else value)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise SessionFailure(503, "server_unavailable") from None
 
     def _content_response(
         self, response: httpx.Response, saved: NativeSession, params: dict

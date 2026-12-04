@@ -5,17 +5,19 @@ import { useProjectNavigation } from '@/composables/useProjectNavigation'
 import { UiButton, UiFormField, UiInput } from '@/components/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
+import { useSchedulesStore } from '@/stores/schedules'
 
 const auth = useAuthStore()
 const projects = useProjectsStore()
 const route = useRoute()
 const router = useRouter()
 const navigation = useProjectNavigation()
+const schedules = useSchedulesStore()
 const selectedProject = computed(() => {
-  const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(route.path)
+  const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(route.path)
   return auth.ready && !busy.value && projects.catalogueLoaded && !projects.error
     && (Object.keys(route.query).length === 0 || (Object.keys(route.query).length === 1
-      && typeof route.query.detail === 'string' && !!route.query.detail.trim()))
+      && match?.[2] === 'tasks' && typeof route.query.detail === 'string' && !!route.query.detail.trim()))
     && !route.hash && match
     ? projects.getById(Number(match[1])) : null
 })
@@ -29,9 +31,10 @@ const retireIdentity = auth.$subscribe(() => {
   if (current === catalogueIdentity) return
   catalogueIdentity = current
   projects.clearCatalogue()
+  schedules.reset()
   void router.replace('/')
 }, { flush: 'sync' })
-onBeforeUnmount(retireIdentity)
+onBeforeUnmount(() => { retireIdentity(); schedules.reset() })
 
 async function reconnect(): Promise<void> {
   await router.replace('/')
@@ -159,7 +162,20 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       <UiButton @click="router.push('/')">
         Return to projects
       </UiButton>
-      <RouterView v-slot="{ Component }">
+      <nav
+        aria-label="Project navigation"
+        class="my-4 flex gap-2"
+      >
+        <UiButton @click="router.push(`/projects/${selectedProject.id}/tasks`)">
+          Work
+        </UiButton>
+        <UiButton @click="router.push(`/projects/${selectedProject.id}/schedules`)">
+          Automations
+        </UiButton>
+      </nav>
+      <RouterView
+        v-slot="{ Component }"
+      >
         <component
           :is="Component"
           :key="`${auth.environmentId}:${auth.userId}:${selectedProject.id}`"

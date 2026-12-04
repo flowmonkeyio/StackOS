@@ -219,6 +219,15 @@ unless the primitive cannot express the layout.
 
 ## 7. Desktop scope
 
+Selected-server catalogue projects expose Work and Automations through the
+existing components. Automations uses explicit computer IDs/status without an
+automatic selection, placement-aware timing copy, bounded manually refreshed
+history and focused Work links. It excludes local folder lookup, usage streams,
+abort and graph controls; standalone retains those existing consumers. Keep
+pending writes locked and uncertain outcomes visible with the retained draft;
+require explicit authoritative refresh before another write. Label transient
+retained data stale and clear private state on authority loss.
+
 This is a local desktop operator console. Design, QA, and screenshots target the
 desktop viewport used by Playwright (`1280x800`) plus wide desktop inspection
 when a dense table or artifact needs it. Mobile-specific drawers,

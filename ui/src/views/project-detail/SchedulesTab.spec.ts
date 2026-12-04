@@ -11,6 +11,7 @@ import { useSchedulesStore } from '@/stores/schedules'
 import { agentStatsFixture } from '@/views/home/agentStatsFixtures'
 import { WorkDurationOutCoverage } from '@/api'
 import { openTrackerStatusStream } from '@/lib/task-tracker/liveEvents'
+import { useAuthStore } from '@/stores/auth'
 
 vi.mock('@/lib/task-tracker/liveEvents', () => ({ openTrackerStatusStream: vi.fn(() => ({ close: vi.fn() })) }))
 const ORIG_FETCH = globalThis.fetch
@@ -35,6 +36,7 @@ function json(body: unknown, status = 200) { return new Response(JSON.stringify(
 function mockFetch(jobs: unknown[] = []) {
   globalThis.fetch = vi.fn(async (input) => {
     const path = String(input)
+    if (path.includes('schedule.list')) return json({ items: jobs })
     if (path.includes('schedule.runs')) return json({ items: [], next_cursor: null })
     if (path.includes('project.get')) return json({ id: 1, project_dir: '/synthetic/project' })
     if (path.includes('projectAgent.list')) return json({ data: { project_id: 1, project_dir: '/synthetic/project', items: [] } })
@@ -45,6 +47,30 @@ function mockFetch(jobs: unknown[] = []) {
 }
 
 describe('Automations and Runs', () => {
+  it('uses bounded catalogue reads and focused Work links without stream or abort consumers', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const w = await mountTab()
+    expect(openTrackerStatusStream).not.toHaveBeenCalled()
+    expect(w.text()).toContain('The server manages this schedule.')
+    useSchedulesStore().runs = [{ project_id: 1, request_id: 77, run_plan_id: 456, schedule_name: 'Recorded run', status: 'in-progress', task_key: 'workflow-456' } as never]
+    await w.get('#cs-tab-runs').trigger('click')
+    expect(w.findComponent(RunAbortAction).exists()).toBe(false)
+    expect(w.get('a').attributes('href')).toBe('/projects/1/tasks?detail=workflow-456')
+    const urls = vi.mocked(fetch).mock.calls.map(([path]) => String(path))
+    expect(urls.every(path => path.includes('schedule.list') || path.includes('schedule.runs'))).toBe(true)
+  })
+  it('requires Refresh automations rather than a Runs read to reconcile uncertainty', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const w = await mountTab()
+    const store = useSchedulesStore()
+    store.uncertain = true
+    await w.get('#cs-tab-runs').trigger('click')
+    await w.get('[aria-label="Refresh runs"]').trigger('click'); await flushPromises()
+    expect(store.uncertain).toBe(true)
+    await w.get('#cs-tab-automations').trigger('click')
+    await w.get('[aria-label="Refresh automations"]').trigger('click'); await flushPromises()
+    expect(store.uncertain).toBe(false)
+  })
   beforeEach(() => { setActivePinia(createPinia()); vi.mocked(openTrackerStatusStream).mockClear(); mockFetch() })
   afterEach(() => { wrapper?.unmount(); wrapper = null; globalThis.fetch = ORIG_FETCH; vi.restoreAllMocks() })
 

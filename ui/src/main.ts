@@ -25,14 +25,19 @@ async function start(): Promise<void> {
   await auth.bootstrap()
   if (auth.clientMode === 'desktop-catalogue') {
     const { default: CatalogueRoot } = await import('./CatalogueRoot.vue')
+    const { default: SchedulesTab } = await import('./views/project-detail/SchedulesTab.vue')
+    // Use the existing page as a route component, retaining its leave guards
+    // without mounting standalone project chrome and its unadmitted readers.
+    router.removeRoute('project-detail-schedules')
+    router.addRoute({ path: '/projects/:id/schedules', name: 'project-detail-schedules', component: SchedulesTab })
     const projects = useProjectsStore(pinia)
     router.beforeEach(to => {
       if (to.path === '/' && !Object.keys(to.query).length && !to.hash) return true
-      const match = /^\/projects\/([1-9]\d*)\/tasks$/.exec(to.path)
+      const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(to.path)
       return auth.ready && match && Number.isSafeInteger(Number(match[1]))
         && projects.catalogueLoaded && projects.getById(Number(match[1]))
         && (Object.keys(to.query).length === 0 || (Object.keys(to.query).length === 1
-          && typeof to.query.detail === 'string' && !!to.query.detail.trim()))
+          && match[2] === 'tasks' && typeof to.query.detail === 'string' && !!to.query.detail.trim()))
         && !to.hash ? true : '/'
     })
     const app = createApp(CatalogueRoot).use(pinia).use(router)

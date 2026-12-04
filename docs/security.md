@@ -177,6 +177,13 @@ project. It issues a random, 30-day revocable computer credential for that exact
 user/environment/project/server origin. The server stores only its digest and
 safe connection identity. `localRuntime.list`, `status` and `revoke` check that
 same persisted ownership; ownership changes invalidate existing credentials.
+The desktop Automations catalogue admits only the five schedule operations plus
+project-scoped workflow/computer listing through the finite native session
+adapter. It exposes safe connection IDs and status, never computer credentials
+or local paths. A supplied schedule connection must belong to the current
+owner/environment/project even in a disabled draft. Missing-target and owned
+unavailable disabled drafts remain supported. Enabling requires authorization;
+online availability is checked separately at execution admission.
 The credential permits its own status, revocation and finite invocation
 poll/report operations. It grants no browser session, local-admin access, project
 browsing, arbitrary tool calls or filesystem access. Only the existing server

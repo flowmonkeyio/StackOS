@@ -1033,6 +1033,13 @@ class ScheduledJobRepository:
             WorkflowTemplateLoader(self._s).describe_template(
                 key=parsed.template_key, project_id=project_id, repo_root=project.project_dir
             )
+        connection = None
+        if self._s.info.get("server_environment_id") is not None and execution.get("connection_id"):
+            from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
+
+            connection = LocalRuntimeConnectionRepository(self._s).owned(
+                project_id, execution["connection_id"]
+            )
         if not parsed.enabled:
             return None
         missing = [key for key in ("name", "timezone", "goal") if not getattr(parsed, key)]
@@ -1043,11 +1050,8 @@ class ScheduledJobRepository:
         if self._s.info.get("server_environment_id") is not None:
             from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
-            if not execution.get("connection_id"):
+            if connection is None:
                 raise ValidationError("Server schedules require a connected computer")
-            connection = LocalRuntimeConnectionRepository(self._s).owned(
-                project_id, execution["connection_id"]
-            )
             if LocalRuntimeConnectionRepository.public(connection)["status"] != "authorized":
                 raise ValidationError("Computer authorization unavailable")
             selection = resolve_preferences(

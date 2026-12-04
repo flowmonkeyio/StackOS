@@ -4,15 +4,21 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, routerKey } from 'vue-router'
 import type { SchemaWorkflowTemplateListOut } from '@/api'
 import { UiButton, UiCallout, UiCheckbox, UiConfirmDialog, UiDialog, UiFormField, UiInput, UiLoadingState, UiRadioGroup, UiSelect, UiTextarea } from '@/components/ui'
 import { useProjectFolder } from '@/composables/useProjectFolder'
-import { apiFetch, formatApiError } from '@/lib/client'
+import { formatApiError } from '@/lib/client'
+import { callOperation } from '@/lib/operations'
+import { useAuthStore } from '@/stores/auth'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
 
 const props = defineProps<{ projectId: number; job: ScheduledJob | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const store = useSchedulesStore()
+const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
+const current = store.capture(props.projectId)
 const editorProjectId = props.projectId
-const scopeChanged = computed(() => editorProjectId !== props.projectId)
-const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = useProjectFolder(toRef(props, 'projectId'))
+const scopeChanged = computed(() => editorProjectId !== props.projectId || props.job !== job)
+const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = catalogue
+  ? { projectDir: ref(''), folderIssue: ref(''), folderLoading: ref(false), refreshFolder: async () => {} }
+  : useProjectFolder(toRef(props, 'projectId'))
 const job = props.job
 const kind = job?.kind ?? `automation-${crypto.randomUUID()}`
 const name = ref(job?.name ?? '')
@@ -22,8 +28,8 @@ const goal = ref(job?.goal ?? '')
 const cron = ref(job?.cron_expr ?? '0 9 * * *')
 const timezone = ref(job?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
 const savedTarget = ref(job?.execution_json?.project_dir ?? null)
-const connectionId = job?.execution_json?.connection_id ?? null
-const projectDir = computed(() => scopeChanged.value ? '' : savedTarget.value ?? (connectionId ? '' : configuredDir.value))
+const connectionId = ref(job?.execution_json?.connection_id ?? '')
+const projectDir = computed(() => scopeChanged.value ? '' : savedTarget.value ?? (connectionId.value ? '' : configuredDir.value))
 const targetMismatch = computed(() => !!savedTarget.value && !!configuredDir.value && savedTarget.value !== configuredDir.value)
 const confirmTargetChange = ref(false)
 function reconcileTarget() {
@@ -40,6 +46,28 @@ function changeMode(value: string | number) {
 }
 const executionOptions = { ...job?.execution_json }
 delete executionOptions.project_dir
+if (catalogue) { delete executionOptions.connection_id; delete executionOptions.mcp_config_ref }
+type Computer = { connection_id: string; status: 'authorized' | 'revoked' | 'expired'; connection_state: string }
+const computers = ref<Computer[]>([])
+const computerError = ref<string | null>(null)
+const computersLoading = ref(false)
+let computerGeneration = 0
+const computerOptions = computed(() => {
+  const options = computers.value.map(item => ({ value: item.connection_id, label: `${item.connection_id} · ${item.status === 'authorized' ? item.connection_state === 'connected' ? 'Connected' : item.connection_state === 'needs_attention' ? 'Needs attention' : 'Offline' : item.status}`, disabled: item.status !== 'authorized' }))
+  if (connectionId.value && !options.some(item => item.value === connectionId.value)) options.push({ value: connectionId.value, label: `${connectionId.value} · Unavailable`, disabled: true })
+  return [{ value: '', label: 'Choose a computer', disabled: false }, ...options]
+})
+async function refreshComputers() {
+  const request = ++computerGeneration
+  computersLoading.value = true
+  computerError.value = null
+  try {
+    const result = await callOperation<{ items: Computer[] }>('localRuntime.list', { project_id: editorProjectId })
+    if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computers.value = result.items
+  } catch (cause) {
+    if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computerError.value = formatApiError(cause)
+  } finally { if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computersLoading.value = false }
+}
 const error = ref<string | null>(null)
 const workflows = ref<SchemaWorkflowTemplateListOut['templates']>([])
 const workflowError = ref<string | null>(null)
@@ -50,22 +78,25 @@ const workflowOptions = computed(() => {
 })
 const workflowsLoading = ref(false)
 let disposed = false
+let workflowGeneration = 0
 onBeforeUnmount(() => { disposed = true })
 async function refreshWorkflows() {
+  const request = ++workflowGeneration
   workflowsLoading.value = true
   workflowError.value = null
   try {
-    const result = await apiFetch<SchemaWorkflowTemplateListOut>(`/api/v1/projects/${editorProjectId}/workflow-templates`)
-    if (!disposed && !scopeChanged.value) workflows.value = result.templates ?? []
+    const result = await callOperation<SchemaWorkflowTemplateListOut>('workflowTemplate.list', { project_id: editorProjectId })
+    if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflows.value = result.templates ?? []
   } catch (cause) {
-    if (!disposed && !scopeChanged.value) workflowError.value = formatApiError(cause)
-  } finally { if (!disposed) workflowsLoading.value = false }
+    if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflowError.value = formatApiError(cause)
+  } finally { if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflowsLoading.value = false }
 }
 void refreshWorkflows()
+if (catalogue) void refreshComputers()
 const goalError = computed(() => submitted.value && enabled.value && !goal.value.trim() ? 'Enter a goal before enabling this automation.' : undefined)
 const templateError = computed(() => submitted.value && mode.value === 'workflow' && !templateKey.value ? 'Choose a workflow or switch to Prompt.' : undefined)
 
-const draftIdentity = () => JSON.stringify([name.value, mode.value, templateKey.value, goal.value, cron.value, timezone.value, enabled.value, savedTarget.value])
+const draftIdentity = () => JSON.stringify([name.value, mode.value, templateKey.value, goal.value, cron.value, timezone.value, enabled.value, savedTarget.value, connectionId.value])
 const baseline = ref(draftIdentity())
 const dirty = computed(() => draftIdentity() !== baseline.value)
 const discardAction = ref<(() => void) | null>(null)
@@ -103,10 +134,11 @@ async function save(): Promise<void> {
   error.value = null
   submitted.value = true
   try {
-    if (scopeChanged.value || disposed) throw new Error('Project changed. Reopen this automation from the current project.')
-    if (enabled.value && !connectionId && folderLoading.value) throw new Error('Wait for the project folder to load.')
-    if (enabled.value && !connectionId && folderIssue.value) throw new Error(folderIssue.value)
-    if (enabled.value && !connectionId && !projectDir.value) throw new Error(folderIssue.value || 'Set the project folder once in project setup before enabling this automation.')
+    if (scopeChanged.value || disposed || !current()) throw new Error('Project changed. Reopen this automation from the current project.')
+    if (catalogue && enabled.value && !computers.value.some(item => item.connection_id === connectionId.value && item.status === 'authorized')) throw new Error('Choose an authorized computer before enabling this automation.')
+    if (!catalogue && enabled.value && !connectionId.value && folderLoading.value) throw new Error('Wait for the project folder to load.')
+    if (!catalogue && enabled.value && !connectionId.value && folderIssue.value) throw new Error(folderIssue.value)
+    if (!catalogue && enabled.value && !connectionId.value && !projectDir.value) throw new Error(folderIssue.value || 'Set the project folder once in project setup before enabling this automation.')
     if (goalError.value || templateError.value) return
     const configuration: ScheduleConfiguration = {
       kind,
@@ -115,13 +147,13 @@ async function save(): Promise<void> {
       goal: goal.value.trim() || null,
       cron_expr: cron.value.trim(), timezone: timezone.value.trim(), enabled: enabled.value,
       inputs_json: inputs,
-      execution_json: savedTarget.value || Object.keys(executionOptions).length ? {
+      execution_json: catalogue ? { ...executionOptions, ...(connectionId.value ? { connection_id: connectionId.value } : {}) } : savedTarget.value || Object.keys(executionOptions).length ? {
         ...executionOptions, ...(savedTarget.value ? { project_dir: savedTarget.value } : {}),
       } : null,
     }
     await store.save(editorProjectId, configuration)
-    if (!disposed && !scopeChanged.value) { baseline.value = draftIdentity(); emit('saved') }
-  } catch (cause) { error.value = formatApiError(cause) }
+    if (!disposed && !scopeChanged.value && current()) { baseline.value = draftIdentity(); emit('saved') }
+  } catch (cause) { if (!disposed && !scopeChanged.value && current()) error.value = formatApiError(cause) }
 }
 </script>
 
@@ -129,7 +161,7 @@ async function save(): Promise<void> {
   <UiDialog
     :model-value="true"
     :title="job ? 'Edit automation' : 'New automation'"
-    description="Runs only while StackOS is open. Missed runs are skipped."
+    :description="catalogue ? 'Changes apply to future runs.' : 'Runs only while StackOS is open. Missed runs are skipped.'"
     size="lg"
     layout="detail"
     @update:model-value="!$event && requestClose()"
@@ -148,6 +180,12 @@ async function save(): Promise<void> {
       novalidate
       @submit.prevent="save"
     >
+      <p
+        v-if="catalogue"
+        class="text-sm text-fg-muted"
+      >
+        The server manages this schedule. Runs start when the selected computer is connected and StackOS is open. Missed runs are skipped.
+      </p>
       <UiCallout
         v-if="error"
         tone="danger"
@@ -234,8 +272,40 @@ async function save(): Promise<void> {
           />
         </UiFormField>
       </div>
+      <UiFormField
+        v-if="catalogue"
+        label="Computer"
+        help="Changes apply to future runs. Existing runs keep their original computer."
+      >
+        <UiSelect
+          v-model="connectionId"
+          :options="computerOptions"
+          placeholder="Choose a computer"
+          :disabled="store.saving || computersLoading"
+          searchable
+        />
+        <p
+          v-if="!computersLoading && !computers.length && !computerError"
+          class="text-fg-muted"
+        >
+          No computer is authorized for this project. Connect a computer using the existing setup instructions.
+        </p>
+        <UiCallout
+          v-if="computerError"
+          tone="warning"
+          title="Computers unavailable"
+        >
+          {{ computerError }}
+        </UiCallout>
+        <UiButton
+          :disabled="store.saving || computersLoading"
+          @click="refreshComputers"
+        >
+          Refresh computers
+        </UiButton>
+      </UiFormField>
       <UiLoadingState
-        v-if="!connectionId && folderLoading"
+        v-else-if="!connectionId && folderLoading"
         label="Loading project folder…"
       />
       <UiCallout
@@ -290,7 +360,7 @@ async function save(): Promise<void> {
         form="schedule-editor"
         variant="primary"
         :loading="store.saving"
-        :disabled="scopeChanged"
+        :disabled="scopeChanged || store.uncertain"
       >
         Save automation
       </UiButton>

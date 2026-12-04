@@ -8,6 +8,7 @@ import { UiConfirmDialog, UiFormField, UiInput, UiSelect, UiTextarea } from '@/c
 import { callOperation } from '@/lib/operations'
 import { apiFetch } from '@/lib/client'
 import { useSchedulesStore, type ScheduledJob } from '@/stores/schedules'
+import { useAuthStore } from '@/stores/auth'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 vi.mock('@/lib/client', async original => ({ ...await original<typeof import('@/lib/client')>(), apiFetch: vi.fn() }))
@@ -32,13 +33,39 @@ beforeEach(() => {
   vi.mocked(apiFetch).mockImplementation(async path => path.endsWith('/schedules') ? rows : { templates: [{ key: 'fixture', name: 'Fixture workflow' }, { key: 'second', name: 'Second workflow' }] })
   vi.mocked(callOperation).mockImplementation(async (operation, args) => {
     if (operation === 'project.get') return { id: args.project_id, project_dir: '/fixture' }
-    if (operation === 'schedule.set') { rows = [{ ...args, id: 1 } as unknown as ScheduledJob]; return { data: rows[0] } }
+    if (operation === 'schedule.list') return { items: rows }
+    if (operation === 'workflowTemplate.list') return apiFetch('/workflow-templates')
+    if (operation === 'schedule.set') { rows = [{ ...args, id: 1 } as unknown as ScheduledJob]; return { project_id: 1, data: rows[0] } }
     throw new Error(`Unexpected operation ${operation}`)
   })
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.resetAllMocks() })
 
 describe('simple automation setup', () => {
+  it('offers exact existing computers without a default or a folder lookup and retains unavailable choices', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const base = vi.mocked(callOperation).getMockImplementation()!
+    vi.mocked(callOperation).mockImplementation(async (operation, args) => operation === 'localRuntime.list' ? { items: [
+      { connection_id: 'a'.repeat(36), status: 'authorized', connection_state: 'connected' },
+      { connection_id: 'b'.repeat(36), status: 'authorized', connection_state: 'disconnected' },
+    ] } : base(operation, args))
+    mountEditor(null); await flushPromises()
+    const select = field('Computer').getComponent(UiSelect)
+    expect(select.props('modelValue')).toBe('')
+    expect(select.props('options')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: 'a'.repeat(36), label: `${'a'.repeat(36)} · Connected` }),
+      expect.objectContaining({ value: 'b'.repeat(36), label: `${'b'.repeat(36)} · Offline` }),
+    ]))
+    select.vm.$emit('update:modelValue', 'b'.repeat(36)); await submit()
+    expect(rows[0].execution_json).toEqual({ connection_id: 'b'.repeat(36) })
+    expect(vi.mocked(callOperation).mock.calls.some(([name]) => name === 'project.get')).toBe(false)
+    wrapper!.unmount()
+    mountEditor({ ...saved(), execution_json: { connection_id: 'c'.repeat(36) } }); await flushPromises()
+    expect(field('Computer').getComponent(UiSelect).props('modelValue')).toBe('c'.repeat(36))
+    expect(field('Computer').getComponent(UiSelect).props('options')).toContainEqual(expect.objectContaining({ value: 'c'.repeat(36), disabled: true }))
+    await submit()
+    expect(rows[0].execution_json?.connection_id).toBe('c'.repeat(36))
+  })
   it('renders simple controls and saves/reopens a prompt through the store without execution', async () => {
     mountEditor(null); await useSchedulesStore().refresh(1); await flushPromises()
     expect(wrapper!.findAll('input[type="radio"]').map(input => input.attributes('value'))).toEqual(['workflow', 'prompt'])
@@ -53,14 +80,14 @@ describe('simple automation setup', () => {
     wrapper!.unmount(); mountEditor(rows[0]); await flushPromises()
     expect(wrapper!.get('input[value="prompt"]').element).toHaveProperty('checked', true)
     expect(field('Goal / instructions').getComponent(UiTextarea).props('modelValue')).toBe('Inspect\nand report')
-    expect(vi.mocked(callOperation).mock.calls.map(([operation]) => operation)).toEqual(['project.get', 'schedule.set', 'project.get'])
+    expect(vi.mocked(callOperation).mock.calls.filter(([operation]) => operation === 'schedule.set')).toHaveLength(1)
   })
   it('retains migrated context, identity, schedule and native settings across edits and mode/workflow changes', async () => {
     const job = saved(); mountEditor(job); await useSchedulesStore().refresh(1); await flushPromises()
     await field('Name').getComponent(UiInput).get('input').setValue('Renamed')
     field('Workflow').getComponent(UiSelect).vm.$emit('update:modelValue', 'second'); await submit()
     expect(rows[0]).toMatchObject({ kind: 'stable', name: 'Renamed', goal: job.goal, cron_expr: job.cron_expr, timezone: job.timezone, inputs_json: job.inputs_json, execution_json: job.execution_json, template_key: 'second' })
-    expect(apiFetch).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(callOperation).mock.calls.filter(([operation]) => operation === 'schedule.list')).toHaveLength(2)
     await mode('prompt'); await submit()
     expect(rows[0]).toMatchObject({ template_key: null, goal: job.goal, inputs_json: job.inputs_json })
     await mode('workflow'); await submit(); expect(field('Workflow').props('error')).toContain('Choose a workflow')
@@ -99,7 +126,12 @@ describe('simple automation setup', () => {
     expect(vi.mocked(callOperation).mock.calls.filter(([operation]) => operation === 'schedule.set')).toHaveLength(1)
   })
   it('permits folderless drafts and shows actionable setup for enabling', async () => {
-    vi.mocked(callOperation).mockResolvedValue({ id: 1, project_dir: null, project_folder_issue: 'Select a binding once in project setup.' })
+    vi.mocked(callOperation).mockImplementation(async (operation, args) => {
+      if (operation === 'project.get') return { id: 1, project_dir: null, project_folder_issue: 'Select a binding once in project setup.' }
+      if (operation === 'workflowTemplate.list') return { templates: [] }
+      if (operation === 'schedule.list') return { items: rows }
+      if (operation === 'schedule.set') { rows = [{ ...args, id: 1 } as unknown as ScheduledJob]; return { project_id: 1, data: rows[0] } }
+    })
     mountEditor(null); await flushPromises(); expect(wrapper!.text()).toContain('Open setup'); await submit()
     expect(wrapper!.emitted('saved')).toHaveLength(1)
     await wrapper!.get('input[type="checkbox"]').setValue(true); await submit()

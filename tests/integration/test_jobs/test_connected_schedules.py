@@ -1,5 +1,6 @@
 """Connected cron reuses native stream lifetime and invocation readiness."""
 
+import json
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -123,6 +124,227 @@ def connected_schedule(engine, tmp_path, monkeypatch):
         scheduler, lambda: Session(engine), operation_services=services, now=lambda: clock[0]
     )
     return runtime, scheduler, clock, connection, exchange, row.id
+
+
+def test_disabled_supplied_target_must_be_owned(connected_schedule, engine):
+    from stackos.repositories.base import NotFoundError
+
+    _runtime, _scheduler, _clock, connection, _exchange, row_id = connected_schedule
+    with Session(engine) as session:
+        session.info.update(
+            user_principal=UserPrincipal(connection.owner_user_id, connection.environment_id),
+            server_environment_id=connection.environment_id,
+        )
+        repo = ScheduledJobRepository(session)
+        before = session.get(ScheduledJob, row_id).model_dump()
+        with pytest.raises(NotFoundError):
+            repo.set(
+                project_id=connection.project_id,
+                kind="proof",
+                cron_expr="* * * * *",
+                enabled=False,
+                execution_json={"connection_id": str(uuid4())},
+            )
+        assert session.get(ScheduledJob, row_id).model_dump() == before
+
+
+@pytest.mark.parametrize(
+    "target", ["absent", "revoked", "expired", "foreign", "environment", "project"]
+)
+def test_disabled_target_integrity_and_activation(connected_schedule, engine, target):
+    from stackos.repositories.base import NotFoundError, ValidationError
+
+    _runtime, _scheduler, _clock, connection, _exchange, _row_id = connected_schedule
+    with Session(engine) as session:
+        session.info.update(
+            user_principal=UserPrincipal(connection.owner_user_id, connection.environment_id),
+            server_environment_id=connection.environment_id,
+        )
+        execution = None
+        if target != "absent":
+            row = session.get(LocalRuntimeConnection, connection.id)
+            if target == "revoked":
+                row.revoked_at = datetime.now(UTC).replace(tzinfo=None)
+            elif target == "expired":
+                row.expires_at = time.time() - 1
+            elif target == "foreign":
+                row.owner_user_id = str(uuid4())
+            elif target == "environment":
+                row.environment_id = "another-environment"
+            elif target == "project":
+                # Keep the persisted connection but ask from another owned project.
+                project = Project(
+                    slug="other",
+                    name="Other",
+                    domain="example.test",
+                    locale="en-US",
+                    owner_user_id=connection.owner_user_id,
+                    environment_id=connection.environment_id,
+                )
+                session.add(project)
+                session.flush()
+            session.add(row)
+            session.commit()
+            execution = {"connection_id": connection.id}
+        project_id = project.id if target == "project" else connection.project_id
+        repo = ScheduledJobRepository(session)
+        args = dict(
+            project_id=project_id,
+            kind="draft",
+            cron_expr="* * * * *",
+            name="Draft",
+            goal="Harmless",
+            timezone="UTC",
+            execution_json=execution,
+        )
+        if target in {"foreign", "environment", "project"}:
+            with pytest.raises(NotFoundError):
+                repo.set(**args, enabled=False)
+            assert not any(row.kind == "draft" for row in repo.list(project_id))
+        else:
+            saved = repo.set(**args, enabled=False).data
+            assert not saved.enabled
+            with pytest.raises(ValidationError):
+                repo.set(**args, enabled=True)
+            assert not repo.list(project_id)[-1].enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["edit", "disable", "remove"])
+async def test_dispatched_native_snapshot_survives_future_changes(
+    connected_schedule, engine, monkeypatch, change
+):
+    runtime, _scheduler, clock, connection, exchange, row_id = connected_schedule
+    exchange.poll(connection, None)
+    runtime.connect(connection_id=connection.id)
+    commands = []
+    original_offer = exchange.offer
+
+    def native_boundary(selected, call, launch):
+        handoff = original_offer(selected, call, launch)
+        command = exchange.poll(selected, None)
+        commands.append(command)
+        original_identity = handoff.identity
+        original_launch = handoff.launch.model_copy(deep=True)
+        with Session(engine) as session:
+            session.info.update(
+                user_principal=UserPrincipal(connection.owner_user_id, connection.environment_id),
+                server_environment_id=connection.environment_id,
+                operation_services={"schedule_reconcile": runtime.reconcile},
+            )
+            repo = ScheduledJobRepository(session)
+            if change == "remove":
+                repo.remove(row_id, project_id=connection.project_id)
+            elif change == "disable":
+                repo.toggle(row_id, project_id=connection.project_id, enabled=False)
+            else:
+                second = LocalRuntimeConnection(
+                    id=str(uuid4()),
+                    project_id=connection.project_id,
+                    owner_user_id=connection.owner_user_id,
+                    environment_id=connection.environment_id,
+                    server_origin=connection.server_origin,
+                    credential_digest=uuid4().hex,
+                    expires_at=time.time() + 3600,
+                )
+                session.add(second)
+                session.commit()
+                repo.set(
+                    project_id=connection.project_id,
+                    kind="proof",
+                    name="Future B",
+                    goal="Future B goal",
+                    cron_expr="* * * * *",
+                    timezone="UTC",
+                    enabled=True,
+                    execution_json={"connection_id": second.id},
+                )
+        assert exchange._calls[connection.id] is handoff
+        assert selected.id == connection.id
+        assert handoff.identity == original_identity
+        assert handoff.launch == original_launch
+        assert not call.cancelled.is_set()
+        retained = exchange.poll(selected, call.invocation_id)
+        assert retained["invocation_id"] == command["invocation_id"]
+        assert retained["state"] == "dispatched"
+        assert not retained["needs_attention"]
+        exchange.report(
+            selected,
+            InvocationReport(
+                invocation_id=call.invocation_id,
+                attempt=call.scope.attempt,
+                state="completed",
+                outcome=NativeResult(
+                    exit_code=0,
+                    thread_id="original-a-session",
+                    result={
+                        "status": "success",
+                        "summary": "Original A result",
+                        "run_plan_id": None,
+                    },
+                ),
+            ),
+        )
+        return handoff
+
+    monkeypatch.setattr(exchange, "offer", native_boundary)
+    registration = runtime.registrations[row_id]
+    clock[0] = registration.due
+    await runtime._fire(row_id=row_id, registration=registration)
+    assert len(commands) == 1
+    with Session(engine) as session:
+        request = session.exec(select(AgentRequest)).one()
+        assert request.status == AgentRequestStatus.RESOLVED, request.metadata_json.get(
+            "schedule_error"
+        )
+        native = request.metadata_json["native_execution"]
+        assert "original-a-session" in str(native)
+        assert "Original A result" in str(native)
+        assert request.metadata_json["goal"] == "Review the connected project's current context"
+        assert json.loads(commands[0]["launch"]["prompt"])["goal"] == request.metadata_json["goal"]
+
+
+@pytest.mark.asyncio
+async def test_target_edit_fences_queued_a_and_arms_future_b(connected_schedule, engine):
+    runtime, _scheduler, _clock, connection, _exchange, row_id = connected_schedule
+    runtime.connect(connection_id=connection.id)
+    original = runtime.registrations[row_id]
+    with Session(engine) as session:
+        session.info.update(
+            user_principal=UserPrincipal(connection.owner_user_id, connection.environment_id),
+            server_environment_id=connection.environment_id,
+            operation_services={"schedule_reconcile": runtime.reconcile},
+        )
+        second = LocalRuntimeConnection(
+            id=str(uuid4()),
+            project_id=connection.project_id,
+            owner_user_id=connection.owner_user_id,
+            environment_id=connection.environment_id,
+            server_origin=connection.server_origin,
+            credential_digest=uuid4().hex,
+            expires_at=time.time() + 3600,
+        )
+        session.add(second)
+        session.commit()
+        second_id = second.id
+        ScheduledJobRepository(session).set(
+            project_id=connection.project_id,
+            kind="proof",
+            name="Future B",
+            goal="Future B goal",
+            cron_expr="* * * * *",
+            timezone="UTC",
+            enabled=True,
+            execution_json={"connection_id": second_id},
+        )
+    assert runtime._current(row_id, original) is None
+    await runtime._fire(row_id=row_id, registration=original)
+    runtime.connect(connection_id=second_id)
+    current = runtime.registrations[row_id]
+    assert current is not original
+    assert runtime._current(row_id, current).execution_json["connection_id"] == second_id
+    with Session(engine) as session:
+        assert session.exec(select(AgentRequest)).all() == []
 
 
 @pytest.mark.asyncio

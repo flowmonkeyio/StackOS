@@ -12,10 +12,12 @@ import type { DataTableColumn } from '@/components/types'
 import { formatAbsoluteDateTime, formatRelativeDateTime, formatDurationMinutes, formatDurationBetween } from '@/lib/stackos/time'
 import { useSchedulesStore } from '@/stores/schedules'
 import { formatTokens } from '@/lib/agentActivity'
+import { useAuthStore } from '@/stores/auth'
 
 defineProps<{ projectId: number }>()
 defineEmits<{ refresh: [] }>()
 const store = useSchedulesStore()
+const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
 const { runs, runsLoading, runsError, nextCursor } = storeToRefs(store)
 const search = ref('')
 const rows = computed(() => runs.value.filter(row => `${row.schedule_name} ${row.workflow_title ?? row.template_key ?? 'Prompt'} ${row.summary ?? ''} ${row.error ?? ''}`.toLowerCase().includes(search.value.trim().toLowerCase())).map(row => ({ ...row, id: row.request_id })))
@@ -50,10 +52,10 @@ const columns: DataTableColumn<Row>[] = [
     aria-labelledby="cs-tab-runs"
     class="space-y-4"
   >
-    <RunAbortDialog />
+    <RunAbortDialog v-if="!catalogue" />
     <div class="flex min-h-8 items-center justify-between gap-4">
       <p class="text-sm text-fg-muted">
-        Runs only while StackOS is open. Missed runs are skipped.
+        {{ catalogue ? 'History from the server. Refresh to read the latest runs.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
       </p>
       <div class="flex shrink-0 items-center gap-2">
         <UiIconButton
@@ -88,6 +90,9 @@ const columns: DataTableColumn<Row>[] = [
       title="Failed to load runs"
     >
       {{ runsError }}
+      <p v-if="runs.length">
+        Previously loaded runs may be stale. Refresh to read the current history.
+      </p>
     </UiCallout>
     <DataTable
       :items="rows"
@@ -183,7 +188,7 @@ const columns: DataTableColumn<Row>[] = [
         <div class="flex items-center justify-end gap-2">
           <RouterLink
             v-if="row.task_key"
-            :to="{ path: `/projects/${projectId}/tasks`, query: { view: 'graph', task: row.task_key } }"
+            :to="{ path: `/projects/${projectId}/tasks`, query: catalogue ? { detail: row.task_key } : { view: 'graph', task: row.task_key } }"
             class="focus-ring inline-flex items-center gap-1 whitespace-nowrap rounded-sm text-xs font-medium text-accent-fg"
             :aria-label="`View ${row.schedule_name} in Work`"
           >
@@ -194,7 +199,7 @@ const columns: DataTableColumn<Row>[] = [
             />
           </RouterLink>
           <RunAbortAction
-            v-if="row.run_plan_id && !row.native_execution"
+            v-if="!catalogue && row.run_plan_id && !row.native_execution"
             :target="{ projectId, runPlanId: row.run_plan_id, title: row.schedule_name, status: row.status, automated: true }"
             @refresh="$emit('refresh')"
           />

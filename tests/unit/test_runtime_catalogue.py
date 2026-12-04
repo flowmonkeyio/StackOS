@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from stackos.auth import session_cookie_name
-from stackos.cli.server_session import ServerSession
+from stackos.cli.server_session import SCHEDULE_PATHS, ServerSession
 from stackos.local_runtime.catalogue import mount_catalogue
 
 
@@ -72,6 +72,7 @@ def catalogue(settings, monkeypatch):
             "/api/v1/projects",
             "/api/v1/operations/tracker.get/call",
             "/api/v1/operations/tracker.updateTaskContent/call",
+            *SCHEDULE_PATHS,
         }:
             if state.get("data_replace"):
                 save("b")
@@ -122,6 +123,236 @@ def data_read(client, action):
         headers=headers,
         json={"arguments": work_arguments()},
     )
+
+
+def test_schedule_list_array_admission(catalogue, monkeypatch):
+    client, _native, _state, save = catalogue
+    save("a")
+    calls = []
+    monkeypatch.setattr(
+        ServerSession,
+        "data_request",
+        lambda self, method, path, **kw: calls.append((method, path, kw)) or [],
+    )
+    response = client.post(
+        "/api/v1/operations/schedule.list/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={"arguments": {"project_id": 1, "response_mode": "raw"}},
+    )
+    assert response.status_code == 200
+    assert response.json() == []
+    assert len(calls) == 1
+
+
+def schedule_row():
+    return dict(
+        id=4,
+        project_id=1,
+        kind="fixture",
+        cron_expr="0 9 * * *",
+        enabled=False,
+        next_run_at=None,
+        last_run_at=None,
+        last_run_status=None,
+        name=None,
+        timezone=None,
+        template_key=None,
+        goal=None,
+        inputs_json=None,
+        execution_json=None,
+        last_request_id=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "operation,args,result",
+    [
+        ("schedule.list", {}, {"items": [schedule_row()]}),
+        ("schedule.list", {}, {"items": []}),
+        (
+            "schedule.set",
+            {"kind": "fixture", "cron_expr": "0 9 * * *"},
+            {"data": schedule_row(), "project_id": 1, "run_id": None},
+        ),
+        (
+            "schedule.toggle",
+            {"job_id": 4, "enabled": False},
+            {"data": schedule_row(), "project_id": 1, "run_id": None},
+        ),
+        (
+            "schedule.remove",
+            {"job_id": 4},
+            {
+                "data": {"project_id": 1, "job_id": 4, "removed": True},
+                "project_id": 1,
+                "run_id": None,
+            },
+        ),
+        ("schedule.runs", {"limit": 1}, {"items": [], "next_cursor": None, "total_estimate": 0}),
+        ("workflowTemplate.list", {}, {"templates": [], "include_shadowed": False}),
+        (
+            "localRuntime.list",
+            {},
+            {
+                "items": [
+                    {
+                        "connection_id": "a" * 36,
+                        "project_id": 1,
+                        "user_id": "a",
+                        "environment_id": "catalogue-test",
+                        "server_url": "http://127.0.0.1:19510",
+                        "status": "authorized",
+                        "connection_state": "disconnected",
+                    }
+                ]
+            },
+        ),
+    ],
+)
+def test_automation_native_canonical_shapes(catalogue, operation, args, result):
+    client, _native, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(200, json=result)
+    response = client.post(
+        f"/api/v1/operations/{operation}/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={"arguments": {"project_id": 1, "response_mode": "raw", **args}},
+    )
+    assert response.status_code == 200, response.text
+    assert len(state["calls"]) == 2
+    assert json.loads(state["calls"][-1].content)["arguments"] == {
+        "project_id": 1,
+        "response_mode": "raw",
+        **args,
+    }
+    if operation != "localRuntime.list":
+        expected = result
+        if operation == "schedule.list":
+            expected = {"items": [row | {"setup_issue": None} for row in result["items"]]}
+        if operation in {"schedule.set", "schedule.toggle"}:
+            expected = result | {"data": result["data"] | {"setup_issue": None}}
+        assert response.json() == expected
+    else:
+        assert set(response.json()["items"][0]) == {
+            "project_id",
+            "connection_id",
+            "status",
+            "connection_state",
+        }
+
+
+@pytest.mark.parametrize(
+    "operation,args",
+    [
+        ("schedule.list", {"project_id": True}),
+        ("schedule.list", {"project_id": "1"}),
+        ("schedule.list", {"run_token": "untrusted"}),
+        ("workflowTemplate.list", {"repo_root": "/private"}),
+        ("localRuntime.list", {"connection_id": "a" * 36}),
+        ("schedule.runs", {"limit": 201}),
+        ("schedule.runs", {"after_id": 0}),
+        ("schedule.toggle", {"job_id": 0, "enabled": True}),
+        ("schedule.toggle", {"job_id": 4, "enabled": 1}),
+        (
+            "schedule.set",
+            {
+                "kind": "fixture",
+                "cron_expr": "* * * * *",
+                "execution_json": {"project_dir": "/private"},
+            },
+        ),
+        ("schedule.set", {"kind": "fixture", "cron_expr": "* * * * *", "expected_etag": "ignored"}),
+    ],
+)
+def test_automation_invalid_shapes_make_zero_upstream_calls(catalogue, operation, args):
+    client, _native, state, save = catalogue
+    save("a")
+    response = client.post(
+        f"/api/v1/operations/{operation}/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={"arguments": {"project_id": 1, "response_mode": "raw", **args}},
+    )
+    assert response.status_code == 400
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        [],
+        {"items": [schedule_row() | {"project_id": 2}]},
+        {"items": [schedule_row() | {"enabled": "yes"}]},
+    ],
+)
+def test_automation_malformed_success_never_becomes_empty_success(catalogue, bad):
+    client, native, state, save = catalogue
+    save("a")
+    state["data_response"] = httpx.Response(200, json=bad)
+    response = client.post(
+        "/api/v1/operations/schedule.list/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={"arguments": {"project_id": 1, "response_mode": "raw"}},
+    )
+    assert response.status_code == 503
+    assert native.load().user_id == "a"
+
+
+@pytest.mark.parametrize(
+    "case", ["duplicate_json", "query", "origin", "credentials", "csrf", "size", "encoded_path"]
+)
+def test_automation_boundary_refuses_before_upstream(catalogue, case):
+    client, _native, state, save = catalogue
+    save("a")
+    path = "/api/v1/operations/schedule.list/call"
+    body = '{"arguments":{"project_id":1,"response_mode":"raw"}}'
+    headers = {
+        "Origin": str(client.base_url).rstrip("/"),
+        "X-CSRF-Token": "csrf-a",
+        "Content-Type": "application/json",
+    }
+    if case == "duplicate_json":
+        body = '{"arguments":{"project_id":1,"project_id":2,"response_mode":"raw"}}'
+    elif case == "query":
+        path += "?upstream=private"
+    elif case == "origin":
+        headers["Origin"] = "http://foreign.test"
+    elif case == "credentials":
+        headers["Authorization"] = "Bearer foreign"
+    elif case == "csrf":
+        del headers["X-CSRF-Token"]
+    elif case == "size":
+        body = " " * (512 * 1024 + 1)
+    elif case == "encoded_path":
+        path = path.replace("schedule", "%73chedule")
+    response = client.post(path, headers=headers, content=body)
+    assert response.status_code in {400, 401, 403, 404, 413}
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_automation_lost_write_is_never_replayed_and_retired_session_survives(catalogue, retire):
+    client, native, state, save = catalogue
+    save("a")
+    state["data_network"] = True
+    state["data_replace"] = retire
+    response = client.post(
+        "/api/v1/operations/schedule.set/call",
+        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": "csrf-a"},
+        json={
+            "arguments": {
+                "project_id": 1,
+                "response_mode": "raw",
+                "kind": "stable",
+                "cron_expr": "0 9 * * *",
+            }
+        },
+    )
+    assert response.status_code == (401 if retire else 503)
+    assert (
+        len([call for call in state["calls"] if call.url.path.endswith("schedule.set/call")]) == 1
+    )
+    assert native.load().user_id == ("b" if retire else "a")
 
 
 def test_content_path_reaches_native_once(catalogue, monkeypatch):

@@ -705,6 +705,10 @@ not repair data or change a session binding.
 operations, the project schedule REST URLs and `stackos ops call`.
 ID-based mutations require the matching project; a foreign job is missing
 before any effect. Writes retain their existing local-admin setup boundary.
+On a selected server the existing verified project owner boundary applies;
+computer bearer credentials cannot configure schedules. Registered operation
+`schedule.list` serializes its list handler as `{"items":[...]}`; the legacy
+project schedule REST read retains its array contract.
 Compact responses retain identity/state and repair context; use raw to read back
 the concrete goal, supplied inputs and native execution configuration.
 
@@ -739,6 +743,14 @@ launch and its result. The local process uses the exact remote invocation ID for
 attribution, without attempting to claim a request in a local database. Known
 terminal work releases transport ownership after persistence; unknown work stays
 fenced for inspection. No workflow is created by the scheduler.
+
+A supplied connection is ownership-checked even for a disabled draft. No-target
+drafts and owned revoked/expired targets remain valid while disabled; enabling
+requires authorization, not current online presence. Desktop Automations offers
+existing exact IDs with Connected, Offline or Needs attention and authorization
+status, without silently choosing or replacing a computer. Edits, disabling and
+removal affect future admission; dispatched work retains its original invocation,
+session, target and result ownership.
 
 Schedules default to disabled and incomplete inert drafts are permitted.
 Supplied shape, cron/timezone, workflow reference and no-secret rules still

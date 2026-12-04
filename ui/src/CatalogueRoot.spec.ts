@@ -7,6 +7,7 @@ import { useProjectsStore } from '@/stores/projects'
 import { clearAuthStore } from '@/lib/client'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import TaskTrackerView from '@/views/TaskTrackerView.vue'
+import SchedulesTab from '@/views/project-detail/SchedulesTab.vue'
 
 afterEach(() => { vi.unstubAllGlobals(); clearAuthStore(); document.body.innerHTML = '' })
 function json(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) }
@@ -19,6 +20,7 @@ async function setup() {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: { template: '<div />' } },
     { path: '/projects/:id/tasks', component: TaskTrackerView },
+    { path: '/projects/:id/schedules', component: SchedulesTab },
   ] })
   await router.push('/')
   await router.isReady()
@@ -48,6 +50,29 @@ it('uses trusted local bootstrap and paged explicit selection without automatic 
   await click('Load more')
   expect(wrapper.findAll('li').map(li => li.text())).toEqual(['First', 'Second'])
   expect(calls).toEqual(['/api/v1/auth/ui-token', '/api/v1/auth/session', '/api/v1/projects?limit=50', '/api/v1/projects?limit=50&after=1'])
+  wrapper.unmount()
+})
+
+it('reaches Automations and returns to Work without mounting standalone consumers', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    calls.push(path)
+    if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
+    if (path.endsWith('session')) return json({ status: 'authenticated', user_id: 'a', environment_id: 'test', csrf_token: 'csrf-a' })
+    if (path.includes('schedule.list')) return json({ items: [] })
+    if (path.includes('schedule.runs')) return json({ items: [], next_cursor: null })
+    if (path.includes('tracker.get')) return json({ data: { tracker: { project_id: 1 }, tasks: [] } })
+    if (path.startsWith('/api/v1/projects?')) return json({ items: [row(1, 'First')], next_cursor: null, total_estimate: 1 })
+    throw new Error(`Unadmitted consumer ${path}`)
+  }))
+  const { router, wrapper, click } = await setup()
+  await click('First'); await click('Automations')
+  expect(router.currentRoute.value.path).toBe('/projects/1/schedules')
+  expect(wrapper.text()).toContain('No automations yet')
+  expect(calls).toContain('/api/v1/operations/schedule.list/call')
+  await click('Work')
+  expect(router.currentRoute.value.path).toBe('/projects/1/tasks')
+  expect(calls.some(path => /project.get|stream|abort|graph|projectAgent/.test(path))).toBe(false)
   wrapper.unmount()
 })
 

@@ -12,12 +12,14 @@ import { formatApiError } from '@/lib/client'
 import { subscribeUsageUpdates, type UsageFeedState } from '@/lib/usageUpdates'
 import { usageFeedKey } from '@/composables/useUsageFeed'
 import { useSchedulesStore, type ScheduledJob } from '@/stores/schedules'
+import { useAuthStore } from '@/stores/auth'
 import type { DataTableColumn } from '@/components/types'
 import ScheduleEditor from './ScheduleEditor.vue'
 import ScheduledRuns from './ScheduledRuns.vue'
 import { readableSchedule } from './schedulePresentation'
 
 const store = useSchedulesStore()
+const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
 const { projectId } = useProjectRouteScope()
 const { items, loading, error, saving } = storeToRefs(store)
 const activeTab = ref('automations')
@@ -38,35 +40,58 @@ const columns: DataTableColumn<ScheduledJob>[] = [
 ]
 let refreshing: Promise<unknown> | null = null
 function load(): Promise<unknown> {
-  if (!refreshing) refreshing = Promise.all([store.refresh(projectId.value), store.refreshRuns(projectId.value)]).finally(() => { refreshing = null })
+  if (!refreshing) refreshing = Promise.all([store.refresh(projectId.value, false), store.refreshRuns(projectId.value)]).finally(() => { refreshing = null })
   return refreshing
 }
 const { refresh } = useProjectScopedLoader({ projectId, load })
 const feed = ref<UsageFeedState>({ status: 'connecting', receivedAt: null })
 provide(usageFeedKey, feed)
-const unsubscribe = subscribeUsageUpdates(projectId.value, {
+const unsubscribe = catalogue ? () => {} : subscribeUsageUpdates(projectId.value, {
   connection: state => { feed.value = state },
   usage: updates => { if (updates) store.applyUsage(updates); else void refresh() },
   status: () => { void refresh() }, resume: () => { void refresh() },
 })
-onBeforeUnmount(unsubscribe)
+onBeforeUnmount(() => { unsubscribe(); store.reset() })
 
 function edit(job: ScheduledJob | null): void { selectedJob.value = job; editing.value = true; actionError.value = null }
 async function toggle(job: ScheduledJob, enabled: boolean): Promise<void> {
+  const current = store.capture(projectId.value)
   actionError.value = null
   try { await store.toggle(projectId.value, job.id, enabled) }
-  catch (cause) { actionError.value = formatApiError(cause) }
+  catch (cause) { if (current()) actionError.value = formatApiError(cause) }
 }
 async function remove(): Promise<void> {
   if (!removing.value || saving.value) return
+  const current = store.capture(projectId.value)
   actionError.value = null
-  try { await store.remove(projectId.value, removing.value.id); removing.value = null }
-  catch (cause) { actionError.value = formatApiError(cause) }
+  try { await store.remove(projectId.value, removing.value.id); if (current()) removing.value = null }
+  catch (cause) { if (current()) actionError.value = formatApiError(cause) }
 }
 </script>
 
 <template>
   <section class="automation-page min-w-0 space-y-5">
+    <UiCallout
+      v-if="store.uncertain"
+      tone="warning"
+      title="Refresh required"
+    >
+      The result could not be confirmed. Refresh automations before making another change.
+    </UiCallout>
+    <UiCallout
+      v-if="store.stale"
+      tone="warning"
+      title="Automations may be stale"
+    >
+      Refresh to read the current server state.
+    </UiCallout>
+    <UiCallout
+      v-if="store.reconciliation"
+      tone="info"
+      title="Automations refreshed"
+    >
+      {{ store.reconciliation }}
+    </UiCallout>
     <TabBar
       :tabs="tabs"
       :active-key="activeTab"
@@ -88,13 +113,13 @@ async function remove(): Promise<void> {
     >
       <div class="flex min-h-8 items-center justify-between gap-4">
         <p class="text-sm text-fg-muted">
-          Runs only while StackOS is open. Missed runs are skipped.
+          {{ catalogue ? 'The server manages this schedule. Runs start when the selected computer is connected and StackOS is open. Missed runs are skipped.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
         </p>
         <div class="flex shrink-0 items-center gap-2">
           <UiIconButton
             aria-label="Refresh automations"
             :disabled="loading"
-            @click="refresh"
+            @click="store.refresh(projectId)"
           >
             <UiIcon
               name="refresh"
@@ -104,7 +129,7 @@ async function remove(): Promise<void> {
           <UiButton
             variant="primary"
             icon-left="plus"
-            :disabled="saving"
+            :disabled="saving || store.uncertain"
             @click="edit(null)"
           >
             New automation
@@ -188,14 +213,14 @@ async function remove(): Promise<void> {
           <div class="flex items-center justify-between gap-2">
             <UiSwitch
               :model-value="row.enabled"
-              :disabled="saving"
+              :disabled="saving || store.uncertain"
               :aria-label="`Enable ${row.name ?? row.kind}`"
               @update:model-value="toggle(row, $event)"
             />
             <UiDropdownMenu
               placement="bottom-end"
               :aria-label="`Actions for ${row.name ?? row.kind}`"
-              :items="[{ key: 'edit', label: 'Edit automation', disabled: saving, onSelect: () => edit(row) }, { key: 'remove', label: 'Remove automation', tone: 'danger', disabled: saving, onSelect: () => { removing = row; actionError = null } }]"
+              :items="[{ key: 'edit', label: 'Edit automation', disabled: saving || store.uncertain, onSelect: () => edit(row) }, { key: 'remove', label: 'Remove automation', tone: 'danger', disabled: saving || store.uncertain, onSelect: () => { removing = row; actionError = null } }]"
             >
               <template #trigger="{ toggle: toggleMenu, open }">
                 <UiIconButton
@@ -219,7 +244,7 @@ async function remove(): Promise<void> {
     <ScheduledRuns
       v-else
       :project-id="projectId"
-      @refresh="refresh"
+      @refresh="store.refreshRuns(projectId)"
     />
     <ScheduleEditor
       v-if="editing"

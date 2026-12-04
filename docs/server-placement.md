@@ -70,7 +70,7 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 | Resources, artifacts, context, learnings and decisions | Admitted operations store private project truth on the server; host adaptations remain local materializations of approved guidance. Catalog mutation/admin operations are not all admitted; read support does not imply every edit path works. | [Operation admission](../stackos/repositories/project_access.py), [resources](../stackos/repositories/resources.py), [context](../stackos/context/repository/queries.py), [run grants](../stackos/workflows/run_plan_grants.py) |
 | Plugins, workflows and presets | Shared definitions ship with the deployed package; project configuration/extensions belong with server state. Mutation/activation operations including `plugin.enable` are not adapted. Local setup must consume the same source identity without a second catalog. | [Registry](../stackos/operations/registry.py), [project admission](../stackos/repositories/project_access.py), [setup contract](workflow-templates.md#agent-workflow-setup-lifecycle) |
 | Finance | Proposed server placement covers private records, originals, reports and request state; native analysis executes locally. Finance currently uses managed local files and trusted-local-admin routes. `finance.status/query/report.render`, plugin activation and request/chat operations are not server-ready although Finance navigation is visible. Preserve the plugin/file owner. | [Finance operations](../stackos/operations/finance.py), [managed files](../stackos/plugins/builtin_finance.py), [Finance contract](../plugins/finance/references/local-workspace-contract.md) |
-| Schedules | Server timing/request admission reuse the project-main request flow; a selected computer supplies native execution/presence. The editor preserves an existing `connection_id` but cannot select a new computer. No catch-up replay or second scheduler is implied. | [Schedule runtime](../stackos/jobs/workflow_schedules.py), [editor](../ui/src/views/project-detail/ScheduleEditor.vue), [availability](architecture.md#native-desktop-schedule-admission) |
+| Schedules | Desktop catalogue selection exposes Automations and Work. Existing list/editor/toggle/confirmed removal and bounded, manually refreshed Runs use server operations. Computer choice is explicit by existing connection ID and status, without a default or inferred replacement. Server timing/request admission and computer execution retain their existing owners; future changes preserve dispatched work. Catalogue omits folder selection, usage streams, abort and graph controls. Standalone retains its controls. | [Schedule runtime](../stackos/jobs/workflow_schedules.py), [editor](../ui/src/views/project-detail/ScheduleEditor.vue), [availability](architecture.md#native-desktop-schedule-admission) |
 | Communications and public ingress | Provider-neutral state, webhook verification and authorized sends should live with the server. `communication.*` is not owner-adapted; server auth does not inherit legacy public webhook exemptions. Native Telegram auth is refused for server-owned Accounts, and daemon startup needs explicit placement. HTTP file tests do not prove a functioning server Telegram account. | [Communications contract](integration-contracts/communications.md), [credentials](../stackos/auth_providers/repository/credentials.py), [startup](../stackos/server.py), [auth middleware](../stackos/auth.py) |
 | Notifications | Task facts belong with the server; presentation belongs with clients. Server desktop mode skips the local notification controller/IPC. Adapt the existing cursor/deduplication owner rather than adding another queue. | [Desktop main](../desktop/src/main.js), [notifications](../desktop/src/notifications.js), [tracker changes](../stackos/repositories/tracker/notification_changes.py) |
 | Patterns | Bundled recommendations are shared package content. Customizations/deletions currently belong to the installation; choose server ownership before admitting `pattern.*`. Recommended direction: private user customizations over bundled guidance, retaining explicit project application. This is proposed, not implemented scope. | [Product contract](product-direction.md#product-layers), [operation admission](../stackos/repositories/project_access.py), [registry](../stackos/operations/registry.py) |
@@ -124,7 +124,12 @@ URLs, paths, methods and credentials are never accepted.
 `ServerSession.data_request` shares selected target, native cookie/CSRF,
 identity validation, timeout/no-redirect/no-environment-proxy policy, response
 decoding and post-response fencing for Projects GET, the two admitted
-`tracker.get` POST shapes, and the exact `tracker.updateTaskContent` POST.
+`tracker.get` POST shapes, the exact `tracker.updateTaskContent` POST, and seven
+fixed automation POSTs: `schedule.list/set/toggle/remove/runs`,
+`workflowTemplate.list` and `localRuntime.list`. Automation requests use raw
+canonical arguments, positive exact IDs, bounded Runs pagination and a 512 KiB
+body limit. Workflow and computer reads admit only project scope; connected
+execution settings exclude server-selected folders and MCP configuration.
 Content requires the canonical raw arguments envelope, rejects duplicate JSON
 keys and uses a 512 KiB body cap for both 20,000-character fields, including
 escaped Unicode. The read and login limits remain separate.
@@ -137,7 +142,14 @@ presentation/local-browser routing responsibility.
 
 Use existing output policy, `ErrorResponse` and UI `ApiError`; add no error
 language or success-header API. Current success support remains HTTP200 JSON
-objects. Other success contracts require deliberate proof before admission.
+objects. The dispatcher serializes `schedule.list`'s list handler as
+`{"items":[...]}`; the adapter validates that array against `ScheduledJobOut`,
+rather than assuming the legacy project REST array. Set/toggle use write
+envelopes, remove confirms the exact job, Runs uses its page, and workflow
+choices use their templates object. Computer results are narrowed to ID,
+project, authorization and connection state after checking native
+owner/environment/origin. Malformed or mismatched results fail closed.
+Other success contracts require deliberate proof before admission.
 Safe canonical status, code, diagnostics and the existing error request ID
 survive; arbitrary upstream responses/headers, HTML, exception text, paths,
 cookies and auth material do not. Canonical shape alone does not prove safety.
@@ -173,6 +185,13 @@ loss; label retained content stale during transient outage. Refresh stays explic
 unless an existing admitted subscription owns updates. Add no global cache or
 event/state owner. The existing content conflict branch already used409 status;
 H1 adds safe fields and412/422 transport, not a new content-edit experience.
+
+Automation writes retain full replacement by stable kind and exact job identity.
+Only one mutation is pending; a timeout, auth refresh or lost response never
+replays it. An uncertain outcome retains the draft/intent and blocks another
+write until explicit authoritative list refresh. Matching readback confirms
+state, not its writer; differing state requires review before another explicit
+action. This adds no optimistic revision or atomic receipt guarantee.
 
 ### Authority and future semantic writes
 
