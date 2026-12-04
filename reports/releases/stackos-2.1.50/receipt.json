@@ -1,0 +1,708 @@
+{
+  "kind": "desktop-public-release",
+  "status": "published_verified",
+  "version": "2.1.50",
+  "platform": "darwin-arm64",
+  "project_id": 1,
+  "task_key": "workflow-960",
+  "run_plan_id": 960,
+  "run_id": 943,
+  "ticket_key": "release960-stackos-2-1-50",
+  "contract_revision": 2,
+  "authority": {
+    "ref": {
+      "path": "/tmp/stackos-release-20261204/phase2-authority-readback.json",
+      "sha256": "752fbfc87883341be267304765d8457d5a38bf897b00fe586a6433e8b5b4c664"
+    },
+    "scope": "Guarded host/connector merges, published connector0.2.10, signed/notarized host2.1.50/publication; no app install/restart/new launch, server consolidation, project defaults adoption or force push."
+  },
+  "source": {
+    "build_source_commit": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+    "tree": "f0317f1284507eb3e2275288e5a8833b6b77598f",
+    "tested_source_commit": "73af1422198f682017a01d9b15a3c69838235b4a",
+    "same_tree_reuse": "73af ->f0e98323 ->61f146e6 preserve complete treef0317f12; no source/test/dependency bytes changed.",
+    "source_preparation_commit": "892e19f4b620ba0bd3b97dacf1d2f83073e9638a",
+    "prepared_product_commit": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+    "accepted_sources": [
+      {
+        "task": "codex-stale-native-account-recovery-fix",
+        "commit": "e8785edf70c52dbcf3475d4420753ced10910fed",
+        "review": "/private/tmp/codex-account-review-proof.json"
+      },
+      {
+        "task": "workflow947-evidence-recovery",
+        "commit": "c83fedf9840e6941bfdfbc604595eff3e6758a71",
+        "review": "/tmp/stackos-release-prep-20261204/review/task947-source-admission-review.json",
+        "identity_note": "Later exact capture of preexisting task947 source, independently reviewed and admitted in run960; not the historical original delivery commit."
+      },
+      {
+        "task": "workflow-958",
+        "commit": "31e0425ec3487463c9c40670702e1cd7bace2b3d",
+        "review": "/tmp/stackos-preset-correction/independent-integration-review.json",
+        "original_issue_audit": "/tmp/stackos-preset-correction/correction-audit.json"
+      },
+      {
+        "task": "review-ga-grants-pr26-connector-pr1-20261204",
+        "commit": "ff152133f40e9a473fc38147c215dfdc15303ec3",
+        "connector_commit": "09b42c821a9b3cca9ce244c2b24f5b260dfbd861",
+        "review": "/tmp/stackos-pr-review-20261204/review.json"
+      },
+      {
+        "ticket": "release960-readiness-scope-coherence",
+        "commit": "9151c9cd7d0fb1a7707995d3618581a0bf4be523",
+        "review": "/tmp/stackos-release-prep-20261204/review/bus01-implementation-readiness-review.json"
+      },
+      {
+        "ticket": "release960-ga-scope-implication",
+        "connector_commit": "b30170177741de5376ccd7ff47974164283b3504",
+        "review": "/tmp/stackos-release-prep-20261204/review/ga-scope-review.json"
+      }
+    ],
+    "source_preparation_receipt": {
+      "git_ref": "892e19f4b620ba0bd3b97dacf1d2f83073e9638a:reports/releases/preparation-20261204/receipt.json",
+      "sha256": "f63b4597937a9c8c1174b04681ab5f9f49fc199e0e05fec4bad36c0e040c1369"
+    },
+    "merged_prs": [
+      {
+        "repository": "StackOS",
+        "number": 26,
+        "merge_sha": "bb70b273a431bd43c1bdffe71f8e42ad018fa777"
+      },
+      {
+        "repository": "StackOS",
+        "number": 27,
+        "merge_sha": "61f146e6f80f9179e6693115ae7be83935aa7ce1"
+      }
+    ],
+    "remote_readback": {
+      "path": "/tmp/stackos-release-20261204/host-merged-source.json",
+      "sha256": "3d4274b3a9418d2294c0a7ba6d8b8cc5d6645b1e5db6ac36d0eb50ab7e149bdd"
+    },
+    "tag": {
+      "status": "published_verified",
+      "name": "v2.1.50",
+      "kind": "annotated",
+      "tag_object": "caa3f13f801ed5489b34f77f3c328eaed531506d",
+      "peeled_commit": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "remote_main_at_readback": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "release_url": "https://github.com/flowmonkeyio/StackOS/releases/tag/v2.1.50",
+      "release_published_at": "2026-12-04T08:04:48Z",
+      "is_draft": false,
+      "is_prerelease": false,
+      "observations": [
+        "git push origin refs/tags/v2.1.50 exited0",
+        "gh release create --verify-tag exited0",
+        "git ls-remote confirmed annotated tag object and exact peeled build source",
+        "gh release view confirmed public final release and intended notes"
+      ],
+      "recorded_at": "2026-12-04T08:07:13.459236+00:00"
+    },
+    "receipt_commit": {
+      "kind": "release-evidence-only descendant",
+      "identity": "Containing Git commit of this receipt; exact SHA is recorded separately in workflow-960 closeout and its independent final review.",
+      "build_source_unchanged": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "scope": "Only reports/releases/stackos-2.1.50/receipt.json and verification.md; no rebuilt or replaced runtime."
+    }
+  },
+  "original_audit_coverage": {
+    "basis": "Original frozen48-task cohort across projects; no shifted cohort or historical replay",
+    "original_audit": {
+      "path": "/tmp/stackos-preset-reaudit/audit-report.json",
+      "sha256": "7985a3917fd15cb896ff55e04bab34ee4785aafff1eb35be30ca2c1c3ffdaaf0"
+    },
+    "corrected_audit": {
+      "path": "/tmp/stackos-preset-correction/correction-audit.json",
+      "sha256": "7e01b2c4fe346167d275d7596ff89bcf923bb2ccc01dc01f21f7a1234a3d919e"
+    },
+    "counts": {
+      "tasks": 48,
+      "tickets_in_original_inventory": 676,
+      "canonical_stop_transitions": 99,
+      "tasks_with_canonical_stops": 37,
+      "tasks_without_canonical_stops": 11,
+      "additional_cancellations_outside_stop_count": 1,
+      "original_priorities": 8,
+      "workflow_steps": 11,
+      "specialist_roles": 8,
+      "retained_receipt_inventory": 833,
+      "unsuccessful_receipt_inventory": 193
+    },
+    "stop_categories": {
+      "dependency_readiness": 9,
+      "report_contract": 9,
+      "contract_design": 3,
+      "scope_ownership": 20,
+      "operator_stop": 4,
+      "native_runtime": 2,
+      "verification_quality": 21,
+      "candidate_recovery": 12,
+      "recovery_state": 6,
+      "product_correctness": 10,
+      "approval_boundary": 3
+    },
+    "method_applicability": {
+      "strengthened_shared_method_project_resolution_required": 69,
+      "existing_recovery_preserved": 15,
+      "of_existing_recovery_linked_to_COH01_correction": 6,
+      "runtime_other_owner_or_native_diagnosis_outside_delta": 11,
+      "intentional_stops_preserved": 4
+    },
+    "counting": "69+15+11+4=99; six corrected recovery-family associations are a subset of15, not additional or proven prevented stops.",
+    "priority_dispositions": [
+      {
+        "id": "P0_SCOPE",
+        "issue": "Complete bounded repair scope",
+        "current_disposition_and_limit": "Shared method strengthened; concrete project ownership, exclusions and fixtures remain project-specific."
+      },
+      {
+        "id": "P0_GATE",
+        "issue": "Verification gate/environment",
+        "current_disposition_and_limit": "Method strengthened and this repository INT-01 synthetic fixture corrected; historical project environments not all repaired."
+      },
+      {
+        "id": "P0_PREREQUISITES",
+        "issue": "Owner-held prerequisites",
+        "current_disposition_and_limit": "Shared handoff/readiness strengthened; actual source presence, native/installed proof and credentials remain owner-held."
+      },
+      {
+        "id": "P1_CANDIDATE",
+        "issue": "Exact retained candidate recovery",
+        "current_disposition_and_limit": "COH-01 corrected; source_repair descendants and admitted evidence_only exact candidates coherent. Four-case proof passed after one preserved interpreter correction; no historical replay."
+      },
+      {
+        "id": "P1_REPORT",
+        "issue": "Report diagnostics/failure provenance",
+        "current_disposition_and_limit": "Method preserved and strengthened; deterministic controller/diagnostic runtime implementation outside this preset delta."
+      },
+      {
+        "id": "P1_CAPABILITY_AUTHORITY",
+        "issue": "Capability/external authority",
+        "current_disposition_and_limit": "Preflight method strengthened; actual credentials, destinations, permissions and provider qualification remain project work."
+      },
+      {
+        "id": "P1_HISTORY",
+        "issue": "Cancellation/history visibility",
+        "current_disposition_and_limit": "Semantics preserved; runtime projection and surviving-native-owner reconciliation outside preset delta. No claim historical tasks remain blocked."
+      },
+      {
+        "id": "KEEP_REVIEW",
+        "issue": "Independent review/bounded repairs",
+        "current_disposition_and_limit": "Preserved useful rejection, intentional stops, independent original-scope review and repair allowance; no count reset."
+      }
+    ],
+    "corrected_findings": {
+      "COH-01": "Retained review-delivery consumer corrected and regression/four-case interpretation verified.",
+      "EX-01": "One overbroad future-rejection-origin interpretation corrected; original result/grade retained.",
+      "INT-01": "Synthetic fixture isolates unintended native model/account discovery without changing assertions, parameters or deadlines."
+    },
+    "source_hashes": [
+      {
+        "path": "plugins/engineering/workflows/tracked-delivery.yaml",
+        "sha256": "0b2bb0d685a999048c65256dca6f59903eba6b9bec191cb16be0e27e6d4a0e61",
+        "matches_release": true
+      },
+      {
+        "path": "plugins/engineering/skill-presets/sdlc.yaml",
+        "sha256": "939587af249fe26ec74eab461256c96308c1cd33a1d0d86b4dcbf0bb1008379b",
+        "matches_release": true
+      },
+      {
+        "path": "plugins/engineering/agent-presets/sdlc.yaml",
+        "sha256": "2e9cbe3addd9dafd6dfc7efa02caf6c3341722db10b7ba71e75aa361624a7401",
+        "matches_release": true
+      }
+    ],
+    "canonical_evidence": {
+      "project_id": 1,
+      "plugin_slug": "engineering",
+      "resource_key": "engineering-evidence",
+      "record_id": 37,
+      "external_id": "shared-preset-continuity-958-correction-signoff",
+      "readback": "Native resource.get matched31e0425 correction summary; old release hold is historical, current run960 amendmentv2 applies."
+    },
+    "limits": [
+      "Applicability counts do not establish fixed historical incidents, future stop prevention or measured delivery improvement.",
+      "99transitions are not99independent defects; one cancellation remains outside the canonical count.",
+      "No individual-project defaults adoption, frozen native-session replacement or installed source activation.",
+      "Use corrected priority_update/coverage_update; retained pre-correction COH-01 rows are history."
+    ]
+  },
+  "connector": {
+    "version": "0.2.10",
+    "source_commit": "92a9eae979607fdb55ad0d7e57f87e2935582e7b",
+    "tree": "b6e067dc0b45db958fe25459d5a76fab382ea37e",
+    "published_baseline": "3554162a8355ab7d3234400370825956613f940e",
+    "retained_changes": "Published baseline including QuickBooks revocation; accepted09b42c82 GA and b301 full-Analytics scope implication.",
+    "source_transport": "PyPI registry exact version; no Git override or PYTHONPATH overlay",
+    "wheel_sha256": "56c92d225e15b63b548a9d126dc16cbd17f57863900a69a71c00d3981693e521",
+    "sdist_sha256": "4dbee3ce87c82cde1f6485b6766c5436e0489288e158e626610cf2163b747428",
+    "wheel_bytes": 2436031,
+    "sdist_bytes": 2441303,
+    "publisher_run": "https://github.com/flowmonkeyio/StackOSConnectors/actions/runs/47282003099",
+    "merged_prs": [
+      1,
+      2
+    ],
+    "tag": "v0.2.10",
+    "release_url": "https://github.com/flowmonkeyio/StackOSConnectors/releases/tag/v0.2.10",
+    "status": "published_verified",
+    "matching_package_files": 460,
+    "python_files": 221,
+    "other_assets": 239,
+    "proof": {
+      "path": "/tmp/stackos-release-20261204/connector-publication-review.json",
+      "sha256": "ac666836c30e4397c6fe9aef41745551b4466d0295e24c2c3ddc3d1c70be7868"
+    }
+  },
+  "excluded": {
+    "server": "All server lineage, including workflow-957, excluded under the current operator instruction regardless of tracker completion.",
+    "server_sources": [
+      {
+        "ref": "codex/desktop-server-catalogue-935",
+        "sha": "4b81cc815000b70404b49c87213ceacb55ff5baa",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "codex/server-consolidated-796",
+        "sha": "7c9d525adaaf3de9d6c039070fc3d31e199b70b7",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "codex/server-source-baseline-934",
+        "sha": "1fcaabcf7773cfe4a6c33bc352b79a1e20a36b6c",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/h1-shared-transport-950",
+        "sha": "b84e79c32046164f2dfb4ae81bae24b0f14997c8",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/h2-content-authority",
+        "sha": "91dd448ba24f46bc11c1686365d1673b9d4c8b48",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/multi-project-bindings",
+        "sha": "de6caa160c86049ac01fc88c2a8ceb221949bcf4",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/task-inspector-946",
+        "sha": "8bfaaaeaa51f245a8256e0f7c8e8d3c852f88963",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/work-board-938",
+        "sha": "13d3d36aba10a324d233befe70d286eabd76ae44",
+        "ancestry_exit_code": 1
+      }
+    ],
+    "individual_project_adoption": "Not performed; packaged guidance does not replace frozen native instructions or project defaults.",
+    "installed_activation": "No new app launch, install, replacement, repair or restart; public publication is distinct."
+  },
+  "verification": {
+    "source": "independently approved",
+    "signoff": {
+      "status": "passed",
+      "command": "make -j1 signoff",
+      "tested_commit": "73af1422198f682017a01d9b15a3c69838235b4a",
+      "exit_code": 0,
+      "elapsed_seconds": 1040.3,
+      "python_passed": 9455,
+      "python_skipped": 4,
+      "python_warnings": 2089,
+      "python_seconds": 976.17,
+      "skip_reason": "Pinned-package rejection control at test_trackbooth_schema_shapes.py146",
+      "ui_files": 179,
+      "ui_tests_passed": 1902,
+      "ui_seconds": 25.71,
+      "ruff": "passed",
+      "formatted_files": 1142,
+      "mypy_files": 463,
+      "production_build_seconds": 4.44,
+      "generated_bundle_unchanged": true,
+      "unhandled_errors_observed": 0,
+      "log_sha256": "795aec1656a2b00be60d6676e82af803d2fa8ef7ef5f026ebb0dc3708a929a6e"
+    },
+    "business": {
+      "status": "passed",
+      "tests": 5,
+      "exit_code": 0,
+      "wall_seconds": 34.06,
+      "actual_boundary": "Migrated disposableDB/publicREST/operations/MCP/responsefiles/audit and installed registry0.2.10",
+      "substitution": "GoogleHTTP simulated; no live consent/property or GUI qualification"
+    },
+    "desktop_dependencies": {
+      "status": "passed",
+      "exit_code": 0,
+      "frozen": true
+    },
+    "desktop_doctor": {
+      "status": "passed",
+      "command": "make -j1 desktop-doctor",
+      "exit_code": 0,
+      "scope": "Complete canonical check, not scaffold doctor only"
+    },
+    "live_preflight": {
+      "status": "passed",
+      "exit_code": 0,
+      "source": "f0e98323ee8c494d5371d0cdd04de5cb832877f2",
+      "observation": "credentialValidation:ok using existing private API-key route"
+    },
+    "strict_dry_run": {
+      "status": "passed",
+      "exit_code": 0,
+      "source": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "require_signing": true,
+      "require_update_url": true,
+      "update_url": "https://stackos.flowmonkey.io/StackOS/",
+      "signing": "csc-name",
+      "notarization": "api-key"
+    },
+    "canonical_build": {
+      "status": "passed",
+      "mode": "build",
+      "attempt": 1,
+      "source": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "tree": "f0317f1284507eb3e2275288e5a8833b6b77598f",
+      "started_at": "2026-12-04T07:02:27.253367+00:00",
+      "completed_at": "2026-12-04T07:44:24.064020+00:00",
+      "elapsed_seconds": 2516.79,
+      "exit_code": 0,
+      "log": "/tmp/stackos-release-20261204/desktop-build-attempt1.log",
+      "private_loader": "Existing reviewed wrapper release_environment; APPLE/CSC only; no copied env file or emitted values",
+      "head_after": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+      "status_after": "",
+      "installed_activation": false,
+      "log_sha256": "be8b8d154266d64f070ec8384967384f0a3f12f7324eecc8ebfc75e83824fcaf",
+      "packaged_cli_smoke": "passed",
+      "packaged_browser_launcher_smoke": "passed"
+    },
+    "independent_artifacts": {
+      "status": "passed",
+      "checks": 75,
+      "commands": 34,
+      "all_command_exits_zero": true,
+      "app_zip_dmg_identical_entries": 22416,
+      "host_files_per_copy": 723,
+      "desktop_asar_files_per_copy": 11,
+      "connector_files_per_copy": 463,
+      "trust": "codesign deep/strict, Developer ID/team/runtime, Gatekeeper, staples passed",
+      "isolated_cli_and_browser_launcher": "passed all three copies",
+      "owned_dmg_detached": true,
+      "history": [
+        {
+          "attempt": 1,
+          "receipt": "final-artifact-attempt1/receipt.json",
+          "disposition": "verification setup omission corrected",
+          "finding": "Canonical force-include relocates bundled_patterns.json; checker initially expected originalsource path.722otherfiles matched; no source/artifact defect."
+        },
+        {
+          "attempt": 2,
+          "receipt": "final-artifact-attempt2/receipt.json",
+          "disposition": "verification setup dependency lookup corrected",
+          "finding": "Scratch ASAR reader needed realpath for pnpm symlinked electron-builder before createRequire. All723host and463connector bytes/hygiene already passed."
+        },
+        {
+          "attempt": 3,
+          "receipt": "final-artifact-attempt3/receipt.json",
+          "disposition": "complete current pass",
+          "reason_for_execution": "Validate complete corrected verification harness and finish previously unexecuted ZIP/DMG/runtime observations; original failures retained."
+        }
+      ]
+    },
+    "publication": {
+      "status": "passed",
+      "upload": {
+        "action_id": 16526,
+        "completed": 6,
+        "failed": 0,
+        "skipped": 0
+      },
+      "staged_full_https": {
+        "files": 6,
+        "bytes": 1680070220,
+        "result": "passed"
+      },
+      "promotion_order": [
+        16527,
+        16528
+      ],
+      "final_full_https": {
+        "files": 6,
+        "bytes": 1680070220,
+        "result": "passed"
+      },
+      "previous_release_retained": true
+    },
+    "final_review": {
+      "acceptance_owner": "codex-main",
+      "record_ref": "project1/workflow-960/review-delivery",
+      "exact_receipt_review": "Recorded separately from this receipt to avoid self-referential commit or evidence hashes.",
+      "completed_independent_gate_reviews": [
+        "Source and complete-tree reconciliation",
+        "Published connector artifact and installed consumer",
+        "Full host signoff and five stitched business flows",
+        "Canonical signed/notarized build and final artifacts",
+        "Staged and final ordinary HTTPS full downloads",
+        "Post-publication original-workspace and running-app preservation"
+      ]
+    }
+  },
+  "build": {
+    "status": "signed_notarized",
+    "source_commit": "61f146e6f80f9179e6693115ae7be83935aa7ce1",
+    "version": "2.1.50",
+    "buildId": "20261204T070511Z",
+    "builtAt": "2026-12-04T07:05:11Z",
+    "signing_identity": "SERGEY RURA (TSHN26FR48)",
+    "apple_app_submission": "2cd8e535-b69a-41b6-91ec-f6e1e4899033",
+    "apple_dmg_submission": "793693f1-ae50-46c1-85a6-55a59e464755",
+    "apple_app_status": "Accepted",
+    "apple_dmg_status": "Accepted",
+    "apple_status_ref": "/tmp/stackos-release-20261204/apple-notary-history-20261204T074428Z.json",
+    "installed_activation": false
+  },
+  "artifacts": {
+    "status": "independently_approved",
+    "files": {
+      "stackos-2.1.50-mac-arm64.zip": {
+        "size": 552066025,
+        "sha256": "dd96bae96d6b6ae7b0cf65fc379120b91343be489d189603e5aaa5c211a75f1c",
+        "sha512": "fae16a61fb1096531ddf89afd327b041141e641446e9de6412de089361171eb9ce3b827e3777aadbc5edd370a55885bd425e32bd281d7a9c005bf0aa7291c69d"
+      },
+      "stackos-2.1.50-mac-arm64.dmg": {
+        "size": 563428515,
+        "sha256": "4ea84aae3cde1ddd34f7e85ef775948d785af297b37781667faf1fbc89ed401b",
+        "sha512": "3c0b048d4d080194009c9b7d77b12ff451140388592cd64cd139c324d907da90cff9452967d8a73b06a47ebccd7c0fe4a236bcb8909342dc5f42448c01dbf285"
+      },
+      "stackos-2.1.50-mac-arm64.zip.blockmap": {
+        "size": 562692,
+        "sha256": "fb58c549848440026bcfaf8b45494c49b26f239ad2ef33f1dda1714572763961",
+        "sha512": "743209c102cf7ffe0f0636b11abbc4b65afc83fe12aab94a4a74aabb640f7bfe0f649a0f652a9cf439fc815fd78426fe35be0f0cf68b24dddd7cad7c21e1cefc"
+      },
+      "stackos-2.1.50-mac-arm64.dmg.blockmap": {
+        "size": 583960,
+        "sha256": "4f6e8e948fc1a562055d0c80838e6f86e0b2c8793359244473d7002a3311bc04",
+        "sha512": "e86e0653837bcfd2e6e6fcd95ca609e1948679ee5cbbbc3c44f25e7051db72f5d97e0aabc33db883039c8c9b8ce7db4140271c98ce176ab43c67cb9e63a87a11"
+      },
+      "stackos-latest-mac-arm64.dmg": {
+        "size": 563428515,
+        "sha256": "4ea84aae3cde1ddd34f7e85ef775948d785af297b37781667faf1fbc89ed401b",
+        "sha512": "3c0b048d4d080194009c9b7d77b12ff451140388592cd64cd139c324d907da90cff9452967d8a73b06a47ebccd7c0fe4a236bcb8909342dc5f42448c01dbf285"
+      },
+      "latest-mac.yml": {
+        "size": 513,
+        "sha256": "c7d9607cc20b9a0b68a5b1f7f92d89214af36076e26f4ae244d720ad7a85589a",
+        "sha512": "b2139bce2c5fcad8a74fdb265cc876b166954b8ff7ad3bb353553b4f735123d3abae152b1e0eabdfeca2408f5930a6b71c76a8f52c762f3d653997b4b0652c3f"
+      }
+    },
+    "hash_encoding": {
+      "sha256": "hex",
+      "sha512": "hex"
+    },
+    "approval_ref": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/artifact-review.json",
+      "sha256": "ee26f716dfc041b13d67a4e0fafc55128252e11a3209c24565b7f975399478d5"
+    }
+  },
+  "publication": {
+    "status": "published_verified",
+    "upload_action_id": 16526,
+    "upload_status": "success",
+    "validated_action_id": 16525,
+    "context_ref": "ctx_stackos_2_1_50_ftp_release",
+    "upload_completed_at": "2026-12-04T07:54:49.790102",
+    "completed_count": 6,
+    "failed_count": 0,
+    "skipped_count": 0,
+    "bytes_transferred": 1680070220,
+    "mappings": [
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/stackos-2.1.50-mac-arm64.zip",
+        "remote_path": "/StackOS/stackos-2.1.50-mac-arm64.zip"
+      },
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/stackos-2.1.50-mac-arm64.dmg",
+        "remote_path": "/StackOS/stackos-2.1.50-mac-arm64.dmg"
+      },
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/stackos-2.1.50-mac-arm64.zip.blockmap",
+        "remote_path": "/StackOS/stackos-2.1.50-mac-arm64.zip.blockmap"
+      },
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/stackos-2.1.50-mac-arm64.dmg.blockmap",
+        "remote_path": "/StackOS/stackos-2.1.50-mac-arm64.dmg.blockmap"
+      },
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/stackos-latest-mac-arm64.dmg",
+        "remote_path": "/StackOS/stackos-latest-mac-arm64-2.1.50-staged.dmg"
+      },
+      {
+        "local_path": "/tmp/stackos-release-20261204/host/desktop/dist/latest-mac.yml",
+        "remote_path": "/StackOS/latest-mac-2.1.50-staged.yml"
+      }
+    ],
+    "provider_response_sha256": "8fece60933f086c77debc913b9887d11e0d72527ca668ec5d41dcda611c8a6bc",
+    "public_base": "https://stackos.flowmonkey.io/StackOS/",
+    "staged_verification": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/staged-publication-attempt1/receipt.json",
+      "sha256": "dd0c89fb14ff9ce043333558e736563df456f251270171f9ea6a9797b496d65f",
+      "files": 6,
+      "bytes": 1680070220,
+      "result": "passed"
+    },
+    "installer_promotion_action_id": 16527,
+    "feed_promotion_action_id": 16528,
+    "promotion_order": [
+      16527,
+      16528
+    ],
+    "installer_promoted_at": "2026-12-04T07:59:17Z",
+    "feed_promoted_at": "2026-12-04T07:59:38Z",
+    "final_verification": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/final-publication-attempt1/receipt.json",
+      "sha256": "774741b863b85a78781019bdb63544ebcfe2beb3917f111c8f331283fad52e5c",
+      "files": 6,
+      "bytes": 1680070220,
+      "all_http_statuses": 200,
+      "all_curl_exits": 0,
+      "all_hashes_and_sizes_match": true,
+      "query_free_urls": true,
+      "feed_version": "2.1.50",
+      "finished_at": "2026-12-04T08:02:57.477528+00:00"
+    },
+    "rollback_retention": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/rollback-retention/receipt.json",
+      "sha256": "e3b7522022de20b0bffcbacabbe79e494761d358462b3428927afdf2475dd049",
+      "previous_version": "2.1.49",
+      "versioned_files_retained": 4,
+      "proof": "Prior provider directory inventory plus fresh HTTPS HEAD200 and exact recorded sizes; previous full feed/alias bytes retained independently."
+    },
+    "rollback_baseline": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/prepublication-baseline/receipt.json",
+      "sha256": "11713cd55ec4e56298a0fad825896b8820383416e7bfdf48bc7a765ec7e733fe"
+    },
+    "stable_installer_url": "https://stackos.flowmonkey.io/StackOS/stackos-latest-mac-arm64.dmg",
+    "update_feed_url": "https://stackos.flowmonkey.io/StackOS/latest-mac.yml"
+  },
+  "preservation": {
+    "before": {
+      "path": "/tmp/stackos-release-20261204/preservation-baseline.json",
+      "sha256": "16c6b0b50501dc316bd6112babf1d56954b2b46fc53018967cd4a65b8e947b55"
+    },
+    "after": {
+      "status": "passed",
+      "path": "/tmp/stackos-release-20261204/preservation-review/receipt-after-publication.json",
+      "sha256": "54f5df56f8ca448f8ba88ec0b684eb535f653ff423ccf1fb07ed5cd8f566c3a0",
+      "checks": 15,
+      "observed_at": "2026-12-04T08:00:23Z",
+      "original_checkout_index_and_18_dirty_files_unchanged": true,
+      "installed_version": "2.1.49",
+      "installed_buildId": "20261201T211324Z",
+      "daemon_pid": 56547,
+      "daemon_start": "Tue Dec 1 13:16:15 2026",
+      "installed_app_and_daemon_unchanged": true,
+      "server_tips_excluded": 8
+    },
+    "installed_activation": false
+  },
+  "evidence": {
+    "source": {
+      "path": "/tmp/stackos-release-20261204/host-source-review.json",
+      "sha256": "a109ebc1a883c301c5dfba82d8a43178e29eb2fd2d887c3b6e03b9e0beb61022"
+    },
+    "reconciliation": {
+      "path": "/tmp/stackos-release-20261204/host-reconciliation-review.json",
+      "sha256": "c15cacee50df8490257f2ba5d021e6f63b0180696a46341f5cdcab60468b29d1"
+    },
+    "signoff": {
+      "path": "/tmp/stackos-release-20261204/signoff-attempt1-execution.json",
+      "sha256": "3633dd8b19e49f1c6eb6550b74cbafeaeb4c3578def3f000ca2962a9cd696c33"
+    },
+    "signoff_independent": {
+      "path": "/tmp/stackos-release-20261204/host-signoff-independent-readback.json",
+      "sha256": "c9079a526c1bd78c864342c2ab87ca9f58212b849f71b00e947068e17312fce4"
+    },
+    "business": {
+      "path": "/tmp/stackos-release-20261204/ga-business/final-73af1422/proof-receipt.json",
+      "sha256": "5b57bde4ac4abe505590367cf70d5128025210520b585e84fc9ff83f5a41ce37"
+    },
+    "connector_publication": {
+      "path": "/tmp/stackos-release-20261204/connector-publication-review.json",
+      "sha256": "ac666836c30e4397c6fe9aef41745551b4466d0295e24c2c3ddc3d1c70be7868"
+    },
+    "connector_artifact": {
+      "path": "/tmp/stackos-release-20261204/connector-published-artifact-proof.json",
+      "sha256": "6a88a4a71e004532125d1c06aa703b372dfb4a3d5cef719e8c19fe4f30604063"
+    },
+    "connector_installed": {
+      "path": "/tmp/stackos-release-20261204/connector-published-installed-proof.json",
+      "sha256": "42c77aa4f89c924f13d77052b7441ed21f0f84c62a89a3933af6d8a4f5e72612"
+    },
+    "connector_tag": {
+      "path": "/tmp/stackos-release-20261204/connector-tag-readback.json",
+      "sha256": "7c4b4e3f4ebf60321861d2f1cd557b989f33fd2ea2d6b890ea93119f8f5037cc"
+    },
+    "desktop_dependencies": {
+      "path": "/tmp/stackos-release-20261204/desktop-dependencies-attempt1.json",
+      "sha256": "08b5709f9ea4ae90a094d1b6cb0e5fdae6213f2687d8c2267496eb94d03701d6"
+    },
+    "desktop_doctor": {
+      "path": "/tmp/stackos-release-20261204/desktop-doctor-attempt1.json",
+      "sha256": "48926056b3e73e5b6ea1d6c55b22cf25dfe714c433bdee16dcba7a0a2bc7ed4a"
+    },
+    "preflight": {
+      "path": "/tmp/stackos-release-20261204/desktop-preflight-attempt1-execution.json",
+      "sha256": "129917ac928f3820a255d7714a8ea41513a244bb80a24f0e6cb934b8af70b12b"
+    },
+    "dry_run": {
+      "path": "/tmp/stackos-release-20261204/desktop-dry-run-attempt1-execution.json",
+      "sha256": "dcc969da456d43b0c79ea259fb875e6fdb7b4c71666ef27651cdbb2e1ab6ddc0"
+    },
+    "preservation_before": {
+      "path": "/tmp/stackos-release-20261204/preservation-baseline.json",
+      "sha256": "16c6b0b50501dc316bd6112babf1d56954b2b46fc53018967cd4a65b8e947b55"
+    },
+    "build": {
+      "path": "/tmp/stackos-release-20261204/desktop-build-attempt1-execution.json",
+      "sha256": "1a17a224d3f729e512d6cbb9fea0ba3d848c88580a7ff42303c5ee6d0e8e8ec7"
+    },
+    "apple": {
+      "path": "/tmp/stackos-release-20261204/apple-notary-history-20261204T074428Z.json",
+      "sha256": "655d83edbf8c165e6318efa9135360c154db2b00068e615dee80e969b25d7004"
+    },
+    "artifacts": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/artifact-review.json",
+      "sha256": "ee26f716dfc041b13d67a4e0fafc55128252e11a3209c24565b7f975399478d5"
+    },
+    "artifact_manifest": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/final-artifact-attempt3/receipt.json",
+      "sha256": "6386a2bb04f0a619edb20106acd5cabba22935552c66df0fa6ef3344a0cf209b"
+    },
+    "staged_publication": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/staged-publication-attempt1/receipt.json",
+      "sha256": "dd0c89fb14ff9ce043333558e736563df456f251270171f9ea6a9797b496d65f"
+    },
+    "final_publication": {
+      "path": "/tmp/stackos-release-20261204/artifact-review/final-publication-attempt1/receipt.json",
+      "sha256": "774741b863b85a78781019bdb63544ebcfe2beb3917f111c8f331283fad52e5c"
+    },
+    "preservation_after": {
+      "path": "/tmp/stackos-release-20261204/preservation-review/receipt-after-publication.json",
+      "sha256": "54f5df56f8ca448f8ba88ec0b684eb535f653ff423ccf1fb07ed5cd8f566c3a0"
+    },
+    "host_tag": {
+      "path": "/tmp/stackos-release-20261204/host-tag-readback.json",
+      "sha256": "df7d6d70ef74b6ee264500f0e647c6589ea216704f008ee243d74197526f670a"
+    }
+  },
+  "limits": [
+    "No installed updater/relaunch, live Google consent/property or GUI acceptance.",
+    "Source-preparation and run958 release holds are preserved historical evidence; current revision2 governs authorized release.",
+    "Historical audit/failed attempts and GA red controls retained; later scoped passes supersede without erasing failures."
+  ],
+  "receipt_note": "Build source and published tag identify61f146e6. This later containing commit records release evidence only. Exact-receipt independent acceptance and metadata commit/push readback belong to workflow-960; installed activation remains excluded.",
+  "recorded_at": "2026-12-04T08:07:13.459589+00:00"
+}
