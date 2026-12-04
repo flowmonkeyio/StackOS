@@ -40,6 +40,18 @@ NativeIdentityIssue = Literal[
 IdentityStatus = Literal[NativeIdentityIssue, "verified", "identity_changed"]
 EnrollmentStatus = Literal["pending", "enrolled", "duplicate", "cancelled", "expired", "failed"]
 _ENROLLMENT_LIFETIME = timedelta(minutes=15)
+_ACTIVATION_ERROR_CODES = frozenset(
+    {
+        "selection_restore_failed",
+        "identity_unverified",
+        "unsafe_profile",
+        "native_identity_changed",
+        "native_identity_unverified",
+        "selected_identity_changed",
+        "native_credentials_changed",
+        "native_credentials_unavailable",
+    }
+)
 
 
 class NativeIdentity(BaseModel):
@@ -61,6 +73,7 @@ class NativeAccountProfile:
 
     ref: str | None
     directory: Path | None = field(repr=False)
+    expected_identity: NativeIdentity | None = field(default=None, repr=False)
 
 
 class NativeAccountAdapter(Protocol):
@@ -285,6 +298,7 @@ class HostAccounts:
     def adopt(self, host_key: str) -> AccountView:
         adapter = self._adapter(host_key)
         with self._locked_state() as state:
+            previous_state = state.model_copy(deep=True)
             host = state.hosts.setdefault(host_key, _HostState())
             adopted = next(
                 (
@@ -299,36 +313,44 @@ class HostAccounts:
             if adopted is not None:
                 ref, account = adopted
                 status = account.observe_identity(identity)
-                self._save(state)
                 if status == "identity_changed":
+                    self._save(state)
                     raise HostAccountError("default_profile_changed")
                 if status != "verified":
+                    self._save(state)
                     raise HostAccountError("identity_unverified", status=status)
-                return account.view(ref)
+                saved_status = self._refresh(adapter, account)
+                if saved_status == "verified":
+                    self._save(state)
+                    return account.view(ref)
+                if saved_status not in {"needs_sign_in", "expired"}:
+                    self._save(state)
+                    raise HostAccountError("identity_unverified", status=saved_status)
             if not isinstance(identity, NativeIdentity):
                 raise HostAccountError("identity_unverified", status=identity)
-            matched = self._matching_account(host, identity)
-            if matched is not None and self._refresh(adapter, matched[1]) == "verified":
+            matched = adopted or self._matching_account(host, identity)
+            if (
+                adopted is None
+                and matched is not None
+                and self._refresh(adapter, matched[1]) == "verified"
+            ):
                 matched[1].native_default = True
                 self._save(state)
                 return matched[1].view(matched[0])
             ref = matched[0] if matched else str(uuid4())
-            profile_ref = str(uuid4())
-            try:
-                saved = self._isolated_profile(profile_ref, create=True)
-                adapter.capture(saved)
-                captured = self._read_identity(adapter, saved)
-                if (
-                    not isinstance(captured, NativeIdentity)
-                    or captured.principal_key != identity.principal_key
-                ):
-                    raise HostAccountError("identity_unverified")
-            except Exception:
-                raise HostAccountError("activation_failed") from None
+            profile_ref, captured = self._capture_verified_profile(adapter, identity)
             account = self._bind_verified_profile(
-                host, ref, profile_ref, identity, native_default=True
+                host, ref, profile_ref, captured, native_default=True
             )
-            self._save(state)
+            try:
+                self._save(state)
+            except (OSError, HostAccountError):
+                # A post-rename failure may already reference the verified stage.
+                # Restore metadata if possible; never delete a possibly referenced profile.
+                with suppress(OSError, HostAccountError):
+                    if self._load() != previous_state:
+                        self._save(previous_state)
+                raise HostAccountError("account_store_unavailable") from None
             return account.view(ref)
 
     def add(self, host_key: str, enrollment_ref: str) -> EnrollmentView:
@@ -407,26 +429,45 @@ class HostAccounts:
             host = state.hosts.get(host_key, _HostState())
             if host.desired.revision != expected_revision:
                 raise HostAccountError("stale_selection")
+            previous_state = state.model_copy(deep=True)
             account = self._account(host, account_ref)
-            status = self._refresh(adapter, account)
-            if status != "verified":
-                self._save(state)
-                raise HostAccountError("identity_unverified", status=status)
             outgoing = host.accounts.get(host.desired.account_ref or "")
             if outgoing is None:
                 outgoing = next((row for row in host.accounts.values() if row.native_default), None)
-            previous = host.desired
+            status = self._refresh(adapter, account)
+            replacement: tuple[str, NativeIdentity] | None = None
+            if account is outgoing and status in {"needs_sign_in", "expired"}:
+                active = self._read_identity(adapter, NativeAccountProfile(None, None))
+                if not isinstance(active, NativeIdentity):
+                    raise HostAccountError("native_identity_unverified", status=active)
+                if active.principal_key != account.identity.principal_key:
+                    raise HostAccountError("native_identity_changed")
+                replacement = self._capture_verified_profile(adapter, active)
+                target = _Account(
+                    profile_ref=replacement[0],
+                    native_default=account.native_default,
+                    identity=replacement[1],
+                )
+            else:
+                target = account
+            if status != "verified" and replacement is None:
+                self._save(state)
+                raise HostAccountError("identity_unverified", status=status)
             try:
                 adapter.activate(
-                    self._account_profile(account),
+                    self._account_profile(target),
                     self._account_profile(outgoing) if outgoing is not None else None,
                 )
             except HostAccountError as exc:
-                if exc.code == "selection_restore_failed":
+                if exc.code in _ACTIVATION_ERROR_CODES:
                     raise
                 raise HostAccountError("activation_failed") from None
             except Exception:
                 raise HostAccountError("activation_failed") from None
+            if replacement is not None:
+                account = self._bind_verified_profile(
+                    host, account_ref, *replacement, native_default=account.native_default
+                )
             if host.desired.account_ref != account_ref:
                 host.desired = DesiredAccount(
                     account_ref=account_ref, revision=expected_revision + 1
@@ -441,13 +482,32 @@ class HostAccounts:
                         self._account_profile(outgoing) if outgoing is not None else None,
                         self._account_profile(account),
                     )
-                    host.desired = previous
-                    if self._load().hosts[host_key].desired != previous:
-                        self._save(state)
+                    if self._load() != previous_state:
+                        self._save(previous_state)
                 except Exception:
                     raise HostAccountError("selection_restore_failed") from None
                 raise HostAccountError("account_store_unavailable") from None
             return host.desired
+
+    def _capture_verified_profile(
+        self, adapter: NativeAccountAdapter, identity: NativeIdentity
+    ) -> tuple[str, NativeIdentity]:
+        profile_ref = str(uuid4())
+        try:
+            saved = self._isolated_profile(profile_ref, create=True)
+            adapter.capture(saved)
+            captured = self._read_identity(adapter, saved)
+            if not isinstance(captured, NativeIdentity):
+                raise HostAccountError("identity_unverified", status=captured)
+            if captured.principal_key != identity.principal_key:
+                raise HostAccountError("native_identity_changed")
+            return profile_ref, captured
+        except HostAccountError as exc:
+            if exc.code in _ACTIVATION_ERROR_CODES:
+                raise
+            raise HostAccountError("activation_failed") from None
+        except Exception:
+            raise HostAccountError("activation_failed") from None
 
     def refresh(self, host_key: str, account_ref: str) -> AccountView:
         adapter = self._adapter(host_key)
@@ -555,7 +615,8 @@ class HostAccounts:
         return host.enrollments[ref]
 
     def _account_profile(self, account: _Account) -> NativeAccountProfile:
-        return self._isolated_profile(account.profile_ref)
+        profile = self._isolated_profile(account.profile_ref)
+        return NativeAccountProfile(profile.ref, profile.directory, account.identity)
 
     def _isolated_profile(
         self, ref: str, *, create: bool = False, allow_missing: bool = False

@@ -7,13 +7,15 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
-from stackos.db.models import Credential, IntegrationBudget
+from stackos.db.models import Credential, CredentialScope, IntegrationBudget
 from stackos.provider_setup import ProviderSetupOut, provider_local_setup_url
+from stackos.repositories.base import ConflictError
 
 if TYPE_CHECKING:
     from stackos.actions.manifest import ExecutableActionManifest
+    from stackos.auth_providers.repository.schema import AuthMethodOut
 
 _INTERNAL_PROVIDER_KEYS = frozenset({"local-agent-chat", "local-daemon"})
 
@@ -75,6 +77,8 @@ class ActionAvailabilityContext:
     project_id: int | None
     credentials_by_provider: dict[str, list[Credential]] = field(default_factory=dict)
     budgets_by_kind: dict[str, IntegrationBudget] = field(default_factory=dict)
+    scopes_by_credential: dict[str, set[str]] = field(default_factory=dict)
+    methods_by_credential: dict[str, AuthMethodOut | None] = field(default_factory=dict)
     now: datetime = field(default_factory=_utcnow)
 
 
@@ -163,6 +167,37 @@ def build_action_exposure(
                 next_action=_blocked_next_action(availability, base_arguments),
             )
         if availability.credential_state == "failed":
+            scope_reason = next(
+                (
+                    reason
+                    for reason in availability.reasons
+                    if reason.startswith("credential_scope")
+                ),
+                None,
+            )
+            if scope_reason:
+                probe = scope_reason == "credential_scope_verification_required"
+                return ActionExposureOut(
+                    state="external_blocked",
+                    visible_by_default=True,
+                    external_provider=True,
+                    requires_integration=True,
+                    next_action=ActionExposureNextActionOut(
+                        tool="account.test" if probe else "provider.describe",
+                        reason=(
+                            "Verify the Account's provider grants before execution."
+                            if probe
+                            else "Reconnect an Account with the action's required provider grants."
+                        ),
+                        arguments={
+                            **({"project_id": project_id} if project_id is not None else {}),
+                            "credential_ref": availability.credential_refs[0],
+                        }
+                        if probe and availability.credential_refs
+                        else {"key": provider_key, "plugin_slug": plugin_slug},
+                        ui_url=integration_setup_url(project_id, provider_key),
+                    ),
+                )
             return ActionExposureOut(
                 state="external_blocked",
                 visible_by_default=True,
@@ -172,7 +207,7 @@ def build_action_exposure(
                     tool="account.test",
                     reason=f"Existing credential for provider {provider_key!r} is not connected.",
                     arguments={
-                        **base_arguments,
+                        **({"project_id": project_id} if project_id is not None else {}),
                         "credential_ref": availability.credential_refs[0],
                     }
                     if availability.credential_refs
@@ -293,6 +328,14 @@ def build_action_availability_context(
     for row in credential_rows:
         credentials_by_provider.setdefault(row.provider_key, []).append(row)
 
+    refs_by_id = {row.id: row.credential_ref for row in credential_rows if row.id is not None}
+    scopes_by_credential: dict[str, set[str]] = {ref: set() for ref in refs_by_id.values()}
+    if refs_by_id:
+        for scope in session.exec(
+            select(CredentialScope).where(col(CredentialScope.credential_id).in_(refs_by_id))
+        ).all():
+            scopes_by_credential[refs_by_id[scope.credential_id]].add(scope.scope)
+
     budget_rows = session.exec(
         select(IntegrationBudget).where(IntegrationBudget.project_id == project_id)
     ).all()
@@ -301,6 +344,7 @@ def build_action_availability_context(
         project_id=project_id,
         credentials_by_provider=credentials_by_provider,
         budgets_by_kind={row.kind: row for row in budget_rows},
+        scopes_by_credential=scopes_by_credential,
     )
 
 
@@ -316,6 +360,7 @@ def _credential_state(
     project_id: int | None,
     manifest: ExecutableActionManifest,
     context: ActionAvailabilityContext | None = None,
+    check_scopes: bool = True,
 ) -> tuple[str, list[str], list[str]]:
     if manifest.execution_mode is not None and manifest.connector_key is None:
         return "not_applicable", [], []
@@ -328,20 +373,58 @@ def _credential_state(
     if manifest.provider_key is None:
         return "not_applicable", [], []
 
-    if context is not None and context.project_id == project_id:
-        rows = context.credentials_by_provider.get(manifest.provider_key, [])
-    else:
-        from stackos.auth_providers import AuthRepository
+    from stackos.auth_providers import AuthRepository
 
-        rows = AuthRepository(session).attached_credentials(
-            project_id=project_id,
-            provider_key=manifest.provider_key,
-        )
+    if context is None or context.project_id != project_id:
+        context = build_action_availability_context(session, project_id=project_id)
+    rows = context.credentials_by_provider.get(manifest.provider_key, [])
     refs = [row.credential_ref for row in rows]
-    connected_refs = [row.credential_ref for row in rows if row.status == "connected"]
+    connected_refs: list[str] = []
+    scope_failures: dict[str, list[str]] = {}
+    auth = AuthRepository(session)
+    for row in rows:
+        if row.status != "connected":
+            continue
+        if check_scopes and manifest.required_scopes:
+            if row.credential_ref not in context.methods_by_credential:
+                try:
+                    method = auth._configured_auth_method(row)
+                except ConflictError:
+                    # Disabled providers retain their separate availability reason.
+                    method = None
+                context.methods_by_credential[row.credential_ref] = method
+            method = context.methods_by_credential[row.credential_ref]
+            if auth._method_requires_local_scope_gate(method):
+                try:
+                    auth._require_scopes(
+                        credential=row,
+                        required_scopes=tuple(manifest.required_scopes),
+                        granted_scopes=context.scopes_by_credential.get(row.credential_ref, set()),
+                    )
+                except ConflictError as exc:
+                    reason = str(exc.data["reason_code"])
+                    if (
+                        reason == "credential_scopes_unknown"
+                        and method is not None
+                        and method.permission_verification is not None
+                        and method.permission_verification.evidence_source == "provider_probe"
+                    ):
+                        reason = "credential_scope_verification_required"
+                    scope_failures.setdefault(reason, []).append(row.credential_ref)
+                    continue
+        connected_refs.append(row.credential_ref)
     if connected_refs:
         state = "available" if manifest.requires_credential else "optional_available"
         return state, connected_refs, []
+    # Readiness is existential. When none qualify, expose a concrete repair path
+    # and only the Accounts to which that repair applies.
+    for reason in (
+        "credential_scope_verification_required",
+        "credential_scopes_unknown",
+        "credential_scopes_missing",
+    ):
+        if reason in scope_failures:
+            return "failed", scope_failures[reason], [reason]
     if refs:
         return "failed", refs, ["credential_not_connected"]
     if manifest.requires_credential:
@@ -389,6 +472,7 @@ def build_action_availability(
     provider_config_json: dict[str, Any] | None = None,
     plugin_disabled: bool = False,
     context: ActionAvailabilityContext | None = None,
+    check_scopes: bool = True,
 ) -> ActionAvailabilityOut:
     """Build static, decision-free execution readiness for an action."""
     reasons: list[str] = []
@@ -400,6 +484,7 @@ def build_action_availability(
         project_id=project_id,
         manifest=manifest,
         context=context,
+        check_scopes=check_scopes,
     )
     budget_state, budget_reasons = _budget_state(
         session,

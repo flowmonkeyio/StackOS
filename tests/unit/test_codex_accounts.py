@@ -90,6 +90,310 @@ def test_select_persists_native_login_and_preserves_refreshed_accounts(registry,
     assert config.read_text() == 'model = "operator-choice"'
 
 
+def stale_saved_identity(monkeypatch, home, stale_bytes=b"original A"):
+    read_identity = codex_accounts.native_identity
+
+    def identity(binary, env, **kwargs):
+        profile_home = codex_accounts._home(env)
+        if profile_home != home and (profile_home / "auth.json").read_bytes() == stale_bytes:
+            return "needs_sign_in"
+        return read_identity(binary, env, **kwargs)
+
+    monkeypatch.setattr(codex_accounts, "native_identity", identity)
+
+
+def test_stale_saved_outgoing_uses_verified_live_registry_identity(registry, homes, monkeypatch):
+    store, a, b = registry
+    home, _ = homes
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    original_a = store._account_profile(store._load().hosts["codex"].accounts[a])
+    assert store._adapter("codex").read_identity(original_a) == "needs_sign_in"
+    selected = store.select("codex", b, 0)
+    assert selected.revision == 1 and selected.account_ref == b
+    assert (original_a.directory / "auth.json").read_bytes() == b"renewed A"
+    assert (home / "auth.json").read_bytes() == b"original B"
+    store.select("codex", a, 1)
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_readopt_repairs_saved_profile_before_reporting_verified(
+    registry, homes, monkeypatch, selected
+):
+    store, a, _ = registry
+    home, _ = homes
+    if selected:
+        store.select("codex", a, 0)
+    previous = store._load().hosts["codex"]
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    adopted = store.adopt("codex")
+    assert adopted.account_ref == a and adopted.identity_status == "verified"
+    state = store._load().hosts["codex"]
+    assert state.accounts[a].profile_ref != previous.accounts[a].profile_ref
+    saved = store._account_profile(state.accounts[a])
+    assert store._adapter("codex").read_identity(saved).principal_key == ("A", "workspace")
+    assert (saved.directory / "auth.json").read_bytes() == b"renewed A"
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+    assert state.desired.revision == previous.desired.revision + int(selected)
+    assert state.desired.account_ref == previous.desired.account_ref
+
+
+def test_reselect_stale_current_profile_recaptures_verified_live_login(
+    registry, homes, monkeypatch
+):
+    store, a, b = registry
+    home, _ = homes
+    store.select("codex", a, 0)
+    previous = store._load().hosts["codex"]
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    reselected = store.select("codex", a, 1)
+    assert reselected.account_ref == a and reselected.revision == 2
+    current = store._load().hosts["codex"].accounts[a]
+    assert current.profile_ref != previous.accounts[a].profile_ref
+    assert (store._account_profile(current).directory / "auth.json").read_bytes() == b"renewed A"
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+    store.select("codex", b, 2)
+    store.select("codex", a, 3)
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+
+
+@pytest.mark.parametrize("action", ["adopt", "select"])
+@pytest.mark.parametrize("after_replace", [False, True])
+def test_stale_recovery_save_failure_preserves_binding_and_retry(
+    registry, homes, monkeypatch, action, after_replace
+):
+    store, a, b = registry
+    home, _ = homes
+    store.select("codex", a, 0)
+    previous = store._load()
+    old_profile = store._account_profile(previous.hosts["codex"].accounts[a])
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    real_save = store._save
+    failed = False
+
+    def fail_once(state):
+        nonlocal failed
+        if not failed:
+            failed = True
+            if after_replace:
+                real_save(state)
+            raise OSError("disposable recovery store failure")
+        real_save(state)
+
+    monkeypatch.setattr(store, "_save", fail_once)
+    with pytest.raises(HostAccountError, match="account_store_unavailable"):
+        if action == "adopt":
+            store.adopt("codex")
+        else:
+            store.select("codex", a, 1)
+    assert store._load() == previous
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+    if action == "select":
+        # Activation renewed the old outgoing profile before metadata rollback.
+        assert (old_profile.directory / "auth.json").read_bytes() == b"renewed A"
+        assert store._adapter("codex").read_identity(old_profile).principal == "A"
+        revision = store.select("codex", a, 1).revision
+    else:
+        assert (old_profile.directory / "auth.json").read_bytes() == b"original A"
+        store.adopt("codex")
+        revision = store._load().hosts["codex"].desired.revision
+        assert revision == 2
+    store.select("codex", b, revision)
+    store.select("codex", a, revision + 1)
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+
+
+def test_readopt_postrename_failure_never_deletes_referenced_stage(registry, homes, monkeypatch):
+    store, a, _ = registry
+    home, _ = homes
+    store.select("codex", a, 0)
+    old_ref = store._load().hosts["codex"].accounts[a].profile_ref
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    real_save = store._save
+    first = True
+
+    def fail_save_and_restore(state):
+        nonlocal first
+        if first:
+            first = False
+            real_save(state)
+        raise OSError("disposable persistent store failure")
+
+    monkeypatch.setattr(store, "_save", fail_save_and_restore)
+    with pytest.raises(HostAccountError, match="account_store_unavailable"):
+        store.adopt("codex")
+    current = store._load().hosts["codex"]
+    assert current.accounts[a].profile_ref != old_ref
+    assert current.desired.account_ref == a and current.desired.revision == 2
+    saved = store._account_profile(current.accounts[a])
+    assert store._adapter("codex").read_identity(saved).principal == "A"
+    assert (saved.directory / "auth.json").read_bytes() == b"renewed A"
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+    monkeypatch.setattr(store, "_save", real_save)
+    assert store.adopt("codex").account_ref == a
+    assert store._load().hosts["codex"].desired.revision == 2
+
+
+@pytest.mark.parametrize("action", ["adopt", "select"])
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        ("capture", "activation_failed"),
+        ("unverified", "identity_unverified"),
+        ("foreign", "native_identity_changed"),
+    ],
+)
+def test_failed_staged_recovery_keeps_previous_metadata_and_credentials(
+    registry, homes, monkeypatch, action, failure, code
+):
+    store, a, _ = registry
+    home, _ = homes
+    store.select("codex", a, 0)
+    previous = store._load()
+    old = store._account_profile(previous.hosts["codex"].accounts[a])
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    adapter = store._adapter("codex")
+    capture = adapter.capture
+
+    def broken_capture(profile):
+        if failure == "capture":
+            raise RuntimeError("private fixture diagnostic must not escape")
+        capture(profile)
+        (profile.directory / "auth.json").write_bytes(
+            b"original A" if failure == "unverified" else b"foreign C"
+        )
+
+    monkeypatch.setattr(adapter, "capture", broken_capture)
+    with pytest.raises(HostAccountError) as error:
+        if action == "adopt":
+            store.adopt("codex")
+        else:
+            store.select("codex", a, 1)
+    assert error.value.code == code
+    assert "private fixture diagnostic" not in str(error.value)
+    assert store._load() == previous
+    assert (old.directory / "auth.json").read_bytes() == b"original A"
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+
+
+@pytest.mark.parametrize("target_current", [False, True])
+@pytest.mark.parametrize("changed_field", ["principal", "workspace"])
+def test_stale_outgoing_rejects_foreign_live_identity_without_capture(
+    registry, homes, monkeypatch, target_current, changed_field
+):
+    store, a, b = registry
+    home, _ = homes
+    store.select("codex", a, 0)
+    previous = store._load()
+    old = store._account_profile(previous.hosts["codex"].accounts[a])
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    read_identity = codex_accounts.native_identity
+
+    def foreign_live(binary, env, **kwargs):
+        identity = read_identity(binary, env, **kwargs)
+        if codex_accounts._home(env) == home:
+            return identity.model_copy(update={changed_field: "foreign"})
+        return identity
+
+    monkeypatch.setattr(codex_accounts, "native_identity", foreign_live)
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        store.select("codex", a if target_current else b, 1)
+    assert store._load() == previous
+    assert (old.directory / "auth.json").read_bytes() == b"original A"
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+
+
+def test_stale_other_target_is_not_replaced_with_current_live_login(registry, homes, monkeypatch):
+    store, _, b = registry
+    home, _ = homes
+    stale_saved_identity(monkeypatch, home, b"original B")
+    previous = store._load().hosts["codex"]
+    adapter = store._adapter("codex")
+    monkeypatch.setattr(adapter, "capture", lambda _: pytest.fail("must not capture other target"))
+    with pytest.raises(HostAccountError, match="identity_unverified"):
+        store.select("codex", b, 0)
+    current = store._load().hosts["codex"]
+    assert current.desired == previous.desired
+    assert current.accounts[b].profile_ref == previous.accounts[b].profile_ref
+    assert (home / "auth.json").read_bytes() == b"original A"
+
+
+def test_target_identity_change_after_refresh_is_rejected(registry, homes, monkeypatch):
+    store, a, b = registry
+    home, _ = homes
+    previous = store._load()
+    target = store._account_profile(previous.hosts["codex"].accounts[b])
+    outgoing = store._account_profile(previous.hosts["codex"].accounts[a])
+    read_identity = codex_accounts.native_identity
+    reads = 0
+
+    def changed_target(binary, env, **kwargs):
+        nonlocal reads
+        identity = read_identity(binary, env, **kwargs)
+        if codex_accounts._home(env) == target.directory:
+            reads += 1
+            if reads == 2:
+                return identity.model_copy(update={"workspace": "foreign"})
+        return identity
+
+    monkeypatch.setattr(codex_accounts, "native_identity", changed_target)
+    with pytest.raises(HostAccountError, match="selected_identity_changed"):
+        store.select("codex", b, 0)
+    assert store._load() == previous
+    assert (home / "auth.json").read_bytes() == b"original A"
+    assert (outgoing.directory / "auth.json").read_bytes() == b"original A"
+
+
+def test_live_change_during_identity_probe_is_rejected_before_outgoing_write(
+    registry, homes, monkeypatch
+):
+    store, a, b = registry
+    home, _ = homes
+    previous = store._load()
+    outgoing = store._account_profile(previous.hosts["codex"].accounts[a])
+    read_identity = codex_accounts.native_identity
+
+    def changed_live(binary, env, **kwargs):
+        identity = read_identity(binary, env, **kwargs)
+        if codex_accounts._home(env) == home:
+            (home / "auth.json").write_bytes(b"foreign C")
+        return identity
+
+    monkeypatch.setattr(codex_accounts, "native_identity", changed_live)
+    with pytest.raises(HostAccountError, match="native_credentials_changed"):
+        store.select("codex", b, 0)
+    assert store._load() == previous
+    assert (outgoing.directory / "auth.json").read_bytes() == b"original A"
+    assert (home / "auth.json").read_bytes() == b"foreign C"
+
+
+def test_direct_adapter_without_registry_anchor_still_requires_saved_outgoing_identity(
+    registry, homes, monkeypatch
+):
+    store, a, b = registry
+    home, _ = homes
+    state = store._load().hosts["codex"]
+    saved_a = store._account_profile(state.accounts[a])
+    saved_b = store._account_profile(state.accounts[b])
+    (home / "auth.json").write_bytes(b"renewed A")
+    stale_saved_identity(monkeypatch, home)
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        store._adapter("codex").activate(
+            NativeAccountProfile(saved_b.ref, saved_b.directory),
+            NativeAccountProfile(saved_a.ref, saved_a.directory),
+        )
+    assert (home / "auth.json").read_bytes() == b"renewed A"
+    assert (saved_a.directory / "auth.json").read_bytes() == b"original A"
+    assert "expected_identity" not in repr(saved_a)
+
+
 def test_selection_reuses_mode_check_but_rechecks_each_native_identity(
     registry, homes, monkeypatch
 ):
@@ -111,12 +415,12 @@ def test_selection_reuses_mode_check_but_rechecks_each_native_identity(
     monkeypatch.setattr(codex_accounts, "native_identity", identity)
     store.select("codex", b, 0)
 
-    # Six native launches rather than eight: verification and activation each
-    # read config once; the target, outgoing and live identities stay fresh.
+    # Verification and activation each read config once. Target and live
+    # identities stay fresh; outgoing ownership comes from the saved registry.
     assert config_reads == [regular, regular]
-    assert len(identity_reads) == 4
+    assert len(identity_reads) == 3
     assert identity_reads[0][0] == identity_reads[1][0]
-    assert len({home for home, _ in identity_reads}) == 3
+    assert len({home for home, _ in identity_reads}) == 2
     assert identity_reads[-1] == (regular, ())
     assert all(
         overrides == ("-c", 'cli_auth_credentials_store="file"')
@@ -150,7 +454,7 @@ def test_foreign_native_login_is_not_saved_as_outgoing_account(registry, homes):
     store.select("codex", a, 0)
     saved_a = store.resolve("codex").profile.directory / "auth.json"
     (home / "auth.json").write_bytes(b"external C")
-    with pytest.raises(HostAccountError, match="activation_failed"):
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
         store.select("codex", b, 1)
     assert saved_a.read_bytes() == b"original A"
     assert (home / "auth.json").read_bytes() == b"external C"

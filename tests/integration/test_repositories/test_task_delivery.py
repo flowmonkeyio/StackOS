@@ -8754,6 +8754,394 @@ def test_blocked_committed_delivery_recovers_original_base(
     assert git(tmp_path, "rev-parse", "HEAD") == sha
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "prelaunch-retry",
+        "wrong-sha",
+        "dirty",
+        "moved-head",
+        "stale-attempt",
+        "unrelated-rejection",
+        "newer-native",
+        "wrong-thread",
+        "missing-launch",
+        "wrong-occurrence",
+        "unrelated-base",
+        "changed-context",
+        "unfinished-execution",
+        "cancelled-receipt",
+        "registered-native",
+        "unknown-process",
+        "retired-execution",
+        "unconfirmed-retirement",
+    ],
+)
+def test_descendant_rejected_revalidation_recovers_through_current_independent_review(
+    session, project_id, tmp_path, monkeypatch, fault
+):
+    from stackos import task_delivery
+
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="deliver", title="Dependency revalidation")
+    scope = ["Revalidate all source criteria", "Verify affected dependency behavior"]
+    repo.create_ticket(
+        project_id=project_id,
+        task_key="deliver",
+        key="first",
+        title="Source repair and revalidation",
+        definition_of_done_json=scope,
+        context_json={"keep": "full review scope"},
+    )
+    stage = "initial"
+    calls = []
+
+    def launch(*args, **selection):
+        packet = json.loads(args[3])
+        key = packet["brief"]["ticket"]["key"]
+        phase = packet["phase"]
+        previous = any(
+            item["brief"]["ticket"]["key"] == key and item["phase"] == phase for item in calls
+        )
+        assert selection.get("resume_thread_id") == (f"{key}-{phase}" if previous else None)
+        calls.append(packet)
+        if stage == "superseding":
+            return AgentRunResult(1, thread_id=f"{key}-{phase}", error="Native unavailable")
+        sha = git(tmp_path, "rev-parse", "HEAD")
+        status = "success"
+        if phase == "delivery" and stage in {"initial", "dependency"}:
+            sha = commit(tmp_path, f"{key}-source-{len(calls)}")
+        if key == "first" and phase == "review" and stage == "initial" and not previous:
+            status = "repair"
+        if stage == "misclassified" and fault == "unrelated-rejection":
+            sha = accepted["candidate"]["commit_sha"]  # Real wrong-HEAD rejection.
+        if stage == "recovering" and fault == "changed-context" and phase == "delivery":
+            with Session(session.get_bind()) as active:
+                TrackerRepository(active).update_ticket(
+                    project_id=project_id,
+                    ticket_key="first",
+                    patch_json={"context_json": {"correction": "Superseded during proof"}},
+                )
+        return AgentRunResult(
+            0,
+            thread_id=f"{key}-{phase}",
+            result=generic_result(
+                status, {"commit_sha": sha, "receipt": "retained-native-proof"}, "Full proof"
+            ),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+
+    def run():
+        submit(session, project_id, tmp_path, scheduler)
+        scheduler.run()
+        session.expire_all()
+        return repo.brief(project_id=project_id, ticket_key="first").ticket
+
+    initial = run()
+    assert initial.status == "complete"
+    accepted = deepcopy(initial.completion_evidence_json["automatic_delivery"])
+    assert accepted["attempt"] == 2 and accepted["repair_count"] == 1
+    assert accepted["review"]["validated_outcome"] == "success"
+
+    # A second independently reviewed owner advances the shared checkout.
+    stage = "dependency"
+    repo.create_ticket(
+        project_id=project_id, task_key="deliver", key="dependency", title="Shared guidance fix"
+    )
+    run()
+    dependency = repo.brief(project_id=project_id, ticket_key="dependency").ticket
+    dependency_evidence = deepcopy(dependency.completion_evidence_json)
+    assert dependency.status == "complete"
+    sha = dependency_evidence["automatic_delivery"]["candidate"]["commit_sha"]
+    assert sha != accepted["candidate"]["commit_sha"]
+    assert dependency_evidence["automatic_delivery"]["review"]["validated_outcome"] == "success"
+    correction = {
+        "work_intent": "source_repair",
+        "candidate_commit_sha": sha,
+        "target_attempt": 3,
+        "required_outcome": "Revalidate after the accepted dependency; no further source change",
+    }
+
+    def requeue(intent, evidence=None):
+        patch = {
+            "status": "in-progress",
+            "context_json": {"keep": "full review scope", "correction": intent},
+            "dependency_keys": ["dependency"],
+        }
+        if evidence is not None:
+            patch["completion_evidence_json"] = {"automatic_delivery": evidence}
+        repo.update_ticket(project_id=project_id, ticket_key="first", patch_json=patch)
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key="first",
+            patch_json={"status": "not-started", "blocker_reason": None},
+        )
+        return run()
+
+    stage = "misclassified"
+    rejected = requeue(correction)
+    original = deepcopy(rejected.completion_evidence_json["automatic_delivery"])
+    assert rejected.status == "failed"
+    assert original["attempt"] == 3 and original["repair_count"] == 1
+    assert original["candidate"] == {"base_commit_sha": sha}
+    assert original["delivery"]["result"]["status"] == "success"
+    assert original["delivery"]["validated_outcome"] is None
+    assert "review" not in original
+    if fault != "unrelated-rejection":
+        assert original["delivery"]["validation_error"] == "Repair requires a new descendant commit"
+        assert json.loads(original["delivery"]["result"]["outputs"])["commit_sha"] == sha
+    else:
+        assert original["delivery"]["validation_error"] != "Repair requires a new descendant commit"
+
+    correction.update(work_intent="evidence_only", target_attempt=4)
+    if fault == "wrong-sha":
+        correction["candidate_commit_sha"] = accepted["candidate"]["commit_sha"]
+    elif fault == "dirty":
+        (tmp_path / "unfinished").write_text("preserve this work")
+    elif fault == "moved-head":
+        commit(tmp_path, "later-source")
+    elif fault == "stale-attempt":
+        correction["target_attempt"] = 3
+    elif fault == "wrong-thread":
+        original["delivery"]["thread_id"] = "foreign-thread"
+    elif fault == "missing-launch":
+        original["delivery"].pop("launch")
+    elif fault == "wrong-occurrence":
+        original["delivery"]["occurrence"]["attempt"] = 2
+    elif fault == "unrelated-base":
+        base = git(tmp_path, "commit-tree", "HEAD^{tree}", "-m", "unrelated root")
+        original["candidate"]["base_commit_sha"] = base
+        original["delivery"]["occurrence"]["candidate"]["base_commit_sha"] = base
+    elif fault == "unfinished-execution":
+        original["delivery"]["execution"] = {"finished": False}
+    elif fault == "cancelled-receipt":
+        original["delivery"]["cancelled"] = True
+    elif fault == "registered-native":
+        from stackos.host_mcp import service
+
+        monkeypatch.setattr(
+            service,
+            "invocation_timings",
+            lambda: [
+                {
+                    "host_key": original["sessions"]["delivery"]["host_key"],
+                    "thread_id": original["sessions"]["delivery"]["thread_id"],
+                    "finished": True,
+                }
+            ],
+        )
+    elif fault in {"unknown-process", "retired-execution", "unconfirmed-retirement"}:
+        original["delivery"]["execution"] = {
+            "finished": True,
+            "process_identity": {"pid": 1},
+            "process_retirement": {
+                "outcome": "unknown" if fault == "unconfirmed-retirement" else "stopped"
+            },
+        }
+        monkeypatch.setattr(
+            task_delivery.ManagedProcessControl,
+            "observe_identity",
+            lambda _: "unknown" if fault == "unknown-process" else "stopped",
+        )
+
+    before = task_delivery._worktree_snapshot(str(tmp_path))
+    prior_calls = len(calls)
+    stage = "recovering"
+    if fault == "prelaunch-retry":
+        failed = requeue(
+            {**correction, "candidate_commit_sha": accepted["candidate"]["commit_sha"]}
+        )
+        refused = failed.completion_evidence_json["automatic_delivery"]
+        assert failed.status == "failed" and len(calls) == prior_calls
+        assert refused["attempt"] == 4
+        assert "delivery" not in refused and "review" not in refused
+        assert refused["attempts"][-1]["delivery"] == original["delivery"]
+        final = requeue(correction)  # Retry the same target; no native work superseded attempt 3.
+    elif fault == "newer-native":
+        stage = "superseding"
+        failed = requeue({**correction, "work_intent": "source_repair"})
+        assert failed.status == "failed" and len(calls) == prior_calls + 1
+        stage = "recovering"
+        final = requeue({**correction, "target_attempt": 5})
+    else:
+        final = requeue(correction, original)
+    current = final.completion_evidence_json["automatic_delivery"]
+    assert current["repair_count"] == 1
+    assert current["sessions"] == original["sessions"] == accepted["sessions"]
+    assert current["attempts"][: len(original["attempts"])] == original["attempts"]
+    retained = current["attempts"][len(original["attempts"])]
+    assert retained["delivery"] == original["delivery"]
+    assert retained["candidate"] == original["candidate"]  # No retroactive acceptance/backfill.
+    assert task_delivery._worktree_snapshot(str(tmp_path)) == before
+    assert (
+        repo.brief(project_id=project_id, ticket_key="dependency").ticket.completion_evidence_json
+        == dependency_evidence
+    )
+    if fault in {None, "prelaunch-retry", "retired-execution"}:
+        assert final.status == "complete"
+        assert len(calls) == prior_calls + 2
+        assert current["candidate"] == {"base_commit_sha": sha, "commit_sha": sha}
+        for phase, packet in zip(("delivery", "review"), calls[-2:], strict=True):
+            assert packet["phase"] == phase
+            assert packet["brief"]["ticket"]["definition_of_done_json"] == scope
+            assert packet["brief"]["ticket"]["context_json"]["keep"] == "full review scope"
+            assert current[phase]["validated_outcome"] == "success"
+            assert current[phase]["launch"]["resume_thread_id"] == f"first-{phase}"
+            assert (
+                current[phase]["occurrence"]["correction_intent"]["work_intent"] == "evidence_only"
+            )
+    else:
+        assert final.status == "failed"
+        extra_calls = 1 if fault in {"stale-attempt", "newer-native", "changed-context"} else 0
+        assert len(calls) == prior_calls + extra_calls
+        if fault in {"stale-attempt", "changed-context"}:
+            assert current["delivery"]["validation_error"]
+            assert "review" not in current
+        else:
+            assert "delivery" not in current and "review" not in current
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "unrelated-head",
+        "not-dependent",
+        "incomplete",
+        "unreviewed",
+        "historical-review",
+        "changed-dependency",
+    ],
+)
+def test_evidence_only_revalidation_admits_current_accepted_dependency_advance(
+    session, project_id, tmp_path, monkeypatch, fault
+):
+    from stackos import task_delivery
+
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="deliver", title="Dependency proof")
+    repo.create_ticket(project_id=project_id, task_key="deliver", key="first", title="First")
+    calls = []
+    recovering = False
+
+    def launch(*args, **selection):
+        packet = json.loads(args[3])
+        key = packet["brief"]["ticket"]["key"]
+        phase = packet["phase"]
+        calls.append(packet)
+        sha = git(tmp_path, "rev-parse", "HEAD")
+        if not recovering and phase == "delivery":
+            sha = commit(tmp_path, f"{key}-source")
+        if recovering:
+            assert selection["resume_thread_id"] == f"first-{phase}"
+            if fault == "changed-dependency" and phase == "delivery":
+                with Session(session.get_bind()) as active:
+                    changed = deepcopy(dependency_evidence)
+                    changed["automatic_delivery"]["review"]["validated_outcome"] = "blocked"
+                    TrackerRepository(active).update_ticket(
+                        project_id=project_id,
+                        ticket_key="dependency",
+                        patch_json={"completion_evidence_json": changed},
+                    )
+        return AgentRunResult(
+            0, thread_id=f"{key}-{phase}", result=generic_result(outputs={"commit_sha": sha})
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+
+    def run():
+        submit(session, project_id, tmp_path, scheduler)
+        scheduler.run()
+        session.expire_all()
+        return repo.brief(project_id=project_id, ticket_key="first").ticket
+
+    first = run()
+    assert first.status == "complete"
+    original = deepcopy(first.completion_evidence_json["automatic_delivery"])
+    repo.create_ticket(
+        project_id=project_id, task_key="deliver", key="dependency", title="Accepted dependency"
+    )
+    run()
+    dependency = repo.brief(project_id=project_id, ticket_key="dependency").ticket
+    dependency_evidence = deepcopy(dependency.completion_evidence_json)
+    assert dependency.status == "complete"
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    assert sha == dependency_evidence["automatic_delivery"]["candidate"]["commit_sha"]
+    assert sha != original["candidate"]["commit_sha"]
+    if fault == "unrelated-head":
+        sha = commit(tmp_path, "unreviewed-source")
+    if fault in {"incomplete", "unreviewed", "historical-review"}:
+        evidence = dependency_evidence["automatic_delivery"]
+        if fault == "historical-review":
+            evidence["attempts"].append(
+                {
+                    key: deepcopy(evidence[key])
+                    for key in ("attempt", "candidate", "delivery", "review")
+                }
+            )
+        if fault != "incomplete":
+            evidence["review"]["validated_outcome"] = "blocked"
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key="dependency",
+            patch_json={
+                "status": "in-progress" if fault == "incomplete" else "complete",
+                "blocker_reason": "Required proof pending" if fault == "incomplete" else None,
+                "completion_evidence_json": dependency_evidence,
+            },
+        )
+    correction = {
+        "work_intent": "evidence_only",
+        "candidate_commit_sha": sha,
+        "target_attempt": 2,
+    }
+    repo.update_ticket(
+        project_id=project_id,
+        ticket_key="first",
+        patch_json={
+            "status": "in-progress",
+            "context_json": {"correction": correction},
+            "dependency_keys": [] if fault == "not-dependent" else ["dependency"],
+        },
+    )
+    repo.update_ticket(
+        project_id=project_id, ticket_key="first", patch_json={"status": "not-started"}
+    )
+    recovering = True
+    prior_calls = len(calls)
+    final = run()
+    current = final.completion_evidence_json["automatic_delivery"]
+    assert current["repair_count"] == original["repair_count"] == 0
+    assert current["sessions"] == original["sessions"]
+    if fault is None:
+        assert final.status == "complete" and len(calls) == prior_calls + 2
+        assert current["candidate"] == {
+            "base_commit_sha": original["candidate"]["base_commit_sha"],
+            "commit_sha": sha,
+        }
+        assert current["attempts"][-1]["review"] == original["review"]
+        for phase in ("delivery", "review"):
+            assert current[phase]["validated_outcome"] == "success"
+            assert current[phase]["occurrence"]["correction_intent"] == correction
+            assert (
+                current[phase]["occurrence"]["candidate"]["base_commit_sha"]
+                == original["candidate"]["base_commit_sha"]
+            )
+    else:
+        assert final.status != "complete"
+        assert len(calls) == prior_calls + int(fault == "changed-dependency")
+        if fault == "changed-dependency":
+            assert current["delivery"]["validation_error"]
+            assert "review" not in current
+        elif fault != "incomplete":
+            assert "delivery" not in current and "review" not in current
+    assert git(tmp_path, "rev-parse", "HEAD") == sha
+
+
 @pytest.mark.parametrize("fault", ["native", "blocked", "candidate"])
 def test_failed_repair_resumes_same_counted_pass(session, project_id, tmp_path, monkeypatch, fault):
     from stackos import task_delivery

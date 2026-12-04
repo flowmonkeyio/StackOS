@@ -2,9 +2,107 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
+from sqlmodel import Session, select
+
+from stackos.auth_providers import AuthRepository
+from stackos.db.models import Credential, CredentialScope
+from stackos.operations.auth_handlers import AccountTestInput
 
 from .conftest import MCPClient
+
+
+@pytest.mark.parametrize("response_mode", ["raw", "compact"])
+def test_scoped_account_readiness_repairs_and_workflow_paths(
+    mcp_client: MCPClient, seeded_project: dict, response_mode: str, httpx_mock
+) -> None:
+    project_id = seeded_project["data"]["id"]
+    action_ref = "seo.ga4.properties.metadata.get"
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        ref = (
+            AuthRepository(session)
+            .store_credential(
+                provider_key="google-analytics",
+                auth_method_key="oauth2_access_token",
+                display_name="Readiness fixture",
+                fields={"access_token": "readiness-fixture"},
+                attach_project_id=project_id,
+            )
+            .data.credential_ref
+        )
+
+    def readiness() -> dict:
+        out = mcp_client.call_tool_structured(
+            "readiness.check",
+            {"project_id": project_id, "action_ref": action_ref, "response_mode": response_mode},
+        )
+        return out.get("data", out)
+
+    unknown = readiness()
+    assert not unknown["execution_ready"]
+    assert not unknown["required_providers_ready"]
+    assert unknown["missing"][0]["code"] == "credential_scope_verification_required"
+    assert unknown["missing"][0]["credential_refs"] == [ref]
+    repair = unknown["next_steps"][0]
+    assert repair["tool"] == "account.test"
+    assert repair["arguments"]["credential_ref"] == ref
+    AccountTestInput.model_validate(repair["arguments"])
+    assert "not connected" not in repair["reason"]
+
+    httpx_mock.add_response(
+        url="https://oauth2.googleapis.com/tokeninfo?access_token=readiness-fixture",
+        json={"scope": "openid", "expires_in": "3600", "exp": str(int(time.time()) + 3600)},
+    )
+    httpx_mock.add_response(
+        url="https://analyticsadmin.googleapis.com/v1beta/accountSummaries?pageSize=1",
+        json={"accountSummaries": []},
+    )
+    verified = mcp_client.call_tool_structured(repair["tool"], repair["arguments"])
+    assert verified["data"]["ok"]
+    insufficient = readiness()
+    assert not insufficient["execution_ready"]
+    assert insufficient["missing"][0]["code"] == "credential_scopes_missing"
+    assert insufficient["next_steps"][0]["tool"] == "provider.describe"
+    setup = insufficient["next_steps"][0]
+    assert setup["arguments"] == {"key": "google-analytics"}
+    provider = mcp_client.call_tool_structured(setup["tool"], setup["arguments"])
+    assert provider.get("data", provider)["key"] == "google-analytics"
+
+    for variant in ("required", "optional", "alternative"):
+        contract = {"key": "analytics", "action": action_ref, "optional": variant == "optional"}
+        contracts = [contract]
+        if variant == "alternative":
+            contract.update(route_group="source", route_key="analytics")
+            contracts.append(
+                {
+                    "key": "public",
+                    "action": "utils.sitemap.fetch",
+                    "route_group": "source",
+                    "route_key": "public",
+                }
+            )
+        workflow = _project_workflow_readiness(
+            mcp_client,
+            project_id,
+            contracts,
+            response_mode=response_mode,
+            key=f"company.scope-readiness-{variant}",
+        )
+        assert workflow["execution_ready"] is (variant != "required")
+        assert bool(workflow["missing"]) is (variant == "required")
+
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        credential = session.exec(select(Credential).where(Credential.credential_ref == ref)).one()
+        session.add(
+            CredentialScope(
+                credential_id=credential.id,
+                scope="https://www.googleapis.com/auth/analytics.readonly",
+            )
+        )
+        session.commit()
+    assert readiness()["execution_ready"]
 
 
 def _project_workflow_readiness(
@@ -13,8 +111,8 @@ def _project_workflow_readiness(
     contracts: list[dict],
     *,
     response_mode: str = "raw",
+    key: str = "company.action-readiness",
 ) -> dict:
-    key = "company.action-readiness"
     saved = mcp_client.call_tool_structured(
         "workflowTemplate.save",
         {

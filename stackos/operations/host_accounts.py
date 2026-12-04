@@ -67,6 +67,26 @@ _ACCOUNT_MESSAGES = {
         "Could not save or activate the native account. Check native credential storage "
         "and sign-in, then refresh accounts before retrying."
     ),
+    "native_identity_changed": (
+        "The current native login no longer matches the saved account and workspace. "
+        "Verify the native sign-in before retrying. The saved account was not replaced."
+    ),
+    "native_identity_unverified": (
+        "The current native login could not be verified. Sign in with the intended "
+        "account and workspace before retrying."
+    ),
+    "selected_identity_changed": (
+        "The saved login no longer matches the selected account and workspace. "
+        "Refresh accounts and sign in to the intended account again."
+    ),
+    "native_credentials_changed": (
+        "Native credentials changed during selection. Let the native sign-in settle, "
+        "then retry the account selection."
+    ),
+    "native_credentials_unavailable": (
+        "The selected native credentials are unavailable. Sign in to that account "
+        "again before selecting it."
+    ),
     "selection_restore_failed": (
         "Native account restoration could not be confirmed. Check the native client's "
         "current sign-in before retrying or starting work."

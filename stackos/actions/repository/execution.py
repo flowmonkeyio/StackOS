@@ -133,6 +133,9 @@ class ActionExecutionMixin:
             connector_keys=set(self._connectors.list_keys()),
             project_id=project_id,
             provider_config_json=provider_config_json,
+            # Exact-Account execution owns renewal and its canonical scope gate.
+            # The read-only catalog snapshot must not preempt either boundary.
+            check_scopes=False,
             plugin_disabled=self._plugin_disabled_for_project(
                 project_id=project_id,
                 plugin_slug=manifest.plugin_slug,

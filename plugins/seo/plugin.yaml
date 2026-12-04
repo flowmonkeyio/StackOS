@@ -211,6 +211,8 @@ providers:
         type: text
         secret: false
         required: false
+      permission_verification:
+        enforcement: local_required
     - key: oauth2_refresh_token
       fields:
       - key: default_property_ref

@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: engineering.tracked-delivery
 name: Engineering Tracked Delivery
-version: 0.8.8
+version: 0.8.9
 description: Reusable SDLC workflow for requirements, project-native design and proof planning, executable ticket breakdown, delegated delivery with immediate independent review, integrated verification, and truthful release closeout.
 domain: engineering
 owner:
@@ -278,7 +278,7 @@ policies:
     description: run_plan_id and step_id attachment is containment/linkage only; an activates edge connects every independent first executable child to its active parent step, blocks edges hold dependents until accepted prerequisites complete, and all terminal children block the next workflow step.
   - key: effective_delivery_contract
     kind: requirements
-    description: Material operator input and accepted decisions compile into one precedence-aware current contract; retired decisions remain auditable and unresolved material contradictions block implementation.
+    description: Material operator input and accepted decisions compile into one precedence-aware current contract; retired decisions remain auditable and unresolved material contradictions block affected implementation. At every handoff, the producer reconciles current inputs and preserves applicable decisions, unresolved obligations, prerequisites and evidence validity, explaining changes. The receiver checks these against its next owned action. Direct predecessor summaries are entrypoints, not complete ancestry; carry current owner/project/step/revision refs for requirements, flows, impact, design and proof through existing outputs/context and recover necessary missing or changed detail through canonical owners. Do not copy history, add frozen output fields or invent dependency edges for context hydration.
   - key: release_candidate_lock
     kind: verification
     description: For repository-bound delivery, verification and review identify the integrated candidate they cover; a material covered change makes affected downstream proof stale and returns the workflow to the earliest affected gate.
@@ -342,7 +342,14 @@ policies:
       supplied JSON fields, retaining unrelated context, automatic_delivery sessions,
       attempts, receipts and repair_count. Persist target/source ticket refs,
       source attempt and inspected candidate, failed criterion/check/evidence,
-      required outcome and affected recheck. Preserve current findings/outputs outside
+      required outcome and affected recheck. Before requeue, apply the main-agent
+      Candidate admission and shared role correction method to select source_repair
+      for actual source changes or evidence_only for dependent revalidation. Preserve
+      its typed intent, exact candidate/base and next target_attempt requirements,
+      including supported clean independently accepted direct-prerequisite advancement;
+      arbitrary moved HEAD is not admitted. Reporting-only correction is a separate
+      runtime-offered allowance and cannot change candidate, substantive facts or
+      disposition. Preserve current findings/outputs outside
       step result_json before rewind clears results. Choose the earliest affected
       bound gate from actual provenance/dependencies; requeue affected ordinary
       children via tracker.updateTicket through complete -> in-progress -> not-started
@@ -384,9 +391,9 @@ steps:
       - Classify the work as small fix, tracked delivery, or team delivery; keep the workflow compact for small fixes but do not skip evidence.
       - If the operator explicitly asked to use a workflow, engineering workflow, StackOS workflow, "the workflow", to follow the SDLC, for release-grade delivery, or equivalent lifecycle enforcement, create or resolve the workflow-backed run plan before creating tracker tasks or tickets.
       - Do not create a direct tracker task first and then create a workflow task for the same work; the workflow task/run plan is canonical when workflow intent was explicit.
-      - Confirm which project guidance, local skills, host-agent format, tracker/run-plan state, and release expectations apply.
+      - Reconcile the current request and amendments with applicable project guidance, host-agent format, tracker/run-plan state and release expectations; carry their source refs, unresolved decisions and authority into scope_summary.
       - Lock the delivery mode, typed operator constraints, forbidden environments/actions, deferrals, release authority, outcome, in-scope work, and non-goals under one constraint revision.
-      - When scope or authority changes, increment constraint_revision, identify affected downstream outputs/evidence, mark them superseded or invalidated, and reopen the earliest affected gate.
+      - For material effective-contract, outcome or authority changes, increment constraint_revision, identify superseded outputs and invalidated proof, and route reopening of affected gates through the existing authorized owner. Necessary same-outcome omitted consumers/specs within current authority record their proportionate delta in existing evidence and recheck affected proof; an unlisted path alone does not require routine main relay or a phase reset.
       - Surface missing context before planning if a reasonable project-specific assumption would be risky.
     input_refs:
       - goal
@@ -417,7 +424,7 @@ steps:
       - Define actors, entry points, allowed outcomes, denied/error outcomes, empty/legacy states, and operator-visible behavior.
       - Design the relevant user flows, data flows, system flows, and business-rule flows for the task; for micro work, record why these flows are unchanged or not applicable.
       - For changed flows, capture the pre-change behavior or code path, intended change, expected current behavior after delivery, and why the change is safe.
-      - Compile material current operator input and accepted decisions into typed contract entries; retain source, scope, precedence, supersession, and verification ownership when they affect delivery truth.
+      - Consume current scope_summary and reconcile operator input and accepted decisions into typed contract entries; retain source, scope, precedence, supersession and verification ownership, carrying unresolved conflicts rather than silently deciding or dropping them.
       - Keep retired or superseded requirements auditable but exclude them from the effective current contract supplied to delivery work.
       - Treat contradictory current contract entries as blocking unresolved decisions; do not ask implementation to reconcile them implicitly.
       - Keep the brief project-adapted and implementation-aware, but avoid importing domain assumptions from another project.
@@ -442,7 +449,7 @@ steps:
     title: Discover Impact
     purpose: Map affected scopes, real execution paths, ownership boundaries, downstream readers, tests, docs, and signoff fallout.
     instructions:
-      - Trace the live path through the project's actual code, operations, adapters, schemas, UI, docs, and tests.
+      - Consume current requirements_brief and flow_design refs, then trace actual owners and consumers through code, operations, adapters, schemas, UI, docs and tests. Return observed support or contrary evidence for carried assumptions and unresolved impact/proof questions in impact_map.
       - Identify the canonical owner, existing project pattern, active consumers, keep/extend/replace/remove intent, forbidden parallel owners, planned deletions, justified new abstractions, and relevant contract, permission, scope, or database deltas.
       - For bug fixes, trace the producer or writer where bad state originated, assess persisted data, define the repair boundary, name any compatibility exception, and state the condition under which defensive compatibility code can be deleted.
       - Distinguish evidence from inference and list adjacent systems that may need updates.
@@ -466,7 +473,7 @@ steps:
     title: Design Approach
     purpose: Identify canonical ownership, shared operations, data invariants, adapter surfaces, grants, docs, tests, rollout, and rollback implications.
     instructions:
-      - First establish the current canonical owner and project pattern, then choose the simplest project-native design that satisfies the requirements and preserves intended contracts and flows.
+      - Reconcile impact_map with current requirements_brief and flow_design through their canonical refs; the direct predecessor is not the full contract. Establish the current owner and project pattern, then choose the simplest supported design, carrying changed assumptions, unresolved capability gaps and proof consequences into design_summary.
       - Extend an existing owner or abstraction when it fits. Introduce a new layer, helper, type, service, repository, or policy only when investigation shows the existing architecture cannot own the behavior cleanly; record that evidence and the new canonical owner.
       - Prefer one source of truth with multiple consumers or adapters. Avoid pass-through aliases, duplicate helpers, parallel repositories/services, compatibility layers without a need, and logic copied between surfaces.
       - Name alternatives rejected, contract boundaries touched, and required migration or compatibility handling.
@@ -490,12 +497,12 @@ steps:
     purpose: "Own the full proof plan before delivery: TDD/red-first automated tests, verification commands, agent-executed E2E/manual flow scenarios, expected outcomes, and signoff requirements."
     instructions:
       - Own all test planning for this delivery, including automated tests, red-first/TDD gates, E2E/manual flow proof, docs/tracker checks, and signoff evidence.
-      - Start from the flow_design and map every changed or at-risk user flow, data flow, system flow, and business-rule flow to an automated, E2E, or manual proof item.
+      - Consume current requirements, flow_design, impact_map and design_summary refs; map each required outcome and changed or at-risk flow to decisive proof in test_plan without dropping unresolved design or capability obligations.
       - "Let the orchestrator reason about the manual proof depth needed for the risk profile: no manual step, narrow smoke, full manual signoff, browser/user walkthrough, provider live check, migration rehearsal, or operator-owned release gate."
       - Treat E2E/manual flow scenarios as agent-executed and closeout-blocking by default; mark a scenario operator-owned, residual, skipped, or not applicable only with an explicit reason.
       - For risky behavior, define the one narrow failing proof that should be locked before runtime edits.
       - A TDD claim requires an immutable red receipt captured before runtime implementation and a later green receipt for the same command; without the red receipt, classify the result as tests added rather than TDD completed.
-      - For manual scenarios, name preconditions, exact user/agent steps, expected outcomes, evidence links, screenshots, or logs, and whether the scenario is required for closeout or residual/operator-owned.
+      - For proof scenarios, name causal preconditions, exact user/agent steps, expected observations, actual accepted inputs, environment/credential route, permitted payload/destination, required owner-held proof and evidence destination. Distinguish fixture readiness, operation and teardown from whole-process timing where relevant. Mark required, residual or operator-owned scope; a planned check or installed tool is not readiness.
       - For browser-assisted platform flows that depend on login state, name the stable StackOS browser profile_key, operator login precondition, cookie/session reuse expectation, and whether that precondition blocks closeout.
       - Prefer targeted checks first and broaden based on blast radius.
       - Include docs/tracker/signoff verification when the project makes them part of done.
@@ -524,14 +531,14 @@ steps:
     purpose: Turn the completed design and proof plan into executable assignments with dependencies, exclusive ownership, acceptance criteria, review instructions, and integration obligations.
     instructions:
       - For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Activate every independent first child from that mirror, and make terminal children block review-delivery. Do not make children block their own verify-delivery mirror. After readiness, claim verify-delivery and hand off with tracker.startDelivery; the existing runner accepts all attached children before launching the verifier. In terminal-managed delivery, main delivers and independently accepts those children before executing the verification contract. Keep delivery evidence on the tickets; no separate delivery-summary agent is needed.
-      - Slice implementation by independently acceptable outcomes, ownership and proof surface using the requirements, impact map, design_summary, and test_plan. Preparation already completed in workflow mirrors needs no duplicate child tickets.
+      - Reconcile current requirements, impact_map, design_summary and test_plan refs, then slice by independently acceptable outcomes, ownership and proof surface. Preserve all required outcomes, decisions and unresolved proof obligations across splits; preparation already completed in mirrors needs no duplicate child tickets.
       - Represent flow proof and integration work in the plan where it is a distinct deliverable; keep per-ticket review and repair inside the same child ticket instead of creating duplicate verification tickets.
       - When workflow intent was explicit, create every discovery, design, delivery, verification, and closeout ticket under the workflow task/run plan from the start.
       - Use a direct tracker task only when the operator asks for task/dependency tracking without invoking a workflow.
-      - Give each ticket its run/step identity, current contract revision, objective, acceptance-criterion refs, non-goals, accepted design and flow refs, accepted prerequisite handoffs, exact owned paths and shared resources, constraints, and stop/escalation conditions.
+      - Give each ticket its run/step identity, current contract revision, objective, acceptance-criterion refs, non-goals, current design/flow/proof refs, accepted prerequisite handoffs, known path and ownership anchors, explicit exclusions, shared resources, constraints and stop/escalation conditions. Trace necessary consumers and proof fixtures/docs/migrations rather than treating a file list as exhaustive authority.
       - Distinguish known paths and design/proof assumptions from explicit exclusions and actual concurrent ownership. Necessary omissions within the original outcome belong to assigned delivery and independent review judgment, without routine main-agent relay.
       - Include the approved checks or scenarios, commands, preconditions, expected results, evidence requirements, independent review contract, and worker return fields in the ticket brief. A targeted raw tracker.brief supplies the full packet; compact briefs are navigation only.
-      - Partition ticket-local acceptance from the remaining combined requirement proof; no prerequisite ticket may require proof that only a blocked downstream ticket can provide. Record which final integration checks close each combined requirement.
+      - Partition ticket-local acceptance from remaining combined proof; no prerequisite ticket may require a blocked downstream journey. Name the checks, integration proof owner and prerequisites that close each combined requirement. Assign required committed handoff/docs or activation production to its authorized delivery/main owner before inspection-only closeout consumes the accepted output; never make a forbidden reviewer commit an implicit final duty.
       - Identify up to three safe concurrent ticket lifecycles and serialize or isolate conflicting ownership of interfaces, generated files, migrations, databases, ports, browser sessions, and other shared resources. Distinct filenames alone do not establish independence.
       - Create no ticket from feedback unless the main orchestrator traces it to the agreed deliverable or changed-surface correctness/safety.
       - "For workflow-backed child tickets, pass run_plan_id and step_id at creation time; treat them as attachment/provenance only. Main writes terminal-managed child status/evidence with tracker.updateTicket. Explicit tracker.startDelivery delegates all remaining task work by dependencies; ordinary results need independent review and mirror lifecycle remains with RunPlanRepository. Workers return evidence; only assigned automatic verification/review has the bounded feedback/reopen exception in recovery_reconciliation."
@@ -571,8 +578,8 @@ steps:
       - Review from behavior, contract, security, grant, migration, UI, docs, tracker, and release perspectives.
       - Confirm the effective contract has no unresolved contradictions and that high-risk classifications have proportionate architecture, data, permission, test, independent-review, and release-authority gates.
       - Check coverage against the original operator request and subsequent clarifications, rather than trusting the requirement summary alone. Identify omitted outcomes and unjustified scope expansion.
-      - Verify the test plan and each delivery packet together, including ticket-local acceptance, combined requirement proof, current design/contract revisions, prerequisite handoffs, independent review, and expected evidence.
-      - Confirm the proposed concurrent work has compatible ownership and available environments, tools, permissions, shared resources, and host capacity. Record blocking prerequisites and a concrete resume condition before dispatch.
+      - Recover the current requirements/design/proof chain behind tracker_plan and review the assembled packets together. Check continuity of original outcomes, decisions, unresolved obligations, revisions, accepted inputs, local/combined proof and independent review; individually plausible tickets cannot hide an omitted requirement.
+      - Confirm the exact next gate has compatible ownership, actual inputs/environment/credential route, permitted proof payload/destination, tools and shared resources. Required owner-held proof or committed handoff/docs must have its authorized producer and acceptance prerequisite. Record unresolved dependencies and resume conditions before dispatch; planned proof or accepted-but-absent source is insufficient.
       - Lead with blocking issues and distinguish non-blocking risks from preferences.
       - Do not begin implementation until blocking design gaps are resolved, or explicitly waived/deferred with an owner, reason, and resume condition.
     policy_refs:
@@ -592,7 +599,7 @@ steps:
     title: Verify Delivery
     purpose: Prove the assembled outcome, cross-ticket interactions, remaining requirements, and mandatory project checks using current ticket receipts plus the remaining integrated proof.
     instructions:
-      - Begin integrated verification only after every attached implementation child has current independent acceptance. Read their commits, checks, decisions and deviations from ticket receipts; identify the assembled candidate without launching a separate summary assignment.
+      - Begin integrated verification after every attached implementation child has current independent acceptance. Consume their receipts plus current requirements/design/test-plan refs and amendments; identify the actual assembled candidate, receiving prerequisites and unresolved obligations. A readiness summary alone is insufficient, and no separate summary assignment is needed. Verify named owner-held prerequisites before lengthy dependent proof; do not merely rediscover a known unchanged missing gate while unaffected authorized checks remain available.
       - Classify changed surfaces and choose the smallest convincing checks first.
       - Map accepted ticket receipts to the approved proof plan and verify their candidate, prerequisite, environment, and scope freshness. Reuse valid receipts; execute remaining combined-flow checks and recheck only evidence invalidated by relevant changes, failures, or project requirements.
       - Record enough structured evidence to reproduce and judge each check. Repository-bound executed checks identify the covered candidate; other checks identify their exact run, environment, scope, time, result, and lifecycle.
@@ -601,7 +608,7 @@ steps:
       - For browser-assisted platform proof, reuse the profile_key specified by the test plan so persisted cookies/session state is tested intentionally.
       - Widen to project signoff when contracts, grants, adapters, migrations, UI, provider, or release behavior crosses boundaries.
       - Derive passed status only when failed checks are empty and every required check executed; an attempted failure stays failed and cannot be relabeled deferred.
-      - If material covered state changes after a check, treat that evidence as stale, return to the earliest affected gate, and rerun the proof whose validity changed.
+      - If material covered state changes, invalidate only affected proof and use the existing authorized correction owner. For repeated failures, retain initiating observations separately from later reporting errors and name the changed fact or bounded diagnostic question before another expensive gate. A focused repeat may supply causal evidence; isolated success, blind timeout increases and hopeful reruns do not erase failed required signoff.
       - For a scoped required correction in supported automatic execution, apply recovery_reconciliation to preserve failed proof, merge feedback on existing owning tickets, requeue affected children and call tracker.reopen as the final mutation before returning repair. No self-acceptance, claim/record or dispatch; the runner alone resumes dependency-ready work. In terminal-managed execution return findings to main.
     policy_refs:
       - evidence_over_assertion
@@ -628,7 +635,7 @@ steps:
     title: Review Delivery
     purpose: Independently review the assembled outcome and remaining integration risks across behavior, contracts, security, docs, evidence, and release authority.
     instructions:
-      - Reconcile ticket acceptance receipts against the current integrated candidate and operator outcomes. Reuse current ticket review evidence; investigate combined behavior and remaining risk without repeating complete ticket audits automatically.
+      - Reconcile verification_summary, accepted ticket receipts and current requirement/design/proof refs against the integrated candidate and original operator outcomes. Distinguish new findings, unresolved original obligations and resolved history; reuse valid review evidence while investigating combined gaps without repeating complete audits automatically.
       - Reconstruct user/agent/operator flow, data flow, permission/grant boundary, and mutation safety before findings.
       - For non-micro work, run or verify independent closeout checks for one-brain ownership, cleanup/dead-code risk, architecture/contracts, and business/user/data/system flow regressions.
       - Each independent closeout check must compare pre-change behavior or code path, what changed, current delivered behavior, and why the result is safe.
@@ -640,7 +647,7 @@ steps:
       - Escalate repeated findings in the same category to a delivery-level root-cause finding when the evidence points to a common cause, rather than applying another isolated patch.
       - Reject, defer, or mark residual feedback that is unsupported, already covered, out of scope, or would over-engineer beyond the scoped deliverable.
       - Lead with confirmed findings ordered by severity; separate false positives, project decisions, and residual gaps.
-      - For a scoped required correction in supported automatic execution, apply recovery_reconciliation through existing owning tickets without main relay, preserving failed outputs and history before the final tracker.reopen and repair return. Re-verification consumes fresh correction before historical approval and requires the independent exact descendant candidate. Terminal-managed routing stays with main; unrelated followups remain nonblocking.
+      - For a scoped required correction in supported automatic execution, apply recovery_reconciliation through existing owning tickets without main relay, preserving failed outputs and history before the final tracker.reopen and repair return. Re-verification consumes fresh correction before historical approval, preserving full original independent review scope and consumed repair allowance. For source_repair, require independent exact-SHA review of a separate descendant commit. For admitted evidence_only, independently review the exact pinned candidate, unchanged from the target's accepted candidate or advanced only through supported clean independently accepted direct-prerequisite admission, without fabricating a source commit. Candidate validation stays with its existing runtime owner; arbitrary moved HEAD is ineligible. Terminal-managed routing stays with main; unrelated followups remain nonblocking.
     policy_refs:
       - evidence_over_assertion
       - one_brain_delivery
@@ -666,7 +673,7 @@ steps:
     title: Audit Tracker Truth
     purpose: Confirm tracker state, run-plan state, docs, tests, evidence, and the actual diff agree before closeout.
     instructions:
-      - Reconcile durable state and final claims against actual evidence. In terminal-managed delivery main owns this gate; in automatic delivery the selected agent returns tracker_audit for the run-plan owner without lifecycle writes.
+      - Reconcile current contract/amendments, assembled candidate, verification/review refs, unresolved findings and owner-held gates with durable state and final claims. Recover missing relevant ancestry beyond review_summary; tracker labels alone are not proof. In terminal-managed delivery main owns this gate; in automatic delivery the selected agent returns tracker_audit for the run-plan owner without lifecycle writes.
       - Compare completed tickets with code, verification, docs, run-plan steps, and evidence.
       - Verify every completed executable child has current independent exact-commit review, acceptance through the selected delivery path, and accepted prerequisite state; tracker.verify proves structural consistency, not implementation correctness or reviewer independence.
       - Reconcile workflow/ticket state, repository evidence, review findings, browser artifacts, verification counts, operator gates, and release authorization as one closeout state.
@@ -705,7 +712,7 @@ steps:
     title: Release Closeout
     purpose: Confirm final signoff, docs, known limitations, commit/release state, rollback/watch notes, and post-release checks.
     instructions:
-      - Compare final release claims to tracker audit and verification evidence.
+      - Consume current tracker_audit, verification/review refs, assembled candidate and operator release constraints; reconcile final claims with their actual scope and validity. Required committed handoff/docs or activation output must come from its authorized producer before inspection-only closeout consumes it; missing production grants no reviewer write authority. Retain unresolved obligations and distinguish source-ready, packaged, installed and released evidence.
       - Require explicit release, deployment, production-write, and external-write authority; never infer authority from technical readiness.
       - Summarize the before/change/now/why flow-regression evidence for non-micro work.
       - Name limitations, deferred work, rollback/watch notes, and post-release checks for externally visible changes.

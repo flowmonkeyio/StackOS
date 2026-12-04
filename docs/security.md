@@ -684,14 +684,24 @@ desired selection generation in private user-local host metadata. The store
 serializes writes and atomically replaces metadata. StackOS creates isolated
 profile roots and checks ownership, permissions and symlinks before use.
 Native adapters own credential files or keychain entries within their
-profile contract.
+profile contract. Codex, Claude Code and Grok validate outgoing native identity
+against the registry's previously verified principal and workspace, allowing
+valid live refreshes to replace stale saved credentials. Selected credentials
+must also verify against their recorded identity before a switch. Each adapter
+retains its native credential backend and restoration behavior.
 
 Codex adoption saves its file-backed native credentials into an existing private
 host profile. Selection saves outgoing native refreshes to that profile before
 atomically replacing the regular `CODEX_HOME/auth.json`. Credentials remain
 inside native adapter file handling and never enter inventory or operation
 responses. Settings and transcripts stay in the same native home. A foreign
-native principal or unsupported credential backend prevents switching.
+native principal or workspace, or an unsupported credential backend, prevents
+switching. The outgoing identity check uses the private registry's previously
+verified principal and workspace, so a stale saved login does not block saving
+valid refreshed native credentials. Re-adoption and current-account reselection
+verify a staged capture before replacing an unusable saved profile. Failed
+verification or persistence must preserve a usable profile and registry binding;
+credential changes during native verification are rejected before replacement.
 
 Codex, Claude Code and Grok account selection can restart only registered StackOS
 delivery workers with an exact retained native session. It stops their owned

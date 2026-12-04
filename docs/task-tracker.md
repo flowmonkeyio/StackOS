@@ -947,6 +947,12 @@ child approval preserves that count and may requeue at `repair_count=3`.
 Its corrected descendant still needs independent review; a subsequent ordinary
 rejection at three permits no fourth ordinary repair. This is not a total cap
 on corrections from all origins and does not reset sessions or history.
+Select correction intent from the target ticket's remaining work. Dependent
+revalidation after another ticket's accepted source fix is `evidence_only` when
+no additional source change is required; use `source_repair` for actual source
+changes. Prior source repair or dependency advancement alone is not a new source
+repair requirement. Retain the accepted dependency/proof basis, full independent
+review scope and pending final signoff.
 An explicitly admitted evidence-only correction can retain the unchanged clean
 candidate, including after one or three consumed repairs. Before requeue, the
 authorized correction owner merges `context_json.correction` with typed
@@ -958,7 +964,11 @@ and the other ticket mutation paths validate this record through the repository;
 MCP, REST and CLI share that contract. This field adds no mutation authority.
 The intent is captured in each launch's `occurrence.correction_intent`. Only
 the matching attempt may use it, and the admitted SHA must match clean current
-HEAD and the immediately preceding delivered candidate. Evidence-only
+HEAD and the immediately preceding delivered candidate. A dependency-advanced
+HEAD is eligible only when it is the exact independently accepted candidate of a
+direct prerequisite and descends from the target's own accepted candidate; the
+original target base is retained. The prerequisite must remain accepted on that
+candidate through final validation. Arbitrary moved HEAD is ineligible. Evidence-only
 consistency is checked before native invocation, launched-phase persistence or
 charging the next ordinary repair pass. Missing prior delivered SHA or a
 current-target SHA/base mismatch stops admission without creating a native
@@ -974,7 +984,17 @@ identity, original base, clean exact HEAD and ancestry, preserving the source
 repair obligation. It never searches past later native work. A failed prelaunch
 admission has no native receipt to archive, so retry can retain the same target
 attempt; it does not rewrite the earlier receipt or its missing canonical field.
-The admitted blocked candidate keeps its original base through delivery and review.
+The same retained-output recovery admits an otherwise successful native delivery
+rejected solely with `Repair requires a new descendant commit`. It verifies the
+latest actual delivery, exact pinned returned SHA, retained native launch/session/
+occurrence identity, retired execution owner, original base ancestry and clean
+current HEAD through the existing candidate-validation owner. Unrelated validation
+failures and newer superseding native deliveries are ineligible; prelaunch failures
+do not supersede actual delivery. Recovery preserves the rejected receipt, missing
+canonical field, sessions, reviews, repair allowance and full review scope. It
+launches ordinary delivery and independent review again, never retroactively
+accepts or backfills the rejected attempt. These recovered candidates keep their
+original base through delivery and review.
 The prior delivered candidate need not have been approved. Stale target intent
 does not authorize evidence-only reuse and retains the conservative descendant
 rules rather than adding an unconditional admission rejection. Final validation

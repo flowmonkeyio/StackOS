@@ -181,13 +181,36 @@ class GrokAccounts:
             or parent.st_mode & 0o022
         ):
             raise GrokAccountError("The native Grok credential directory is unsafe.")
-        expected = self.read_identity(profile) if profile is not None else None
-        previous = self.read_identity(outgoing) if outgoing is not None else None
         try:
             original = _read(path)
         except FileNotFoundError:
             original = None
+        selected = (
+            _read(profile.directory / "auth.json")
+            if profile is not None and profile.directory is not None
+            else None
+        )
+        expected = self.read_identity(profile) if profile is not None else None
+        previous = (
+            outgoing.expected_identity or self.read_identity(outgoing)
+            if outgoing is not None
+            else None
+        )
+        if profile is not None:
+            if not isinstance(expected, NativeIdentity):
+                raise HostAccountError("identity_unverified", status=expected)
+            if (
+                profile.expected_identity is not None
+                and expected.principal_key != profile.expected_identity.principal_key
+            ):
+                raise HostAccountError("selected_identity_changed")
         active = native_identity(binary, env)
+        if (
+            profile is not None
+            and profile.directory is not None
+            and _read(profile.directory / "auth.json") != selected
+        ):
+            raise HostAccountError("native_credentials_changed")
         if outgoing is None:
             if profile is None or not isinstance(expected, NativeIdentity):
                 raise GrokAccountError("Grok could not verify the selected account.")
@@ -195,39 +218,33 @@ class GrokAccounts:
                 raise GrokAccountError("Adopt the current Grok login before switching accounts.")
             # No native auth existed. Do not overwrite a file created since the check.
             if path.exists() or path.is_symlink():
-                raise GrokAccountError(
-                    "Grok credentials changed during selection. Retry when idle."
-                )
-            assert profile.directory is not None
-            _write(path, _read(profile.directory / "auth.json"))
+                raise HostAccountError("native_credentials_changed")
+            assert selected is not None
+            _write(path, selected)
             return
+        if not isinstance(active, NativeIdentity):
+            raise HostAccountError("native_identity_unverified", status=active)
+        if (
+            not isinstance(previous, NativeIdentity)
+            or previous.principal_key != active.principal_key
+        ):
+            raise HostAccountError("native_identity_changed")
+        if original is None:
+            raise HostAccountError("native_credentials_unavailable")
         if profile is None:
             # Internal rollback of a first activation, never a public logout.
-            if not isinstance(previous, NativeIdentity) or not isinstance(active, NativeIdentity):
-                raise GrokAccountError("Grok could not verify the account before rollback.")
-            if previous.principal_key != active.principal_key or original is None:
-                raise GrokAccountError("The native Grok login changed outside account selection.")
             if _read(path) != original:
-                raise GrokAccountError("Grok credentials changed during rollback. Retry when idle.")
+                raise HostAccountError("native_credentials_changed")
             assert outgoing.directory is not None
             _write(outgoing.directory / "auth.json", original)
             path.unlink()
             return
-        if (
-            not isinstance(expected, NativeIdentity)
-            or not isinstance(previous, NativeIdentity)
-            or not isinstance(active, NativeIdentity)
-            or original is None
-        ):
-            raise GrokAccountError("Grok could not verify the account before switching.")
-        if previous.principal_key != active.principal_key:
-            raise GrokAccountError("The native Grok login changed outside account selection.")
         assert profile.directory is not None and outgoing.directory is not None
-        selected = _read(profile.directory / "auth.json")
+        assert isinstance(expected, NativeIdentity) and selected is not None
         # HostAccounts serializes selections. Compare again after identity reads, which
         # may refresh native auth; do not pretend to lock independently running CLIs.
         if _read(path) != original:
-            raise GrokAccountError("Grok credentials changed during selection. Retry when idle.")
+            raise HostAccountError("native_credentials_changed")
         _write(outgoing.directory / "auth.json", original)
         if expected.principal_key != active.principal_key:
             _write(path, selected)
