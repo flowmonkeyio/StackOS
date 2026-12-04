@@ -268,7 +268,11 @@ RELEASED_METHODS = {
             "interactive": False,
             "payload_field": None,
             "payload_format": "json",
-            "permission_verification": None,
+            # Approved imported-token repair: authoritative grants gate local actions.
+            "permission_verification": {
+                "enforcement": "local_required",
+                "evidence_source": "provider_probe",
+            },
         },
         "oauth2_authorization_code": {
             "auth_type": "oauth",

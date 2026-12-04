@@ -1157,6 +1157,7 @@ def test_codex_managed_cancellation_without_task_route(project, monkeypatch, pay
     from stackos.host_mcp import progress
     from stackos.host_mcp.agent_execution import ManagedProcessControl
 
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/fake/codex")
     control = ManagedProcessControl()
     final = {"summary": "retained"}
 
@@ -1189,6 +1190,7 @@ def test_codex_completed_turn_survives_retirement_racing_result_parsing(
     from stackos.host_mcp import progress
     from stackos.host_mcp.agent_execution import ManagedProcessControl
 
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/fake/codex")
     control = ManagedProcessControl()
     control.account_switch = True
 
