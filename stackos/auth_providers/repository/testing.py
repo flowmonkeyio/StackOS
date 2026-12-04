@@ -173,10 +173,22 @@ class CredentialTestingMixin:
                 allow_unverified=True,
             )
             credential = resolved.credential
+        provider = self._get_provider(credential.provider_key, required=False, sync=False)
+        method: AuthMethodOut | None = None
+        if provider is not None:
+            method = self._get_auth_method(provider, credential.auth_method_key)
+            assert method is not None
+        posture = method.permission_verification if method is not None else None
+        grant_probe = (
+            posture is not None
+            and posture.evidence_source == "provider_probe"
+            and posture.enforcement == "local_required"
+        )
+        fenced_probe = credential.provider_key == "cfobooth" or grant_probe
         probe_revision = credential.updated_at
         probe_backing_id = credential.integration_credential_id
         probe_attachment = None
-        if credential.provider_key == "cfobooth" and project_id is not None:
+        if fenced_probe and project_id is not None:
             # Scalar values remain tied to the admitted Connection even when
             # another session detaches/recreates it and SQLite reuses its ID.
             probe_attachment = self._s.exec(
@@ -192,11 +204,6 @@ class CredentialTestingMixin:
             credential.auth_method_key == "service-account"
             and credential.provider_key in {"google-ads", "google-workspace", "google-indexing"}
         )
-        provider = self._get_provider(credential.provider_key, required=False, sync=False)
-        method: AuthMethodOut | None = None
-        if provider is not None:
-            method = self._get_auth_method(provider, credential.auth_method_key)
-            assert method is not None
         preflight = None
         if credential.provider_key in {"pipedrive", "salesloft", "hubspot"}:
             assert provider is not None and method is not None
@@ -340,8 +347,9 @@ class CredentialTestingMixin:
                             credential.provider_key, ValidationError("Invalid probe evidence")
                         ),
                     )
-            # Claim this revision atomically before persisting any result or
-            # identity. The original Connection must still authorize a project
+        if fenced_probe:
+            # Claim this revision atomically before persisting result, identity
+            # or grants. The original Connection must still authorize a project
             # probe; global-admin probes do not depend on project attachments.
             claim = (
                 update(Credential)
@@ -377,6 +385,7 @@ class CredentialTestingMixin:
                     },
                 )
             self._s.refresh(credential)
+        if credential.provider_key == "cfobooth":
             if out.ok:
                 try:
                     previous_identity = account_key_identity(self._s, credential.id)
@@ -439,14 +448,14 @@ class CredentialTestingMixin:
         """Persist typed account identity; gate grant evidence by the saved posture."""
 
         posture = method.permission_verification
-        if not ok or credential.id is None:
+        if credential.id is None:
             return
         raw_evidence = metadata.get("evidence")
         try:
             evidence = AuthProbeEvidence.model_validate(raw_evidence)
         except PydanticValidationError:
             evidence = None
-        if evidence is not None and evidence.account is not None:
+        if ok and evidence is not None and evidence.account is not None:
             account = self._s.exec(
                 select(CredentialAccount).where(CredentialAccount.credential_id == credential.id)
             ).first()
@@ -464,7 +473,12 @@ class CredentialTestingMixin:
         ):
             return
         safe_config = dict(credential.config_json or {})
-        if evidence is None or evidence.grants is None:
+        if (
+            not ok
+            or evidence is None
+            or evidence.grants is None
+            or any(not grant.strip() for grant in evidence.grants)
+        ):
             safe_config["scope_status"] = "unknown"
             self._s.exec(
                 delete(CredentialScope).where(col(CredentialScope.credential_id) == credential.id)
