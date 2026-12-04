@@ -6,7 +6,7 @@ import SchedulesTab from './SchedulesTab.vue'
 import ScheduleEditor from './ScheduleEditor.vue'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
-import { UiFormField, UiTextarea } from '@/components/ui'
+import { UiConfirmDialog, UiDropdownMenu, UiFormField, UiTextarea } from '@/components/ui'
 import { useSchedulesStore } from '@/stores/schedules'
 import { agentStatsFixture } from '@/views/home/agentStatsFixtures'
 import { WorkDurationOutCoverage } from '@/api'
@@ -38,6 +38,8 @@ function mockFetch(jobs: unknown[] = []) {
     const path = String(input)
     if (path.includes('schedule.list')) return json({ items: jobs })
     if (path.includes('schedule.runs')) return json({ items: [], next_cursor: null })
+    if (path.includes('localRuntime.list')) return json({ items: [] })
+    if (path.includes('workflowTemplate.list')) return json({ templates: [{ key: 'core.review', name: 'Project review' }] })
     if (path.includes('project.get')) return json({ id: 1, project_dir: '/synthetic/project' })
     if (path.includes('projectAgent.list')) return json({ data: { project_id: 1, project_dir: '/synthetic/project', items: [] } })
     if (path.includes('workflow-templates/')) return json({ spec: { inputs: [{ key: 'source', name: 'Source', type: 'string', required: true }], agent_requirements: [], steps: [] } })
@@ -47,6 +49,55 @@ function mockFetch(jobs: unknown[] = []) {
 }
 
 describe('Automations and Runs', () => {
+  it('clears an open private draft after the routed project loses authority', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const w = await mountTab()
+    await w.findAll('button').find(button => button.text() === 'New automation')!.trigger('click')
+    await flushPromises()
+    await w.get('textarea').setValue('Private project draft')
+    globalThis.fetch = vi.fn(async () => json({ detail: 'Not found' }, 404)) as typeof fetch
+    await w.get('[aria-label="Refresh automations"]').trigger('click'); await flushPromises()
+    expect(useSchedulesStore().currentProjectId).toBeNull()
+    expect(w.findAll('textarea').map(field => (field.element as HTMLTextAreaElement).value)).not.toContain('Private project draft')
+  })
+  it.each([
+    ['list', 'editor'], ['runs', 'editor'], ['mutation', 'editor'],
+    ['list', 'removal'], ['runs', 'removal'], ['mutation', 'removal'],
+  ])('clears private %s/%s content on a current authority denial', async (boundary, state) => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    mockFetch([{ ...job, name: 'Private automation name', goal: 'Private saved goal' }])
+    const w = await mountTab()
+    const menu = w.getComponent(UiDropdownMenu)
+    menu.props('items').find(item => item.key === (state === 'editor' ? 'edit' : 'remove'))!.onSelect!()
+    await flushPromises()
+    const removal = () => w.findAllComponents(UiConfirmDialog).find(dialog => dialog.props('title') === 'Remove automation?')!
+    if (state === 'editor') expect(w.get('textarea').element).toHaveProperty('value', 'Private saved goal')
+    else expect(removal().props('description')).toContain('Private automation name')
+    globalThis.fetch = vi.fn(async () => json({ detail: 'Not found' }, 404)) as typeof fetch
+    const store = useSchedulesStore()
+    if (boundary === 'list') await store.refresh(1)
+    else if (boundary === 'runs') await store.refreshRuns(1)
+    else await expect(store.toggle(1, job.id, false)).rejects.toThrow()
+    await flushPromises()
+    expect(w.findComponent(ScheduleEditor).exists()).toBe(false)
+    expect(removal().props('modelValue')).toBe(false)
+    expect(removal().props('description')).not.toContain('Private automation name')
+    expect(w.text()).toContain('Project access is unavailable')
+    mockFetch([])
+    await store.refresh(1); await flushPromises()
+    await w.findAll('button').find(button => button.text() === 'New automation')!.trigger('click'); await flushPromises()
+    expect(w.get('textarea').element).toHaveProperty('value', '')
+  })
+  it('retains an open private draft during transient list failure', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const w = await mountTab()
+    await w.findAll('button').find(button => button.text() === 'New automation')!.trigger('click'); await flushPromises()
+    await w.get('textarea').setValue('Transient private draft')
+    globalThis.fetch = vi.fn(async () => json({ detail: 'Unavailable' }, 503)) as typeof fetch
+    await useSchedulesStore().refresh(1); await flushPromises()
+    expect(w.get('textarea').element).toHaveProperty('value', 'Transient private draft')
+    expect(useSchedulesStore().accessDenied).toBe(false)
+  })
   it('uses bounded catalogue reads and focused Work links without stream or abort consumers', async () => {
     useAuthStore().clientMode = 'desktop-catalogue'
     const w = await mountTab()

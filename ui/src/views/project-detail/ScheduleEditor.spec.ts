@@ -6,7 +6,7 @@ import { createMemoryHistory, createRouter, RouterView, useRoute } from 'vue-rou
 import ScheduleEditor from './ScheduleEditor.vue'
 import { UiConfirmDialog, UiFormField, UiInput, UiSelect, UiTextarea } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
-import { apiFetch } from '@/lib/client'
+import { ApiError, apiFetch } from '@/lib/client'
 import { useSchedulesStore, type ScheduledJob } from '@/stores/schedules'
 import { useAuthStore } from '@/stores/auth'
 
@@ -42,6 +42,59 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.resetAllMocks() })
 
 describe('simple automation setup', () => {
+  it('retires a saved private editor when the current project loses authority', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const base = vi.mocked(callOperation).getMockImplementation()!
+    vi.mocked(callOperation).mockImplementation(async (operation, args) => {
+      if (operation === 'localRuntime.list') return { items: [] }
+      if (operation === 'schedule.list') throw new ApiError('Not found', 404, { detail: 'Not found' })
+      return base(operation, args)
+    })
+    mountEditor({ ...saved(), goal: 'Private project goal' }); await flushPromises()
+    expect(wrapper!.get('textarea').element).toHaveProperty('value', 'Private project goal')
+    await useSchedulesStore().refresh(1); await flushPromises()
+    expect(useSchedulesStore().currentProjectId).toBeNull()
+    expect(wrapper!.findAll('input,textarea').map(field => (field.element as HTMLInputElement).value)).not.toContain('Private project goal')
+  })
+  it.each(['workflowTemplate.list', 'localRuntime.list', 'project.get'])('retires private content after a current %s authority denial', async operation => {
+    useAuthStore().clientMode = operation === 'project.get' ? null : 'desktop-catalogue'
+    const base = vi.mocked(callOperation).getMockImplementation()!
+    let reject!: (error: Error) => void
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === operation) return new Promise((_, fail) => { reject = fail })
+      if (name === 'localRuntime.list') return { items: [] }
+      return base(name, args)
+    })
+    mountEditor({ ...saved(), goal: 'Private option draft' }); await flushPromises()
+    expect(wrapper!.get('textarea').element).toHaveProperty('value', 'Private option draft')
+    reject(new ApiError('Not found', 404, { detail: 'Not found' })); await flushPromises()
+    expect(useSchedulesStore().accessDenied).toBe(true)
+    expect(wrapper!.find('form').exists()).toBe(false)
+    expect(wrapper!.text()).toContain('Project access unavailable')
+  })
+  it('retains a private draft on transient option failure and ignores a retired option denial', async () => {
+    useAuthStore().clientMode = 'desktop-catalogue'
+    const base = vi.mocked(callOperation).getMockImplementation()!
+    let reject!: (error: Error) => void
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'localRuntime.list') return new Promise((_, fail) => { reject = fail })
+      return base(name, args)
+    })
+    mountEditor({ ...saved(), goal: 'Retained private draft' }); await flushPromises()
+    reject(new ApiError('Unavailable', 503, { detail: 'Unavailable' })); await flushPromises()
+    expect(wrapper!.get('textarea').element).toHaveProperty('value', 'Retained private draft')
+    expect(useSchedulesStore().accessDenied).toBe(false)
+    await wrapper!.findAll('button').find(button => button.text() === 'Refresh computers')!.trigger('click'); await flushPromises()
+    const oldReject = reject
+    wrapper!.unmount(); wrapper = undefined
+    useSchedulesStore().reset()
+    useAuthStore().userId = 'replacement'
+    mountEditor({ ...saved(), goal: 'Replacement draft' }); await flushPromises()
+    oldReject(new ApiError('Old denial', 404, { detail: 'Not found' })); await flushPromises()
+    expect(useSchedulesStore().accessDenied).toBe(false)
+    expect(wrapper!.get('textarea').element).toHaveProperty('value', 'Replacement draft')
+    reject(new ApiError('Unavailable', 503, { detail: 'Unavailable' })); await flushPromises()
+  })
   it('offers exact existing computers without a default or a folder lookup and retains unavailable choices', async () => {
     useAuthStore().clientMode = 'desktop-catalogue'
     const base = vi.mocked(callOperation).getMockImplementation()!

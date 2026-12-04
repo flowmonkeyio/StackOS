@@ -28,6 +28,14 @@ const editing = ref(false)
 const selectedJob = ref<ScheduledJob | null>(null)
 const removing = ref<ScheduledJob | null>(null)
 const actionError = ref<string | null>(null)
+const retirePrivateState = store.$subscribe(() => {
+  if (!store.accessDenied) return
+  editing.value = false
+  selectedJob.value = null
+  removing.value = null
+  actionError.value = null
+}, { flush: 'sync' })
+onBeforeUnmount(retirePrivateState)
 const itemsByNextRun = computed(() => [...items.value].sort((a, b) =>
   (a.next_run_at ? Date.parse(a.next_run_at) : Infinity) - (b.next_run_at ? Date.parse(b.next_run_at) : Infinity),
 ))
@@ -71,6 +79,13 @@ async function remove(): Promise<void> {
 
 <template>
   <section class="automation-page min-w-0 space-y-5">
+    <UiCallout
+      v-if="store.accessDenied"
+      tone="danger"
+      title="Project access unavailable"
+    >
+      {{ error }}
+    </UiCallout>
     <UiCallout
       v-if="store.uncertain"
       tone="warning"
@@ -129,7 +144,7 @@ async function remove(): Promise<void> {
           <UiButton
             variant="primary"
             icon-left="plus"
-            :disabled="saving || store.uncertain"
+            :disabled="saving || store.uncertain || store.accessDenied"
             @click="edit(null)"
           >
             New automation
@@ -137,7 +152,7 @@ async function remove(): Promise<void> {
         </div>
       </div>
       <UiCallout
-        v-if="error"
+        v-if="error && !store.accessDenied"
         tone="danger"
         title="Failed to load automations"
       >

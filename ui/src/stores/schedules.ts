@@ -26,8 +26,9 @@ export const useSchedulesStore = defineStore('schedules', () => {
   const uncertain = ref(false)
   const stale = ref(false)
   const reconciliation = ref<string | null>(null)
+  const accessDenied = ref(false)
   let intent: { operation: string; args: Record<string, unknown> } | null = null
-  let generation = 0
+  const generation = ref(0)
   const currentProjectId = ref<number | null>(null)
   const requests = createProjectRequestGate((projectId) => {
     items.value = []
@@ -41,7 +42,8 @@ export const useSchedulesStore = defineStore('schedules', () => {
     stale.value = false
     intent = null
     reconciliation.value = null
-    generation++
+    generation.value++
+    accessDenied.value = false
     currentProjectId.value = projectId
   })
   const runRequests = createProjectRequestGate()
@@ -53,6 +55,13 @@ export const useSchedulesStore = defineStore('schedules', () => {
     if (next !== currentIdentity) { currentIdentity = next; reset() }
   }, { flush: 'sync', detached: true })
   const authorityLost = (err: unknown) => err instanceof ApiError && [401, 403, 404].includes(err.status)
+  function retireAuthority(err: unknown): boolean {
+    if (!authorityLost(err)) return false
+    reset()
+    accessDenied.value = true
+    error.value = 'Project access is unavailable. Return to projects or refresh to check access.'
+    return true
+  }
   function matchesIntent(): boolean {
     if (!intent) return false
     const { operation, args } = intent
@@ -69,9 +78,9 @@ export const useSchedulesStore = defineStore('schedules', () => {
   }
   function capture(projectId?: number): () => boolean {
     if (projectId !== undefined && currentProjectId.value !== projectId) requests.begin(projectId, 'scope', { trackPending: false }).finish()
-    const stamp = generation
+    const stamp = generation.value
     const owner = identity()
-    return () => stamp === generation && owner === identity()
+    return () => stamp === generation.value && owner === identity()
   }
 
   function applyUsage(updates?: UsageProjection): void {
@@ -113,7 +122,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
       applyUsage(usageAfter(projectId, checkpoint))
     } catch (err) {
       if (request.isCurrent() && currentProjectId.value === projectId) {
-        if (authorityLost(err)) { reset(); return }
+        if (retireAuthority(err)) return
         runsError.value = err instanceof Error ? err.message : 'Failed to load runs'
       }
     } finally {
@@ -145,8 +154,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
       intent = null
     } catch (err) {
       if (current()) {
-        if (authorityLost(err)) reset()
-        else if (!(err instanceof ApiError && [400, 409, 412, 422].includes(err.status))) uncertain.value = true
+        if (!retireAuthority(err) && !(err instanceof ApiError && [400, 409, 412, 422].includes(err.status))) uncertain.value = true
       }
       throw err
     } finally { if (current()) saving.value = false }
@@ -175,7 +183,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
       }
     } catch (err) {
       if (request.isCurrent()) {
-        if (authorityLost(err)) { reset(); return }
+        if (retireAuthority(err)) return
         stale.value = items.value.length > 0
         error.value = err instanceof Error ? err.message : 'failed to load schedules'
       }
@@ -186,7 +194,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
   }
 
   function reset(): void {
-    generation++
+    generation.value++
     requests.invalidate()
     runRequests.invalidate()
     items.value = []
@@ -202,6 +210,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
     stale.value = false
     intent = null
     reconciliation.value = null
+    accessDenied.value = false
   }
 
   return {
@@ -211,7 +220,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
     currentProjectId,
     refresh,
     runs, runsLoading, runsError, nextCursor, saving,
-    refreshRuns, applyUsage, save, toggle, remove, uncertain, stale, reconciliation, capture,
+    refreshRuns, applyUsage, save, toggle, remove, uncertain, stale, reconciliation, capture, accessDenied, retireAuthority,
     reset,
   }
 })

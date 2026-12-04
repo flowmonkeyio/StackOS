@@ -15,10 +15,10 @@ const store = useSchedulesStore()
 const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
 const current = store.capture(props.projectId)
 const editorProjectId = props.projectId
-const scopeChanged = computed(() => editorProjectId !== props.projectId || props.job !== job)
+const scopeChanged = computed(() => editorProjectId !== props.projectId || props.job !== job || !current())
 const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = catalogue
   ? { projectDir: ref(''), folderIssue: ref(''), folderLoading: ref(false), refreshFolder: async () => {} }
-  : useProjectFolder(toRef(props, 'projectId'))
+  : useProjectFolder(toRef(props, 'projectId'), undefined, cause => { if (current()) store.retireAuthority(cause) })
 const job = props.job
 const kind = job?.kind ?? `automation-${crypto.randomUUID()}`
 const name = ref(job?.name ?? '')
@@ -65,7 +65,7 @@ async function refreshComputers() {
     const result = await callOperation<{ items: Computer[] }>('localRuntime.list', { project_id: editorProjectId })
     if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computers.value = result.items
   } catch (cause) {
-    if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computerError.value = formatApiError(cause)
+    if (!disposed && request === computerGeneration && !scopeChanged.value && current() && !store.retireAuthority(cause)) computerError.value = formatApiError(cause)
   } finally { if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computersLoading.value = false }
 }
 const error = ref<string | null>(null)
@@ -88,7 +88,7 @@ async function refreshWorkflows() {
     const result = await callOperation<SchemaWorkflowTemplateListOut>('workflowTemplate.list', { project_id: editorProjectId })
     if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflows.value = result.templates ?? []
   } catch (cause) {
-    if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflowError.value = formatApiError(cause)
+    if (!disposed && request === workflowGeneration && !scopeChanged.value && current() && !store.retireAuthority(cause)) workflowError.value = formatApiError(cause)
   } finally { if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflowsLoading.value = false }
 }
 void refreshWorkflows()
@@ -102,6 +102,7 @@ const dirty = computed(() => draftIdentity() !== baseline.value)
 const discardAction = ref<(() => void) | null>(null)
 let cancelNavigation: (() => void) | null = null
 function requestClose() {
+  if (!current()) { emit('close'); return }
   if (store.saving) return
   if (dirty.value) discardAction.value = () => emit('close')
   else emit('close')
@@ -114,6 +115,7 @@ function discard() {
 function cancelDiscard() { cancelNavigation?.(); cancelNavigation = null; discardAction.value = null }
 if (inject(routerKey, null)) {
   const protectNavigation = () => {
+    if (!current()) return true
     if (store.saving) return false
     if (!dirty.value) return true
     cancelNavigation?.()
@@ -125,7 +127,7 @@ if (inject(routerKey, null)) {
   onBeforeRouteLeave(protectNavigation)
   onBeforeRouteUpdate(protectNavigation)
 }
-function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value) { event.preventDefault(); event.returnValue = '' } }
+function beforeUnload(event: BeforeUnloadEvent) { if (current() && dirty.value) { event.preventDefault(); event.returnValue = '' } }
 window.addEventListener('beforeunload', beforeUnload)
 onBeforeUnmount(() => { cancelNavigation?.(); window.removeEventListener('beforeunload', beforeUnload) })
 
@@ -169,9 +171,9 @@ async function save(): Promise<void> {
     <UiCallout
       v-if="scopeChanged"
       tone="warning"
-      title="Project changed"
+      :title="store.accessDenied ? 'Project access unavailable' : 'Project changed'"
     >
-      Reopen this automation from the current project.
+      {{ store.accessDenied ? 'Return to projects or refresh to check access.' : 'Reopen this automation from the current project.' }}
     </UiCallout>
     <form
       v-else
@@ -375,7 +377,7 @@ async function save(): Promise<void> {
     @update:model-value="confirmTargetChange = $event"
   />
   <UiConfirmDialog
-    :model-value="!!discardAction"
+    :model-value="!!discardAction && !scopeChanged"
     title="Discard automation edits?"
     description="Your unsaved automation changes will be lost."
     confirm-label="Discard edits"
