@@ -273,11 +273,24 @@ class InvocationExchange:
             if on_offer is not None:
                 on_offer(handoff)
         while not handoff.ready.wait(1):
-            if not launch_allowed():
-                if call.cancelled.is_set():
-                    # Allow the exact owned-stop acknowledgement to retain usage/session.
-                    handoff.ready.wait(5)
+            if call.cancelled.is_set() or call.process_control.cancelled.is_set():
+                # Allow the exact owned-stop acknowledgement to retain usage/session.
+                handoff.ready.wait(5)
                 return handoff.outcome()
+            if call.retired.is_set():
+                return handoff.outcome()
+            with self._lock:
+                if handoff.state != "pending":
+                    continue
+            if not launch_allowed():
+                with self._lock:
+                    # Launch admission may change future work, but dispatch has
+                    # transferred this immutable invocation to its computer. Keep
+                    # its reporting owner alive until the original report arrives.
+                    if handoff.state == "pending":
+                        handoff.state = "stopped"
+                        handoff.ready.set()
+                        return handoff.outcome()
         return handoff.outcome()
 
     def _stop(self, handoff: InvocationHandoff, timeout: float) -> str:

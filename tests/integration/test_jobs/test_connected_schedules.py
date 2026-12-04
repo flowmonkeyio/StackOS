@@ -2,6 +2,7 @@
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -218,6 +219,8 @@ async def test_dispatched_native_snapshot_survives_future_changes(
     exchange.poll(connection, None)
     runtime.connect(connection_id=connection.id)
     commands = []
+    reports = []
+    reporter = ThreadPoolExecutor(max_workers=1)
     original_offer = exchange.offer
 
     def native_boundary(selected, call, launch):
@@ -268,29 +271,41 @@ async def test_dispatched_native_snapshot_survives_future_changes(
         assert retained["invocation_id"] == command["invocation_id"]
         assert retained["state"] == "dispatched"
         assert not retained["needs_attention"]
-        exchange.report(
-            selected,
-            InvocationReport(
-                invocation_id=call.invocation_id,
-                attempt=call.scope.attempt,
-                state="completed",
-                outcome=NativeResult(
-                    exit_code=0,
-                    thread_id="original-a-session",
-                    result={
-                        "status": "success",
-                        "summary": "Original A result",
-                        "run_plan_id": None,
-                    },
+
+        def delayed_report():
+            # Enter invoke's real wait loop before the original computer reports.
+            # A synchronous report from offer hides post-dispatch generation fences.
+            time.sleep(1.25)
+            return exchange.report(
+                selected,
+                InvocationReport(
+                    invocation_id=call.invocation_id,
+                    attempt=call.scope.attempt,
+                    state="completed",
+                    outcome=NativeResult(
+                        exit_code=0,
+                        thread_id="original-a-session",
+                        result={
+                            "status": "success",
+                            "summary": "Original A result",
+                            "run_plan_id": None,
+                        },
+                    ),
                 ),
-            ),
-        )
+            )
+
+        reports.append(reporter.submit(delayed_report))
         return handoff
 
     monkeypatch.setattr(exchange, "offer", native_boundary)
     registration = runtime.registrations[row_id]
     clock[0] = registration.due
-    await runtime._fire(row_id=row_id, registration=registration)
+    try:
+        await runtime._fire(row_id=row_id, registration=registration)
+    finally:
+        reporter.shutdown(wait=True)
+    for report in reports:
+        report.result()
     assert len(commands) == 1
     with Session(engine) as session:
         request = session.exec(select(AgentRequest)).one()

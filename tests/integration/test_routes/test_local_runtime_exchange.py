@@ -130,6 +130,29 @@ def terminal(invocation, **overrides):
     } | overrides
 
 
+def test_launch_fence_closes_pending_handoff_before_late_poll(connected):
+    _original, connection, invocation, launch, _handoff = offer(connected)
+    invocation = replace(invocation, process_control=ManagedProcessControl())
+    exchange = InvocationExchange()
+    exchange.poll(connection, None)
+    allowed = True
+
+    def invalidate_launch(_handoff):
+        nonlocal allowed
+        allowed = False
+
+    result = exchange.invoke(
+        connection,
+        invocation,
+        launch,
+        launch_allowed=lambda: allowed,
+        on_offer=invalidate_launch,
+    )
+    assert result.error == "Local invocation outcome unknown; reconciliation required."
+    assert exchange.poll(connection, None)["state"] == "stopped"
+    assert not invocation.cancelled.is_set()
+
+
 def local_store(connected, tmp_path):
     client, selected, identity = connected
     status = call(client, "status", **identity).json()
