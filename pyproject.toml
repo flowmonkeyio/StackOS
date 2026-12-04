@@ -56,7 +56,7 @@ Repository = "https://github.com/flowmonkeyio/stackos"
 # Accepted connector source while 0.2.9 awaits separate PyPI publication.
 # Wheel metadata keeps the exact version dependency; uv owns source resolution.
 [tool.uv.sources]
-stackos-connectors = { git = "https://github.com/flowmonkeyio/StackOSConnectors.git", rev = "09b42c821a9b3cca9ce244c2b24f5b260dfbd861" }
+stackos-connectors = { git = "https://github.com/flowmonkeyio/StackOSConnectors.git", rev = "b30170177741de5376ccd7ff47974164283b3504" }
 
 [dependency-groups]
 dev = [

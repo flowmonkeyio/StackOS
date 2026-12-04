@@ -2196,7 +2196,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "s3transfer", specifier = ">=0.19.1,<0.20" },
     { name = "sqlmodel", specifier = ">=0.0.22,<0.0.45" },
-    { name = "stackos-connectors", git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=09b42c821a9b3cca9ce244c2b24f5b260dfbd861" },
+    { name = "stackos-connectors", git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=b30170177741de5376ccd7ff47974164283b3504" },
     { name = "structlog", specifier = ">=24.4" },
     { name = "tomlkit", specifier = ">=0.15.2,<1" },
     { name = "typer", specifier = ">=0.13" },
@@ -2220,7 +2220,7 @@ dev = [
 [[package]]
 name = "stackos-connectors"
 version = "0.2.9"
-source = { git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=09b42c821a9b3cca9ce244c2b24f5b260dfbd861#09b42c821a9b3cca9ce244c2b24f5b260dfbd861" }
+source = { git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=b30170177741de5376ccd7ff47974164283b3504#b30170177741de5376ccd7ff47974164283b3504" }
 dependencies = [
     { name = "boto3" },
     { name = "botocore" },
