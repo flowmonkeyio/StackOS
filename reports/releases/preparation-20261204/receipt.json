@@ -1,0 +1,223 @@
+{
+  "kind": "source-release-preparation",
+  "status": "source_prepared",
+  "project_id": 1,
+  "task_key": "workflow-960",
+  "run_plan_id": 960,
+  "run_id": 943,
+  "owner": "codex-main",
+  "source_commit": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+  "branch": "release/prep-20261204",
+  "checkout": "/tmp/stackos-release-prep-20261204/integration",
+  "current_version": "2.1.49",
+  "next_release_version": null,
+  "boundary": "Consolidated source preparation only. No application package, public release, installed replacement, restart, project-default adoption or server consolidation.",
+  "notes": [
+    "Recover stale native account snapshots safely.",
+    "Recover evidence-only delivery after descendant rejection while retaining source identity, prior failures, native sessions and repair limits.",
+    "Improve shared delivery presets, scoped correction ownership, source handoffs and verification continuity; adoption into individual projects remains separate.",
+    "Verify imported Analytics token grants and invalidate permission evidence after replacement or failed verification.",
+    "Make readiness and discovery reflect usable Accounts and return callable repair instructions while preserving execution renewal and permission checks.",
+    "Recognize Google's full Analytics grant for read-only reporting through the canonical connector scope policy."
+  ],
+  "accepted_sources": [
+    {
+      "task": "codex-stale-native-account-recovery-fix",
+      "commit": "e8785edf70c52dbcf3475d4420753ced10910fed",
+      "review": "/private/tmp/codex-account-review-proof.json"
+    },
+    {
+      "task": "workflow947-evidence-recovery",
+      "commit": "c83fedf9840e6941bfdfbc604595eff3e6758a71",
+      "review": "/tmp/stackos-release-prep-20261204/review/task947-source-admission-review.json",
+      "identity_note": "Later exact capture of preexisting task947 source, independently reviewed and admitted in run960; not the historical original delivery commit."
+    },
+    {
+      "task": "workflow-958",
+      "commit": "31e0425ec3487463c9c40670702e1cd7bace2b3d",
+      "review": "/tmp/stackos-preset-correction/independent-integration-review.json",
+      "original_issue_audit": "/tmp/stackos-preset-correction/correction-audit.json"
+    },
+    {
+      "task": "review-ga-grants-pr26-connector-pr1-20261204",
+      "commit": "ff152133f40e9a473fc38147c215dfdc15303ec3",
+      "connector_commit": "09b42c821a9b3cca9ce244c2b24f5b260dfbd861",
+      "review": "/tmp/stackos-pr-review-20261204/review.json"
+    },
+    {
+      "ticket": "release960-readiness-scope-coherence",
+      "commit": "9151c9cd7d0fb1a7707995d3618581a0bf4be523",
+      "review": "/tmp/stackos-release-prep-20261204/review/bus01-implementation-readiness-review.json"
+    },
+    {
+      "ticket": "release960-ga-scope-implication",
+      "connector_commit": "b30170177741de5376ccd7ff47974164283b3504",
+      "review": "/tmp/stackos-release-prep-20261204/review/ga-scope-review.json"
+    }
+  ],
+  "connector": {
+    "url": "https://github.com/flowmonkeyio/StackOSConnectors.git",
+    "version": "0.2.9",
+    "commit": "b30170177741de5376ccd7ff47974164283b3504",
+    "source_branch": "codex/release-prep-20261204-ga-scopes",
+    "pin_files": [
+      "pyproject.toml",
+      "uv.lock"
+    ],
+    "source_transport": "Reviewed commit pushed to a new branch through existing SSH authentication; no existing PR head rewritten. Initial HTTPS push failed before side effects for missing HTTPS credentials.",
+    "remote_readback": {
+      "commit": "b30170177741de5376ccd7ff47974164283b3504",
+      "ref": "refs/heads/codex/release-prep-20261204-ga-scopes",
+      "checked_at": "2026-12-04T05:31:50.078350+00:00",
+      "exit_code": 0
+    }
+  },
+  "inclusion": {
+    "strategy": "Merge-preserved accepted ancestry; conflict-free merge; pin-only integration commit.",
+    "changed_paths": 33,
+    "independent_review": "/tmp/stackos-release-prep-20261204/review/integration-source-inclusion.json",
+    "identity": "/tmp/stackos-release-prep-20261204/integration-identity.json",
+    "result": "All five accepted host commits are ancestors; all eight excluded server tips are not ancestors; every changed blob maps to accepted source or the exact reviewed pin change."
+  },
+  "excluded": {
+    "server": "All server lineage, including workflow-957, excluded under the current operator instruction regardless of tracker completion.",
+    "refs_inventory": "/tmp/stackos-release-prep-20261204/source-inventory.json",
+    "individual_project_adoption": "Not performed; prepared shared guidance is not activation into frozen sessions or project defaults.",
+    "server_sources": [
+      {
+        "ref": "codex/desktop-server-catalogue-935",
+        "sha": "4b81cc815000b70404b49c87213ceacb55ff5baa",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "codex/server-consolidated-796",
+        "sha": "7c9d525adaaf3de9d6c039070fc3d31e199b70b7",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "codex/server-source-baseline-934",
+        "sha": "1fcaabcf7773cfe4a6c33bc352b79a1e20a36b6c",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/h1-shared-transport-950",
+        "sha": "b84e79c32046164f2dfb4ae81bae24b0f14997c8",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/h2-content-authority",
+        "sha": "91dd448ba24f46bc11c1686365d1673b9d4c8b48",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/multi-project-bindings",
+        "sha": "de6caa160c86049ac01fc88c2a8ceb221949bcf4",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/task-inspector-946",
+        "sha": "8bfaaaeaa51f245a8256e0f7c8e8d3c852f88963",
+        "ancestry_exit_code": 1
+      },
+      {
+        "ref": "server/work-board-938",
+        "sha": "13d3d36aba10a324d233befe70d286eabd76ae44",
+        "ancestry_exit_code": 1
+      }
+    ]
+  },
+  "verification": {
+    "business_pair": {
+      "status": "passed",
+      "tests": 5,
+      "exit_code": 0,
+      "host": "9151c9cd7d0fb1a7707995d3618581a0bf4be523",
+      "connector": "b30170177741de5376ccd7ff47974164283b3504",
+      "receipt": "/tmp/stackos-release-prep-20261204/ga-business/replay-9151c9cd-b3017017/proof-receipt.json"
+    },
+    "frozen_environment": {
+      "status": "passed",
+      "receipt": "/tmp/stackos-release-prep-20261204/frozen-environment.json"
+    },
+    "final_signoff": {
+      "status": "passed",
+      "command": "make -j1 signoff",
+      "candidate": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+      "started_at": "2026-12-04T05:26:50.439087+00:00",
+      "completed_at": "2026-12-04T05:44:02.345341+00:00",
+      "elapsed_seconds": 1031.9,
+      "exit_code": 0,
+      "environment": "isolated native CPython 3.12.16; frozen/no-sync/offline uv; Make owns frozen UI dependency setup",
+      "log": "/tmp/stackos-release-prep-20261204/signoff.log",
+      "head_after": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+      "status_after": "",
+      "python": {
+        "passed": 9455,
+        "skipped": 4,
+        "seconds": 969.87,
+        "skip_reason": "Pinned-package rejection control: tests/integration/test_repositories/test_trackbooth_schema_shapes.py:146"
+      },
+      "ui": {
+        "passed": 1902,
+        "files_passed": 179,
+        "seconds": 26.03
+      },
+      "lint": "passed;1142 files formatted",
+      "types": "passed;463 source files",
+      "production_build": "passed;5.16s;no tracked output delta",
+      "log_sha256": "e6e4eed8a6d218fb7d0646343d385c32a99ce6afb6d3b3158f8c0642a86f7d29"
+    },
+    "frozen_business_replay": {
+      "status": "passed",
+      "tests": 5,
+      "exit_code": 0,
+      "seconds": 21.83,
+      "source_commit": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+      "connector_commit": "b30170177741de5376ccd7ff47974164283b3504",
+      "receipt": "/tmp/stackos-release-prep-20261204/ga-business/frozen-91d69993-b3017017/proof-receipt.json",
+      "receipt_sha256": "ba94597c157f683fa1d708939cde97f249fb3d9e94af40c4c47acd7b5f00c736",
+      "installed_source_check": "All221 installed connector Python files match the accepted connector source; no PYTHONPATH override."
+    },
+    "independent_final_review": {
+      "status": "approved",
+      "reviewer": "release_coherence_review",
+      "source_commit": "91d69993e3331c805cf0c3a6178edc246a87fd76",
+      "receipt": "/tmp/stackos-release-prep-20261204/review/integration-final-review.json",
+      "scope": "Exact accepted source inclusion, server exclusion, frozen business proof, full signoff, source preparation content and preservation of original workspace."
+    }
+  },
+  "historical_failures": "Baseline readiness and full-scope failures, intermediate implementation/test-harness failures, and environment setup observations remain preserved in their existing receipts; only scoped later passing proof supersedes them.",
+  "preserved_workspace": {
+    "head": "e8785edf70c52dbcf3475d4420753ced10910fed",
+    "dirty_paths": 18,
+    "index_empty": true,
+    "before_after_identical": true,
+    "snapshot_sha256": "674fb36881b8f9d3df4f7b79b65b319491d53f09398bc670d596c701d506c82e",
+    "before_receipt": "/tmp/stackos-release-prep-20261204/original-workspace-before.json",
+    "after_receipt": "/tmp/stackos-release-prep-20261204/original-workspace-after.json"
+  },
+  "remaining_release_gates": [
+    "Select the next version and synchronize canonical version files.",
+    "Run applicable desktop/package checks and maintained signing/notarization build from the accepted source and dependency identities.",
+    "Verify produced artifact, payload, update-feed and publication identities through the existing release route when release is authorized.",
+    "Coordinate an explicit installed-app activation window before any local replacement or restart; no installed/updater proof claimed here.",
+    "Live Google authorization/property acceptance remains unperformed; source business proof substitutes Google HTTP only."
+  ],
+  "residual_review_note": "Earlier HARDEN-01 concurrency probe remains a conditional nonblocking finding from the PR review: no supported concurrent production writer was established. No speculative repair included.",
+  "pr_readback": [
+    {
+      "repository": "StackOS",
+      "number": 26,
+      "state": "OPEN",
+      "head": "ff152133f40e9a473fc38147c215dfdc15303ec3"
+    },
+    {
+      "repository": "StackOSConnectors",
+      "number": 1,
+      "state": "OPEN",
+      "head": "09b42c821a9b3cca9ce244c2b24f5b260dfbd861"
+    }
+  ],
+  "recorded_at": "2026-12-04T05:47:05.691263+00:00",
+  "receipt_commit_note": "source_commit identifies the verified product source; the containing receipt-only commit adds no product or generated-asset changes."
+}
