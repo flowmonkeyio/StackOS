@@ -214,9 +214,11 @@ class ProviderMetadataMixin:
         return None
 
     @staticmethod
-    def _method_requires_local_scope_gate(method: AuthMethodOut) -> bool:
+    def _method_requires_local_scope_gate(method: AuthMethodOut | None) -> bool:
         """Return the one canonical readiness decision for an auth method."""
 
+        if method is None:
+            return True
         posture = method.permission_verification
         if method.key == "service-account":
             return True

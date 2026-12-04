@@ -2140,7 +2140,7 @@ wheels = [
 
 [[package]]
 name = "stackos"
-version = "2.1.49"
+version = "2.1.50"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -2196,7 +2196,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "s3transfer", specifier = ">=0.19.1,<0.20" },
     { name = "sqlmodel", specifier = ">=0.0.22,<0.0.45" },
-    { name = "stackos-connectors", git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=09b42c821a9b3cca9ce244c2b24f5b260dfbd861" },
+    { name = "stackos-connectors", specifier = "==0.2.10" },
     { name = "structlog", specifier = ">=24.4" },
     { name = "tomlkit", specifier = ">=0.15.2,<1" },
     { name = "typer", specifier = ">=0.13" },
@@ -2219,8 +2219,8 @@ dev = [
 
 [[package]]
 name = "stackos-connectors"
-version = "0.2.9"
-source = { git = "https://github.com/flowmonkeyio/StackOSConnectors.git?rev=09b42c821a9b3cca9ce244c2b24f5b260dfbd861#09b42c821a9b3cca9ce244c2b24f5b260dfbd861" }
+version = "0.2.10"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
     { name = "botocore" },
@@ -2229,6 +2229,10 @@ dependencies = [
     { name = "jsonschema" },
     { name = "pydantic" },
     { name = "s3transfer" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/21/7a9a530ff7083dd3eb89938909521ae324f667998e0ef1e5f168df994c55/stackos_connectors-0.2.10.tar.gz", hash = "sha256:4dbee3ce87c82cde1f6485b6766c5436e0489288e158e626610cf2163b747428", size = 2441303, upload-time = "2026-12-04T06:32:11.881Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1f/74/242bd9b0cb005208d85c32229ac67b888582d7d1b502b1cf6eaa6b89e2b1/stackos_connectors-0.2.10-py3-none-any.whl", hash = "sha256:56c92d225e15b63b548a9d126dc16cbd17f57863900a69a71c00d3981693e521", size = 2436031, upload-time = "2026-12-04T06:32:10.242Z" },
 ]
 
 [[package]]

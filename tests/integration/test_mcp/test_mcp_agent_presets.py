@@ -304,13 +304,13 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         raw_recommended["stackos.sdlc.test-designer"]["preset"]["summary"]["version"]
         == compact_recommended["stackos.sdlc.test-designer"]["preset"]["version"]
-        == "0.6.15"
+        == "0.6.16"
     )
     expected_versions = {
-        "stackos.sdlc.requirements-flow-definer": "0.6.9",
-        "stackos.sdlc.planning": "0.7.31",
-        "stackos.sdlc.delivery": "0.7.28",
-        "stackos.sdlc.delivery-reviewer": "0.6.30",
+        "stackos.sdlc.requirements-flow-definer": "0.6.10",
+        "stackos.sdlc.planning": "0.7.32",
+        "stackos.sdlc.delivery": "0.7.30",
+        "stackos.sdlc.delivery-reviewer": "0.6.32",
     }
     assert set(actual) == set(expected) == set(expected_versions)
     for key, item in actual.items():
@@ -394,14 +394,14 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     ):
         assert full_rule.startswith(brief_rule.removesuffix("..."))
     for requirement in (
-        "planned specs and integration checks",
+        "Run authorized relevant specs, integration checks",
         "business regression",
         "architecture gaps",
         "inaccurate wiring",
         "canonical ownership",
         "nonblocking followups",
         "when Git evidence is supplied",
-        "genuinely unavailable required verification blocks",
+        "Failed required specs reject; genuinely unavailable proof blocks",
         "three automatic repair passes per ticket",
         "repair_count",
         "rejection after the third repair",
@@ -424,7 +424,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         compact_skill["key"] == full_skill["summary"]["key"] == "stackos.sdlc.delivery-orchestrator"
     )
-    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.35"
+    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.37"
     full_instructions = full_skill["preset"]["operating_contract"]["must_do"]
     # Skill lists are bounded navigation; raw retains the full contract.
     assert len(compact_skill["must_do"]) == 25
@@ -451,9 +451,9 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert "Refresh relevant state before final claims" in observation
     # Adoption rules may fall beyond the compact list; targeted raw retrieval keeps them complete.
     for requirement in (
-        "Diagnose the prerequisite before repeating dependent suites",
-        "Read back the pending ticket",
-        "in-progress alone is not runnable pending work",
+        "name the changed fact or bounded diagnostic question before another expensive gate",
+        "Read back pending state, resolved blocker",
+        "in-progress alone is not runnable",
         "retaining one mandatory final project signoff",
         "choose and verify the StackOS browser route before dispatch or resume",
         "leaving all other verification agent-owned",

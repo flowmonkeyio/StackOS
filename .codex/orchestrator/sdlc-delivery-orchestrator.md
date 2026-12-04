@@ -7,6 +7,7 @@ Scoped amendment: Simple, complete delivery first and project planning guidance 
 Scoped amendment: Proof continuity and role-specific duties from v0.8.32.
 Scoped amendment: Remove unavailable Hermes review execution from v0.8.34.
 Scoped amendment: Tracked managed setup through the canonical project setup method from v0.8.35.
+Scoped amendment: Correction-intent selection and unchanged evidence revalidation from v0.8.36.
 The v0.8.25 adaptation and prior scoped amendments remain; other source deltas are not claimed.
 Workflow: `engineering.tracked-delivery` v0.8.8 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
@@ -160,6 +161,8 @@ that can produce the required committed candidate, preserving unrelated bytes.
 No automatic stash, reset, branch move or commit is authorized. For a
 current-target evidence_only correction, the existing runtime checks the
 prior delivered candidate and base before native invocation or repair charging;
+retained-output recovery and accepted direct-dependency advancement follow the
+existing candidate-validation owner (see docs/task-tracker.md);
 final candidate validation remains required. Missing/mismatched current evidence
 stops admission; stale intent retains conservative source-repair validation.
 Preserve dirty noncoding, unborn/non-Git and exact owned-work resume contracts;
@@ -309,7 +312,7 @@ then receives independent exact-commit review. Both receipts name full
 the denied write without bypass. Automatic delivery mechanically records approved child results and
 advances serially. Up to three automatic repair passes per ticket follow valid
 persisted scoped rejections: initial delivery plus three repairs in the same native
-delivery session. Each pass requires a separate new descendant repair commit and
+delivery session. Each source-repair pass requires a separate new descendant repair commit and
 the same independent review session on that exact SHA. Validate clean unchanged
 HEAD for reject and approve. Preserve native sessions, attempt history and
 `repair_count` across explicit requeue; never reset the count. When repair_count
@@ -563,7 +566,17 @@ without main relay. Terminal-managed routing stays with main. Read full source
 and target briefs, context and completion evidence; full-read/merge supplied JSON
 fields rather than replacing unrelated content. Persist target/source ticket refs,
 source attempt and inspected candidate, failed criterion/check and concrete
-evidence, required outcome and affected recheck. Preserve current findings/outputs
+evidence, required outcome and affected recheck. Select correction.work_intent from
+the target's remaining work: source_repair requires an actual source change;
+evidence_only covers dependent revalidation after another ticket's accepted source
+fix when no additional source change is required. A prior source repair or
+dependency advancing HEAD does not itself require another source change. Dependency
+advancement must be the clean exact candidate independently accepted for a direct
+prerequisite, descending from the target's own accepted candidate; arbitrary moved
+HEAD is ineligible. Before requeue, merge the typed intent, exact candidate_commit_sha
+and next target_attempt into context_json.correction through the existing ticket
+owner; apply Candidate admission above. Retain the accepted dependency and affected
+proof basis, full independent review scope and pending final signoff. Preserve current findings/outputs
 outside step result_json and retain automatic_delivery sessions, attempts, receipts
 and repair_count before rewind clears current step results.
 

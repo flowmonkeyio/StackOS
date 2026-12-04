@@ -2545,7 +2545,10 @@ def _assignment_occurrence(
 
 
 def _evidence_only_candidate(
-    occurrence: dict[str, Any], evidence: dict[str, Any], project_dir: str
+    occurrence: dict[str, Any],
+    evidence: dict[str, Any],
+    project_dir: str,
+    brief: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     intent = occurrence.get("correction_intent")
     if (
@@ -2559,7 +2562,20 @@ def _evidence_only_candidate(
     prior_attempt = evidence["attempts"][-1] if evidence["attempts"] else {}
     prior = prior_attempt.get("candidate", {})
     delivery = prior_attempt.get("delivery", {})
-    if delivery.get("validated_outcome") == "blocked":
+    # A successful unchanged delivery can be rejected before commit_sha is
+    # persisted when its assignment incorrectly required source repair. Explicit
+    # proof-only admission may recover that SHA, never accept the old result.
+    descendant_rejection = (
+        delivery.get("validated_outcome") is None
+        and delivery.get("validation_error") == "Repair requires a new descendant commit"
+        and (delivery.get("result") or {}).get("status") == "success"
+    )
+    if delivery.get("validated_outcome") == "blocked" or descendant_rejection:
+        mismatch = (
+            "Evidence-only intent does not match retained descendant-rejected delivery"
+            if descendant_rejection
+            else "Evidence-only intent does not match retained blocked delivery"
+        )
         native = evidence.get("sessions", {}).get("delivery", {})
         launch = delivery.get("launch", {})
         original = delivery.get("occurrence", {})
@@ -2571,8 +2587,8 @@ def _evidence_only_candidate(
             delivery.get("selected_role") == "delivery_agent"
             and delivery.get("exit_code") == 0
             and delivery.get("error") is None
-            and delivery.get("validation_error") is None
-            and result.get("status") == "blocked"
+            and (descendant_rejection or delivery.get("validation_error") is None)
+            and result.get("status") == ("success" if descendant_rejection else "blocked")
             and "review" not in prior_attempt
             and native.get("thread_id")
             and delivery.get("thread_id") == native["thread_id"]
@@ -2596,8 +2612,10 @@ def _evidence_only_candidate(
             and original.get("candidate", {}).get("base_commit_sha") == base
             and prior.get("commit_sha", sha) == sha
             and occurrence["candidate"].get("base_commit_sha") in {sha, base}
+            and (not descendant_rejection or sha == base)
             and not (
-                sha == base
+                not descendant_rejection
+                and sha == base
                 and (
                     prior_attempt.get("repair_count", 0)
                     or (
@@ -2620,19 +2638,97 @@ def _evidence_only_candidate(
                 )
             )
         ):
-            raise ValidationError("Evidence-only intent does not match retained blocked delivery")
+            raise ValidationError(mismatch)
+        if descendant_rejection:
+            from stackos.host_mcp.service import invocation_timings
+
+            execution = delivery.get("execution")
+            if (
+                delivery.get("cancelled")
+                or (
+                    execution is not None
+                    and (
+                        not isinstance(execution, dict)
+                        or execution.get("finished") is not True
+                        or execution.get("cancelled")
+                        or (
+                            execution.get("process_retirement") is not None
+                            and (
+                                not isinstance(execution["process_retirement"], dict)
+                                or execution["process_retirement"].get("outcome")
+                                not in {"stopped", "prevented"}
+                            )
+                        )
+                        or (
+                            execution.get("process_identity") is not None
+                            and ManagedProcessControl.observe_identity(
+                                execution["process_identity"]
+                            )
+                            != "stopped"
+                        )
+                    )
+                )
+                or any(
+                    (
+                        isinstance(execution, dict)
+                        and execution.get("invocation_id")
+                        and call.get("invocation_id") == execution["invocation_id"]
+                    )
+                    or (
+                        call.get("host_key") == native.get("host_key")
+                        and call.get("thread_id") == native["thread_id"]
+                    )
+                    for call in invocation_timings()
+                )
+            ):
+                raise ValidationError("Evidence-only recovery requires retired native execution")
         returned = _candidate_commit(
             project_dir, _result_outputs(result.get("outputs", "{}")).get("commit_sha"), base
         )
         if returned != sha:
-            raise ValidationError("Evidence-only intent does not match retained blocked delivery")
+            raise ValidationError(mismatch)
         return {"base_commit_sha": base, "commit_sha": sha}
-    if not (
-        intent["candidate_commit_sha"] == occurrence["candidate"].get("base_commit_sha")
-        and intent["candidate_commit_sha"] == prior.get("commit_sha")
+    sha = intent["candidate_commit_sha"]
+    if sha == occurrence["candidate"].get("base_commit_sha") and sha == prior.get("commit_sha"):
+        return occurrence["candidate"]
+    # A separately accepted prerequisite can advance the receiving tree before
+    # this ticket's revalidation. Admit only its exact current accepted candidate,
+    # retaining this ticket's original base and full independent review scope.
+    base = prior.get("base_commit_sha")
+    prior_sha = prior.get("commit_sha")
+    candidate = {"base_commit_sha": base, "commit_sha": sha}
+    ticket = (brief or {}).get("ticket") or {}
+    if (
+        isinstance(base, str)
+        and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base)
+        and isinstance(prior_sha, str)
+        and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", prior_sha)
+        and sha != prior_sha
+        and delivery.get("validated_outcome") == "success"
+        and prior_attempt.get("review", {}).get("validated_outcome") == "success"
+        and occurrence["candidate"] in ({"base_commit_sha": sha}, candidate)
+        and any(
+            item.get("key") in ticket.get("dependency_keys", [])
+            and item.get("key") != ticket.get("key")
+            and item.get("project_id") == ticket.get("project_id")
+            and item.get("status") == "complete"
+            and (
+                accepted := (item.get("completion_evidence_json") or {}).get(
+                    "automatic_delivery", {}
+                )
+            )
+            .get("candidate", {})
+            .get("commit_sha")
+            == sha
+            and accepted.get("delivery", {}).get("validated_outcome") == "success"
+            and accepted.get("review", {}).get("validated_outcome") == "success"
+            for item in (brief or {}).get("dependencies", [])
+        )
     ):
-        raise ValidationError("Evidence-only intent does not match the prior candidate and base")
-    return occurrence["candidate"]
+        _candidate_commit(project_dir, sha, prior_sha)
+        _git(project_dir, "merge-base", "--is-ancestor", base, prior_sha)
+        return candidate
+    raise ValidationError("Evidence-only intent does not match the prior candidate and base")
 
 
 def _archive_attempt(evidence: dict[str, Any]) -> None:
@@ -4611,7 +4707,7 @@ def run_delivery(
                         # charging a repair. Final validation still checks returned work.
                         failure_code = "candidate_validation"
                         admitted = _evidence_only_candidate(
-                            occurrence, evidence, state["project_dir"]
+                            occurrence, evidence, state["project_dir"], brief
                         )
                         if admitted is not None:
                             evidence["candidate"] = deepcopy(admitted)
@@ -5113,7 +5209,7 @@ def run_delivery(
                             evidence_only = (
                                 workflow_step is None
                                 and _evidence_only_candidate(
-                                    occurrence, evidence, state["project_dir"]
+                                    occurrence, evidence, state["project_dir"], brief
                                 )
                                 is not None
                             )
@@ -5236,15 +5332,32 @@ def run_delivery(
                         repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                     )
                     if valid and evidence_only:
-                        current = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
+                        current_brief = repo.brief(project_id=project_id, ticket_key=ticket_key)
                         current_digest = sha256(
-                            json.dumps(current.context_json or {}, sort_keys=True).encode()
+                            json.dumps(
+                                current_brief.ticket.context_json or {}, sort_keys=True
+                            ).encode()
                         ).hexdigest()
                         if current_digest != occurrence["context_digests"]["ticket"]:
                             validation_error = "Evidence-only correction changed during proof"
                             evidence[phase]["validation_error"] = validation_error
                             evidence[phase]["validated_outcome"] = None
                             valid = accepted = repair = False
+                        else:
+                            try:
+                                # A dependency can be reopened or superseded during
+                                # proof without moving HEAD or changing this intent.
+                                _evidence_only_candidate(
+                                    occurrence,
+                                    evidence,
+                                    state["project_dir"],
+                                    current_brief.model_dump(mode="json"),
+                                )
+                            except (ValidationError, OSError, ValueError) as error:
+                                validation_error = str(error)
+                                evidence[phase]["validation_error"] = validation_error
+                                evidence[phase]["validated_outcome"] = None
+                                valid = accepted = repair = False
                     if reporting_correction is not None:
                         correction_receipt = evidence["reporting_corrections"][-1]
                         correction_receipt["status"] = "rejected"

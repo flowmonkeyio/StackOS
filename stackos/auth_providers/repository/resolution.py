@@ -503,6 +503,7 @@ class CredentialResolutionMixin:
         *,
         credential: Credential,
         required_scopes: tuple[str, ...],
+        granted_scopes: set[str] | None = None,
     ) -> None:
         normalized_required = tuple(sorted({scope.strip() for scope in required_scopes if scope}))
         if not normalized_required:
@@ -512,18 +513,25 @@ class CredentialResolutionMixin:
             raise ConflictError(
                 "credential scopes are unknown",
                 data={
+                    "reason_code": "credential_scopes_unknown",
                     "credential_ref": credential.credential_ref,
                     "required_scopes": list(normalized_required),
                     "next_action": "Reconnect this credential to record provider grants.",
                 },
             )
         assert credential.id is not None
-        granted = {
-            row.scope
-            for row in self._s.exec(
-                select(CredentialScope).where(col(CredentialScope.credential_id) == credential.id)
-            ).all()
-        }
+        granted = (
+            granted_scopes
+            if granted_scopes is not None
+            else {
+                row.scope
+                for row in self._s.exec(
+                    select(CredentialScope).where(
+                        col(CredentialScope.credential_id) == credential.id
+                    )
+                ).all()
+            }
+        )
         missing = sorted(
             scope
             for scope in normalized_required
@@ -533,6 +541,7 @@ class CredentialResolutionMixin:
             raise ConflictError(
                 "credential is missing required scopes",
                 data={
+                    "reason_code": "credential_scopes_missing",
                     "credential_ref": credential.credential_ref,
                     "missing_scopes": missing,
                     "next_action": "Reconnect this credential with the required grants.",
@@ -571,8 +580,6 @@ class CredentialResolutionMixin:
 
     def _uses_scoped_auth(self, credential: Credential) -> bool:
         method = self._configured_auth_method(credential)
-        if method is None:
-            return True
         return self._method_requires_local_scope_gate(method)
 
     def _configured_auth_method(self, credential: Credential) -> Any | None:

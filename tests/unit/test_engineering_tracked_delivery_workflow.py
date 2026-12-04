@@ -5,13 +5,27 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 
+import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
 from stackos.workflows.template_schema import validate_workflow_template_obj
+from tests.helpers.preset_adoption import assert_workflow_adoption
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = REPO_ROOT / "plugins/engineering/workflows/tracked-delivery.yaml"
+
+
+def test_workflow_adoption_accepts_only_equal_or_reviewed_pending_versions() -> None:
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.9", "0.8.9")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.8", "0.8.9")
+    for key, local_version, source_version in (
+        ("unrelated.workflow", "0.8.8", "0.8.9"),
+        ("engineering.tracked-delivery", "0.8.7", "0.8.9"),
+        ("engineering.tracked-delivery", "0.8.8", "0.8.10"),
+    ):
+        with pytest.raises(AssertionError):
+            assert_workflow_adoption(key, local_version, source_version)
 
 
 def _workflow() -> dict:
@@ -76,7 +90,7 @@ def test_tracked_delivery_keeps_one_key_and_eleven_steps() -> None:
 
     assert validation.valid is True, validation.errors
     assert workflow["key"] == "engineering.tracked-delivery"
-    assert workflow["version"] == "0.8.8"
+    assert workflow["version"] == "0.8.9"
     assert [step["id"] for step in workflow["steps"]] == [
         "scope-work",
         "define-requirements",
@@ -168,6 +182,42 @@ def test_tracked_delivery_is_guidance_driven_with_concise_truth_contracts() -> N
 
     for key in ("design_review", "tracker_audit", "release_summary"):
         assert _output(workflow, key)["required"] is True
+
+
+def test_review_delivery_recovery_preserves_typed_candidate_admission() -> None:
+    workflow = _workflow()
+    review = next(step for step in workflow["steps"] if step["id"] == "review-delivery")
+    recovery = next(
+        policy["description"]
+        for policy in workflow["policies"]
+        if policy["key"] == "recovery_reconciliation"
+    )
+    correction = next(
+        instruction
+        for instruction in review["instructions"]
+        if "apply recovery_reconciliation" in instruction
+    )
+
+    # A step-specific descendant requirement must not override evidence-only admission.
+    assert "requires the independent exact descendant candidate" not in correction
+    assert "recovery_reconciliation" in review["policy_refs"]
+    for intent in ("source_repair", "evidence_only"):
+        assert intent in recovery
+        assert intent in correction
+    assert (
+        "For source_repair, require independent exact-SHA review of a separate descendant commit"
+        in correction
+    )
+    for requirement in (
+        "For admitted evidence_only, independently review the exact pinned candidate",
+        "unchanged from the target's accepted candidate",
+        "supported clean independently accepted direct-prerequisite admission",
+        "without fabricating a source commit",
+        "full original independent review scope and consumed repair allowance",
+        "Candidate validation stays with its existing runtime owner",
+        "arbitrary moved HEAD is ineligible",
+    ):
+        assert requirement in correction
 
 
 def test_bug_root_cause_contract_is_conditional_but_structured_when_used() -> None:

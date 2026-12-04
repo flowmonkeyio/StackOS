@@ -18,7 +18,7 @@ from stackos.repositories.tracker.schema import TrackerDeliveryScopeExclusion
 from stackos.skill_presets import SkillPresetLoader, parse_skill_preset_bundle_yaml
 from stackos.skill_presets.schema import validate_skill_preset_obj
 from stackos.workflows.template_schema import WorkflowSkillPresetRequirementSpec
-from tests.helpers.preset_adoption import assert_preset_adoption
+from tests.helpers.preset_adoption import assert_preset_adoption, assert_workflow_adoption
 
 
 def test_skill_preset_loader_lists_bundled_presets() -> None:
@@ -76,7 +76,7 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     contract = loaded.preset.operating_contract
     action = loaded.preset.project_adaptation.required_agent_action.lower()
 
-    assert loaded.preset.version == "0.8.35"
+    assert loaded.preset.version == "0.8.37"
     assert loaded.preset.project_adaptation.required is True
     assert loaded.preset.project_adaptation.do_not_use_verbatim is True
     assert "canonical owner" in action
@@ -197,7 +197,7 @@ def test_sdlc_orchestrator_preserves_model_authority_and_recovery_identity() -> 
     assert "quiesce all agents/processes/in-flight actions" in required
     assert "not child acceptance" in required
     assert "invalidate/reopen affected children and dependents" in required
-    assert "delayed receipts from superseded attempts as historical" in required
+    assert "Treat superseded receipts as history" in required
     assert "re-evaluate authorization and approval freshness" in boundaries
     assert "replace rather than deep-merge" in required
 
@@ -212,7 +212,9 @@ def test_codex_sdlc_orchestrator_tracks_source_and_existing_project_references()
     workflow = yaml.safe_load(
         (root / "plugins/engineering/workflows/tracked-delivery.yaml").read_text()
     )
-    assert f"Workflow: `{workflow['key']}` v{workflow['version']}" in text
+    workflow_match = re.search(rf"Workflow: `{re.escape(workflow['key'])}` v(\d+\.\d+\.\d+)", text)
+    assert workflow_match
+    assert_workflow_adoption(workflow["key"], workflow_match[1], workflow["version"])
     assert "Requirement: required main-agent guidance" in text
     assert "not a subagent" in text
     config = tomllib.loads((root / ".codex/config.toml").read_text())
@@ -290,11 +292,8 @@ def test_sdlc_orchestrator_manual_adoption_and_bounded_repair() -> None:
             "original outcome",
             "necessary omitted",
             "routine main-agent relay",
-            "discovered gap",
-            "proportionality",
             "affected consumers",
             "actual ownership conflicts",
-            "unrelated naming",
             "Main confirms admitted prerequisites during preparation or exceptional reconciliation",
             "after automatic handoff, the assigned delivery or verification owner",
             "before dependent work or lengthy proof",
@@ -324,20 +323,40 @@ def test_sdlc_orchestrator_manual_adoption_and_bounded_repair() -> None:
             "temporary safeguard, owner and resume condition",
             "dependency-mutating setup",
             "required never-executed checks",
-            "Diagnose the prerequisite before repeating dependent suites",
-            "ordinary approval need, actual denial and explicit cancellation",
-            "ready external dependencies to their existing owners",
             "clear only proven resolved blockers",
-            "Read back the pending ticket",
-            "in-progress alone is not runnable pending work",
-            "An unresolved blocker, denial or cancellation supplies no resume authority",
-            "not automatic reset/retry, cross-task merge or broader worker lifecycle authority",
             "Do not repeat unchanged covered checks merely for another gate",
             "contradictory results, new failures",
             "retaining one mandatory final project signoff",
             "no fourth ordinary repair",
         ):
             assert requirement.lower() in text.lower(), requirement
+    # These reviewed source refinements remain explicitly pending in the local adaptation.
+    for local_requirement, source_requirement in {
+        "discovered gap": "Record the gap, necessity, change and affected proof",
+        "proportionality": "gaps proportionately within current authority",
+        "unrelated naming": "Unrelated cleanup remains nonblocking",
+        "Diagnose the prerequisite before repeating dependent suites": (
+            "name the changed fact or bounded diagnostic question before another expensive gate"
+        ),
+        "ordinary approval need, actual denial and explicit cancellation": (
+            "ordinary approval need, actual denial, unavailable required capability, "
+            "repairable owned defect and explicit cancellation"
+        ),
+        "ready external dependencies to their existing owners": (
+            "For each required cross-task input, read the planned producer task/ticket, "
+            "independent acceptance refs"
+        ),
+        "Read back the pending ticket": "Read back pending state, resolved blocker",
+        "in-progress alone is not runnable pending work": "in-progress alone is not runnable",
+        "An unresolved blocker, denial or cancellation supplies no resume authority": (
+            "Unresolved denial, blocker or cancellation grants no resume authority"
+        ),
+        "not automatic reset/retry, cross-task merge or broader worker lifecycle authority": (
+            "Main owns stopped-work reconciliation, not automatic reset/retry or cross-task merge"
+        ),
+    }.items():
+        assert local_requirement.lower() in local.lower(), local_requirement
+        assert source_requirement.lower() in source.lower(), source_requirement
     assert "models stay in StackOS settings" in source
     assert "source edits affect future" in source.lower()
     assert "expected digests" in source.lower()
