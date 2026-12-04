@@ -332,6 +332,17 @@ clear previous grants and restore unknown scope status.
 `unavailable/local_required` is **fail-closed** for scope-requiring actions.
 Tests, status, and UI must preserve these distinctions.
 
+Action discovery and `readiness.check` apply the same local scope policy to
+stored grant evidence without decrypting, renewing, probing, or writing Accounts.
+Project-level readiness means at least one attached Account qualifies; ready
+`credential_refs` contain only those Accounts. Unknown probe-verifiable grants
+point to `account.test` with an exact Account ref. Unknown grants requiring an
+OAuth exchange and known insufficient grants point to provider setup/reconnection;
+testing alone cannot acquire missing permissions. Scope blockers remain explicit
+in compact readiness and required workflow paths, while optional and alternative
+paths retain their existing semantics. Execution still resolves the caller's
+exact Account, performs any supported renewal, and enforces scopes there.
+
 When adding or changing a provider method, update the same contract surfaces
 together:
 

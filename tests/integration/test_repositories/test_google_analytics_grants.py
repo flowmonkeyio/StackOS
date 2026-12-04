@@ -12,6 +12,8 @@ from sqlmodel import Session, select
 from stackos.actions import ActionRepository
 from stackos.auth_providers import AuthRepository
 from stackos.db.models import Credential, CredentialScope, CredentialUsageEvent
+from stackos.mcp.tools.plugins import ProviderDescribeInput
+from stackos.operations.auth_handlers import AccountTestInput
 from stackos.repositories.base import ConflictError
 
 TOKEN = "ga-account-grants-secret-canary"
@@ -69,6 +71,13 @@ async def test_provider_grants_control_existing_ga_action(
     caplog.set_level(logging.INFO, logger="httpx")
     repo = AuthRepository(session)
     ref = _store(repo, project_id)
+    described = ActionRepository(session).describe(
+        project_id=project_id, action_ref="seo.ga4.properties.metadata.get"
+    )
+    assert not described.availability.executable
+    assert described.exposure.next_action.tool == "account.test"
+    assert described.exposure.next_action.arguments["credential_ref"] == ref
+    AccountTestInput.model_validate(described.exposure.next_action.arguments)
     with pytest.raises(ConflictError, match="scopes"):
         await _action(session, project_id, ref)
     assert httpx_mock.get_requests() == []
@@ -78,6 +87,14 @@ async def test_provider_grants_control_existing_ga_action(
     credential, scopes = _state(session, ref)
     assert credential.config_json["scope_status"] == "known"
     assert scopes == [scope]
+    described = ActionRepository(session).describe(
+        project_id=project_id, action_ref="seo.ga4.properties.metadata.get"
+    )
+    assert described.availability.executable is allowed
+    if not allowed:
+        assert described.availability.reasons == ["credential_scopes_missing"]
+        assert described.exposure.next_action.tool == "provider.describe"
+        ProviderDescribeInput.model_validate(described.exposure.next_action.arguments)
     if allowed:
         httpx_mock.add_response(url=METADATA, json={"name": "properties/1234/metadata"})
         await _action(session, project_id, ref)
