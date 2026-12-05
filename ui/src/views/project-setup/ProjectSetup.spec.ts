@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
-import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel } from '@/api'
+import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status } from '@/api'
 import HomeConsoleView from '../HomeConsoleView.vue'
 import ProjectSetupView from './ProjectSetupView.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
@@ -77,6 +77,16 @@ describe('Home project setup', () => {
     expect(router.currentRoute.value.path).toBe('/projects/1/setup')
     expect(wrapper!.find('[role="dialog"]').exists()).toBe(false)
     expect(button(status === 'failed' ? 'Continue remaining' : 'Resume setup').attributes('disabled')).toBeUndefined()
+    expect(writes()).toHaveLength(0)
+  })
+  it.each(['partial', 'failed', 'interrupted'] as const)('opens external %s history with an explicit fresh-launch action', async status => {
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 1,
+      current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus[status] }) })
+    const router = await home()
+    await button('View setup · 1').trigger('click'); await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/projects/1/setup')
+    expect(button('Set up again')).toBeDefined()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(false)
     expect(writes()).toHaveLength(0)
   })
   it('excludes directoryless projects, including prompts, actions and counts', async () => {
@@ -151,7 +161,7 @@ describe('Home project setup', () => {
   })
   it('uses the ordinary setup action to finish prepared-only receipts without a separate activation control', async () => {
     state = setupFixture({ status: ProjectSetupOutStatus.current,
-      current_attempt: attemptFixture({ status: SetupAttemptStatus.success, requested_scope: 'infrastructure_only' as NonNullable<typeof state.current_attempt>['requested_scope'] }),
+      current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.success, requested_scope: 'infrastructure_only' as NonNullable<typeof state.current_attempt>['requested_scope'] }),
     })
     await home()
     expect(wrapper!.find('[aria-label="Project setup reminder"]').exists()).toBe(true)
@@ -225,6 +235,27 @@ describe('Home project setup', () => {
     wrapper.unmount(); wrapper = undefined
     finish(setupFixture({ update_count: 99 })); await lateRead
     expect(controller.state.value?.update_count).toBe(0)
+  })
+
+  it.each([
+    ['external queued', setupFixture({ current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.queued }) })],
+    ['external running', setupFixture({ current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.running }) })],
+    ['external needs input', setupFixture({ current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.needs_input }) })],
+    ['legacy unknown owner', setupFixture({ current_attempt: attemptFixture({ status: SetupAttemptStatus.failed }) })],
+    ['tracked busy terminal', setupFixture({ current_attempt: attemptFixture({ status: SetupAttemptStatus.failed }), work: workFixture({ run_status: SetupWorkOutRun_status.failed, busy: true }) })],
+    ['tracked stopped but open', setupFixture({ current_attempt: attemptFixture({ status: SetupAttemptStatus.failed }), work: workFixture({ run_status: SetupWorkOutRun_status.started, busy: false, can_continue: true }) })],
+    ['setup diagnostic', setupFixture({ attempt_diagnostic: 'Multiple setup owners require reconciliation.' })],
+    ['unavailable folder', setupFixture({ folder_status: ProjectSetupOutFolder_status.unavailable })],
+  ] as const)('refuses a fresh start for %s even if a launch dialog was already open', async (_label, blockedState) => {
+    let controller!: ReturnType<typeof useProjectSetup>
+    wrapper = mount(defineComponent({ setup() { controller = useProjectSetup(ref(1)); return () => null } }))
+    await flushPromises()
+    expect(controller.canStart.value).toBe(true)
+    state = blockedState
+    await controller.refresh()
+    expect(controller.canStart.value).toBe(false)
+    expect(await controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null })).toBeNull()
+    expect(writes()).toHaveLength(0)
   })
 
   it.each(['start', 'dismiss'] as const)('does not apply a late %s response or work controls to another project', async action => {

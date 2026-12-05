@@ -466,6 +466,15 @@ Home keeps the cancelled record inspectable even when retained receipts are curr
 **Set up again** opens a separate launch decision; cancellation never starts it.
 MCP, CLI and run-step authority cannot cancel setup.
 
+The setup detail page also exposes a fresh launch after partial, failed or
+interrupted external attempts, and after completed, failed or aborted tracked
+runs once native work has retired. Retired legacy managed attempts require an
+explicitly released reservation. This keeps earlier reports and workflow
+results inspectable; it does not resume or erase the previous attempt. Active
+or uncertain owners, conflicting attempt diagnostics and unavailable folders
+still block a replacement launch. Eligible projects can also enter Setup/Update
+directly from the detail page without returning Home.
+
 Console-only `projectSetup.answer` takes `project_id`, current `request_id`,
 `expected_revision`, `question_id`, `question_revision` and a bounded `answer`.
 It validates the protected run/task and pending question, records the answer once,

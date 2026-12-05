@@ -17,7 +17,7 @@ import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 
 const { projectId } = useProjectRouteScope()
 const setup = useProjectSetup(projectId)
-const { state, attempt, work, workLink, ready, preparationOnly, attemptStatus, error, writing, running, refresh } = setup
+const { state, attempt, work, workLink, canStart, ready, preparationOnly, attemptStatus, error, writing, running, refresh } = setup
 const recoveryStates = ['partial', 'failed', 'interrupted', 'cancelled']
 const heading = computed(() => {
   if (state.value?.folder_status === 'unavailable') return 'Project folder unavailable'
@@ -32,7 +32,7 @@ const heading = computed(() => {
   return headings[attemptStatus.value] ?? 'Project setup'
 })
 const pendingQuestion = computed(() => attempt.value?.question?.answer_state === 'pending'
-  && !(attempt.value.entry_kind === 'existing_agent' && attempt.value.status === 'cancelled')
+  && !(attempt.value.entry_kind === 'existing_agent' && attempt.value.status !== 'needs_input')
   && ['needs_input', ...recoveryStates].includes(attempt.value.status) ? attempt.value.question : null)
 const managed = computed(() => attempt.value?.entry_kind === 'managed_ui')
 const available = computed(() => state.value?.folder_status === 'available')
@@ -40,6 +40,16 @@ const retiring = computed(() => work.value ? work.value.busy : !!attempt.value?.
 const canContinue = computed(() => !!work.value?.can_continue && available.value && !writing.value)
 const canAnswer = computed(() => !!work.value?.can_answer && available.value && !writing.value)
 const recoveryLabel = computed(() => attemptStatus.value === 'cancelled' ? 'Resume setup' : 'Continue remaining')
+const launchLabel = computed(() => attempt.value && attempt.value.status !== 'success' ? 'Set up again'
+  : state.value?.status === 'updates_available' ? 'Update workflows' : ready.value ? 'Set up again' : 'Set up project')
+const recoveryMessage = computed(() => {
+  if (work.value) return canStart.value
+    ? 'Continue only remaining work, or set up again in a new attempt. The agent will recheck completed workflows if their guidance has changed.'
+    : 'Continue only remaining work. The agent will recheck completed workflows if their guidance has changed.'
+  return canStart.value
+    ? 'Completed results are kept. Files may already have changed. Set up again when you are ready; the agent will check the current guidance.'
+    : 'This earlier setup is retained as history. Review its recovery information before starting new setup.'
+})
 const abortTarget = computed(() => work.value?.can_cancel ? {
   projectId: projectId.value, runPlanId: work.value.run_plan_id,
   title: attempt.value?.mode === 'update' ? 'Project workflow update' : 'Project setup',
@@ -212,7 +222,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
           v-else-if="attempt?.status === 'success' && preparationOnly"
           class="text-fg-muted"
         >
-          Preparation was requested. Workflow activation has not been verified. Return to Home to finish setup when needed.
+          Preparation was requested. Workflow activation has not been verified. Set up the project to finish when needed.
         </p>
         <p
           v-else-if="attempt?.status === 'success'"
@@ -273,7 +283,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
           v-else-if="!attempt && !ready"
           class="text-fg-muted"
         >
-          No setup attempt is recorded. Return to Home to set up or update this project.
+          No setup attempt is recorded. Set up this project to prepare its workflows and verify readiness.
         </p>
       </section>
 
@@ -386,30 +396,30 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
       </UiCard>
 
       <div
-        v-if="attempt"
+        v-if="attempt || canStart"
         class="flex flex-wrap items-center justify-between gap-3"
       >
         <p
           v-if="recoveryStates.includes(attemptStatus)"
           class="max-w-2xl text-sm text-fg-muted"
         >
-          {{ work ? 'Continue only remaining work. The agent will recheck completed workflows if their guidance has changed.' : attempt.status === 'cancelled' ? 'Completed results are kept. Files may already have changed. Set up again when you are ready; the agent will check the current guidance.' : managed ? 'This earlier setup is retained as history. Review its recovery information before starting new setup.' : 'Continue in the agent session where you started setup.' }}
+          {{ recoveryMessage }}
         </p>
         <div class="ml-auto flex flex-wrap gap-2">
           <UiButton
-            v-if="!work && (['queued', 'running', 'needs_input'].includes(attempt.status) || attempt.managed?.slot_reserved) && !attempt.managed?.cancel_requested"
+            v-if="attempt && !work && (['queued', 'running', 'needs_input'].includes(attempt.status) || attempt.managed?.slot_reserved) && !attempt.managed?.cancel_requested"
             :disabled="writing"
             @click="confirmCancellation"
           >
             Cancel setup
           </UiButton>
           <UiButton
-            v-if="!work && (attempt.status === 'cancelled' || (managed && recoveryStates.includes(attempt.status) && attempt.managed?.slot_reserved === false)) && !retiring"
-            variant="primary"
-            :disabled="writing || !available"
+            v-if="canStart"
+            :variant="canContinue ? 'secondary' : 'primary'"
+            :disabled="writing"
             @click="launchOpen = true"
           >
-            Set up again
+            {{ launchLabel }}
           </UiButton>
           <UiButton
             v-if="work && recoveryStates.includes(attemptStatus) && !pendingQuestion"
