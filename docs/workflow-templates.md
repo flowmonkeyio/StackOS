@@ -691,6 +691,13 @@ atomically. Failed, cancelled, stale or wrong-role proof cannot complete setup.
 Recovery uses canonical run/task/session owners and retains accepted preparation.
 There is no successor-request dispatcher or extra completion-only native turn.
 
+Setup attaches each child role to the canonical ticket key returned by the tracker.
+Late attachments and dispatch validate the same admitted assignment and role bindings;
+an invalid binding stops with structured diagnostics before native execution. Ordinary
+children created after admission retain the already admitted delivery-agent default;
+a missing role binding never selects another agent. Setup uses the same shared task
+dispatch, native sessions, independent review and lifecycle owners as ordinary delivery.
+
 The reviewer records an observation in its JSON-encoded `outputs`:
 
 ```json

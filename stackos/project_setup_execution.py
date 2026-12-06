@@ -524,7 +524,11 @@ def bind_verification(session, project_id, task, attempt):
     """Resolve newly adopted settings once, before the pending verifier can launch."""
     from stackos.repositories.tracker import TrackerRepository
     from stackos.repositories.tracker.workflow import workflow_step_ticket_key
-    from stackos.task_delivery import resolve_delivery_settings
+    from stackos.task_delivery import (
+        _validate_agent_assignments,
+        _validate_ticket_execution,
+        resolve_delivery_settings,
+    )
 
     task = session.get(TrackerTask, task.id)
     state = deepcopy((task.metadata_json or {})["delivery"])
@@ -552,15 +556,11 @@ def bind_verification(session, project_id, task, attempt):
             **resolved.get("mcp_route_identities", {}),
         }
     state["agent_assignments"] = {**state.get("agent_assignments", {}), key: role}
+    _validate_ticket_execution(state["agents"], role, {}, workflow=True)
     if len(role_keys) > 1:
-        from stackos.task_delivery import _validate_ticket_execution
-
         # The agent's explicit bounded check requests are the work definition.
         # Ordinary children use the existing independent review and activation edge.
         for index, selected_role in enumerate(sorted(role_keys - {"review_agent"})):
-            worker, reviewer = state["agents"][selected_role], state["agents"]["review_agent"]
-            if (worker["host_key"], worker["name"]) == (reviewer["host_key"], reviewer["name"]):
-                raise ValidationError("Setup check delivery and review must be independent")
             _validate_ticket_execution(state["agents"], selected_role, {})
             child_key = f"{task.key}-check-{selected_role}"
             requests = [
@@ -569,7 +569,7 @@ def bind_verification(session, project_id, task, attempt):
                 for check in checks
                 if check.role == selected_role or (index == 0 and check.role == "review_agent")
             ]
-            repo.create_ticket(
+            child = repo.create_ticket(
                 project_id=project_id,
                 task_key=task.key,
                 key=child_key,
@@ -587,8 +587,18 @@ def bind_verification(session, project_id, task, attempt):
                 ],
                 context_json={"setup_checks": requests},
                 commit=False,
-            )
-            state["agent_assignments"][child_key] = selected_role
+            ).data.ticket
+            state["agent_assignments"][child.key] = selected_role
+    _validate_agent_assignments(
+        state["agents"],
+        state["agent_assignments"],
+        {
+            ticket.key
+            for ticket in repo.get(
+                project_id=project_id, task_key=task.key, include_graph=False
+            ).tickets
+        },
+    )
     task.metadata_json = {**(task.metadata_json or {}), "delivery": state}
     session.add(task)
     session.flush()
