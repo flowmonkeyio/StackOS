@@ -1829,6 +1829,11 @@ Git presence alone does not require a commit or clean worktree: noncoding work
 may execute in a dirty Git directory and return non-Git outputs. Baseline HEAD
 is an observation, not a source-candidate requirement. A valid repository with no
 initial commit supplies no baseline SHA; noncoding work needs no initial commit.
+For proof-only work without a supplied Git or archive deliverable, independent
+review omits `outputs.candidate` and `outputs.commit_sha` and returns its actual
+observations and evidence. A packet containing only `base_commit_sha` records the
+observed baseline; it does not create a deliverable. Explicit Git and archive
+candidates retain their existing identity and review requirements.
 When prior results explicitly require a source candidate, an unowned dirty
 delivery baseline rejects before native invocation. Exact validated owned-work
 resumes retain their existing exception below. First coding-tree preparation

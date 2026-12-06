@@ -686,6 +686,13 @@ The adapter preserves native output unchanged and derives completed `task_phase`
 references from its actual invocation/receipt. It fills only matching predeclared
 check slots; agents never manufacture their own unfinished reference. Existing
 activation validators bind proof to current source/settings and observed claims.
+Final aggregation reuses completed checks that cover the exact selected request,
+including its actual native role, claims, environment and evidence reference.
+The selected request's role and native observation must match even for claims
+that the workflow does not declare as specialist capabilities. Accepted child
+references remain attributed to the child; only an uncovered check requires a
+fresh observation from the selected verifier. Aggregation does not repeat or
+reattribute the child's check.
 Readiness receipts, defaults adoption and canonical step acceptance commit
 atomically. Failed, cancelled, stale or wrong-role proof cannot complete setup.
 Recovery uses canonical run/task/session owners and retains accepted preparation.
