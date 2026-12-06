@@ -58,6 +58,7 @@ export interface TrackerPriority {
 
 export interface TrackerTask {
   board_column?: BoardColumn
+  delivery?: SchemaTrackerTaskOut['delivery']
   work_duration?: SchemaWorkDurationOut | null
   active_execution?: ActiveExecution | null
   id: number

@@ -4,12 +4,13 @@ import json
 from time import perf_counter
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, literal, select
 from sqlmodel import Session
 
 from stackos.repositories.base import NotFoundError, ValidationError
 from stackos.repositories.tracker import TrackerRepository
-from stackos.repositories.tracker.schema import TrackerMetricDemand
+from stackos.repositories.tracker.board import valid_delivery_json
+from stackos.repositories.tracker.schema import TaskDeliveryStateOut, TrackerMetricDemand
 
 
 def test_ui_summary_demand_and_full_detail(session, project_id, monkeypatch):
@@ -99,7 +100,10 @@ def test_demand_is_explicit_and_bounded():
         TrackerMetricDemand(task_keys=[str(i) for i in range(201)])
 
 
-def test_summary_retains_canonical_queued_stopped_terminal_and_filter_facts(session, project_id):
+@pytest.mark.parametrize("role", [None, "main_agent", "custom-role_1"])
+def test_summary_retains_canonical_queued_stopped_terminal_and_filter_facts(
+    session, project_id, role
+):
     from tests.integration.test_repositories.test_work_duration import receipt
 
     repo = TrackerRepository(session)
@@ -121,8 +125,14 @@ def test_summary_retains_canonical_queued_stopped_terminal_and_filter_facts(sess
                 "delivery": {
                     "status": delivery,
                     "job_ref": "inert",
-                    "delivery_agent": agent,
-                    "review_agent": agent,
+                    **(
+                        {"agents": {role: agent}}
+                        if role
+                        else {
+                            "delivery_agent": agent,
+                            "review_agent": agent,
+                        }
+                    ),
                 }
             },
         )
@@ -163,6 +173,74 @@ def test_summary_retains_canonical_queued_stopped_terminal_and_filter_facts(sess
         assert task.source_json == {"template_key": "fixture"}
         assert "private" not in task.model_dump_json()
         assert task.agent_stats is None
+        assert task.delivery is not None
+        assert task.delivery == full.delivery
+        assert "Never execute" not in task.model_dump_json()
+
+
+def handoff_validation_cases():
+    agent = {"name": "fixture", "instructions": "Never execute"}
+    legacy = {"delivery_agent": agent, "review_agent": agent}
+    canonical = {"agents": {"main_agent": agent}}
+    base = {"status": "stopped", "job_ref": "inert"}
+    cases = [(None, False), ([], False), ("manual", False), ({}, False)]
+    for bindings in (legacy, canonical, {"agents": {"custom-role_1": agent}}):
+        cases.append(({"delivery": base | bindings}, True))
+        for field in ("status", "job_ref"):
+            for value in (None, [], {}, 1, "", "\t\u2003\x85"):
+                cases.append(({"delivery": base | bindings | {field: value}}, False))
+    for value in (None, [], "manual", {}, {"status": "stopped"}):
+        cases.append(({"delivery": value}, False))
+    for agents in (None, [], "manual", {}, {"main_agent": None}, {"main_agent": []}):
+        # Explicit invalid canonical state cannot be rescued by historical aliases.
+        cases.append(({"delivery": base | legacy | {"agents": agents}}, False))
+    for role in ("", " ", "-main", "main.agent", "é", "main\n", "x" * 161):
+        cases.append(({"delivery": base | {"agents": {role: agent}}}, False))
+    for field in ("name", "instructions"):
+        for value in (None, [], {}, 1, "", "\t\u2003\x85"):
+            cases.append(
+                (
+                    {
+                        "delivery": base
+                        | {
+                            "agents": {
+                                "valid": agent,
+                                "invalid": agent | {field: value},
+                            }
+                        }
+                    },
+                    False,
+                )
+            )
+        for value in ("\x00", "\u2003valid\u2003"):
+            cases.append(
+                (
+                    {
+                        "delivery": base
+                        | {
+                            "agents": {
+                                "main_agent": agent | {field: value},
+                            }
+                        }
+                    },
+                    True,
+                )
+            )
+    cases.append(({"delivery": base | canonical | {"delivery_agent": None}}, True))
+    return cases
+
+
+@pytest.mark.parametrize("metadata,expected", handoff_validation_cases())
+def test_handoff_identity_python_sql_and_nested_notification_parity(session, metadata, expected):
+    assert (TaskDeliveryStateOut.from_metadata(metadata) is not None) is expected
+    for value, prefix in (
+        (metadata, "$.delivery"),
+        ({"metadata_json": metadata}, "$.metadata_json.delivery"),
+    ):
+        actual = session.execute(
+            select(valid_delivery_json(literal(json.dumps(value)), prefix))
+        ).scalar_one()
+        assert bool(actual) is expected
 
 
 @pytest.mark.parametrize("instructions", ["\t\n\u2003", "\x00"])
@@ -361,7 +439,18 @@ def test_ui_metrics_match_full_canonical_duration_usage_and_replacement(session,
     from tests.integration.test_repositories.test_agent_statistics import _receipt
 
     repo = TrackerRepository(session)
-    repo.create_task(project_id=project_id, key="owned", title="Owned")
+    repo.create_task(
+        project_id=project_id,
+        key="owned",
+        title="Owned",
+        metadata_json={
+            "delivery": {
+                "status": "running",
+                "job_ref": "inert",
+                "agents": {"main_agent": {"name": "fixture", "instructions": "Never execute"}},
+            }
+        },
+    )
     repo.create_ticket(project_id=project_id, task_key="owned", key="child", title="Child")
     receipt = _receipt(total=71)
     receipt["launch"].update(started_at="2026-11-01T00:00:00Z", ticket_key="child")
@@ -374,6 +463,17 @@ def test_ui_metrics_match_full_canonical_duration_usage_and_replacement(session,
         },
     )
     full = repo.get(project_id=project_id, task_key="owned", include_graph=False)
+    ui = repo.get(
+        project_id=project_id,
+        task_key="owned",
+        include_graph=False,
+        projection="ui",
+        metric_demand=TrackerMetricDemand(task_keys=["owned"], ticket_keys=["child"]),
+    )
+    assert ui.tasks[0].delivery == full.tasks[0].delivery
+    assert ui.tasks[0].delivery.status == "running"
+    assert ui.tasks[0].agent_stats == full.tasks[0].agent_stats
+    assert "Never execute" not in ui.model_dump_json()
     demanded = usage_refresh(
         session,
         project_id,

@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/client'
+import { TaskDeliveryStateOutStatus } from '@/api'
 import { placeTask, reorderTask, saveTaskPriority } from '@/lib/stackos/taskBoard'
 import type { TaskProgressRow } from './viewTypes'
 import { useTaskBoardEdits } from './useTaskBoardEdits'
@@ -52,9 +53,9 @@ describe('Board save lifecycle', () => {
       { status: 'in-progress', board_column: 'stopped' },
       { status: 'not-started', board_column: 'todo' },
       { status: 'not-started', board_column: 'backlog', project_id: 2 },
-      { status: 'not-started', board_column: 'backlog', metadata_json: { delivery: { status: 'queued', job_ref: 'synthetic:never-execute', delivery_agent: { name: 'worker', instructions: 'Inert' }, review_agent: { name: 'review', instructions: 'Inert' } } } },
+      { status: 'not-started', board_column: 'backlog', delivery: { status: TaskDeliveryStateOutStatus.queued, ticketKey: null, reason: null, stop_context: null } },
     ] as const) {
-      source.value[0]!.task = { ...source.value[0]!.task, project_id: 1, metadata_json: null, ...patch }
+      source.value[0]!.task = { ...source.value[0]!.task, project_id: 1, delivery: null, ...patch }
       await edits.place('a', 'todo')
     }
     expect(placeTask).not.toHaveBeenCalled()

@@ -3299,6 +3299,13 @@ The Work UI provides two views, Board and Graph. It renders:
   lifecycle status in both themes.
   Queued, running, stopped and completed executions retain the badge: it names
   the delivery method. Project agent defaults alone do not add the indication.
+  The server's public `delivery` projection is the shared identity for full and
+  lightweight reads, board membership, placement guards and notifications. It
+  recognizes the admitted frozen `agents` map regardless of role names, including
+  one-role workflows. Historical records without that map retain their validated
+  delivery/review pair; an explicit null, empty or malformed map cannot fall back
+  to aliases. The UI consumes the public projection and never infers automation
+  from raw metadata. Frozen prompts remain excluded from lightweight responses.
 - compact muted Input / Cache / Output metadata only for those automated
   tasks and their tickets, using `isAutomaticDeliveryTask` as the eligibility
   owner. Parent task identity reaches graph nodes and both ticket inspectors;

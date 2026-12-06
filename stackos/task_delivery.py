@@ -3035,7 +3035,40 @@ def _validate_execution_requirements(
     return sandbox
 
 
+def _assignment_error(ticket_key, role, reason):
+    return ValidationError(
+        "Task agent assignment is missing or invalid; reconcile the admitted ticket role.",
+        data={
+            "code": "invalid_agent_assignment",
+            "ticket_key": ticket_key,
+            "role": role,
+            "reason": reason,
+            "next_action": "Reconcile the ticket assignment with its admitted agent bindings.",
+        },
+    )
+
+
+def _ticket_role(agents, assignments, ticket_key):
+    # Ordinary children created by an admitted planner retain the existing
+    # delivery default. Never invent that role for a workflow's explicit map.
+    role = assignments.get(ticket_key, "delivery_agent" if "delivery_agent" in agents else None)
+    if role is None:
+        raise _assignment_error(ticket_key, role, "missing_assignment")
+    if not isinstance(role, str) or role not in agents:
+        raise _assignment_error(ticket_key, role, "missing_role_binding")
+    return role
+
+
+def _validate_agent_assignments(agents, assignments, ticket_keys):
+    for key, role in assignments.items():
+        if key not in ticket_keys:
+            raise _assignment_error(key, role, "unknown_ticket")
+        _ticket_role(agents, assignments, key)
+
+
 def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
+    if not workflow and role == "review_agent":
+        raise _assignment_error(None, role, "ordinary_delivery_requires_distinct_role")
     sessions = evidence.get("sessions") or {}
     phases = (
         [("review" if role == "review_agent" else "delivery", role)]
@@ -3043,9 +3076,16 @@ def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
         else [("delivery", role), ("review", "review_agent")]
     )
     for phase, selected_role in phases:
+        if selected_role not in agents:
+            raise _assignment_error(None, selected_role, "missing_role_binding")
         _validate_execution_requirements(
             selected_role, agents[selected_role], phase=phase, native_session=sessions.get(phase)
         )
+    if not workflow and (agents[role]["host_key"], agents[role]["name"]) == (
+        agents["review_agent"]["host_key"],
+        agents["review_agent"]["name"],
+    ):
+        raise _assignment_error(None, role, "ordinary_delivery_requires_independent_reviewer")
 
 
 def resolve_delivery_settings(
@@ -4151,6 +4191,8 @@ def start_delivery(
         # Workflow aliases of the reviewer are not ordinary implementation workers.
         # Compare only the native identities that will actually deliver these tickets.
         for role in {assignments.get(ticket.key, "delivery_agent") for ticket in ordinary}:
+            if role not in resolved:
+                raise _assignment_error(None, role, "missing_role_binding")
             agent = resolved[role]
             if role != "review_agent" and (agent["host_key"], agent["name"]) == (
                 resolved["review_agent"]["host_key"],
@@ -4184,8 +4226,7 @@ def start_delivery(
         if assignments[ticket.key] == "review_agent":
             raise ValidationError("An ordinary ticket cannot be delivered by its reviewer")
     keys = {ticket.key for ticket in snapshot.tickets}
-    if any(key not in keys or role not in resolved for key, role in assignments.items()):
-        raise ValidationError("agent_assignments must map task ticket keys to existing roles")
+    _validate_agent_assignments(resolved, assignments, keys)
     for ticket in snapshot.tickets:
         if ticket.status == TrackerItemStatus.COMPLETE or ticket.key in excluded_keys:
             continue
@@ -4544,8 +4585,13 @@ def run_delivery(
                         "Reporting correction allowance already consumed; "
                         "explicit reconciliation required without replaying work"
                     )
-                role = state["agent_assignments"].get(ticket_key, "delivery_agent")
                 selected_agents = _ticket_agents(state, evidence)
+                _validate_agent_assignments(
+                    selected_agents,
+                    state.get("agent_assignments", {}),
+                    {ticket.key for ticket in snapshot.tickets},
+                )
+                role = _ticket_role(selected_agents, state.get("agent_assignments", {}), ticket_key)
                 _validate_ticket_execution(
                     selected_agents, role, evidence, workflow=workflow_step is not None
                 )
@@ -5879,6 +5925,10 @@ def run_delivery(
                 return
             if ticket_key is not None:
                 if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
+                    "invalid_agent_assignment"
+                ):
+                    evidence["assignment_error"] = deepcopy(error.data)
+                if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
                     "execution_requirement_mismatch"
                 ):
                     evidence["execution_requirement_mismatch"] = deepcopy(error.data)
@@ -5901,7 +5951,11 @@ def run_delivery(
                         status=RunPlanStepStatus.BLOCKED,
                         error=str(error),
                     )
-            if (
+            if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
+                "invalid_agent_assignment"
+            ):
+                failure_code = "workflow_changed"
+            elif (
                 isinstance(error, ValidationError)
                 and (error.data or {}).get("code") == "execution_requirement_mismatch"
             ):

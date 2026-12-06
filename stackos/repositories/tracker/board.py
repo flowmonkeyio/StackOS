@@ -8,7 +8,11 @@ from sqlalchemy import case, func
 from sqlmodel import Session, col, select
 
 from stackos.db.models import ProjectEvent, TrackerReceiptProjection, TrackerTask, TrackerTicket
-from stackos.repositories.tracker.schema import TaskDeliveryStateOut, TrackerTaskSummaryOut
+from stackos.repositories.tracker.schema import (
+    AGENT_ROLE_PATTERN,
+    TaskDeliveryStateOut,
+    TrackerTaskSummaryOut,
+)
 
 if TYPE_CHECKING:
     from stackos.repositories.tracker.agent_stats import ReceiptProjection
@@ -38,18 +42,39 @@ def nonempty_json_text(column, path: str):
 
 
 def valid_delivery_json(column, prefix: str = "$.delivery"):
-    """Validate the canonical handoff without reading frozen instructions into Python."""
-    paths = (
-        "job_ref",
-        "delivery_agent.name",
-        "delivery_agent.instructions",
-        "review_agent.name",
-        "review_agent.instructions",
+    """Scalar SQL adapter of TaskDeliveryStateOut.from_metadata, including legacy rows."""
+    agents_path = f"{prefix}.agents"
+    agents_type = func.json_type(column, agents_path)
+    # json_each values can be bare strings: guard both levels before JSON paths
+    # inspect them, so malformed stored values remain invalid rather than erroring.
+    agents = func.json_each(
+        case(
+            (agents_type == "object", func.json_extract(column, agents_path)),
+            else_="{}",
+        )
+    ).table_valued("key", "value", "type")
+    agent = case((agents.c.type == "object", agents.c.value), else_="{}")
+    valid_agent = (
+        agents.c.key.op("REGEXP")(f"(?:{AGENT_ROLE_PATTERN})\\Z")
+        & nonempty_json_text(agent, "$.name")
+        & nonempty_json_text(agent, "$.instructions")
     )
-    valid = nonempty_json_text(column, f"{prefix}.{paths[0]}")
-    for path in paths[1:]:
-        valid = valid & nonempty_json_text(column, f"{prefix}.{path}")
-    return valid
+    canonical = (
+        (agents_type == "object")
+        & select(1).select_from(agents).exists()
+        & ~select(1).select_from(agents).where(~func.coalesce(valid_agent, False)).exists()
+    )
+    legacy = nonempty_json_text(column, f"{prefix}.delivery_agent.name")
+    for path in ("delivery_agent.instructions", "review_agent.name", "review_agent.instructions"):
+        legacy = legacy & nonempty_json_text(column, f"{prefix}.{path}")
+    return func.coalesce(
+        nonempty_json_text(column, f"{prefix}.job_ref")
+        & func.json_extract(column, f"{prefix}.status").in_(
+            ("queued", "running", "stopped", "complete")
+        )
+        & case((agents_type.is_(None), legacy), else_=canonical),
+        False,
+    )
 
 
 def task_column(task: TrackerTask | TrackerTaskOut, *, has_execution: bool = False) -> BoardColumn:
