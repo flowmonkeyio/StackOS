@@ -1,5 +1,6 @@
 """Notification reads project real atomic revisions without hydrating evidence."""
 
+import pytest
 from sqlalchemy import event
 
 from stackos.repositories.tracker import TrackerRepository
@@ -15,14 +16,19 @@ def handoff():
     }
 
 
-def test_notification_projection_baselines_pages_and_preserves_raw(session, project_id):
+@pytest.mark.parametrize("role", [None, "main_agent", "custom-role_1"])
+def test_notification_projection_baselines_pages_and_preserves_raw(session, project_id, role):
     repo = TrackerRepository(session)
+    delivery = handoff()
+    if role:
+        delivery["agents"] = {role: delivery.pop("delivery_agent")}
+        delivery.pop("review_agent")
     repo.create_task(
         project_id=project_id,
         key="work",
         title="Work",
         metadata_json={
-            "delivery": handoff(),
+            "delivery": delivery,
             "private": "do not expose",
         },
     )
