@@ -174,6 +174,74 @@ def _report_labels_only(original: Any, corrected: Any) -> bool:
     return bool(original == corrected)
 
 
+def _report_structure_diagnostics(error: SchemaValidationError) -> dict[str, Any] | None:
+    """Allow only the known setup digest representation error, never proof failures."""
+    if error.title != "SetupReport":
+        return None
+    errors = error.errors(include_input=False, include_url=False)
+    if not errors or len(errors) > 32:
+        return None
+    paths = []
+    for item in errors:
+        path = item["loc"]
+        if (
+            item["type"] != "string_pattern_mismatch"
+            or item.get("ctx", {}).get("pattern") != "^[0-9a-f]{64}$"
+            or len(path) != 7
+            or path[0] != "workflow_results"
+            or type(path[1]) is not int
+            or path[1] < 0
+            or path[2:5] != ("result", "verification", "local_adaptations")
+            or type(path[5]) is not int
+            or path[5] < 0
+            or path[6] != "digest"
+        ):
+            return None
+        paths.append(["setup_report", *path])
+    # Never forward Pydantic messages, inputs, context or arbitrary exception data.
+    return {"kind": "report_structure", "paths": paths, "rule": "sha256_hex_digest"}
+
+
+def _report_fields_only(original: Any, corrected: Any, paths: list[list[str | int]]) -> bool:
+    """Require an identical report except for explicitly diagnosed scalar leaves."""
+    masked = deepcopy(corrected)
+    try:
+        for path in paths:
+            before, after = original, masked
+            for component in path[:-1]:
+                before, after = before[component], after[component]
+            if not isinstance(after[path[-1]], str):
+                return False
+            after[path[-1]] = before[path[-1]]
+    except (KeyError, IndexError, TypeError):
+        return False
+    # JSON comparison keeps bool/int/float distinctions unlike Python equality.
+    return json.dumps(original, sort_keys=True) == json.dumps(masked, sort_keys=True)
+
+
+def _report_correction_instruction(correction: dict[str, Any]) -> str:
+    if correction["diagnostics"].get("kind") == "report_structure":
+        return (
+            "Perform one report-only correction of your last rejected report. "
+            "This occurrence permits only correcting the diagnosed malformed local-adaptation "
+            "digest representation, overriding a prior label-only reporting restriction for "
+            "these exact paths only. Re-emit the exact digest already present in existing "
+            "evidence in this retained session; never calculate, infer, truncate or invent it. "
+            "Preserve status, summary, candidate, all other values, factual claims, proof "
+            "references, followups and limits exactly. No tools, actions, tests, reviews, "
+            "code changes or lifecycle writes. Return the complete strict result envelope "
+            "once after validating the exact final serialized payload."
+        )
+    return (
+        "Perform one report-only correction of your last rejected report. No tools, actions, "
+        "tests, reviews, code changes or lifecycle writes. Rename only rejected descriptive "
+        "labels; preserve status, summary, candidate, values, factual claims, proof references, "
+        "followups and limits exactly. Never relabel a credential to evade detection. "
+        "Key-only diagnostics do not establish that content is harmless. Return the complete "
+        "strict result envelope once."
+    )
+
+
 def _reporting_basis(
     repo, plans, project_id, ticket_key, state, workflow_step, *, reporting_receipt=None
 ) -> str:
@@ -217,6 +285,57 @@ def _reporting_basis(
     directory = state["project_dir"]
     basis["work"] = _worktree_snapshot(directory) if _baseline(directory) else None
     return sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+
+
+def _prepare_report_correction(
+    repo,
+    plans,
+    project_id,
+    ticket_key,
+    state,
+    workflow_step,
+    evidence,
+    phase,
+    diagnostics,
+    outputs,
+    value,
+    *,
+    setup_context=None,
+):
+    """Consume the existing allowance before either retained-session correction kind."""
+    correction_receipt = {
+        "id": uuid4().hex,
+        "phase": phase,
+        "attempt": evidence["attempt"],
+        "allowance_used": True,
+        "status": "consumed",
+        "original_receipt": deepcopy(evidence[phase]),
+    }
+    setup_revision = (
+        {key: setup_context[key] for key in ("request_id", "expected_revision")}
+        if setup_context is not None
+        else None
+    )
+    if setup_revision is not None:
+        correction_receipt["setup_revision"] = setup_revision
+    basis = _reporting_basis(
+        repo,
+        plans,
+        project_id,
+        ticket_key,
+        state,
+        workflow_step,
+        reporting_receipt=correction_receipt,
+    )
+    evidence.setdefault("reporting_corrections", []).append(correction_receipt)
+    _save_evidence(repo, project_id, ticket_key, evidence)
+    return {
+        "basis": basis,
+        "diagnostics": diagnostics,
+        "outputs": outputs,
+        "envelope": {key: item for key, item in value.items() if key != "outputs"},
+        "setup_revision": setup_revision,
+    }
 
 
 def abort_run_plan(
@@ -4821,6 +4940,23 @@ def run_delivery(
                     setup_context = assignment_context(
                         session, project_id, current, selected, phase, completed_tickets
                     )
+                    if (
+                        reporting_correction is not None
+                        and reporting_correction.get("setup_revision") is not None
+                        and (
+                            setup_context is None
+                            or {
+                                key: setup_context[key]
+                                for key in ("request_id", "expected_revision")
+                            }
+                            != reporting_correction["setup_revision"]
+                        )
+                    ):
+                        failure_code = "output_validation"
+                        raise ValidationError(
+                            "Reporting correction setup revision changed before resume; "
+                            "explicit reconciliation required"
+                        )
                 prior_review = next(
                     (
                         attempt["review"]
@@ -4854,16 +4990,7 @@ def run_delivery(
                     json.dumps(
                         _work_prompt_copy(
                             {
-                                "assignment": (
-                                    "Perform one report-only correction of your last rejected "
-                                    "report. No tools, actions, tests, reviews, code changes or "
-                                    "lifecycle writes. Rename only rejected descriptive labels; "
-                                    "preserve status, summary, candidate, values, factual claims, "
-                                    "proof references, followups and limits exactly. Never relabel "
-                                    "a credential to evade detection. Key-only diagnostics do not "
-                                    "establish that content is harmless. Return the complete "
-                                    "strict result envelope once."
-                                )
+                                "assignment": _report_correction_instruction(reporting_correction)
                                 if reporting_correction is not None
                                 else (
                                     "Execute the remaining frozen workflow_step contract. "
@@ -5075,7 +5202,16 @@ def run_delivery(
                         if reporting_correction is not None and (
                             {key: item for key, item in value.items() if key != "outputs"}
                             != reporting_correction["envelope"]
-                            or not _report_labels_only(reporting_correction["outputs"], outputs)
+                            or not (
+                                _report_fields_only(
+                                    reporting_correction["outputs"],
+                                    outputs,
+                                    reporting_correction["diagnostics"]["paths"],
+                                )
+                                if reporting_correction["diagnostics"].get("kind")
+                                == "report_structure"
+                                else _report_labels_only(reporting_correction["outputs"], outputs)
+                            )
                         ):
                             raise ValidationError("Reporting correction changed report content")
                         returned_sha = outputs.get("commit_sha")
@@ -5595,39 +5731,75 @@ def run_delivery(
                                 plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
                                 validate_step_expected_outputs(raw_step, outputs)
                                 evidence[phase]["validation_context"].update(diagnostics)
-                                correction_receipt = {
-                                    "id": uuid4().hex,
-                                    "phase": phase,
-                                    "attempt": evidence["attempt"],
-                                    "allowance_used": True,
-                                    "status": "consumed",
-                                    "original_receipt": deepcopy(evidence[phase]),
-                                }
-                                basis = _reporting_basis(
+                                # Persist allowance and safe original identity before any
+                                # continuation. Rehandoff/restart cannot mint a retry.
+                                reporting_correction = _prepare_report_correction(
                                     repo,
                                     plans,
                                     project_id,
                                     ticket_key,
                                     state,
                                     workflow_step,
-                                    reporting_receipt=correction_receipt,
+                                    evidence,
+                                    phase,
+                                    diagnostics,
+                                    outputs,
+                                    value,
+                                    setup_context=setup_context,
                                 )
-                                evidence.setdefault("reporting_corrections", []).append(
-                                    correction_receipt
-                                )
-                                # Persist allowance and safe original identity before any
-                                # continuation. Rehandoff/restart cannot mint a retry.
-                                _save_evidence(repo, project_id, ticket_key, evidence)
-                                reporting_correction = {
-                                    "basis": basis,
-                                    "diagnostics": diagnostics,
-                                    "outputs": outputs,
-                                    "envelope": {
-                                        key: item for key, item in value.items() if key != "outputs"
-                                    },
-                                }
                                 continue
                             failure_code = "output_validation"
+                            raise
+                        except SchemaValidationError as error:
+                            if setup_context is not None:
+                                session.rollback()
+                                evidence[phase]["validated_outcome"] = None
+                            diagnostics = _report_structure_diagnostics(error)
+                            scan = find_run_plan_secret_findings(outputs)
+                            if (
+                                setup_context is not None
+                                and workflow_step.step_id == "prepare"
+                                and accepted
+                                and reporting_correction is None
+                                and diagnostics is not None
+                                and scan.classification_complete
+                                and not scan.findings
+                                and sessions.get(phase, {}).get("thread_id") == result.thread_id
+                                and result.thread_id
+                            ):
+                                raw_plan = plans._fetch_plan(state["run_plan_id"])
+                                raw_step = plans._fetch_step(
+                                    state["run_plan_id"], workflow_step.step_id
+                                )
+                                plans._ensure_no_running_step_actions(raw_plan, raw_step)
+                                plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
+                                validate_step_expected_outputs(raw_step, outputs)
+                                evidence[phase]["validation_error"] = (
+                                    "Setup report digest representation is invalid"
+                                )
+                                evidence[phase]["validation_context"] = diagnostics
+                                reporting_correction = _prepare_report_correction(
+                                    repo,
+                                    plans,
+                                    project_id,
+                                    ticket_key,
+                                    state,
+                                    workflow_step,
+                                    evidence,
+                                    phase,
+                                    diagnostics,
+                                    outputs,
+                                    value,
+                                    setup_context=setup_context,
+                                )
+                                continue
+                            failure_code = "output_validation"
+                            if diagnostics is not None:
+                                raise ValidationError(
+                                    "Setup report digest representation is invalid; "
+                                    "report-only correction unavailable or exhausted",
+                                    data=diagnostics,
+                                ) from error
                             raise
                         except Exception:
                             if setup_context is not None:
