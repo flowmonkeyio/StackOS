@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import type { SchemaSetupAttempt, SchemaSetupWorkflowOut } from '@/api'
-import { SetupAttemptRequested_scope, SetupAttemptStatus, SetupManagedExecutionPhase, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutDelivery_statusAnyOf0 as SetupWorkOutDelivery_status, SetupWorkOutRun_status } from '@/api'
+import { ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptRequested_scope, SetupAttemptStatus, SetupManagedExecutionPhase, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutDelivery_statusAnyOf0 as SetupWorkOutDelivery_status, SetupWorkOutRun_status } from '@/api'
 import { ApiError, apiFetch } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import ProjectSetupView from './ProjectSetupView.vue'
@@ -29,6 +29,10 @@ beforeEach(() => {
     if (name === 'projectSetup.get') return args.resolve_launch_preferences
       ? { ...state, launch_preferences: { host_key: 'codex', ...state.launch_preferences } } : state
     if (name === 'hostMcp.status') return setupHosts
+    if (name === 'projectSetup.start') {
+      state = { ...state, current_attempt: attemptFixture(), work: workFixture() }
+      return { data: { attempt: state.current_attempt, attached: false, run_plan_id: 42, run_id: 51, task_key: 'workflow-42' }, project_id: 1 }
+    }
     if (name === 'projectSetup.answer' || name === 'projectSetup.continue') {
       state = { ...state, current_attempt: attemptFixture({ revision: 8, thread_id: 'native-exact' }), work: workFixture() }
       return { data: { attempt: state.current_attempt, attached: false, run_plan_id: 42, run_id: 51, task_key: 'workflow-42' }, project_id: 1 }
@@ -56,9 +60,58 @@ async function panel() {
   return router
 }
 function button(label: string) { return wrapper!.findAll('button').find(item => item.text() === label)! }
-const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.answer', 'projectSetup.continue', 'projectSetup.cancel', 'runPlan.abort'].includes(name))
+const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.start', 'projectSetup.answer', 'projectSetup.continue', 'projectSetup.cancel', 'runPlan.abort'].includes(name))
 
 describe('setup detail questions and recovery', () => {
+  it.each(['partial', 'failed', 'interrupted', 'cancelled'] as const)('offers a separate fresh update after a terminal external %s attempt', async status => {
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 1,
+      launch_preferences: { host_key: 'codex', model: 'second-model' },
+      current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus[status], question: { ...question, response_channel: SetupQuestionResponse_channel.existing_agent } }),
+      workflows: [workflow('fixture.first')],
+    })
+    const previousAttempt = state.current_attempt
+    await panel()
+    expect(wrapper!.text()).toContain('Compatible local instructions kept.')
+    expect(wrapper!.text()).not.toContain('in the agent session where you started setup.')
+    expect(button('Cancel setup')).toBeUndefined()
+    await button('Set up again').trigger('click'); await flushPromises()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(true)
+    expect(state.current_attempt).toBe(previousAttempt)
+    expect(writes()).toHaveLength(0)
+    const launch = button('Update workflows')
+    await Promise.all([launch.trigger('click'), launch.trigger('click')]); await flushPromises()
+    expect(writes()).toHaveLength(1)
+    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', preferences: expect.objectContaining({ host_key: 'codex', model: 'second-model' }) }))
+    expect(wrapper!.text()).toContain('Compatible local instructions kept.')
+  })
+  it.each(['failed', 'aborted', 'completed'] as const)('allows a fresh setup after quiescent %s tracked work', async runStatus => {
+    state.current_attempt = attemptFixture({ status: SetupAttemptStatus.partial })
+    state.work = workFixture({ run_status: SetupWorkOutRun_status[runStatus], delivery_status: SetupWorkOutDelivery_status.stopped, busy: false, can_continue: runStatus !== 'completed', can_cancel: false })
+    await panel()
+    await button('Set up again').trigger('click'); await flushPromises()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(true)
+    expect(writes()).toHaveLength(0)
+    await button('Start setup').trigger('click'); await flushPromises()
+    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'setup' }))
+  })
+  it('keeps a fresh launch available after exact-session continuation fails', async () => {
+    state.current_attempt = attemptFixture({ status: SetupAttemptStatus.failed })
+    state.work = workFixture({ run_status: SetupWorkOutRun_status.failed, delivery_status: SetupWorkOutDelivery_status.stopped, busy: false, can_continue: true, can_cancel: false })
+    await panel()
+    vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Exact agent-session recovery is unavailable.', 409, null))
+    await button('Continue remaining').trigger('click'); await flushPromises()
+    expect(wrapper!.get('[role="alert"]').text()).toContain('Exact agent-session recovery is unavailable.')
+    await button('Set up again').trigger('click'); await flushPromises()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(true)
+    expect(writes()).toHaveLength(1)
+  })
+  it.each([null, SetupAttemptStatus.success])('allows setup directly from detail with attempt %s', async status => {
+    state = setupFixture({ current_attempt: status ? attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status }) : null })
+    await panel()
+    await button('Set up project').trigger('click'); await flushPromises()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(true)
+    expect(writes()).toHaveLength(0)
+  })
   it.each(['cancelled', 'failed'] as const)('continues the same %s work using backend recovery authority without native-thread inference', async status => {
     state.current_attempt = attemptFixture({ status: SetupAttemptStatus[status], thread_id: null })
     state.work = workFixture({ run_status: status === 'cancelled' ? SetupWorkOutRun_status.aborted : SetupWorkOutRun_status.failed, delivery_status: SetupWorkOutDelivery_status.stopped, busy: false, can_continue: true, can_cancel: false })
@@ -75,6 +128,18 @@ describe('setup detail questions and recovery', () => {
     state.work = workFixture({ run_status: SetupWorkOutRun_status.aborted, delivery_status: SetupWorkOutDelivery_status.stopped, can_cancel: false })
     await panel()
     expect(button('Resume setup').attributes('disabled')).toBeDefined()
+    expect(button('Set up again')).toBeUndefined()
+    expect(writes()).toHaveLength(0)
+  })
+  it('keeps a terminal legacy managed owner fenced until retirement is explicit', async () => {
+    state.work = null
+    state.current_attempt = attemptFixture({ status: SetupAttemptStatus.failed, managed: { ...managed, slot_reserved: true } })
+    await panel()
+    expect(button('Set up again')).toBeUndefined()
+    expect(button('Cancel setup')).toBeDefined()
+    state = { ...state, current_attempt: { ...state.current_attempt!, managed } }
+    await button('Refresh').trigger('click'); await flushPromises()
+    expect(button('Set up again')).toBeDefined()
     expect(writes()).toHaveLength(0)
   })
   it('focuses the concrete question and sends the rendered identity once through the typed envelope', async () => {
@@ -190,7 +255,10 @@ describe('setup detail questions and recovery', () => {
     expect(wrapper!.text().includes('Closing it does not stop setup.')).toBe(['queued', 'running'].includes(status))
     if (['partial', 'failed', 'interrupted', 'cancelled'].includes(status)) {
       expect(button('Continue remaining')).toBeUndefined()
+      expect(button('Set up again')).toBeDefined()
       expect(wrapper!.text()).not.toContain('Your project is ready')
+    } else if (['queued', 'running', 'needs_input'].includes(status)) {
+      expect(button('Set up again')).toBeUndefined()
     }
   })
   it('reports mixed outcomes and old verified versions without global readiness or invented override questions', async () => {

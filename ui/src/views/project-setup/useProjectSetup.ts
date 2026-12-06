@@ -95,8 +95,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   }
 
   async function start(preferences: SchemaMainAgentPreferences): Promise<SchemaSetupAttempt | null> {
-    if (writing.value || !state.value?.eligible || state.value.folder_status !== 'available'
-      || (work.value && work.value.run_status !== 'completed')) return null
+    if (writing.value || !canStart.value) return null
     const id = projectId.value
     writing.value = true
     actionError.value = null
@@ -104,7 +103,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     try {
       const result = await callOperation<SchemaWriteEnvelopeSetupStartOut>('projectSetup.start', {
         project_id: id, entry_kind: 'managed_ui',
-        mode: state.value.status === 'updates_available' ? 'update' : 'setup', requested_scope: 'ready_to_use', preferences,
+        mode: state.value!.status === 'updates_available' ? 'update' : 'setup', requested_scope: 'ready_to_use', preferences,
       })
       if (disposed || id !== projectId.value || result.data.attempt.project_id !== id) return null
       state.value = { ...state.value!, current_attempt: result.data.attempt, work: null }
@@ -120,6 +119,16 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
 
   const attempt = computed(() => state.value?.current_attempt)
   const work = computed(() => state.value?.work)
+  const canStart = computed(() => {
+    const value = state.value
+    if (!value?.eligible || value.folder_status !== 'available' || value.attempt_diagnostic) return false
+    if (value.work) return value.work.busy === false && ['completed', 'failed', 'aborted'].includes(value.work.run_status)
+    const current = value.current_attempt
+    if (!current) return true
+    // Tracked work without its canonical projection cannot prove retirement.
+    if (current.workflow_admission || !['success', 'partial', 'failed', 'interrupted', 'cancelled'].includes(current.status)) return false
+    return current.entry_kind === 'existing_agent' || current.managed?.slot_reserved === false
+  })
   const workLink = computed(() => work.value ? `/projects/${projectId.value}/tasks?view=graph&task=${encodeURIComponent(work.value.task_key)}` : null)
   const ready = computed(() => setupReady(state.value))
   const preparationOnly = computed(() => !!attempt.value && attempt.value.requested_scope !== 'ready_to_use')
@@ -216,10 +225,9 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     return value ? projectReminder(value, ready.value) : initialReminder.value?.reminder ?? null
   })
   const reminderUpdateCount = computed(() => state.value?.update_count ?? initialReminder.value?.updateCount ?? 0)
-  const opensLaunch = computed(() => state.value?.folder_status === 'available'
-    && (!work.value || work.value.run_status === 'completed')
+  const opensLaunch = computed(() => canStart.value
     && (!attempt.value || attempt.value.status === 'success')
-    && (['setup_needed', 'updates_available'].includes(state.value.status) || (state.value.status === 'current' && !ready.value)))
+    && (['setup_needed', 'updates_available'].includes(state.value!.status) || (state.value!.status === 'current' && !ready.value)))
 
-  return { state, attempt, work, workLink, ready, preparationOnly, attemptStatus, error, writing, running, refresh, dismiss, start, answer, continueSetup, cancel, actionLabel, reminder, reminderUpdateCount, opensLaunch }
+  return { state, attempt, work, workLink, canStart, ready, preparationOnly, attemptStatus, error, writing, running, refresh, dismiss, start, answer, continueSetup, cancel, actionLabel, reminder, reminderUpdateCount, opensLaunch }
 }
