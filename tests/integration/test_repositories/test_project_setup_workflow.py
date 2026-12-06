@@ -459,7 +459,11 @@ def test_pending_preparation_keeps_integrity_and_atomic_adoption(attempt, sessio
     else:
         proof["checks"][invalid]["status"] = "failed"
     ticket, _ = stage_native(session, project, plan, task, "prepare", {"setup_report": report})
-    with pytest.raises((ValidationError, ValueError)):
+    message = {
+        "roles": "source-to-target",
+        "undeclared-check": "pending behavior requires a bounded native check",
+    }.get(invalid, "setup checks must pass")
+    with pytest.raises((ValidationError, ValueError), match=message):
         accept(session, project, plan, task, opened, ticket)
     session.rollback()
     assert TrackerRepository(session).delivery_defaults(project_id=project) == before
