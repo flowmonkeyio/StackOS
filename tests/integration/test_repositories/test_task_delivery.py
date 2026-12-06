@@ -4422,6 +4422,9 @@ def test_noncoding_outputs_in_git_need_no_candidate_commit(
         report = tmp_path / f"{key}-report"
         if phase == "delivery":
             report.write_text("Observed business facts")
+        else:
+            assert packet["candidate"] == {"base_commit_sha": base}
+            assert "omit outputs.candidate and outputs.commit_sha" in packet["assignment"]
         assert report.read_text() == "Observed business facts"
         return AgentRunResult(0, thread_id=f"{key}-{phase}", result=generic_result())
 

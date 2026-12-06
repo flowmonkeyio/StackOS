@@ -7,9 +7,9 @@ from copy import deepcopy
 
 import pytest
 
-from stackos.db.models import TrackerTask
+from stackos.db.models import TrackerTask, TrackerTicket
 from stackos.host_mcp.result import AgentRunResult
-from stackos.repositories.project_setup import ProjectSetupRepository
+from stackos.repositories.project_setup import ProjectSetupRepository, _digest
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.tracker import TrackerRepository
 from tests.helpers.native_task_routes import native_route_defaults  # noqa: F401
@@ -26,7 +26,7 @@ KEY = "engineering.tracked-delivery"
 
 
 @pytest.fixture
-def multi_role_setup(managed, monkeypatch):
+def multi_role_setup(managed, monkeypatch, request):
     execution, project, scheduler, factory = managed
     calls = []
     prepared = None
@@ -82,17 +82,60 @@ def multi_role_setup(managed, monkeypatch):
                 "status": "passed",
                 "evidence_ref": "fixture/check-output",
             }
-            outputs = {
-                "setup_report": final,
-                "setup_activation_checks": [
+            outputs = {"setup_report": final}
+            fault = getattr(request, "param", None)
+            checks = proof["activation_proof"]["checks"]
+            main = next(check for check in checks if check["reference"]["phase"] == "delivery")
+            review = next(check for check in checks if check["reference"]["phase"] == "review")
+            if fault == "outcome":
+                main["reference"]["outcome_digest"] = "f" * 64
+            elif fault == "foreign":
+                main["reference"]["ticket_id"] += 10000
+            elif fault == "basis":
+                main["basis"]["delivery_digest"] = "f" * 64
+            elif fault == "settings":
+                review["execution"]["settings_digest"] = "f" * 64
+            elif fault == "wrong_role":
+                # Generic claims still need the selected role's real observation.
+                assert main["execution"] is None
+                main["reference"] = deepcopy(review["reference"])
+            elif fault in {"missing_observation", "failed", "cancelled", "live"}:
+                with factory() as owner:
+                    child = owner.get(TrackerTicket, main["reference"]["ticket_id"])
+                    evidence = deepcopy(child.completion_evidence_json)
+                    delivery = evidence["automatic_delivery"]["delivery"]
+                    if fault == "missing_observation":
+                        delivery["result"]["outputs"] = json.dumps({"setup_activation_checks": []})
+                        main["reference"]["outcome_digest"] = _digest(delivery["result"])
+                    else:
+                        delivery.update(
+                            {
+                                "failed": {"exit_code": 1},
+                                "cancelled": {"cancelled": True},
+                                "live": {"finished_at": None},
+                            }[fault]
+                        )
+                    child.completion_evidence_json = evidence
+                    owner.add(child)
+                    owner.commit()
+            elif fault == "simulated":
+                main["origin"] = "simulated"
+            elif fault == "missing_claim":
+                main["claims"].remove("native_consumption")
+            elif fault == "environment":
+                main["basis"]["environment_ref"] = "fixture/other-environment"
+            elif fault == "evidence":
+                main["evidence_ref"] = "fixture/other-evidence"
+            elif fault == "fresh_main":
+                checks.remove(main)
+                outputs["setup_activation_checks"] = [
                     {
-                        "claims": ["saved_defaults", "native_consumption"],
+                        "claims": main["claims"],
                         "status": "passed",
-                        "environment_ref": "fixture/isolated",
-                        "evidence_ref": "fixture/check-output",
+                        "environment_ref": main["basis"]["environment_ref"],
+                        "evidence_ref": main["evidence_ref"],
                     }
-                ],
-            }
+                ]
         return AgentRunResult(0, thread_id=thread, result=generic_result(outputs=outputs))
 
     install_native(monkeypatch, native)
@@ -128,6 +171,80 @@ def test_multi_role_setup_runs_selected_child_review_and_verifier(
     assert receipts[child]["review"]["selected_role"] == "review_agent"
     assert receipts[child]["delivery"]["thread_id"] != receipts[child]["review"]["thread_id"]
     assert ProjectSetupRepository(session).get(project).current_attempt.status == "success"
+    workflow = ProjectSetupRepository(session).get(project).workflows[0]
+    checks = workflow.successful["verification"]["activation_proof"]["checks"]
+    assert len(checks) == 2
+    assert {check["reference"]["phase"] for check in checks} == {"delivery", "review"}
+    assert {check["reference"]["ticket_id"] for check in checks} == {
+        TrackerRepository(session).brief(project_id=project, ticket_key=child).ticket.id
+    }
+    final_outputs = json.loads(
+        receipts[f"{opened.task_key}-activate-verify"]["delivery"]["result"]["outputs"]
+    )
+    assert "setup_activation_checks" not in final_outputs
+
+
+@pytest.mark.parametrize(
+    "multi_role_setup, reason",
+    [
+        ("outcome", "completed task phase outcome"),
+        ("foreign", "completed task phase outcome"),
+        ("basis", "foreign or stale basis"),
+        ("settings", "stale or mismatched native execution"),
+        ("wrong_role", "mismatched native role"),
+        ("missing_observation", "native bounded-check observation"),
+        ("failed", "completed task phase outcome"),
+        ("cancelled", "completed task phase outcome"),
+        ("live", "completed task phase outcome"),
+        ("simulated", "native bounded-check observation"),
+        ("missing_claim", "native bounded-check observation"),
+        ("environment", "native bounded-check observation"),
+        ("evidence", "native bounded-check observation"),
+    ],
+    indirect=["multi_role_setup"],
+)
+def test_completed_checks_reject_invalid_reuse(managed, multi_role_setup, session, reason):
+    _, project, scheduler, _ = managed
+    opened, calls = multi_role_setup
+    scheduler.run()
+    task, receipts = task_receipts(session, project, opened.task_key)
+    assert task.metadata_json["delivery"]["status"] == "stopped"
+    assert reason in task.metadata_json["delivery"]["reason"]
+    assert len(calls) == 4
+    assert (
+        receipts[f"{opened.task_key}-check-main-agent"]["review"]["validated_outcome"] == "success"
+    )
+    setup = ProjectSetupRepository(session).get(project)
+    assert setup.current_attempt.status != "success"
+    assert setup.current_attempt.observed_receipt_revisions[KEY] == 1
+    assert setup.workflows[0].successful is None
+
+
+@pytest.mark.parametrize("multi_role_setup", ["fresh_main"], indirect=True)
+def test_uncovered_selected_check_still_uses_current_native_observation(
+    managed, multi_role_setup, session
+):
+    _, project, scheduler, _ = managed
+    opened, calls = multi_role_setup
+    scheduler.run()
+    task, _ = task_receipts(session, project, opened.task_key)
+    assert task.metadata_json["delivery"]["status"] == "complete", task.metadata_json[
+        "delivery"
+    ].get("reason")
+    assert len(calls) == 4
+    checks = (
+        ProjectSetupRepository(session)
+        .get(project)
+        .workflows[0]
+        .successful["verification"]["activation_proof"]["checks"]
+    )
+    assert len(checks) == 2
+    verifier = (
+        TrackerRepository(session)
+        .brief(project_id=project, ticket_key=f"{opened.task_key}-activate-verify")
+        .ticket
+    )
+    assert any(check["reference"]["ticket_id"] == verifier.id for check in checks)
 
 
 def test_late_child_canonical_key_collision_preserves_existing_ticket(

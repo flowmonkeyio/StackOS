@@ -591,8 +591,7 @@ def _complete_checks(
         raise ValidationError("setup activation observations must be a bounded list")
     for item in report.get("workflow_results", []):
         requests = current.workflow_checks.get(item.get("workflow_key"), [])
-        matching = [request for request in requests if request.role == receipt.get("selected_role")]
-        if not matching:
+        if not requests:
             continue
         result = item.get("result", {})
         proof_data = result.get("verification")
@@ -625,9 +624,71 @@ def _complete_checks(
         if repo._identity(sources) != repo._identity(proof.sources):
             raise ConflictError("activation sources changed; revalidate current coverage")
         roles = repo.activation_role_claims(project_id, sources)
+        repo._validate_activation(project_id, proof, current_sources=sources)
         covered: set[str] = set()
-        for request in matching:
-            if not any(
+        for request in requests:
+            basis = repo.activation_basis(
+                project_id, proof, environment_ref=request.environment_ref
+            )
+            if basis != repo.activation_basis(
+                project_id, prepared, environment_ref=request.environment_ref
+            ):
+                raise ConflictError("verification changed the prepared source or adaptation basis")
+            reused = False
+            for check in activation.checks:
+                if (
+                    check.status != "passed"
+                    or check.origin == "simulated"
+                    or not set(request.claims) <= set(check.claims)
+                    or check.basis != basis
+                    or check.evidence_ref != request.evidence_ref
+                ):
+                    continue
+                # Selected requests also constrain non-role claims made by the
+                # setup coordinator, without relabeling it as a business role.
+                if check.reference.kind == "task_phase":
+                    outcome = repo._task_phase_outcome(project_id, check.reference, "passed")
+                    actual_receipt = outcome["receipt"]
+                    if actual_receipt.get("selected_role") != request.role:
+                        raise ValidationError("selected check has a mismatched native role")
+                    try:
+                        actual_outputs = json.loads(actual_receipt["result"]["outputs"])
+                        observed = any(
+                            isinstance(observation, dict)
+                            and isinstance(observation.get("claims"), list)
+                            and all(isinstance(claim, str) for claim in observation["claims"])
+                            and set(request.claims) <= set(observation["claims"])
+                            and observation["status"] == "passed"
+                            and observation["environment_ref"] == request.environment_ref
+                            and observation["evidence_ref"] == request.evidence_ref
+                            for observation in actual_outputs["setup_activation_checks"]
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        observed = False
+                    if not observed:
+                        raise ValidationError(
+                            "selected check lacks its native bounded-check observation"
+                        )
+                elif check.execution is not None:
+                    repo._validate_role_check(
+                        project_id,
+                        check.reference,
+                        execution=check.execution,
+                        claims=request.claims,
+                        status="passed",
+                        origin=check.origin,
+                        environment_ref=request.environment_ref,
+                        evidence_ref=request.evidence_ref,
+                        required_roles={request.role},
+                    )
+                else:
+                    continue
+                reused = True
+                break
+            if reused:
+                covered.update(request.claims)
+                continue
+            if request.role != receipt.get("selected_role") or not any(
                 isinstance(observation, dict)
                 and isinstance(observation.get("claims"), list)
                 and all(isinstance(claim, str) for claim in observation["claims"])
@@ -638,13 +699,6 @@ def _complete_checks(
                 for observation in observations
             ):
                 raise ValidationError("selected check lacks its native bounded-check observation")
-            basis = repo.activation_basis(
-                project_id, proof, environment_ref=request.environment_ref
-            )
-            if basis != repo.activation_basis(
-                project_id, prepared, environment_ref=request.environment_ref
-            ):
-                raise ConflictError("verification changed the prepared source or adaptation basis")
             activation.checks.append(
                 SetupActivationCheck(
                     claims=request.claims,
