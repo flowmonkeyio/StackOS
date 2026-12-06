@@ -34,6 +34,7 @@ from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.project_setup import (
     ProjectSetupRepository,
     SetupActivationEvidence,
+    SetupCheck,
     SetupReport,
     _digest,
 )
@@ -170,6 +171,13 @@ def prepare_report(attempt, session, opened):
     project, _, repo = attempt
     result = verified_result(repo, project)
     result.attempt_ref = opened.attempt_ref
+    result.status = "unfinished"
+    result.verification.activation = "unknown"
+    result.verification.checks["behavior"] = SetupCheck(
+        status="unknown",
+        evidence_ref="fixture/pending-native-check",
+        reason="The selected native verification has not executed yet.",
+    )
     result.verification.activation_proof = SetupActivationEvidence(
         method_ref="fixture/selected-method",
         status="pending",
@@ -431,6 +439,34 @@ def test_missing_required_role_selection_rolls_back_adoption(attempt, session):
     assert repo._row(project, KEY) is None
 
 
+@pytest.mark.parametrize("invalid", ["syntax", "roles", "behavior", "undeclared-check"])
+def test_pending_preparation_keeps_integrity_and_atomic_adoption(attempt, session, invalid):
+    project, _, repo = attempt
+    plan, task, opened = tracked_setup(attempt, session)
+    before = TrackerRepository(session).delivery_defaults(project_id=project)
+    report = prepare_report(attempt, session, opened).model_dump(mode="json")
+    proof = report["workflow_results"][0]["result"]["verification"]
+    if invalid == "roles":
+        proof["role_mapping"] = []
+    elif invalid == "undeclared-check":
+        # Shared native consumption remains pending even when the domain adds no role claim.
+        report["workflow_checks"] = {}
+        proof["activation_proof"]["required_claims"] = ["saved_defaults", "native_consumption"]
+        proof["activation_proof"]["missing_claims"] = ["saved_defaults", "native_consumption"]
+        report["adoption_proposal"]["roles"]["review_agent"]["execution_requirements"] = {
+            "filesystem_write": False
+        }
+    else:
+        proof["checks"][invalid]["status"] = "failed"
+    ticket, _ = stage_native(session, project, plan, task, "prepare", {"setup_report": report})
+    with pytest.raises((ValidationError, ValueError)):
+        accept(session, project, plan, task, opened, ticket)
+    session.rollback()
+    assert TrackerRepository(session).delivery_defaults(project_id=project) == before
+    assert repo._current_attempt(project).revision == 1
+    assert repo._row(project, KEY) is None
+
+
 def test_blocked_native_retains_question_without_adoption(attempt, session):
     project, _, repo = attempt
     plan, task, opened = tracked_setup(attempt, session)
@@ -495,7 +531,12 @@ def test_server_assembles_exact_completed_proof_without_changing_native_output(
     final = report.model_dump(mode="json")
     final.update(status="success", adoption_proposal=None, workflow_checks={})
     final["workflow_results"][0]["expected_revision"] = 1
+    final["workflow_results"][0]["result"]["status"] = "success"
     proof = final["workflow_results"][0]["result"]["verification"]
+    proof["checks"]["behavior"] = {
+        "status": "passed",
+        "evidence_ref": "fixture/check-output",
+    }
     proof["activation_proof"]["status"] = "verified"
     proof["activation"] = "verified_loaded"
     if mismatch == "changed-adaptation":

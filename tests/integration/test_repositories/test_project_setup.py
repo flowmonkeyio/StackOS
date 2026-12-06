@@ -343,8 +343,44 @@ def test_material_loss_and_incomplete_proof_cannot_claim_success(setup_project, 
     else:
         proof["obligations"] = proof["obligations"][:1]
     with pytest.raises(ModelValidationError):
-        VerifiedSetup.model_validate(proof)
+        SetupResult.model_validate(
+            {
+                "attempt_ref": "fixture/attempt-1",
+                "result_ref": "fixture/result-1",
+                "status": "success",
+                "verification": proof,
+            }
+        )
     assert repo.get(project).configured_count == 0
+
+
+def test_pending_behavior_retains_prior_success_and_cannot_be_promoted(setup_project):
+    project, _, repo = setup_project
+    result = verified_result(repo, project)
+    previous = repo.record_result(
+        project, "engineering.tracked-delivery", expected_revision=0, result=result
+    )
+    result.status = "unfinished"
+    result.result_ref = "fixture/pending-native-verification"
+    result.verification.checks["behavior"].status = "unknown"
+    result.verification.activation = "unknown"
+    saved = repo.record_result(
+        project, "engineering.tracked-delivery", expected_revision=1, result=result
+    )
+    assert saved.successful == previous.successful
+    assert saved.latest_result["verification"]["checks"]["behavior"]["status"] == "unknown"
+    assert saved.latest_result["status"] == "unfinished"
+
+    # Revalidate mutated in-process models at the persistence boundary too.
+    result.status = "success"
+    with pytest.raises(ModelValidationError, match="setup checks must pass"):
+        repo.record_result(
+            project, "engineering.tracked-delivery", expected_revision=2, result=result
+        )
+    current = repo.get(project).workflows[0]
+    assert current.revision == 2
+    assert current.successful == previous.successful
+    assert current.latest_result == saved.latest_result
 
 
 def test_startup_notice_is_advisory_and_respects_permanent_dismissal(setup_project):

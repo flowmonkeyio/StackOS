@@ -149,7 +149,12 @@ def project_setup_method() -> ProjectSetupMethod:
             "Reference canonical completed task_phase evidence (task_id, ticket_id, attempt, "
             "phase, invocation_id and outcome_digest), including retained historical attempts. "
             "In managed prepare, return setup_report with the selected workflows, preparation "
-            "evidence, any adoption_proposal and missing workflow_checks. Each check names its "
+            "evidence, any adoption_proposal and missing workflow_checks. When native behavior "
+            "is still pending, report partial with the affected result unfinished, "
+            "verification.checks.behavior.status=unknown and pending activation coverage. "
+            "Keep syntax, registration and references passed or justifiably not_applicable; "
+            "do not label unexecuted behavior passed or not_applicable. Select the bounded "
+            "missing checks so verification can run. Each check names its "
             "actual role, exact claims, bounded project-selected instructions, environment_ref "
             "and evidence_ref. One missing role uses the verification mirror; multiple distinct "
             "roles use ordinary children with normal delivery and independent review before "
@@ -283,6 +288,19 @@ def project_setup_method() -> ProjectSetupMethod:
             "existing run/task owners, preserving accepted preparation and exact sessions. "
             "Ordinary proof children return their assigned check outputs through normal "
             "delivery/review.",
+            "For pending managed preparation, use setup_report.status=partial and the affected "
+            "workflow result.status=unfinished. A valid verification.checks.behavior value is "
+            '{"status":"unknown","evidence_ref":"setup/selected-native-check",'
+            '"reason":"The selected native verification has not executed yet."}. '
+            "Retain the actual source, role, adaptation and static-check evidence, pending "
+            "activation_proof with missing claims, and matching workflow_checks; this fragment "
+            "does not replace the complete report. Success still requires completed checks "
+            "and the requested scope's current activation proof.",
+            "Assemble all final output fields before serializing outputs once. Parse that exact "
+            "final string as one JSON object, validate its setup_report against the supplied "
+            "schema and completion contract, and validate the native envelope. Emit the checked "
+            "payload unchanged; any later edit requires revalidation. A previously validated "
+            "saved file does not validate a reconstructed final response.",
             "For each success supply SetupResult.verification: actual source snapshots/digests, "
             "role_mapping, source obligations and targets/reasons, local_adaptations, "
             "syntax/registration/references/behavior checks, activation evidence and the separate "

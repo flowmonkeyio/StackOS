@@ -539,9 +539,16 @@ def _validate_check_selection(
             proof = VerifiedSetup.model_validate(raw_proof) if raw_proof else None
         if proof is None:
             raise ValidationError("preparation requires each selected workflow's evidence")
+        repo._validate_roles(
+            repo.inspect_sources(
+                current.project_id, key, selected_optional_presets=proof.selected_optional_presets
+            ),
+            proof,
+        )
         if current.requested_scope == "infrastructure_only":
             if requests:
                 raise ValidationError("infrastructure-only setup cannot select native activation")
+            proof.require_completed_checks()
             continue
         if proof.activation_proof is None:
             raise ValidationError(
@@ -560,6 +567,8 @@ def _validate_check_selection(
             selected.update(request.claims)
         if (gaps & roles.keys()) - selected:
             raise ValidationError("missing specialist claims need their bounded check selection")
+        if proof.checks["behavior"].status == "unknown" and not requests:
+            raise ValidationError("pending behavior requires a bounded native check selection")
 
 
 def _complete_checks(
