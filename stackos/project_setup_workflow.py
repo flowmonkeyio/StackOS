@@ -615,7 +615,16 @@ def _complete_checks(
         prepared = VerifiedSetup.model_validate(
             (stored.latest_result_json or {}).get("verification")
         )
-        roles = repo.activation_role_claims(project_id, proof.sources)
+        # Compact reports carry source identities without bodies. Role claims
+        # belong to the current effective workflow, not the optional echoed content.
+        sources = repo.inspect_sources(
+            project_id,
+            item["workflow_key"],
+            selected_optional_presets=proof.selected_optional_presets,
+        )
+        if repo._identity(sources) != repo._identity(proof.sources):
+            raise ConflictError("activation sources changed; revalidate current coverage")
+        roles = repo.activation_role_claims(project_id, sources)
         covered: set[str] = set()
         for request in matching:
             if not any(

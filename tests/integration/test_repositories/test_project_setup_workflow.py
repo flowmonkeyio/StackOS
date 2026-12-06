@@ -514,13 +514,17 @@ def test_blocked_native_retains_question_without_adoption(attempt, session):
 @pytest.mark.parametrize(
     "mismatch", [None, "wrong-role", "missing-observation", "changed-adaptation"]
 )
+@pytest.mark.parametrize("compact_sources", [False, True])
 def test_server_assembles_exact_completed_proof_without_changing_native_output(
-    attempt, session, mismatch
+    attempt, session, mismatch, compact_sources
 ):
 
     project, _, repo = attempt
     plan, task, opened = tracked_setup(attempt, session)
     report = prepare_report(attempt, session, opened)
+    if compact_sources:
+        for source in report.workflow_results[0].result.verification.sources:
+            source.content = None
     ticket, _ = stage_native(
         session, project, plan, task, "prepare", {"setup_report": report.model_dump(mode="json")}
     )
