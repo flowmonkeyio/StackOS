@@ -539,15 +539,22 @@ def _validate_check_selection(
             proof = VerifiedSetup.model_validate(raw_proof) if raw_proof else None
         if proof is None:
             raise ValidationError("preparation requires each selected workflow's evidence")
+        sources = repo.inspect_sources(
+            current.project_id, key, selected_optional_presets=proof.selected_optional_presets
+        )
+        if repo._identity(sources) != repo._identity(proof.sources):
+            raise ConflictError("preparation sources changed; revalidate current coverage")
+        repo._validate_roles(sources, proof)
         if current.requested_scope == "infrastructure_only":
             if requests:
                 raise ValidationError("infrastructure-only setup cannot select native activation")
+            proof.require_completed_checks()
             continue
         if proof.activation_proof is None:
             raise ValidationError(
                 "preparation requires explicit covered and missing activation claims"
             )
-        roles = repo.activation_role_claims(current.project_id, proof.sources)
+        roles = repo.activation_role_claims(current.project_id, sources)
         gaps = set(proof.activation_proof.gaps())
         selected: set[str] = set()
         for request in requests:
@@ -560,6 +567,8 @@ def _validate_check_selection(
             selected.update(request.claims)
         if (gaps & roles.keys()) - selected:
             raise ValidationError("missing specialist claims need their bounded check selection")
+        if proof.checks["behavior"].status == "unknown" and not requests:
+            raise ValidationError("pending behavior requires a bounded native check selection")
 
 
 def _complete_checks(
@@ -606,7 +615,16 @@ def _complete_checks(
         prepared = VerifiedSetup.model_validate(
             (stored.latest_result_json or {}).get("verification")
         )
-        roles = repo.activation_role_claims(project_id, proof.sources)
+        # Compact reports carry source identities without bodies. Role claims
+        # belong to the current effective workflow, not the optional echoed content.
+        sources = repo.inspect_sources(
+            project_id,
+            item["workflow_key"],
+            selected_optional_presets=proof.selected_optional_presets,
+        )
+        if repo._identity(sources) != repo._identity(proof.sources):
+            raise ConflictError("activation sources changed; revalidate current coverage")
+        roles = repo.activation_role_claims(project_id, sources)
         covered: set[str] = set()
         for request in matching:
             if not any(

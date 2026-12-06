@@ -669,6 +669,19 @@ delivery and independent review, followed by Main aggregation. A child's actual
 delivery and review phases may cover different selected claims. No role alias
 turns delivery into independent review.
 
+Preparation with unexecuted native behavior reports `partial`, an `unfinished`
+workflow result, and `checks.behavior.status: unknown` with an evidence reference
+and explanation. Static checks, source integrity, role mappings and obligation
+coverage still validate, and pending behavior requires a bounded native check
+selection. The authoring guide includes the partial-check example. Preparation
+retains prior successful evidence; it cannot advance readiness or claim completion.
+Successful results require all checks to pass or justify non-applicability, and
+`ready_to_use` completion still requires actual current activation proof.
+
+Validate the exact final JSON-encoded `outputs` and native envelope after all
+fields are assembled, then emit them unchanged. Validation of an earlier saved
+artifact does not cover a reconstructed final report.
+
 The adapter preserves native output unchanged and derives completed `task_phase`
 references from its actual invocation/receipt. It fills only matching predeclared
 check slots; agents never manufacture their own unfinished reference. Existing

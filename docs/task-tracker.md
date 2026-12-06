@@ -821,13 +821,18 @@ stop details show concise cause, responsible next action, resume condition and
 evidence references, using current task/ticket navigation without recovery
 controls. Inspect retained ticket evidence before explicit authorized recovery.
 
-A successful workflow report rejected by `runPlan.recordStep` may receive one
+A successful workflow report rejected during canonical acceptance may receive one
 report-only continuation in the same retained native role session. Eligibility
 requires exit zero, a valid outer envelope, one strictly parsed inner JSON object,
-valid frozen output/proof contracts, settled actions, an intact candidate and
-complete trusted key-name-only diagnostics. Duplicate JSON keys, non-JSON numbers,
-trailing content, value-pattern findings and incomplete/unknown classification
-remain failures. Key-only classification never establishes that content is safe.
+valid frozen output contracts, settled actions and an intact candidate. The
+existing secret-label case requires complete trusted key-name-only diagnostics.
+Managed setup preparation also permits the setup model's exact malformed
+`verification.local_adaptations[].digest` representation diagnostic. This narrow
+case requires a complete secret scan with no findings and cannot recover other
+schema errors, missing proof or semantic validation failures. Duplicate JSON keys,
+non-JSON numbers, trailing content, value-pattern findings and incomplete/unknown
+classification remain failures. Key-only classification never establishes that
+content is safe.
 
 Before consuming the allowance, reporting prepares a usable comparison basis
 through the existing admitted workspace semantics. A committed Git workspace
@@ -837,15 +842,24 @@ snapshot; current run, ticket, authority, candidate and session comparisons stil
 apply. Failed preparation stops without spending the opportunity.
 The existing `automatic_delivery.reporting_corrections` receipt then durably
 consumes the allowance before continuation and retains the safe original invocation
-receipt and diagnostic context, omitting the rejected body. The producer may rename
-rejected descriptive labels only; status, summary, candidate, values, proof refs,
-followups and limits must remain identical. The prompt prohibits tools, actions,
-tests, code changes and lifecycle writes. Runtime does not rewrite the report or
-permit credential relabeling to bypass the guard. This is a cooperative reporting
+receipt and diagnostic context. Secret-label rejection omits the rejected body;
+its correction still permits only descriptive label renames with every value
+unchanged. Structural correction retains the secret-scanned original report and
+uses typed, value-free validator paths. Only the named malformed digest leaves may
+change. The agent must re-emit the exact digest already in its retained evidence;
+it may not calculate, infer, truncate or invent one. Status, summary, candidate,
+every other value, proof refs, followups and limits remain identical. The occurrence
+prompt permits this narrow representation repair even when older frozen guidance
+describes only label correction; it changes no native role settings or authority.
+Both kinds share the same allowance and prohibit tools, actions, tests, reviews,
+code changes and lifecycle writes. Runtime does not rewrite reports or permit
+credential relabeling to bypass the guard. This is a cooperative reporting
 contract, not a new host sandbox or a universal guarantee of model obedience.
 
 The corrected return passes strict parsing, schema, secret, native identity,
-candidate and current lifecycle/authority checks again. Applicable Git work
+candidate and current lifecycle/authority checks again. Setup acceptance also
+rechecks source, receipt, adoption and activation evidence atomically; a corrected
+representation cannot establish missing readiness or native proof. Applicable Git work
 fingerprints and assignment state must remain unchanged, including the absence
 of a committed baseline when none was admitted. Only the existing run-plan owner
 accepts the result; accepted predecessors and ordinary `repair_count` remain
