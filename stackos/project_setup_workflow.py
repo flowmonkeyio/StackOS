@@ -539,12 +539,12 @@ def _validate_check_selection(
             proof = VerifiedSetup.model_validate(raw_proof) if raw_proof else None
         if proof is None:
             raise ValidationError("preparation requires each selected workflow's evidence")
-        repo._validate_roles(
-            repo.inspect_sources(
-                current.project_id, key, selected_optional_presets=proof.selected_optional_presets
-            ),
-            proof,
+        sources = repo.inspect_sources(
+            current.project_id, key, selected_optional_presets=proof.selected_optional_presets
         )
+        if repo._identity(sources) != repo._identity(proof.sources):
+            raise ConflictError("preparation sources changed; revalidate current coverage")
+        repo._validate_roles(sources, proof)
         if current.requested_scope == "infrastructure_only":
             if requests:
                 raise ValidationError("infrastructure-only setup cannot select native activation")
@@ -554,7 +554,7 @@ def _validate_check_selection(
             raise ValidationError(
                 "preparation requires explicit covered and missing activation claims"
             )
-        roles = repo.activation_role_claims(current.project_id, proof.sources)
+        roles = repo.activation_role_claims(current.project_id, sources)
         gaps = set(proof.activation_proof.gaps())
         selected: set[str] = set()
         for request in requests:

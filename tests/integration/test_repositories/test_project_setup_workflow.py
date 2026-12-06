@@ -439,6 +439,34 @@ def test_missing_required_role_selection_rolls_back_adoption(attempt, session):
     assert repo._row(project, KEY) is None
 
 
+@pytest.mark.parametrize("compact_sources", [False, True])
+@pytest.mark.parametrize("invalid", ["missing-specialist", "wrong-role"])
+def test_preparation_role_selection_uses_canonical_sources(
+    attempt, session, compact_sources, invalid
+):
+    project, _, repo = attempt
+    plan, task, opened = tracked_setup(attempt, session)
+    before = TrackerRepository(session).delivery_defaults(project_id=project)
+    report = prepare_report(attempt, session, opened).model_dump(mode="json")
+    if compact_sources:
+        for source in report["workflow_results"][0]["result"]["verification"]["sources"]:
+            source.pop("content")
+    request = report["workflow_checks"][KEY][0]
+    if invalid == "missing-specialist":
+        request["claims"].remove("reviewer_verification")
+        message = "missing specialist claims need their bounded check selection"
+    else:
+        request["role"] = "main_agent"
+        message = "selected check does not cover the declared missing role claims"
+    ticket, _ = stage_native(session, project, plan, task, "prepare", {"setup_report": report})
+    with pytest.raises(ValidationError, match=message):
+        accept(session, project, plan, task, opened, ticket)
+    session.rollback()
+    assert TrackerRepository(session).delivery_defaults(project_id=project) == before
+    assert repo._current_attempt(project).revision == 1
+    assert repo._row(project, KEY) is None
+
+
 @pytest.mark.parametrize("invalid", ["syntax", "roles", "behavior", "undeclared-check"])
 def test_pending_preparation_keeps_integrity_and_atomic_adoption(attempt, session, invalid):
     project, _, repo = attempt
