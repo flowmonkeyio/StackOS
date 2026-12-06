@@ -5754,14 +5754,14 @@ def run_delivery(
                             if setup_context is not None:
                                 session.rollback()
                                 evidence[phase]["validated_outcome"] = None
-                            diagnostics = _report_structure_diagnostics(error)
+                            structure_diagnostics = _report_structure_diagnostics(error)
                             scan = find_run_plan_secret_findings(outputs)
                             if (
                                 setup_context is not None
                                 and workflow_step.step_id == "prepare"
                                 and accepted
                                 and reporting_correction is None
-                                and diagnostics is not None
+                                and structure_diagnostics is not None
                                 and scan.classification_complete
                                 and not scan.findings
                                 and sessions.get(phase, {}).get("thread_id") == result.thread_id
@@ -5777,7 +5777,7 @@ def run_delivery(
                                 evidence[phase]["validation_error"] = (
                                     "Setup report digest representation is invalid"
                                 )
-                                evidence[phase]["validation_context"] = diagnostics
+                                evidence[phase]["validation_context"] = structure_diagnostics
                                 reporting_correction = _prepare_report_correction(
                                     repo,
                                     plans,
@@ -5787,18 +5787,18 @@ def run_delivery(
                                     workflow_step,
                                     evidence,
                                     phase,
-                                    diagnostics,
+                                    structure_diagnostics,
                                     outputs,
                                     value,
                                     setup_context=setup_context,
                                 )
                                 continue
                             failure_code = "output_validation"
-                            if diagnostics is not None:
+                            if structure_diagnostics is not None:
                                 raise ValidationError(
                                     "Setup report digest representation is invalid; "
                                     "report-only correction unavailable or exhausted",
-                                    data=diagnostics,
+                                    data=structure_diagnostics,
                                 ) from error
                             raise
                         except Exception:
