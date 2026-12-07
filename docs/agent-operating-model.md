@@ -145,6 +145,17 @@ lifecycle. Assigned agents execute integration, review, audit and closeout gates
 main retains scope admission and final claims and observes without lifecycle
 writes. Results use the actual launcher schema; the current closed envelope is
 status/summary/outputs/followups, with outputs a JSON-encoded object string.
+For ordinary Git delivery and review, decoded outputs carry `commit_sha` and
+omit `candidate`. The input `candidate` object supplies review context and is
+not an output template. Archive deliverables instead carry `candidate` with
+`kind: archives` and exact source/build identities, omitting `commit_sha`;
+prerequisite Git revisions belong in `backend_commit_sha`, including after
+explicit Git-to-archive reconciliation. Proof-only work with no enrolled
+deliverable omits both fields even when input context contains a baseline SHA.
+Independent review returns the supplied deliverable identity unchanged.
+Workflow mirrors follow their frozen declared output contract. The daemon
+rejects malformed ordinary output shapes without rewriting them; correctly
+shaped candidate reports still pass the existing identity validation.
 Only explicit success advances. Defaults use local-admin REST-only
 `tracker.configureDelivery`. Reviewed instruction adoption is explicit per
 project. After independent source/local approval, explicitly authorized
