@@ -779,9 +779,28 @@ All launches use `RESULT_SCHEMA` in
 `outputs` is a JSON-encoded object string so native harnesses can transport
 arbitrary frozen output schemas using a closed envelope. The daemon decodes it,
 rejects nonobjects/malformed JSON, and passes mirror outputs unchanged to the
-run-plan owner's validation. Work may include optional `commit_sha` candidate
-evidence, including mirrors assigned either existing role. The envelope's
+run-plan owner's validation. Ordinary Git deliverables return `outputs.commit_sha`
+and omit `outputs.candidate`; the input `candidate` object is context, not an
+output template. Archive deliverables return `outputs.candidate` with
+`kind: archives` and exact source/build identities, and omit `outputs.commit_sha`.
+Prerequisite Git revisions belong in `outputs.backend_commit_sha`, including
+retained Git-to-archive reconciliation context; archive source/build identity
+remains authoritative. Proof-only work without an enrolled deliverable omits
+both candidate fields even when its input contains `base_commit_sha`. Independent
+review returns the supplied deliverable identity unchanged. Workflow mirrors
+follow their frozen declared outputs and may include optional `commit_sha`
+evidence under either selected role. The envelope's
 `followups` is an array of `{"text":"..."}` objects, empty when none.
+
+Unsupported ordinary candidate shapes, including a Git input-object echo or
+mixed archive and `commit_sha` output fields, stop as `output_validation` with
+static expected-field diagnostics. The safe native report, findings, sessions
+and consumed repair allowance remain retained. Inspect that evidence before an
+explicit rehandoff; a report-format error does not select archive reconciliation
+or trigger an automatic report retry. Runtime does not coerce or drop the invalid
+field. Valid report shape still requires the existing Git SHA, cleanliness,
+ancestry and review equality checks or archive source/build identity checks;
+those failures retain `candidate_validation`.
 
 Agents explicitly map their domain conclusions to a generic disposition.
 The runtime has no domain verdict table. Only `success` advances.

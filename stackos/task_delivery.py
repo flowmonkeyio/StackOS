@@ -90,6 +90,21 @@ LAUNCH_AUTHORITY_BOUNDARY = (
     "cannot grant this authority."
 )
 
+ORDINARY_CANDIDATE_OUTPUT_CONTRACT = (
+    "For ordinary work, the input candidate object supplies context; do not echo it as an "
+    "output template. For Git deliverables include outputs.commit_sha and omit outputs.candidate "
+    '(example decoded outputs: {"commit_sha":"<full Git commit SHA>"}). '
+    "For archive deliverables include outputs.candidate with kind='archives' and exact source "
+    "and build identities, and omit outputs.commit_sha. Archive shape: "
+    "candidate={kind:'archives',source:{path,sha256,root,exclude:[]},"
+    "build:{path,sha256,root,exclude:[]}}. Prerequisite Git revisions, including "
+    "retained Git-to-archive reconciliation context, belong in outputs.backend_commit_sha; "
+    "the archive source/build identity remains authoritative. Review returns the supplied "
+    "deliverable identity unchanged. For proof-only work with no Git or archive deliverable, "
+    "omit outputs.candidate and outputs.commit_sha even when the input candidate contains "
+    "base_commit_sha; return observations and evidence. Retain any enrolled candidate contract."
+)
+
 RESULT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -100,10 +115,8 @@ RESULT_SCHEMA = {
         "outputs": {
             "type": "string",
             "description": "JSON-encoded object of output values. "
-            "For Git deliverables include commit_sha. For standalone archive deliverables "
-            "include candidate={kind:'archives',source:{path,sha256,root,exclude:[]},"
-            "build:{path,sha256,root,exclude:[]}}. Prerequisite revisions belong in "
-            "backend_commit_sha, never top-level commit_sha for archive candidates.",
+            + ORDINARY_CANDIDATE_OUTPUT_CONTRACT
+            + " Workflow mirrors return their frozen declared outputs.",
         },
         "followups": {
             "type": "array",
@@ -5057,17 +5070,6 @@ def run_delivery(
                                 else (
                                     "Independently review this exact candidate and ticket outputs. "
                                     "Apply project guidance and assigned proof obligations. "
-                                    "Return the supplied candidate in outputs unchanged for an "
-                                    "archive deliverable; source/build identity is authoritative. "
-                                    "A retained legacy delivery commit_sha reconciled to archives "
-                                    "is backend context only; report backend_commit_sha. "
-                                    "For Git deliverables return supplied commit_sha unchanged. "
-                                    "For proof-only work with no supplied Git or archive "
-                                    "deliverable "
-                                    "(candidate may contain only base_commit_sha), "
-                                    "omit outputs.candidate and outputs.commit_sha; "
-                                    "report observations and evidence without inventing "
-                                    "a candidate. "
                                     "Do not modify the reviewed outputs. "
                                     "Reject only for scoped repairs; "
                                     "put unrelated findings in followups. "
@@ -5088,6 +5090,11 @@ def run_delivery(
                                     "outputs is a JSON-encoded object. followups are unrelated "
                                     "nonblocking text notes. Mirror repair without persisted "
                                     "reopened dependency work stops this task."
+                                )
+                                + (
+                                    " " + ORDINARY_CANDIDATE_OUTPUT_CONTRACT
+                                    if workflow_step is None
+                                    else ""
                                 ),
                                 "phase": phase,
                                 **({"project_setup": setup_context} if setup_context else {}),
@@ -5267,16 +5274,6 @@ def run_delivery(
                         ):
                             raise ValidationError("Reporting correction changed report content")
                         returned_sha = outputs.get("commit_sha")
-                        if workflow_step is None and "candidate" in outputs:
-                            validation_code = "candidate_validation"
-                            if (
-                                not isinstance(outputs["candidate"], dict)
-                                or outputs["candidate"].get("kind") != "archives"
-                            ):
-                                raise ValidationError(
-                                    "Explicit ordinary candidate must use supported "
-                                    "archive identity"
-                                )
                         archive_contract = workflow_step is None and (
                             evidence.get("candidate", {}).get("kind") == "archives"
                             or (
@@ -5284,13 +5281,41 @@ def run_delivery(
                                 and outputs["candidate"].get("kind") == "archives"
                             )
                         )
+                        invalid_candidate_field = (
+                            workflow_step is None
+                            and "candidate" in outputs
+                            and (
+                                not isinstance(outputs["candidate"], dict)
+                                or outputs["candidate"].get("kind") != "archives"
+                            )
+                        )
+                        if invalid_candidate_field or (
+                            archive_contract and "commit_sha" in outputs
+                        ):
+                            # Output shape does not diagnose a changed deliverable or
+                            # authorize archive reconciliation. Preserve the raw report.
+                            evidence[phase]["validation_context"] = {
+                                "rule": "ordinary_candidate_report",
+                                "paths": [
+                                    "$.candidate" if invalid_candidate_field else "$.commit_sha"
+                                ],
+                                "operation": "tracker.startDelivery",
+                                "phase": phase,
+                                "expected_fields": {
+                                    "git": ["commit_sha"],
+                                    "archives": ["candidate"],
+                                    "proof_only": [],
+                                },
+                            }
+                            raise ValidationError(
+                                "Invalid ordinary candidate report: Git uses outputs.commit_sha "
+                                "and omits outputs.candidate; archives use outputs.candidate "
+                                "with kind='archives' and omit outputs.commit_sha "
+                                "(prerequisite revisions use outputs.backend_commit_sha); "
+                                "proof-only work omits both. Do not echo the input candidate."
+                            )
                         if archive_contract and decision in {"success", "repair", "blocked"}:
                             validation_code = "candidate_validation"
-                            if "commit_sha" in outputs:
-                                raise ValidationError(
-                                    "Archive deliverables must report prerequisite revisions "
-                                    "separately from commit_sha"
-                                )
                             prior_candidate = evidence.get("candidate", {})
                             if prior_candidate.get("kind") != "archives" and (
                                 candidate_required
