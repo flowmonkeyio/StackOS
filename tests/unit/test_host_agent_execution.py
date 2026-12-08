@@ -217,6 +217,8 @@ def test_native_definition_settings_reach_supported_codex_config(tmp_path, monke
     "settings",
     [
         {"approval_policy": "never"},
+        {"approval_policy": "on-request"},
+        {"approvals_reviewer": "auto_review"},
         {"sandbox_mode": "danger-full-access"},
         {"sandbox_mode": None},
         {"features": {"apps": True}},
@@ -270,7 +272,9 @@ def test_source_sandbox_narrows_actual_native_command(
     if effective == "read-only":
         assert command[command.index("--sandbox") + 1] == "read-only"
         assert "--approve-for-me" not in command
-        assert 'approval_policy="never"' in command
+        assert 'approval_policy="on-request"' in command
+        assert 'approvals_reviewer="auto_review"' in command
+        assert 'approval_policy="never"' not in command
     else:
         assert "--approve-for-me" in command and "--sandbox" not in command
     config = [tomllib.loads(command[i + 1]) for i, arg in enumerate(command) if arg == "-c"]
@@ -1252,7 +1256,9 @@ def test_harness_settings_are_inherited_and_read_only_is_forwarded(
         assert not any(arg.startswith("model=") for arg in command)
         assert not any(arg.startswith("model_reasoning_effort=") for arg in command)
         assert command[command.index("--sandbox") + 1] == "read-only"
-        assert 'approval_policy="never"' in command
+        assert 'approval_policy="on-request"' in command
+        assert 'approvals_reviewer="auto_review"' in command
+        assert 'approval_policy="never"' not in command
         assert "--approve-for-me" not in command
         Path(command[command.index("-o") + 1]).write_text('{"summary": "pass"}', encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")

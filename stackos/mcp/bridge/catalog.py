@@ -20,6 +20,7 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
     return [
         {
             "name": _TOOLBOX_DESCRIBE_TOOL,
+            "annotations": {"readOnlyHint": True, "idempotentHint": True},
             "description": (
                 "Describe StackOS daemon tools available through the bridge for the current "
                 "workspace, setup context, workflow, or run-plan step. Use this before "
@@ -59,6 +60,7 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
         },
         {
             "name": _TOOLBOX_CALL_TOOL,
+            "annotations": {"readOnlyHint": False, "idempotentHint": False},
             "description": (
                 "Call one daemon tool by name through the scoped StackOS toolbox. The bridge "
                 "permits setup/workflow tools and the active run-plan step's allowed tools; "

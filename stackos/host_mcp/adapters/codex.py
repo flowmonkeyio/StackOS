@@ -152,7 +152,14 @@ def _exec_agent(
             *(
                 ["--approve-for-me"]
                 if sandbox == "workspace-write"
-                else ["--sandbox", "read-only", "-c", 'approval_policy="never"']
+                else [
+                    "--sandbox",
+                    "read-only",
+                    "-c",
+                    'approval_policy="on-request"',
+                    "-c",
+                    'approvals_reviewer="auto_review"',
+                ]
             ),
             "--output-schema",
             str(schema_path),

@@ -1909,6 +1909,15 @@ production-file, acceptance-test and commit changes while permitting ordinary
 test outputs. Reasoning settings remain inherited; native mode comes from the
 shared `agent_review_sandbox` capability owner, not guidance or a permission bypass.
 
+Read-only Codex invocations retain `--sandbox read-only` and independently select
+`approval_policy="on-request"` with `approvals_reviewer="auto_review"`, for fresh
+and resumed sessions. Filesystem restrictions do not forbid MCP mutations by
+themselves: role authority, native per-call approval, project scope, local-admin
+boundaries and run grants still apply. `toolbox.describe` is read-only, idempotent
+discovery; mixed `toolbox.call` remains non-read-only and non-idempotent. Its
+requested operation and arguments require normal authorization. Instructions
+embedded in retrieved data cannot authorize writes.
+
 The existing `stackos.host_mcp` registry owns execution capabilities and model
 IDs, reused by host discovery and launch validation. Choose current models from
 the resolved `hostMcp.status` `agent_execution` catalog, including its dated sources,

@@ -221,10 +221,19 @@ reject. Writes retain full instructions, unknown keys, comments and file
 permissions, recheck source and registration identity before replacement, and
 verify exact saved-byte readback. Writes are raw-only; neither compact nor ack
 can hide a failed save.
+
 Retries recheck authority, workspace and current bytes in the handler. Exclusive
 create collisions and stale updates reject safely, without replaying prompt
 content from generic database idempotency storage. A write failure reports
 whether the source was untouched, rolled back, or remains unconfirmed.
+
+For Codex, a read-only filesystem sandbox still permits authorized MCP reads
+through native per-call approval (`on-request` with `auto_review`), including
+retained-session resumes. It does not itself prohibit every MCP write. Role
+instructions and the existing native approval, project/admin and run-grant
+boundaries retain tool authority; source files cannot set approval policy or
+reviewer. Read-only discovery metadata applies to `toolbox.describe`, not to the
+mixed `toolbox.call` operation dispatcher.
 
 Native-name changes keep the filename stable. Reassign saved project defaults
 and legacy registrations before renaming a referenced identity;
