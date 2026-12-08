@@ -44,6 +44,8 @@ MAX_UPLOAD_HEADER_COUNT = 8
 MAX_UPLOAD_HEADER_SIZE = 4096
 MAX_UPLOAD_JSON_DEPTH = 32
 _MAX_DB_INT32 = 2**31 - 1
+_MAX_CONTENT_LENGTH_HEADER_LEN = 64
+_MAX_CONTENT_LENGTH_DIGITS = 32
 _MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 _ALLOWED_UPLOAD_FIELDS = frozenset(
     {
@@ -341,6 +343,18 @@ def _parse_positive_int(value: str, *, field: str, max_value: int = _MAX_DB_INT3
     return parsed
 
 
+def _parse_content_length(value: str) -> int:
+    """Parse an HTTP Content-Length header without database int4 field limits."""
+    if len(value) > _MAX_CONTENT_LENGTH_HEADER_LEN:
+        raise ValidationError("Content-Length header is too long")
+    stripped = value.strip(" \t")
+    if not stripped or not stripped.isascii() or not stripped.isdigit():
+        raise ValidationError("Content-Length must be a non-negative integer")
+    if len(stripped) > _MAX_CONTENT_LENGTH_DIGITS:
+        raise ValidationError("Content-Length header is too long")
+    return int(stripped)
+
+
 def _reject_non_finite_json(token: str) -> Any:
     raise ValueError(f"non-finite JSON constant: {token}")
 
@@ -499,7 +513,7 @@ async def _stream_multipart_upload(
     max_wire_bytes = max_upload_bytes + MAX_UPLOAD_METADATA_BYTES + _MAX_MULTIPART_OVERHEAD_BYTES
     raw_content_length = request.headers.get("content-length")
     if raw_content_length is not None:
-        cl_value = _parse_non_negative_int(raw_content_length, field="Content-Length")
+        cl_value = _parse_content_length(raw_content_length)
         if cl_value > max_wire_bytes:
             raise UploadTooLargeError(
                 f"upload exceeds maximum allowed size of {max_upload_bytes} bytes",

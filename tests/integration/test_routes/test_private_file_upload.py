@@ -21,7 +21,14 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import text
 from sqlmodel import Session, select
+from starlette.requests import Request
 
+from stackos.artifacts.files import (
+    _MAX_MULTIPART_OVERHEAD_BYTES,
+    MAX_UPLOAD_METADATA_BYTES,
+    UploadTooLargeError,
+    _stream_multipart_upload,
+)
 from stackos.auth import derive_ui_token
 from stackos.config import Settings
 from stackos.db.models import Artifact, IdempotencyKey, Project, UserSession
@@ -1259,6 +1266,169 @@ def test_direct_repository_rejects_out_of_range_ids_and_unsafe_json(api, project
     finally:
         if staged.exists():
             staged.unlink()
+
+
+def test_content_length_wire_allowance_and_malformed_header_bounds(tmp_path: Path) -> None:
+    max_file_bytes = 2**31 - 1
+    assert Settings(max_upload_bytes=max_file_bytes).max_upload_bytes == max_file_bytes
+    max_wire_bytes = max_file_bytes + MAX_UPLOAD_METADATA_BYTES + _MAX_MULTIPART_OVERHEAD_BYTES
+    assert max_wire_bytes == 2147614719
+
+    boundary = "stackos-r4-boundary"
+    tiny_body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="tiny.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n"
+        "\r\n"
+        "ok\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+    asset_root = tmp_path / "assets"
+    uploads_dir = asset_root / "uploads"
+    uploads_dir.mkdir(parents=True)
+
+    def _make_request(content_length: str) -> tuple[Request, list[bool]]:
+        stream_read: list[bool] = []
+        sent = False
+
+        async def _receive() -> dict[str, object]:
+            nonlocal sent
+            stream_read.append(True)
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": tiny_body, "more_body": False}
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/v1/projects/1/files/upload",
+            "raw_path": b"/api/v1/projects/1/files/upload",
+            "query_string": b"",
+            "headers": [
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode("latin-1")),
+                (b"content-length", content_length.encode("latin-1")),
+            ],
+        }
+        return Request(scope, _receive), stream_read
+
+    # Permitted multipart overhead above int4 max (up to max_wire_bytes) enters streaming cleanly
+    for allowed_cl in (str(max_file_bytes + 100), str(max_wire_bytes)):
+        req, stream_read = _make_request(allowed_cl)
+        streamed = asyncio.run(
+            _stream_multipart_upload(
+                req,
+                asset_root=asset_root,
+                uploads_dir=uploads_dir,
+                max_upload_bytes=max_file_bytes,
+            )
+        )
+        try:
+            assert stream_read, allowed_cl
+            assert streamed.file_bytes == 2
+            assert streamed.temp_path.read_bytes() == b"ok"
+        finally:
+            if streamed.temp_path.exists():
+                streamed.temp_path.unlink()
+
+    # Valid Content-Length exceeding max_wire_bytes rejects via UploadTooLargeError (413) early
+    for oversized_cl in (str(max_wire_bytes + 1), str(2**63)):
+        req, stream_read = _make_request(oversized_cl)
+        with pytest.raises(UploadTooLargeError) as exc_info:
+            asyncio.run(
+                _stream_multipart_upload(
+                    req,
+                    asset_root=asset_root,
+                    uploads_dir=uploads_dir,
+                    max_upload_bytes=max_file_bytes,
+                )
+            )
+        assert exc_info.value.max_bytes == max_file_bytes
+        assert stream_read == [], oversized_cl
+
+    # Malformed and numerically abusive Content-Length headers reject via ValidationError (422)
+    for bad_cl in (
+        "",
+        "   ",
+        "-1",
+        "+10",
+        "abc",
+        "10, 10",
+        "12.5",
+        "9" * 5000,
+        "0" * 5000 + "1",
+        " " * 100 + "10",
+    ):
+        req, stream_read = _make_request(bad_cl)
+        with pytest.raises(ValidationError):
+            asyncio.run(
+                _stream_multipart_upload(
+                    req,
+                    asset_root=asset_root,
+                    uploads_dir=uploads_dir,
+                    max_upload_bytes=max_file_bytes,
+                )
+            )
+        assert stream_read == [], bad_cl
+
+    assert list(uploads_dir.iterdir()) == []
+
+
+def test_content_length_http_route_maps_max_cap_413_and_malformed_422(
+    api, project_id: int, monkeypatch
+) -> None:
+    max_file_bytes = 2**31 - 1
+    max_wire_bytes = max_file_bytes + MAX_UPLOAD_METADATA_BYTES + _MAX_MULTIPART_OVERHEAD_BYTES
+    monkeypatch.setattr(api.app.state.settings, "max_upload_bytes", max_file_bytes)
+
+    boundary = "stackos-r4-http"
+    tiny_body = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="tiny.bin"\r\n'
+        "Content-Type: application/octet-stream\r\n"
+        "\r\n"
+        "ok\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+
+    async def _send_with_cl(content_length: str) -> httpx.Response:
+        async def _body_gen():
+            yield tiny_body
+
+        headers = {
+            **dict(api.headers),
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": content_length,
+        }
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api.app),
+            base_url=str(api.base_url),
+        ) as async_client:
+            return await async_client.post(
+                f"/api/v1/projects/{project_id}/files/upload",
+                headers=headers,
+                content=_body_gen(),
+            )
+
+    over = asyncio.run(_send_with_cl(str(max_wire_bytes + 1)))
+    assert over.status_code == 413, over.text
+    assert over.json()["detail"]["code"] == "payload_too_large"
+    assert over.json()["detail"]["max_bytes"] == max_file_bytes
+
+    for bad_cl in ("-1", "abc", "9" * 5000):
+        bad = asyncio.run(_send_with_cl(bad_cl))
+        assert bad.status_code == 422, (bad_cl, bad.status_code, bad.text)
+        assert bad.json()["code"] == -32602
+
+    assert _uploads_files(api.app.state.settings, project_id, server=False) == []
+
+    allowed = asyncio.run(_send_with_cl(str(max_wire_bytes)))
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["data"]["bytes"] == 2
+    assert len(_uploads_files(api.app.state.settings, project_id, server=False)) == 1
 
 
 def test_concurrent_identical_uploads_serialize_cleanly(api, project_id: int) -> None:
