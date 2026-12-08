@@ -9897,16 +9897,71 @@ export interface components {
             /** Ticket Key */
             ticket_key: string;
         };
+        /** TrackerDetailPageOut */
+        TrackerDetailPageOut: {
+            /** Content Part */
+            content_part: string;
+            /**
+             * Content Type
+             * @default application/json
+             * @constant
+             */
+            content_type: "application/json";
+            /**
+             * Encoding
+             * @default utf-8
+             * @constant
+             */
+            encoding: "utf-8";
+            /** Field */
+            field: string;
+            /** Has More */
+            has_more: boolean;
+            /**
+             * Kind
+             * @default tracker_detail
+             * @constant
+             */
+            kind: "tracker_detail";
+            /** Next Offset Bytes */
+            next_offset_bytes: number | null;
+            /** Offset Bytes */
+            offset_bytes: number;
+            /** Project Id */
+            project_id: number;
+            /** Read Revision */
+            read_revision: number;
+            /** Returned Bytes */
+            returned_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** Task Key */
+            task_key: string;
+            /**
+             * Ticket Key
+             * @default null
+             */
+            ticket_key: string | null;
+            /** Total Bytes */
+            total_bytes: number;
+            /** Tracker Id */
+            tracker_id: number;
+            /** Value Complete */
+            value_complete: boolean;
+        };
         /**
          * TrackerGetInput
          * @example {
-         *       "include_graph": true,
-         *       "project_id": 1
+         *       "include_graph": false,
+         *       "page_size": 20,
+         *       "project_id": 1,
+         *       "task_index_only": true
          *     }
          * @example {
          *       "include_graph": false,
+         *       "page_size": 20,
          *       "project_id": 1,
-         *       "response_mode": "raw",
+         *       "response_mode": "compact",
          *       "task_index_only": true,
          *       "task_statuses": [
          *         "not-started",
@@ -9940,6 +9995,26 @@ export interface components {
              */
             dependency_ticket_key: string | null;
             /**
+             * Detail Field
+             * @default null
+             */
+            detail_field: string | null;
+            /**
+             * Detail Max Bytes
+             * @default 8192
+             */
+            detail_max_bytes: number;
+            /**
+             * Detail Offset Bytes
+             * @default 0
+             */
+            detail_offset_bytes: number;
+            /**
+             * Detail Sha256
+             * @default null
+             */
+            detail_sha256: string | null;
+            /**
              * Expected Etag
              * @default null
              */
@@ -9956,6 +10031,16 @@ export interface components {
             include_graph: boolean;
             /** @default null */
             metric_demand: components["schemas"]["TrackerMetricDemand"] | null;
+            /**
+             * Page Cursor
+             * @default null
+             */
+            page_cursor: string | null;
+            /**
+             * Page Size
+             * @default null
+             */
+            page_size: number | null;
             /** Project Id */
             project_id: number;
             /**
@@ -10201,6 +10286,41 @@ export interface components {
             /** Rank */
             rank: number;
         };
+        /** TrackerReadPageOut */
+        TrackerReadPageOut: {
+            /**
+             * Consistency
+             * @default revision_fenced
+             * @constant
+             */
+            consistency: "revision_fenced";
+            /**
+             * Entity Kind
+             * @enum {string}
+             */
+            entity_kind: TrackerReadPageOutEntity_kind;
+            /** Has More */
+            has_more: boolean;
+            /**
+             * Next Cursor
+             * @default null
+             */
+            next_cursor: string | null;
+            /** Page Size */
+            page_size: number;
+            /** Read Revision */
+            read_revision: number;
+            /**
+             * Relation Scope
+             * @default none
+             * @enum {string}
+             */
+            relation_scope: TrackerReadPageOutRelation_scope;
+            /** Returned Count */
+            returned_count: number;
+            /** Total Matching */
+            total_matching: number;
+        };
         /** TrackerReorderTaskInput */
         TrackerReorderTaskInput: {
             /** Anchor Task Key */
@@ -10257,6 +10377,8 @@ export interface components {
              * @enum {string}
              */
             metric_scope: TrackerSnapshotOutMetric_scope;
+            /** @default null */
+            page: components["schemas"]["TrackerReadPageOut"] | null;
             /** Priorities */
             priorities: components["schemas"]["TrackerPriorityOut"][];
             /**
@@ -12435,6 +12557,7 @@ export type SchemaTrackerAgentStatsInput = components['schemas']['TrackerAgentSt
 export type SchemaTrackerAgentStatsOut = components['schemas']['TrackerAgentStatsOut'];
 export type SchemaTrackerConfigureDeliveryInput = components['schemas']['TrackerConfigureDeliveryInput'];
 export type SchemaTrackerDependencyOut = components['schemas']['TrackerDependencyOut'];
+export type SchemaTrackerDetailPageOut = components['schemas']['TrackerDetailPageOut'];
 export type SchemaTrackerGetInput = components['schemas']['TrackerGetInput'];
 export type SchemaTrackerGraphEdgeOut = components['schemas']['TrackerGraphEdgeOut'];
 export type SchemaTrackerGraphNodeOut = components['schemas']['TrackerGraphNodeOut'];
@@ -12444,6 +12567,7 @@ export type SchemaTrackerLinkOut = components['schemas']['TrackerLinkOut'];
 export type SchemaTrackerMetricDemand = components['schemas']['TrackerMetricDemand'];
 export type SchemaTrackerPlaceTaskInput = components['schemas']['TrackerPlaceTaskInput'];
 export type SchemaTrackerPriorityOut = components['schemas']['TrackerPriorityOut'];
+export type SchemaTrackerReadPageOut = components['schemas']['TrackerReadPageOut'];
 export type SchemaTrackerReorderTaskInput = components['schemas']['TrackerReorderTaskInput'];
 export type SchemaTrackerSnapshotOut = components['schemas']['TrackerSnapshotOut'];
 export type SchemaTrackerSummaryOut = components['schemas']['TrackerSummaryOut'];
@@ -16560,6 +16684,14 @@ export enum TrackerPlaceTaskInputResponse_mode {
     raw = "raw",
     standard = "standard",
     verbose = "verbose"
+}
+export enum TrackerReadPageOutEntity_kind {
+    tasks = "tasks",
+    tickets = "tickets"
+}
+export enum TrackerReadPageOutRelation_scope {
+    none = "none",
+    returned_tickets = "returned_tickets"
 }
 export enum TrackerReorderTaskInputPlacement {
     before = "before",

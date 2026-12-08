@@ -4,13 +4,24 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast, get_args
 
 from pydantic import BaseModel
-from pydantic.json_schema import models_json_schema
+from pydantic.json_schema import JsonSchemaMode, models_json_schema
 
 from stackos.operations.registry import build_operation_registry
 from stackos.server import create_app
+
+
+def _contract_models(model: Any) -> Iterator[type[BaseModel]]:
+    """Keep the named models of registry output unions in generated UI types."""
+    if isinstance(model, type) and issubclass(model, BaseModel):
+        yield model
+    else:
+        for member in get_args(model):
+            yield from _contract_models(member)
 
 
 def main() -> int:
@@ -23,8 +34,8 @@ def main() -> int:
     # The generic operation REST route intentionally has a dynamic envelope.
     # Include the registry-owned contracts used by the local console so
     # the UI does not maintain a second copy of durable job/receipt schemas.
-    models = [
-        (model, mode)
+    models: list[tuple[type[BaseModel], JsonSchemaMode]] = [
+        (model, cast(JsonSchemaMode, mode))
         for spec in build_operation_registry().by_surface("rest")
         if (
             spec.name.startswith("actionCall.")
@@ -53,11 +64,11 @@ def main() -> int:
             or spec.grant_policy in {"local-admin-console-read", "local-admin-console-write"}
             or spec.name == "localAgentChat.createMessage"
         )
-        for model, mode in (
+        for contract, mode in (
             (spec.input_model, "validation"),
             (spec.output_model, "serialization"),
         )
-        if isinstance(model, type) and issubclass(model, BaseModel)
+        for model in _contract_models(contract)
     ]
     _, operation_schema = models_json_schema(models, ref_template="#/components/schemas/{model}")
     components = document.setdefault("components", {}).setdefault("schemas", {})

@@ -306,6 +306,15 @@ def test_tracker_mcp_metrics_match_task_ticket_and_project_scopes(
         },
     )["data"]["totals"]
     for mode in ("raw", "compact"):
+        expected_usage = (
+            expected
+            if mode == "raw"
+            else {
+                **{key: value for key, value in expected.items() if key != "samples"},
+                "samples_included": False,
+                "available_sample_count": len(expected["samples"]),
+            }
+        )
         index = mcp_client.call_tool_structured(
             "tracker.get",
             {
@@ -327,8 +336,8 @@ def test_tracker_mcp_metrics_match_task_ticket_and_project_scopes(
             },
         )
         focused = focused.get("data", focused)
-        assert index["tasks"][0]["agent_stats"] == expected
-        assert focused["tasks"][0]["agent_stats"] == expected
+        assert index["tasks"][0]["agent_stats"] == expected_usage
+        assert focused["tasks"][0]["agent_stats"] == expected_usage
         assert focused["tickets"][0]["agent_stats"]["reported_usage"]["total"] == 100
         brief = mcp_client.call_tool_structured(
             "tracker.brief",
@@ -339,9 +348,55 @@ def test_tracker_mcp_metrics_match_task_ticket_and_project_scopes(
             },
         )
         brief = brief.get("data", brief)
-        assert brief["task"]["agent_stats"] == expected
+        assert brief["task"]["agent_stats"] == expected_usage
         assert brief["ticket"]["agent_stats"]["reported_usage"]["total"] is None
         assert brief["ticket"]["agent_stats"]["coverage"]["usage_status"] == "unavailable"
+
+
+def test_tracker_pages_and_detail_chunks_cross_canonical_mcp_surface(mcp_client, seeded_project):
+    from stackos.repositories.tracker import TrackerRepository
+
+    project_id = int(seeded_project["data"]["id"])
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        repo = TrackerRepository(session)
+        for key in ("bounded-a", "bounded-b", "bounded-c"):
+            repo.create_task(
+                project_id=project_id, key=key, title=key, context_json={"text": "😀" * 10}
+            )
+    args = {
+        "project_id": project_id,
+        "task_index_only": True,
+        "include_graph": False,
+        "page_size": 2,
+        "response_mode": "compact",
+    }
+    first = mcp_client.call_tool_structured("tracker.get", args)
+    first = first.get("data", first)
+    assert first["page"]["total_matching"] == 3
+    assert len(first["tasks"]) == 2
+    second = mcp_client.call_tool_structured(
+        "tracker.get", {**args, "page_cursor": first["page"]["next_cursor"]}
+    )
+    second = second.get("data", second)
+    assert second["page"]["has_more"] is False
+    assert second["scope_complete"] is False
+    for mode in ("raw", "compact"):
+        detail = mcp_client.call_tool_structured(
+            "tracker.get",
+            {
+                "project_id": project_id,
+                "task_key": "bounded-a",
+                "task_index_only": True,
+                "include_graph": False,
+                "detail_field": "context_json",
+                "detail_max_bytes": 4,
+                "response_mode": mode,
+            },
+        )
+        detail = detail.get("data", detail)
+        assert detail["kind"] == "tracker_detail"
+        assert detail["has_more"] is True
+        assert 0 < detail["returned_bytes"] <= 4
 
 
 def _workflow_two_step_plan_json() -> dict:

@@ -1667,7 +1667,10 @@ def test_antigravity_public_names_use_canonical_dispatch(
 
     # Aliases cannot expose hidden operations or turn underscored inner names into grants.
     for name in ("project_get", "unknown_tool"):
-        assert _is_bridge_scope_error(_tool_call(proxy, client, name, {"project_id": project}))
+        response = _tool_call(proxy, client, name, {"project_id": project})
+        assert response["result"]["isError"] is True
+        assert _structured(response)["code"] == -32601
+        assert _structured(response)["data"]["reason"] == "unknown_tool"
     denied_inner = call(
         "toolbox.call", {"tool_name": "project_get", "arguments": {"project_id": project}}
     )

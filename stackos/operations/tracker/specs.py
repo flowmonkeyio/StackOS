@@ -110,6 +110,7 @@ from stackos.repositories.tracker.inspection_schema import TaskActivityOut, Task
 from stackos.repositories.tracker.schema import (
     ActiveTasksOut,
     TrackerAgentStatsOut,
+    TrackerDetailPageOut,
     TrackerTaskBoardOut,
 )
 
@@ -655,7 +656,7 @@ def operation_specs() -> list[OperationSpec]:
                 "Fetch a task index or filtered tasks, tickets, relations, and graph projection."
             ),
             input_model=TrackerGetInput,
-            output_model=TrackerSnapshotOut,
+            output_model=TrackerSnapshotOut | TrackerDetailPageOut,
             handler=tracker_get,
             purpose=(
                 "Use this for UI rendering, list review by task/ticket ids, or when "
@@ -679,7 +680,15 @@ def operation_specs() -> list[OperationSpec]:
                 "task/ticket keys including any caller overscan; empty demand computes no metrics. "
                 "Unrequested metrics are null, not zero or Live. Use task_index_only with "
                 "include_graph=false for discovery; selected graph reads require task_key. "
-                "Full/default and raw agent inspection retain complete primary contracts."
+                "Full/default and raw agent inspection retain complete primary contracts. "
+                "For agent inventory use page_size=20, include_graph=false, projection=full; "
+                "task_index_only pages tasks, or task_key pages that task's tickets. Follow "
+                "page.next_cursor with the same query; a changed revision requires restarting. "
+                "scope_complete describes this response, not accumulated pages. Compact usage "
+                "retains totals/coverage and omits samples with exact usage_detail read hints. "
+                "For an oversized record select task_key plus task_index_only=true, or one "
+                "ticket_keys entry, and detail_field naming a top-level field. Reassemble "
+                "content_part UTF-8 bytes using next_offset_bytes/detail_sha256; verify total/hash."
             ),
             examples=(
                 OperationExample(
@@ -694,22 +703,24 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
                 OperationExample(
-                    title="Load the complete operator task index",
+                    title="Page the agent task inventory",
                     arguments={
                         "project_id": 1,
                         "task_index_only": True,
                         "include_graph": False,
-                        "response_mode": "raw",
+                        "page_size": 20,
+                        "response_mode": "compact",
                     },
                 ),
                 OperationExample(
-                    title="Load aggregate summaries for open tasks",
+                    title="Page aggregate summaries for open tasks",
                     arguments={
                         "project_id": 1,
                         "task_index_only": True,
                         "task_statuses": ["not-started", "in-progress"],
                         "include_graph": False,
-                        "response_mode": "raw",
+                        "page_size": 20,
+                        "response_mode": "compact",
                     },
                 ),
                 OperationExample(
