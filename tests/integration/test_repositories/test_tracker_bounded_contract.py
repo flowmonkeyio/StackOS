@@ -164,11 +164,14 @@ def test_ticket_page_filters_and_empty_selection_keep_truthful_totals(session, p
     assert empty.scope_complete is True
 
 
+@pytest.mark.parametrize("ticket_page", [False, True])
 def test_change_during_hydration_does_not_return_mixed_revision_page(
-    session, project_id, monkeypatch
+    session, project_id, monkeypatch, ticket_page
 ):
     repo = TrackerRepository(session)
     repo.create_task(project_id=project_id, key="race", title="Before")
+    if ticket_page:
+        repo.create_ticket(project_id=project_id, task_key="race", key="child", title="Child")
     original = repo._task_out_many
 
     def changed(tracker, rows, **kwargs):
@@ -181,4 +184,33 @@ def test_change_during_hydration_does_not_return_mixed_revision_page(
 
     monkeypatch.setattr(repo, "_task_out_many", changed)
     with pytest.raises(ValidationError, match="revision"):
-        repo.get(project_id=project_id, task_index_only=True, include_graph=False, page_size=1)
+        repo.get(
+            project_id=project_id,
+            task_index_only=not ticket_page,
+            task_key="race" if ticket_page else None,
+            include_graph=False,
+            page_size=1,
+        )
+
+
+def test_ticket_page_refreshes_held_parent_after_external_update(session, project_id):
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="parent", title="Before")
+    repo.create_ticket(project_id=project_id, task_key="parent", key="child", title="Child")
+    tracker = repo._tracker_or_none(project_id=project_id)
+    held_parent = repo._task_by_key(tracker.id, "parent")
+    assert held_parent.title == "Before"
+
+    with Session(session.get_bind()) as writer:
+        TrackerRepository(writer).update_task(
+            project_id=project_id,
+            task_key="parent",
+            patch_json={"title": "After", "context_json": {"revision": "current"}},
+        )
+
+    page = repo.get(project_id=project_id, task_key="parent", include_graph=False, page_size=1)
+    assert page.scope_complete is True
+    assert page.page.read_revision == page.tracker.rev
+    assert page.tasks[0].title == "After"
+    assert page.tasks[0].context_json == {"revision": "current"}
+    assert page.tickets[0].task_key == "parent"

@@ -145,6 +145,9 @@ def bounded_get(repo: Any, args: dict[str, Any]) -> TrackerSnapshotOut | Tracker
     task_filters = [TrackerTask.tracker_id == tracker.id]
     if args.get("task_key"):
         task = repo._task_by_key(tracker.id, args["task_key"])
+        # Ticket rows do not refresh the joined parent in the identity map.
+        # Keep its primary fields inside the same revision fence as the page.
+        repo._s.refresh(task)
         task_filters.append(TrackerTask.id == task.id)
     if args.get("task_statuses"):
         task_filters.append(col(TrackerTask.status).in_(args["task_statuses"]))
