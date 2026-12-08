@@ -480,13 +480,6 @@ def fake_native_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     # Native version probing is exercised separately by usage-contract fixtures.
     monkeypatch.setattr(claude_code, "_native_version", lambda *_: "2.1.277 (Claude Code)")
     monkeypatch.setattr(antigravity_execution, "resolve_antigravity_bin", lambda: "/fake/agy")
-    from stackos.host_mcp.agent_execution import execute_json_agent
-
-    def execute_fixture(*args, **kwargs):
-        kwargs.pop("timeout", None)
-        return execute_json_agent(*args, **kwargs)
-
-    monkeypatch.setattr(antigravity_execution, "execute_json_agent", execute_fixture)
     monkeypatch.setattr(hermes, "resolve_hermes_bin", lambda: "/fake/hermes")
     monkeypatch.setattr(grok, "resolve_grok_bin", lambda _home: "/fake/grok")
 
