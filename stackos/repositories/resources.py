@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from contextlib import ExitStack
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from stackos.db.models import (
     DurableActionArtifact,
     DurableActionItem,
     DurableActionItemStatus,
+    IdempotencyKey,
     Plugin,
     Project,
     ProjectPlugin,
@@ -528,7 +531,13 @@ class ArtifactRepository:
         self._s = session
 
     def create_generated_file(
-        self, *, asset_root: Path, path: Path, project_id: int, **artifact: Any
+        self,
+        *,
+        asset_root: Path,
+        path: Path,
+        project_id: int,
+        commit: bool = True,
+        **artifact: Any,
     ) -> Envelope[ArtifactOut]:
         """Producer-only custody for one regular file, never inferred from provenance.
 
@@ -539,7 +548,164 @@ class ArtifactRepository:
         custody = self._generated_file_custody(
             asset_root=asset_root, path=path, project_id=project_id, uri=artifact.get("uri")
         )
-        return self._create(project_id=project_id, _managed_file_json=custody, **artifact)
+        return self._create(
+            project_id=project_id,
+            _managed_file_json=custody,
+            commit=commit,
+            **artifact,
+        )
+
+    def create_uploaded_file(
+        self,
+        *,
+        asset_root: Path,
+        path: Path,
+        project_id: int,
+        kind: str,
+        uri: str,
+        size_bytes: int,
+        sha256: str,
+        request_sha256: str,
+        plugin_slug: str | None = None,
+        resource_record_id: int | None = None,
+        status: str = "draft",
+        name: str | None = None,
+        mime_type: str | None = None,
+        metadata_json: dict[str, Any] | None = None,
+        provenance_json: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        run_id: int | None = None,
+        authorize_in_tx: Callable[[], int | None] | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Atomically persist one uploaded artifact and optional fingerprint-verified receipt.
+
+        Returns ``(response_payload, replayed)``. Callers must unlink ``path`` whenever
+        ``replayed`` is ``True`` or this method raises.
+        """
+        if not isinstance(kind, str) or not kind.strip() or len(kind) > 80:
+            raise ValidationError("kind must be a non-empty string of at most 80 characters")
+        if not isinstance(uri, str) or not uri or len(uri) > 2048:
+            raise ValidationError("uri must be a non-empty string of at most 2048 characters")
+        if name is not None and (not isinstance(name, str) or len(name) > 300):
+            raise ValidationError("name must be at most 300 characters")
+        if mime_type is not None and (
+            not isinstance(mime_type, str) or not mime_type.strip() or len(mime_type) > 160
+        ):
+            raise ValidationError("mime_type must be a non-empty string of at most 160 characters")
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or len(idempotency_key) > 120
+        ):
+            raise ValidationError(
+                "idempotency_key must be a non-empty string of at most 120 characters"
+            )
+        if type(size_bytes) is not int or size_bytes < 0:
+            raise ValidationError("size_bytes must be a non-negative integer")
+        if metadata_json is not None and (
+            "path" in metadata_json or "absolute_path" in metadata_json
+        ):
+            raise ValidationError("metadata_json must not include path or absolute_path")
+        status = self._validate_status(status)
+
+        # Sync built-in catalog BEFORE opening the serialized upload transaction so
+        # plugin upsert commits cannot split the atomic upload transaction.
+        self._sync_catalog()
+        if self._s.new or self._s.dirty or self._s.deleted:
+            raise ValidationError("artifact upload requires a clean repository transaction")
+        if self._s.in_transaction():
+            self._s.rollback()
+
+        from stackos.repositories.project_access import require_project
+        from stackos.repositories.projects import ProjectRepository
+
+        try:
+            connection = self._s.connection()
+            if connection.dialect.name != "postgresql":
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            self._s.expire_all()
+            ProjectRepository(self._s).require_available(project_id, reserve=True)
+            require_project(self._s, project_id)
+            if authorize_in_tx is not None:
+                run_id = authorize_in_tx()
+            if resource_record_id is not None:
+                record = self._s.get(ResourceRecord, resource_record_id)
+                if record is None or record.project_id != project_id:
+                    raise NotFoundError("project or child not found")
+            if idempotency_key is not None:
+                prior = self._s.exec(
+                    select(IdempotencyKey).where(
+                        col(IdempotencyKey.project_id) == project_id,
+                        col(IdempotencyKey.tool_name) == "artifact.upload",
+                        col(IdempotencyKey.idempotency_key) == idempotency_key,
+                    )
+                ).first()
+                if prior is not None:
+                    saved = prior.response_json
+                    if not isinstance(saved, dict) or not isinstance(saved.get("data"), dict):
+                        raise ConflictError(
+                            "idempotency key is already in use",
+                            data={"project_id": project_id, "idempotency_key": idempotency_key},
+                        )
+                    if saved["data"].get("request_sha256") != request_sha256:
+                        raise ConflictError(
+                            "idempotency key belongs to a different file upload",
+                            data={"project_id": project_id, "idempotency_key": idempotency_key},
+                        )
+                    replay = deepcopy(saved)
+                    replay["data"]["replayed"] = True
+                    self._s.commit()
+                    return replay, True
+            env = self.create_generated_file(
+                asset_root=asset_root,
+                path=path,
+                project_id=project_id,
+                commit=False,
+                kind=kind,
+                uri=uri,
+                plugin_slug=plugin_slug,
+                resource_record_id=resource_record_id,
+                status=status,
+                name=name,
+                mime_type=mime_type,
+                size_bytes=size_bytes,
+                metadata_json=metadata_json,
+                provenance_json=provenance_json,
+            )
+            artifact = env.data
+            payload: dict[str, Any] = {
+                "data": {
+                    "artifact": artifact.model_dump(mode="json"),
+                    "artifact_id": artifact.id,
+                    "project_id": project_id,
+                    "uri": artifact.uri,
+                    "download_uri": f"/api/v1/projects/{project_id}/files/artifact/{artifact.id}",
+                    "filename": path.name,
+                    "content_type": artifact.mime_type or "application/octet-stream",
+                    "bytes": size_bytes,
+                    "sha256": sha256,
+                    "idempotency_key": idempotency_key,
+                    "request_sha256": request_sha256,
+                    "replayed": False,
+                },
+                "run_id": run_id,
+                "project_id": project_id,
+            }
+            if idempotency_key is not None:
+                self._s.add(
+                    IdempotencyKey(
+                        project_id=project_id,
+                        tool_name="artifact.upload",
+                        idempotency_key=idempotency_key,
+                        run_id=run_id,
+                        response_json=payload,
+                    )
+                )
+            self._s.commit()
+            return payload, False
+        except Exception:
+            self._s.rollback()
+            raise
 
     @staticmethod
     def _generated_file_custody(
@@ -555,6 +721,8 @@ class ArtifactRepository:
         if uri != "/generated-assets/" + relative.as_posix():
             raise ValidationError("generated artifact URI must identify its actual file")
         parts = relative.parts
+        if parts[0] == "projects" and (len(parts) < 3 or parts[1] != str(project_id)):
+            raise ValidationError("generated project file belongs to another project root")
         if parts[0] in {"action-outputs", "imap-transfers", "stripe-invoice-transfers"} and (
             len(parts) < 3 or parts[1] != f"project-{project_id}"
         ):
@@ -740,8 +908,10 @@ class ArtifactRepository:
         metadata_json: dict[str, Any] | None = None,
         provenance_json: dict[str, Any] | None = None,
         _managed_file_json: dict[str, Any] | None = None,
+        commit: bool = True,
     ) -> Envelope[ArtifactOut]:
-        self._sync_catalog()
+        if commit:
+            self._sync_catalog()
         if not kind:
             raise ValidationError("kind is required")
         if not uri:
@@ -783,8 +953,11 @@ class ArtifactRepository:
             managed_file_json=_managed_file_json,
         )
         self._s.add(row)
-        self._s.commit()
-        self._s.refresh(row)
+        if commit:
+            self._s.commit()
+            self._s.refresh(row)
+        else:
+            self._s.flush()
         return Envelope(data=self._artifact_out(row, plugin), project_id=project_id)
 
     def update(

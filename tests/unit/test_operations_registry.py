@@ -49,7 +49,7 @@ def test_operation_registry_documents_core_operations() -> None:
     registry = build_operation_registry()
 
     names = {item.name for item in registry.all()}
-    assert len(names) == 282
+    assert len(names) == 283
     assert {
         "maintenance.prepareUpgrade",
         "maintenance.upgradeStatus",
@@ -120,6 +120,7 @@ def test_operation_registry_documents_core_operations() -> None:
         "artifact.supersede",
         "artifact.read",
         "artifact.download",
+        "artifact.upload",
         "actionCall.download",
         "context.query",
         "learning.query",
@@ -162,6 +163,22 @@ def test_operation_registry_documents_core_operations() -> None:
 
     getting_started = registry.get("guide.gettingStarted").describe_out()
     assert getting_started.category == "setup"
+
+    artifact_upload = registry.get("artifact.upload").describe_out()
+    assert artifact_upload.category == "resources"
+    assert artifact_upload.mutating is True
+    assert artifact_upload.read_only is False
+    assert artifact_upload.grant_policy == "run-plan-step-grant"
+    assert artifact_upload.secret_policy == "no-secret-output"
+    assert artifact_upload.idempotency_policy == "handler"
+    assert artifact_upload.surfaces["mcp"].enabled is True
+    assert artifact_upload.surfaces["rest"].enabled is True
+    assert artifact_upload.surfaces["rest"].browser_safe is False
+    assert artifact_upload.surfaces["cli"].enabled is True
+    assert artifact_upload.response_policy.default_mode == "raw"
+    assert artifact_upload.response_policy.allowed_modes == ["raw"]
+    assert artifact_upload.response_policy.ack_safe is False
+    assert "WriteEnvelope" in artifact_upload.output_schema["title"]
     assert getting_started.read_only is True
     assert getting_started.grant_policy == "direct-read"
     assert getting_started.response_policy.default_mode == "raw"

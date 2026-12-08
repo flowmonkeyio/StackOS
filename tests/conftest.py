@@ -32,6 +32,7 @@ def _isolate_service_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "STACKOS_DATA_DIR",
         "STACKOS_HOST",
         "STACKOS_LOG_LEVEL",
+        "STACKOS_MAX_UPLOAD_BYTES",
         "STACKOS_PACKAGED_CLI",
         "STACKOS_PORT",
         "STACKOS_STATE_DIR",

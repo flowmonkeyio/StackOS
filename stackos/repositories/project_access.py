@@ -243,6 +243,7 @@ _PROJECT_OPERATIONS = PROJECT_PREPARATION_OPERATIONS | {
     "artifact.update",
     "artifact.archive",
     "artifact.supersede",
+    "artifact.upload",
     "actionCall.download",
     "run.get",
     "run.list",

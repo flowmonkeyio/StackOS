@@ -39,6 +39,7 @@ _FILE_READ = re.compile(
     r"(?:(?:artifact/(?P<artifact_id>[1-9][0-9]*))|"
     r"(?:action-output/(?P<action_call_id>[1-9][0-9]*)))"
 )
+_FILE_UPLOAD = re.compile(r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)/files/upload")
 _ARTIFACT_READ = re.compile(r"/api/v1/artifacts(?:/(?P<artifact_id>[1-9][0-9]*))?")
 
 
@@ -94,6 +95,14 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         return  # Shared schedule repository checks owner, target and existing grants.
     if method == "POST" and path == "/api/v1/operations/tracker.startDelivery/call":
         return  # Verified-owner admission is distinct from standalone UI-token policy.
+    if method == "POST" and path == "/api/v1/operations/artifact.upload/call":
+        return  # Shared dispatcher checks owner/grant and returns 422 multipart guidance.
+    if method == "POST" and (upload_match := _FILE_UPLOAD.fullmatch(path)) is not None:
+        try:
+            authorize_project_refs(session, upload_match.groupdict())
+        except RepositoryError as exc:
+            raise HTTPException(exc.http_status, {"code": "project_access_denied"}) from None
+        return
     if method == "POST" and path in {
         f"/api/v1/operations/{name}/call" for name in PROJECT_PREPARATION_OPERATIONS
     }:

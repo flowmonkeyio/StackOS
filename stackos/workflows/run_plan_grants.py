@@ -40,6 +40,7 @@ RUN_PLAN_GRANTABLE_TOOL_NAMES: frozenset[str] = RUN_PLAN_OWNER_TOOL_NAMES | froz
         "actionCall.download",
         "artifact.supersede",
         "artifact.update",
+        "artifact.upload",
         "browser.profile.create",
         "browser.profile.list",
         "browser.runtime.status",

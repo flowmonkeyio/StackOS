@@ -1528,6 +1528,7 @@ def test_bridge_compacts_communication_profile_without_flat_provider_fields() ->
     assert "plugin.disable" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "resource.upsert" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.create" not in _AGENT_BASE_TOOLBOX_NAMES
+    assert "artifact.upload" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.update" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.archive" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.supersede" not in _AGENT_BASE_TOOLBOX_NAMES
@@ -1558,6 +1559,7 @@ def test_bridge_compacts_communication_profile_without_flat_provider_fields() ->
         "artifact.create",
         "artifact.read",
         "artifact.download",
+        "artifact.upload",
         "actionCall.download",
         "artifact.update",
         "artifact.archive",
@@ -1593,6 +1595,7 @@ def test_bridge_compacts_communication_profile_without_flat_provider_fields() ->
         _AGENT_ADMIN_GATED_TOOL_NAMES | _AGENT_RUN_PLAN_GATED_TOOL_NAMES
     )
     assert "artifact.create" not in _AGENT_BASE_TOOLBOX_NAMES
+    assert "artifact.upload" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.update" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.archive" not in _AGENT_BASE_TOOLBOX_NAMES
     assert "artifact.supersede" not in _AGENT_BASE_TOOLBOX_NAMES

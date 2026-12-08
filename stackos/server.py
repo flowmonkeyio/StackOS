@@ -34,7 +34,12 @@ from stackos.actions.durable_dispatcher import DurableActionDispatcher
 from stackos.actions.telegram import TelegramActionConnector
 from stackos.api import register_routers
 from stackos.api.deps import get_session
-from stackos.artifacts.files import FileSource, resolve_file
+from stackos.artifacts.files import (
+    FileSource,
+    UploadTooLargeError,
+    resolve_file,
+    upload_project_file,
+)
 from stackos.auth import BearerTokenMiddleware, derive_ui_token, ensure_token
 from stackos.backups import run_due_backup
 from stackos.config import Settings, get_settings
@@ -508,6 +513,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             filename=stored.path.name,
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
+
+    @app.post("/api/v1/projects/{project_id}/files/upload")
+    async def upload_project_file_route(
+        request: Request,
+        project_id: int,
+        session: Session = Depends(get_session),
+    ) -> JSONResponse:
+        try:
+            payload, replayed = await upload_project_file(
+                request,
+                session=session,
+                settings=request.app.state.settings,
+                project_id=project_id,
+            )
+        except UploadTooLargeError as exc:
+            raise HTTPException(
+                413,
+                {"code": "payload_too_large", "detail": exc.detail, "max_bytes": exc.max_bytes},
+            ) from None
+        headers = {"Cache-Control": "no-store"}
+        if replayed:
+            headers["X-Idempotency-Replay"] = "true"
+        return JSONResponse(status_code=200, content=payload, headers=headers)
 
     # Mount the MCP Streamable HTTP transport at /mcp. Bearer-token
     # middleware already covers ``/mcp/*`` via ``PROTECTED_PREFIXES``,

@@ -105,6 +105,7 @@ class Settings(_StateSettings):
     oauth_callback_base_url: str | None = None
     oauth_state_ttl_seconds: int = 600
     bridge_startup_timeout_seconds: float = Field(default=15.0, gt=0, le=300, allow_inf_nan=False)
+    max_upload_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
 
     # Logging
     log_level: str = "INFO"

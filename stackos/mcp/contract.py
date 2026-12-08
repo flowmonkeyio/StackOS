@@ -47,6 +47,7 @@ MUTATING_VERBS: frozenset[str] = frozenset(
         "remove",
         "revoke",
         "upsert",
+        "upload",
         "toggle",
         "approve",
         "reject",
