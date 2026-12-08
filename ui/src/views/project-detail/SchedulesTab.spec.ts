@@ -195,19 +195,25 @@ describe('Automations and Runs', () => {
     expect(w.get('table [role="switch"]').attributes('aria-checked')).toBe('true')
   })
   it('keeps missing, setup, failure and success results readable with exact result times', async () => {
-    const last_run_at = '2026-11-10T06:00:00Z'
-    mockFetch([
-      { ...job, id: 1 },
-      { ...job, id: 2, setup_issue: 'Workflow needs setup', last_run_at },
-      { ...job, id: 3, last_run_status: 'failed', last_run_at },
-      { ...job, id: 4, last_run_status: 'success', last_run_at },
-    ])
-    const w = await mountTab()
-    const cells = w.findAll('tbody tr').map(row => row.findAll('td')[3]!)
-    expect(cells.map(cell => cell.text())).toEqual(['—', expect.stringContaining('Needs setup'), expect.stringContaining('Failed'), expect.stringContaining('Success')])
-    for (const cell of cells.slice(1)) {
-      expect(cell.get('.text-xs[title]').attributes('title')).toMatch(/11\/9\/2026|11\/10\/2026/)
-      expect(cell.get('.text-xs[title]').text()).toMatch(/ago/)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-11T00:00:00Z'))
+    try {
+      const last_run_at = '2026-11-10T06:00:00Z'
+      mockFetch([
+        { ...job, id: 1 },
+        { ...job, id: 2, setup_issue: 'Workflow needs setup', last_run_at },
+        { ...job, id: 3, last_run_status: 'failed', last_run_at },
+        { ...job, id: 4, last_run_status: 'success', last_run_at },
+      ])
+      const w = await mountTab()
+      const cells = w.findAll('tbody tr').map(row => row.findAll('td')[3]!)
+      expect(cells.map(cell => cell.text())).toEqual(['—', expect.stringContaining('Needs setup'), expect.stringContaining('Failed'), expect.stringContaining('Success')])
+      for (const cell of cells.slice(1)) {
+        expect(cell.get('.text-xs[title]').attributes('title')).toMatch(/11\/9\/2026|11\/10\/2026/)
+        expect(cell.get('.text-xs[title]').text()).toMatch(/ago/)
+      }
+    } finally {
+      vi.useRealTimers()
     }
   })
 
