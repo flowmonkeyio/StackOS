@@ -27,9 +27,6 @@ from stackos.host_mcp.discovery import subprocess_env_for_cli
 from stackos.host_mcp.json_config import read_json_object
 from stackos.host_mcp.result import AgentRunResult, AgentSandbox, usage_snapshot
 
-# Bounds the whole native lifetime, including authentication and startup.
-RUN_TIMEOUT_SECONDS = 900
-
 # Native permission resources, not operation grants. The bridge still checks
 # project scope, tool visibility, active step grants and daemon-side approvals.
 STACKOS_TOOLS = (
@@ -295,8 +292,6 @@ def run_agent(
         "--json-schema",
         json.dumps(output_schema),
         "--disable-slash-commands",
-        "--print-timeout",
-        f"{RUN_TIMEOUT_SECONDS}s",
         "--settings",
         json.dumps(settings),
     ]
@@ -341,7 +336,6 @@ def run_agent(
         ),
         {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())},
         process_control=process_control,
-        timeout=RUN_TIMEOUT_SECONDS,
         stderr_error=permission_error,
         on_output_line=observe if on_session is not None or on_usage is not None else None,
     )

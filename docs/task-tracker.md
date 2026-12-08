@@ -1942,6 +1942,13 @@ Hermes managed execution rejects before scheduling, preserving its saved selecti
 Native permissions may deny required work, including committing; a structured
 blocked result stops the task even if the process exit code is zero.
 
+Fresh and resumed Antigravity invocations have no implicit overall duration limit:
+StackOS leaves the native print timeout unset and uses the shared executor's
+no-deadline default. They can continue until completion, an error, or an operator
+Stop/cancel; shutdown and native per-tool, network or provider limits can still end
+work. The shared execution path retains process retirement and observed session
+and token-usage evidence when work stops.
+
 The Codex catalog was checked on 2026-11-17 against the [Codex model guide](https://learn.chatgpt.com/docs/models) and the model list advertised to Codex CLI 0.169.0. Both 6.2 models offer low, medium, high, xhigh, max and ultra. The setup dialog uses the recommendation for a fresh selection. Saved choices and admitted runs keep their explicit model IDs.
 
 Source contracts checked 2026-11-05:

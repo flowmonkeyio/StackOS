@@ -387,6 +387,60 @@ def test_registered_native_caller_and_exact_resume(tmp_path, monkeypatch, resume
     assert result.exit_code == exit_code
 
 
+@pytest.mark.parametrize("resume", [None, "exact-conversation"])
+def test_native_invocation_has_no_implicit_deadline(tmp_path, monkeypatch, resume):
+    import time
+
+    from stackos.host_mcp import progress
+
+    executable_fixture(tmp_path, monkeypatch, pause=0.2, expected_resume=resume)
+    control = ManagedProcessControl()
+    spawn = control.spawn
+    elapsed = [0.0]
+    commands = []
+    identities, usage = [], []
+    monkeypatch.setattr(progress, "monotonic", lambda: elapsed[0])
+
+    def ready_spawn(command, **kwargs):
+        commands.append(command)
+        child = spawn(command, **kwargs)
+        deadline = time.monotonic() + 2
+        while (
+            not (tmp_path / "emitted").exists()
+            and child.poll() is None
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        assert (tmp_path / "emitted").exists(), "fixture must reach the shared stream boundary"
+        assert child.poll() is None
+        # Advance the shared runner's clock beyond the former overall limit,
+        # while retaining its actual subprocess, stream, wait and cleanup path.
+        elapsed[0] = 901.0
+        return child
+
+    monkeypatch.setattr(control, "spawn", ready_spawn)
+    result = native.run_agent(
+        tmp_path,
+        "complete instructions",
+        "assignment packet",
+        SCHEMA,
+        resume_thread_id=resume,
+        process_control=control,
+        on_session=identities.append,
+        on_usage=usage.append,
+    )
+    assert elapsed[0] > 900
+    assert (result.ok, "--print-timeout" not in commands[0]) == (True, True), result.error
+    assert result.exit_code == 0 and result.thread_id == "exact-conversation"
+    assert identities == ["exact-conversation"]
+    if resume is None:
+        assert usage[-1]["snapshot"]["total"] == 210
+        assert result.usage["snapshot"]["total"] == 210
+    else:
+        assert usage == [] and result.usage is None  # No native pre-resume baseline.
+    assert control.retirement_status() == "stopped"
+
+
 @pytest.mark.parametrize(
     "diagnostic",
     [
@@ -406,11 +460,13 @@ def test_zero_exit_soft_denial_still_fails(tmp_path, monkeypatch, diagnostic):
 
 
 @pytest.mark.parametrize("events", [[], documented_stream()[:-1], documented_stream()])
-def test_external_auth_deadline_preserves_observation_and_retires_process(
-    tmp_path, monkeypatch, events
+@pytest.mark.parametrize("streaming", [False, True])
+def test_explicit_shared_deadline_preserves_observation_and_retires_process(
+    tmp_path, monkeypatch, events, streaming
 ):
-    executable_fixture(tmp_path, monkeypatch, events=events, pause=30)
-    monkeypatch.setattr(native, "RUN_TIMEOUT_SECONDS", 0.2)
+    from stackos.host_mcp.agent_execution import execute_json_agent
+
+    script = executable_fixture(tmp_path, monkeypatch, events=events, pause=30)
     control = ManagedProcessControl()
     spawn = control.spawn
 
@@ -429,8 +485,23 @@ def test_external_auth_deadline_preserves_observation_and_retires_process(
         return child
 
     monkeypatch.setattr(control, "spawn", ready_spawn)
-    result = native.run_agent(
-        tmp_path, "complete instructions", "assignment packet", SCHEMA, process_control=control
+    result = execute_json_agent(
+        [
+            str(script),
+            "--print",
+            "complete instructions\nassignment packet",
+            "--json-schema",
+            json.dumps(SCHEMA),
+            "--disable-slash-commands",
+        ],
+        tmp_path,
+        "",
+        SCHEMA,
+        "Antigravity",
+        native.decode_result,
+        process_control=control,
+        timeout=0.2,
+        on_output_line=(lambda _: None) if streaming else None,
     )
     assert not result.ok and "external deadline" in result.error
     assert result.thread_id == ("exact-conversation" if events else None)
