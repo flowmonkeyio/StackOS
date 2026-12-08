@@ -79,6 +79,42 @@ def launch(monkeypatch, tmp_path, execution, runner, observer=None, *, output_sc
     )
 
 
+def test_native_diagnostics_are_bounded_safe_and_survive_request_receipt(
+    session, project_id, tmp_path, monkeypatch
+):
+    repo, request, _claim, execution = owner(session, project_id)
+    expected = [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1_000_000},
+        {"code": "permission_notice", "source": "antigravity.stderr", "count": 2},
+    ]
+
+    def runner(*_args, on_session, **_kwargs):
+        on_session("diagnostic-receipt")
+        return AgentRunResult(
+            0,
+            thread_id="diagnostic-receipt",
+            result={"status": "success"},
+            diagnostics=[
+                {**expected[0], "count": 10**30, "message": "api_key=private-fixture-value"},
+                {**expected[1], "count": 1},
+                {**expected[1], "count": 1},
+                {"code": "untrusted", "source": "private-fixture-value", "count": 1},
+                {**expected[0], "count": True},
+                {**expected[1], "source": "antigravity.tool", "count": 1},
+            ],
+        )
+
+    result = launch(monkeypatch, tmp_path, execution, runner)
+    assert result.ok and result.diagnostics == expected
+    session.expire_all()
+    receipt = repo.get(project_id=project_id, request_id=request.id).metadata_json[
+        "native_execution"
+    ]
+    assert receipt["diagnostics"] == expected
+    assert receipt["result"] == {"status": "success"}
+    assert receipt["error"] is None
+
+
 def test_upgrade_fence_denies_request_native_admission(session, project_id, tmp_path, monkeypatch):
     from stackos.task_delivery import prepare_managed_upgrade
     from tests.integration.test_repositories.test_task_delivery import QueuedScheduler

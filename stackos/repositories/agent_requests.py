@@ -999,6 +999,7 @@ class AgentRequestRepository:
                     "usage": call.usage,
                     "exit_code": result.exit_code if result else None,
                     "result": result.result if result else None,
+                    "diagnostics": result.diagnostics if result else [],
                     "error": result.error
                     if result
                     else "Native exit was not successfully observed",

@@ -384,9 +384,16 @@ validator rejects dots. It accepts both spellings at that boundary; operation
 refs inside toolbox arguments remain canonical, such as `project.get`.
 Native task execution uses session-only `--settings`: terminal sandbox enabled,
 `proceed-in-sandbox`, non-workspace access disabled, and explicit names for the
-StackOS MCP tools. Saved ask/deny rules are carried forward; strict approval,
-malformed settings and soft-denied required actions fail closed. Daemon project
-scope, grants and approval checks still apply. Native init identity is published
+StackOS MCP tools. Saved ask/deny rules are carried forward; strict approval and
+malformed settings fail closed. A denied tool observation or permission-related
+stderr message is retained as a bounded diagnostic code and observation count,
+without raw messages, commands or paths. It does not by itself invalidate a later
+valid completion or stop usage observations. Native cancellation, nonzero exit,
+terminal failure, identity/protocol errors and invalid structured reports still
+fail. Required proof that remains unavailable must be reported blocked; the
+normal delivery owner interprets that report. A diagnostic grants no permission
+to retry a denied action or bypass its restriction. Daemon project scope, grants
+and approval checks still apply. Native init identity is published
 through the existing invocation/receipt owner before exit, with distinct completed
 step usage observed live and terminal usage reconciled once. Exact resume retains
 the conversation; usage without a native pre-invocation baseline stays unknown.

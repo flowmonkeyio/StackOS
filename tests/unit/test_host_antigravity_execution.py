@@ -207,12 +207,12 @@ def test_incomplete_duplicate_does_not_retain_previous_valid_step_counts():
 
 
 @pytest.mark.parametrize("terminal_recovers", [False, True])
-@pytest.mark.parametrize("native_failure", [False, True])
+@pytest.mark.parametrize("tool_denial", [False, True])
 def test_native_incomplete_usage_invalidates_live_and_final_consumers(
-    tmp_path, monkeypatch, terminal_recovers, native_failure
+    tmp_path, monkeypatch, terminal_recovers, tool_denial
 ):
     events = incomplete_usage_stream(terminal_recovers=terminal_recovers)
-    if native_failure:
+    if tool_denial:
         events[2]["step_update"]["tool_info"] = {"error": "required tool permission denied"}
     executable_fixture(tmp_path, monkeypatch, events=events)
     observed, handoffs = [], []
@@ -236,7 +236,8 @@ def test_native_incomplete_usage_invalidates_live_and_final_consumers(
             else None
         ),
     )
-    assert result.ok is (not native_failure)
+    assert result.ok
+    assert bool(result.diagnostics) is tool_denial
     assert observed[0][0]["live_usage"]["usage"]["measured"]["total"] == 210
     assert observed[0][1][1, "child"][0][2]["measured"]["total"] == 210
     assert observed[1][0]["live_usage"] is None
@@ -252,13 +253,15 @@ def test_native_incomplete_usage_invalidates_live_and_final_consumers(
     assert not service._active_invocations
 
 
-@pytest.mark.parametrize("usage_case", ["valid_prefix", "incomplete", "recovered"])
+@pytest.mark.parametrize("usage_case", ["valid_prefix", "incomplete", "recovered", "tool_denied"])
 def test_cancelled_native_drain_reconciles_usage(usage_case, tmp_path, monkeypatch):
     events = (
         documented_stream()[:-1]
         if usage_case == "valid_prefix"
         else incomplete_usage_stream(terminal_recovers=usage_case == "recovered")
     )
+    if usage_case == "tool_denied":
+        events = denied_tool_then_alternative()
     executable_fixture(tmp_path, monkeypatch, events=events, pause=30)
     observe_usage = service._observe_usage
     observations, handoffs, retired = [], [], []
@@ -285,6 +288,10 @@ def test_cancelled_native_drain_reconciles_usage(usage_case, tmp_path, monkeypat
         ),
     )
     assert not result.ok and result.exit_code != 0
+    if usage_case == "tool_denied":
+        assert result.diagnostics == [
+            {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+        ]
     assert retired == ["stopped"] and not service._active_invocations
     if usage_case == "incomplete":
         assert observations[-1]["live_usage"] is None
@@ -292,7 +299,7 @@ def test_cancelled_native_drain_reconciles_usage(usage_case, tmp_path, monkeypat
         assert handoffs[0][0]["live_usage"] is None
         assert handoffs[0][1] == {}
     else:
-        expected = 420 if usage_case == "recovered" else 210
+        expected = 420 if usage_case in {"recovered", "tool_denied"} else 210
         assert result.usage["snapshot"]["total"] == expected
         assert handoffs[0][0]["live_usage"]["usage"]["measured"]["total"] == expected
         assert handoffs[0][1][1, "child"][0][2]["measured"]["total"] == expected
@@ -368,6 +375,129 @@ def executable_fixture(
     script.chmod(0o755)
     monkeypatch.setattr(native, "resolve_antigravity_bin", lambda: str(script))
     return script
+
+
+def denied_tool_then_alternative(*, status="SUCCESS"):
+    """Independent authorized work after a denied optional probe, not a retry."""
+    events = documented_stream(status=status)
+    events[2:2] = [
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 4,
+                "state": "DONE",
+                "tool_info": {"error": "Permission denied; api_key=private-fixture-value"},
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 5, "state": "DONE", "tool_info": {}},
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_index": 6,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "usage": COUNTS,
+            },
+        },
+    ]
+    events[-1]["result"]["usage"] = {key: count * 2 for key, count in COUNTS.items()}
+    return events
+
+
+def test_optional_tool_denial_keeps_valid_completion_and_later_usage(tmp_path, monkeypatch):
+    executable_fixture(tmp_path, monkeypatch, events=denied_tool_then_alternative())
+    sessions, usage = [], []
+    control = ManagedProcessControl()
+    result = native.run_agent(
+        tmp_path,
+        "complete instructions",
+        "assignment packet",
+        SCHEMA,
+        process_control=control,
+        on_session=sessions.append,
+        on_usage=usage.append,
+    )
+    assert result.ok, result.error
+    assert result.result == {"summary": "native schema value"}
+    assert sessions == ["exact-conversation"]
+    assert [item["snapshot"]["total"] for item in usage] == [210, 420]
+    assert result.usage["snapshot"]["total"] == 420
+    assert result.diagnostics == [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+    ]
+    assert "private-fixture-value" not in json.dumps(result.diagnostics)
+    assert control.retirement_status() == "stopped"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "CANCELLED",
+        "FAILED",
+        "ERROR",
+        "terminal_error",
+        "missing_terminal",
+        "duplicate_terminal",
+        "identity",
+        "missing_structured",
+        "schema",
+        "nonzero",
+        "resume_identity",
+    ],
+)
+def test_tool_diagnostic_cannot_rescue_invocation_failure(tmp_path, monkeypatch, fault):
+    events = denied_tool_then_alternative()
+    terminal = events[-1]["result"]
+    if fault in {"CANCELLED", "FAILED", "ERROR"}:
+        terminal["status"] = fault
+    elif fault == "terminal_error":
+        terminal["error"] = "Native operation cancelled"
+    elif fault == "missing_terminal":
+        events.pop()
+    elif fault == "duplicate_terminal":
+        events.append(events[-1])
+    elif fault == "identity":
+        terminal["conversation_id"] = "other-conversation"
+    elif fault == "missing_structured":
+        terminal.pop("structured_output")
+    elif fault == "schema":
+        terminal["structured_output"] = {"summary": 42}
+    resume = "different-conversation" if fault == "resume_identity" else None
+    executable_fixture(
+        tmp_path,
+        monkeypatch,
+        events=events,
+        exit_code=2 if fault == "nonzero" else 0,
+        expected_resume=resume,
+    )
+    result = run_agent(
+        "antigravity",
+        tmp_path,
+        "complete instructions",
+        "assignment packet",
+        SCHEMA,
+        resume_thread_id=resume,
+    )
+    assert not result.ok and result.error
+    assert result.result is None
+    assert result.thread_id == "exact-conversation"
+    assert result.diagnostics == [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+    ]
+
+
+def test_many_denial_observations_keep_only_bounded_safe_diagnostics():
+    events = denied_tool_then_alternative()
+    events[2:2] = [events[2]] * 100
+    result = native.decode_result(encode(events))
+    assert result.ok
+    assert result.diagnostics == [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 101}
+    ]
+    assert len(json.dumps(result.diagnostics)) < 100
 
 
 @pytest.mark.parametrize("resume", [None, "exact-conversation", "different-conversation"])
@@ -448,15 +578,28 @@ def test_native_invocation_has_no_implicit_deadline(tmp_path, monkeypatch, resum
         "Permission denied for run_command",
         "Tool requires confirmation; allow it in permissions.allow",
         "approval required",
+        "Previous attempt reported permission denied; independent check now passed",
     ],
 )
-def test_zero_exit_soft_denial_still_fails(tmp_path, monkeypatch, diagnostic):
-    executable_fixture(tmp_path, monkeypatch, diagnostic=diagnostic)
+@pytest.mark.parametrize("native_status", ["SUCCESS", "CANCELLED", "missing"])
+def test_permission_stderr_does_not_decide_invocation_outcome(
+    tmp_path, monkeypatch, diagnostic, native_status
+):
+    events = documented_stream(status=native_status)
+    if native_status == "missing":
+        events.pop()
+    executable_fixture(tmp_path, monkeypatch, events=events, diagnostic=diagnostic)
     result = run_agent(
         "antigravity", tmp_path, "complete instructions", "assignment packet", SCHEMA
     )
-    assert result.exit_code == 0 and not result.ok
-    assert "soft-denied" in result.error and result.thread_id == "exact-conversation"
+    assert result.exit_code == 0 and result.ok is (native_status == "SUCCESS")
+    assert result.thread_id == "exact-conversation"
+    assert result.diagnostics == [
+        {"code": "permission_notice", "source": "antigravity.stderr", "count": 1}
+    ]
+    if native_status != "SUCCESS":
+        assert result.error and "required tool action" not in result.error
+        assert result.result is None
 
 
 @pytest.mark.parametrize("events", [[], documented_stream()[:-1], documented_stream()])
