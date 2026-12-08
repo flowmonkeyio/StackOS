@@ -253,11 +253,15 @@ learn workflow names. Both setup entrypoints consume the authored
 `workflowTemplate.authoringGuide.project_setup_method`; its mode instructions
 and report contract own adoption and the previous/local/new update comparison.
 Map required/recommended role decisions and the full applicable source obligations
-to exact adapted files/session packets, with main-agent guidance separate from
-specialists. Preserve compatible overrides and conditional resilience rules;
-justify adaptations and only source-permitted omissions. Material unresolved
+to exact adapted files, saved inline contracts or session packets, with main-agent
+guidance separate from specialists. Preserve compatible overrides and conditional
+resilience rules; justify adaptations and only source-permitted omissions. Material unresolved
 loss prevents completion. Host syntax/registration, references, actual behavior
 and loading/reload each require evidence; saved versions alone prove none of them.
+The same coverage applies across hosts: a short task summary cannot replace the
+adapted role contract. Preserve conditional duties, including source commits only
+for assigned source work, and compare submitted instructions with actual native
+consumption through the canonical setup method.
 
 Ordinary Setup/Update requests `ready_to_use`; only explicit `infrastructure_only`
 stops at preparation without execution state. Use the effective workflow method;

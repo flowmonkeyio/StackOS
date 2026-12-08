@@ -310,6 +310,29 @@ result. Missing, stale or inaccessible refs require safe authorized inline
 facts where the contract permits, or an explicit gap. Reuse still requires actual
 consumption and a current covered basis as described below.
 
+Use bounded discovery to select exact work before retrieving its full relevant
+brief, step contract or receipt. Scope known tracker detail and graph reads to
+the task or run plan; follow the operation's completeness, continuation and
+narrower-read guidance. Partial results cannot prove absence or full coverage.
+An oversized-result diagnostic requires the supported narrower read, not the
+same unbounded request or a transport bypass. The tracker operation owns its
+pagination and large-field retrieval contract in [Task Tracker](task-tracker.md).
+For paged tracker reads, retain every page at the same `page.read_revision` and follow
+`page.next_cursor` until `page.has_more` is false. `scope_complete` describes the current
+response, not all pages accumulated by the reader. A stale cursor requires a fresh
+traversal; do not combine revisions. Large-field recovery retains the field hash
+and byte offsets across chunks. If transport returns `response_too_large`, honor
+`auto_retry=false` and any may-have-executed context: inspect the outcome through
+its owner rather than replaying a mutation.
+
+For authorized continuation, the existing context owner records and reads back
+the scoped resolution's target/attempt, permitted action and evidence, preserving
+unrelated context and prior denials. The resumed agent identifies the current
+resolution actually consumed and any remaining contradiction in its existing
+result. Readback, resume delivery and consumption are distinct evidence; a saved
+amendment alone does not grant permission or prove that an old blocker is resolved.
+Use the existing recovery owner without rewriting frozen instructions or history.
+
 Preserve required result fields and complete substantive deliverables, including
 articles, designs, reports, nested domain followups and adapted operating
 guidance. References can replace transport only where the schema permits and

@@ -11,6 +11,7 @@ This file scopes work under `ui/`. It is a router, not a second design system.
 | Local token/class usage and component implementation notes | [`src/design/DESIGN.md`](src/design/DESIGN.md) |
 | Product direction and primary human flows | [`../docs/ui-redesign-direction.md`](../docs/ui-redesign-direction.md) |
 | Generic StackOS object and operation model | [`../docs/architecture.md`](../docs/architecture.md), [`../docs/operations.md`](../docs/operations.md) |
+| Generated API contract, clock and streaming test fixtures | [`../docs/integration-testing.md`](../docs/integration-testing.md#retained-consumers-and-lifecycle-fixtures) |
 
 Read only the references relevant to the change, but treat them as binding.
 Update the owning document when a new durable pattern is introduced; do not
