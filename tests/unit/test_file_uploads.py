@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any
 import httpx
 import pytest
 
+from stackos.cli import daemon_commands
+from stackos.config import Settings
 from stackos.mcp.bridge.proxy import AgentBridgeProxy
 from stackos.mcp.bridge.uploads import (
     DEFAULT_MAX_UPLOAD_BYTES,
@@ -905,3 +908,232 @@ def test_proxy_headers_provider_failure_aborts_before_file_open_or_upload(
         proxy.request_daemon(client, req)
     assert opened is False
     assert http_calls == 0
+
+
+def _launch_real_bridge_proxy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    max_upload_bytes: int,
+) -> AgentBridgeProxy:
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        state_dir=tmp_path / "state",
+        max_upload_bytes=max_upload_bytes,
+    )
+    settings.ensure_dirs()
+    settings.token_path.write_text("launcher-bearer-token", encoding="utf-8")
+    settings.token_path.chmod(0o600)
+
+    captured: list[AgentBridgeProxy] = []
+    real_proxy_cls = AgentBridgeProxy
+
+    def capture_proxy(*args: Any, **kwargs: Any) -> AgentBridgeProxy:
+        instance = real_proxy_cls(*args, **kwargs)
+        captured.append(instance)
+        return instance
+
+    monkeypatch.setattr(daemon_commands, "get_settings", lambda: settings)
+    monkeypatch.setattr(daemon_commands, "_mcp_bridge_workspace_hints", lambda *a, **k: {})
+    monkeypatch.setattr(daemon_commands, "AgentBridgeProxy", capture_proxy)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    monkeypatch.setattr("sys.stderr", io.StringIO())
+
+    daemon_commands.mcp_bridge()
+    assert len(captured) == 1
+    return captured[0]
+
+
+def test_mcp_bridge_launcher_honors_raised_max_upload_bytes_and_preserves_server_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raised_cap = 100 * 1024 * 1024
+    proxy = _launch_real_bridge_proxy(tmp_path, monkeypatch, max_upload_bytes=raised_cap)
+    assert proxy.max_upload_bytes == raised_cap
+
+    # Sparse file 1 byte above the 50 MiB default cap; permitted by raised_cap.
+    above_default_size = DEFAULT_MAX_UPLOAD_BYTES + 1
+    sparse_file = tmp_path / "above-default.bin"
+    with sparse_file.open("wb") as handle:
+        handle.truncate(above_default_size)
+
+    expected_sha = hashlib.sha256()
+    zero_block = b"\x00" * (1024 * 1024)
+    for _ in range(50):
+        expected_sha.update(zero_block)
+    expected_sha.update(b"\x00")
+    digest = expected_sha.hexdigest()
+
+    seen_calls = 0
+
+    def respond_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_calls
+        seen_calls += 1
+        assert request.method == "POST"
+        assert request.url.path == "/api/v1/projects/4/files/upload"
+        assert request.headers["authorization"] == "Bearer launcher-bearer-token"
+        assert request.headers["accept"] == "application/json"
+        assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+        # Drain streamed multipart body without retaining it in RAM.
+        total = 0
+        for chunk in request.stream:
+            total += len(chunk)
+        assert total > above_default_size
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "artifact": {
+                        "id": 88,
+                        "project_id": 4,
+                        "plugin_id": None,
+                        "plugin_slug": None,
+                        "resource_record_id": None,
+                        "kind": "file",
+                        "uri": "/generated-assets/uploads/large.bin",
+                        "status": "draft",
+                        "name": "above-default.bin",
+                        "mime_type": "application/octet-stream",
+                        "size_bytes": above_default_size,
+                        "superseded_by_artifact_id": None,
+                        "metadata_json": {"sha256": digest, "bytes": above_default_size},
+                        "provenance_json": {"actor": "local-user:operator"},
+                        "created_at": "2026-12-08T00:00:00Z",
+                        "updated_at": "2026-12-08T00:00:00Z",
+                    },
+                    "artifact_id": 88,
+                    "project_id": 4,
+                    "uri": "/generated-assets/uploads/large.bin",
+                    "download_uri": "/api/v1/projects/4/files/artifact/88",
+                    "filename": "large.bin",
+                    "content_type": "application/octet-stream",
+                    "bytes": above_default_size,
+                    "sha256": digest,
+                    "idempotency_key": None,
+                    "request_sha256": "b" * 64,
+                    "replayed": False,
+                },
+                "run_id": 11,
+                "project_id": 4,
+            },
+        )
+
+    req = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "artifact.upload",
+                "arguments": {
+                    "project_id": 4,
+                    "source_path": str(sparse_file),
+                    "run_token": "tok-11",
+                },
+            },
+        }
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond_ok)) as client:
+        out = json.loads(proxy.request_daemon(client, req))["result"]
+    assert seen_calls == 1
+    assert out["isError"] is False, out
+    assert out["structuredContent"]["data"]["bytes"] == above_default_size
+    assert out["structuredContent"]["data"]["sha256"] == digest
+
+    # Server-side 413 enforcement still surfaces cleanly without automatic retry.
+    server_reject_calls = 0
+
+    def respond_413(_request: httpx.Request) -> httpx.Response:
+        nonlocal server_reject_calls
+        server_reject_calls += 1
+        return httpx.Response(
+            413,
+            json={"detail": {"code": "payload_too_large", "max_bytes": DEFAULT_MAX_UPLOAD_BYTES}},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond_413)) as client:
+        rejected = json.loads(proxy.request_daemon(client, req))["result"]
+    assert server_reject_calls == 1
+    assert rejected["isError"] is True
+    assert rejected["structuredContent"]["code"] == "local_upload_failed"
+    assert rejected["structuredContent"]["reason"] == "file_too_large"
+    assert rejected["structuredContent"]["http_status"] == 413
+    assert rejected["structuredContent"]["max_bytes"] == DEFAULT_MAX_UPLOAD_BYTES
+    assert rejected["structuredContent"]["automatic_retry"] is False
+
+
+def test_mcp_bridge_launcher_honors_lowered_max_upload_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proxy = _launch_real_bridge_proxy(tmp_path, monkeypatch, max_upload_bytes=16)
+    assert proxy.max_upload_bytes == 16
+
+    too_big = tmp_path / "seventeen.bin"
+    too_big.write_bytes(b"0123456789abcdefX")
+    fits = tmp_path / "sixteen.bin"
+    fits.write_bytes(b"0123456789abcdef")
+
+    http_calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        request.read()
+        return httpx.Response(
+            200,
+            json=_ok_upload_response(project_id=4, data=b"0123456789abcdef", run_id=12),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        denied = json.loads(
+            proxy.request_daemon(
+                client,
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "artifact.upload",
+                            "arguments": {
+                                "project_id": 4,
+                                "source_path": str(too_big),
+                                "run_token": "tok-12",
+                            },
+                        },
+                    }
+                ),
+            )
+        )["result"]
+        assert http_calls == 0
+        assert denied["isError"] is True
+        assert denied["structuredContent"]["code"] == "local_upload_failed"
+        assert denied["structuredContent"]["reason"] == "file_too_large"
+        assert denied["structuredContent"]["max_bytes"] == 16
+        assert denied["structuredContent"]["automatic_retry"] is False
+        assert denied["structuredContent"]["side_effect_uncertain"] is False
+
+        allowed = json.loads(
+            proxy.request_daemon(
+                client,
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "artifact.upload",
+                            "arguments": {
+                                "project_id": 4,
+                                "source_path": str(fits),
+                                "run_token": "tok-12",
+                            },
+                        },
+                    }
+                ),
+            )
+        )["result"]
+        assert http_calls == 1
+        assert allowed["isError"] is False, allowed
+        assert allowed["structuredContent"]["data"]["bytes"] == 16

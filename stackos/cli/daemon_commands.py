@@ -885,6 +885,7 @@ def mcp_bridge(
             connected_project_id=connected_project_id,
             headers_provider=headers_provider,
             browser_call=browser_call,
+            max_upload_bytes=settings.max_upload_bytes,
             **workspace_hints,
         )
     except Exception as exc:
