@@ -51,6 +51,12 @@ from .toolbox import (
     _bridge_structured_content,
     _bridge_toolbox_describe,
 )
+from .uploads import (
+    DEFAULT_MAX_UPLOAD_BYTES,
+    UPLOAD_TOOLS,
+    LocalUploadError,
+    materialize_upload,
+)
 from .workspace import (
     _bridge_scope_visibility_error,
     _bridge_scoped_arguments,
@@ -87,6 +93,7 @@ class AgentBridgeProxy:
         connected_project_id: int | None = None,
         headers_provider: Any = None,
         browser_call: Any = None,
+        max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
     ) -> None:
         self.url = url
         self.headers = headers
@@ -114,6 +121,7 @@ class AgentBridgeProxy:
         self.connected_project_id = connected_project_id
         self.headers_provider = headers_provider
         self.browser_call = browser_call
+        self.max_upload_bytes = max_upload_bytes
         if connected_project_id is not None:
             self.scoped_project_id = connected_project_id
             self.workspace_scope_checked = True
@@ -161,6 +169,76 @@ class AgentBridgeProxy:
                         },
                         is_error=True,
                     )
+        upload_tool = _bridge_tool_call_name(payload) if isinstance(payload, dict) else None
+        if (
+            isinstance(payload, dict)
+            and payload.get("method") == "tools/call"
+            and upload_tool in UPLOAD_TOOLS
+        ):
+            upload_arguments = dict(_bridge_tool_call_arguments(payload))
+            if "source_path" in upload_arguments and upload_arguments["source_path"] is not None:
+                from .protocol import _bridge_tool_result
+
+                source_path = upload_arguments.pop("source_path")
+                try:
+                    if self.scoped_project_id is not None:
+                        requested_project = upload_arguments.get("project_id")
+                        if requested_project is None:
+                            upload_arguments["project_id"] = self.scoped_project_id
+                        elif (
+                            type(requested_project) is not int
+                            or requested_project != self.scoped_project_id
+                        ):
+                            raise LocalUploadError(
+                                "Cross-project upload refused; use the active workspace project.",
+                                reason="project_scope_mismatch",
+                                stage="local_validation",
+                            )
+                    if not isinstance(source_path, str):
+                        raise LocalUploadError(
+                            (
+                                "source_path must be an absolute path to an existing "
+                                "regular local file."
+                            ),
+                            reason="invalid_source_path",
+                            stage="local_validation",
+                            repair_hint=(
+                                "Provide an absolute path to an existing regular local file."
+                            ),
+                        )
+                    uploaded = materialize_upload(
+                        client,
+                        server_url=self.url,
+                        headers=self.headers,
+                        tool_name=upload_tool,
+                        arguments=upload_arguments,
+                        source_path=source_path,
+                        max_upload_bytes=self.max_upload_bytes,
+                    )
+                except LocalUploadError as exc:
+                    return _bridge_tool_result(
+                        payload.get("id"),
+                        exc.to_error_payload(),
+                        is_error=True,
+                    )
+                except (OSError, ValueError, HTTPError):
+                    return _bridge_tool_result(
+                        payload.get("id"),
+                        {
+                            "code": "local_upload_failed",
+                            "reason": "upload_failed",
+                            "stage": "http_upload",
+                            "message": (
+                                "Upload was not completed. Use an absolute path to an existing "
+                                "regular local file; confirm server access, step grant, and "
+                                "retry explicitly with a stable idempotency_key if needed."
+                            ),
+                            "automatic_retry": False,
+                            "side_effect_uncertain": True,
+                        },
+                        is_error=True,
+                    )
+                return _bridge_tool_result(payload.get("id"), uploaded, is_error=False)
         download_destination = None
         download_arguments: dict[str, Any] = {}
         download_tool = _bridge_tool_call_name(payload) if isinstance(payload, dict) else None

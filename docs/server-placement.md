@@ -75,7 +75,7 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 | Notifications | Task facts belong with the server; presentation belongs with clients. Server desktop mode skips the local notification controller/IPC. Adapt the existing cursor/deduplication owner rather than adding another queue. | [Desktop main](../desktop/src/main.js), [notifications](../desktop/src/notifications.js), [tracker changes](../stackos/repositories/tracker/notification_changes.py) |
 | Patterns | Bundled recommendations are shared package content. Customizations/deletions currently belong to the installation; choose server ownership before admitting `pattern.*`. Recommended direction: private user customizations over bundled guidance, retaining explicit project application. This is proposed, not implemented scope. | [Product contract](product-direction.md#product-layers), [operation admission](../stackos/repositories/project_access.py), [registry](../stackos/operations/registry.py) |
 | Browser automation | Connected execution keeps the real browser/profile on its computer; server operations retain project authorization and metadata. The server itself does not launch a desktop browser. | [Runtime browser](../stackos/local_runtime/browser.py), [browser repository](../stackos/repositories/browser.py), [browser contract](browser-automation.md) |
-| Files and transfers | Managed private server files and authorized, checksummed downloads to explicit local destinations are implemented. A local path is not a server file. Generic local-input upload is missing; downloads alone cannot complete Finance receipt intake or arbitrary local-file actions. Start with existing managed storage. | [File boundary](../stackos/artifacts/files.py), [operations](../stackos/operations/files.py), [MCP downloads](../stackos/mcp/bridge/downloads.py), [artifacts](resources-and-artifacts.md) |
+| Files and transfers | Managed private server files, authorized checksummed downloads (`artifact.download`, `actionCall.download`) to explicit new local destinations, and Node F authorized local-to-server file upload/publication (`POST /api/v1/projects/{project_id}/files/upload` plus step-granted native MCP bridge `artifact.upload` with host-side single-fd `source_path` streaming, `O_NOFOLLOW | O_NONBLOCK`, pre/mid/post `fstat` TOCTOU guards, no-redirect/no-auto-retry transport, private `managed_file_json` custody, atomic intent-bound idempotency, and `project.delete` cleanup) are implemented in source with automated unit/integration proof. A local path is still not a server file; Finance receipt intake and domain local-file actions still need consumer adaptation to consume uploaded artifact refs, and live PostgreSQL, hosted deployment, and installed signoff remain separate. | [File boundary](../stackos/artifacts/files.py), [operations](../stackos/operations/files.py), [MCP downloads](../stackos/mcp/bridge/downloads.py), [MCP uploads](../stackos/mcp/bridge/uploads.py), [artifacts](resources-and-artifacts.md) |
 | Backups, restore and cutover | Existing backups are standalone-only. Server custody needs coordinated database, encryption-seed and managed-file backup/restore. Startup still schedules the standalone backup runner, which rejects this role; correct that bounded registration gap. No historical import or automatic rollback exists. | [Backup service](../stackos/backups/service.py), [startup](../stackos/server.py), [availability](backups.md#availability), [setup limits](setup.md#first-connected-flow-and-manual-attention) |
 | Install, repair, upgrades and release | Runtime startup/install/repair use existing CLI, launchd and host-registration owners. Public deployment and server/runtime upgrade coordination remain separate work. Installed app handoff/lifecycle proof are still required. | [Lifecycle](../stackos/cli/local_commands.py), [desktop service](../desktop/src/service.js), [distribution](desktop-distribution.md), [release signoff](release-signoff.md) |
 
@@ -266,9 +266,10 @@ A local path is not a server file reference. Durable references need managed
 server custody, project ownership and content identity; publication/upload uses
 the existing file owner with authorized transfer/checksum proof. Downloads keep
 explicit local destinations and verification. Metadata migration moves neither
-bytes nor credentials. Current connected Codex, explicit multiple bindings and download support
-do not imply other harnesses, arbitrary upload or every
-recovery transition.
+bytes nor credentials. Current connected Codex, explicit multiple bindings, download support, and
+authorized project-scoped `artifact.upload` publication do not imply arbitrary
+path adoption, unadapted domain consumers, other harnesses, or every recovery
+transition.
 
 Each bounded module packet carries exact source/HC revision, existing caller,
 operation/repository, admitted controls/fields/authority, local/server effects,
@@ -330,8 +331,9 @@ oversized implementation tickets.
    Select proof through each real screen/operation. Review authorization and
    state/filesystem effects before admission; mocked UI success is not server
    feature proof.
-4. **Inputs and supporting services.** Add authorized local-file upload and use
-   it in affected flows. Resolve communications/webhook and native Telegram
+4. **Inputs and supporting services.** Adopt authorized local-file upload in
+   affected domain flows (such as Finance receipt intake and attachment-sending
+   actions). Resolve communications/webhook and native Telegram
    placement, notifications and private Patterns scope. Preserve current file,
    auth, request and notification owners.
 5. **Cutover and installed proof.** Decide fresh projects versus explicit import

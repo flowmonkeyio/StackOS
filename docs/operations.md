@@ -1104,6 +1104,28 @@ the bridge materializes and verifies a new local file before returning
 `local_path`. Workflow calls retain active step grants. REST/CLI callers omit
 that host-only argument. See [private files](resources-and-artifacts.md#private-files-and-explicit-local-downloads).
 
+`artifact.upload` is a raw-only (`ack_safe=False`), mutating, step-granted
+(`grant_policy="run-plan-step-grant"`, `browser_safe=False`,
+`idempotency_policy="handler"`) operation that publishes one local regular file
+into managed project artifact storage. It stays out of direct and setup MCP
+toolboxes unless granted to the active running run-plan step. Native MCP callers
+pass `source_path` (an absolute path to an existing regular local file); the
+bridge intercepts the call before `/mcp`, enforces active project scope and
+`run_token` injection, strips `source_path` and `Content-Type` after refreshing
+session headers, opens and streams that single `O_NOFOLLOW | O_NONBLOCK` file
+descriptor via one no-redirect `POST /api/v1/projects/{project_id}/files/upload`
+request with pre/mid/post `fstat` and exact `expected_bytes`/`expected_sha256`
+checks, verifies response `project_id`/`bytes`/`sha256`, and returns the
+sanitized `WriteEnvelope` (`artifact`, `artifact_id`, `uri`, `download_uri`,
+`bytes`, `sha256`, `request_sha256`, `replayed`). Failures return structured
+`local_upload_failed` repair context without automatic retry. Direct REST/CLI
+callers POST `multipart/form-data` directly to
+`/api/v1/projects/{project_id}/files/upload` with verified server owner
+(`Origin` + `X-CSRF-Token`) or standalone daemon-admin authority (UI tokens and
+computer runtime bearers are denied); JSON calls without `source_path` return
+structured 422 guidance with `upload_uri`. See
+[authorized local file uploads](resources-and-artifacts.md#authorized-local-file-uploads).
+
 Operation responses are shaped for agent decision-making. The canonical
 operation result is always the raw redacted payload. When an agent requests a
 different shape, StackOS stores raw first for idempotency, then shapes the
@@ -1900,6 +1922,7 @@ index for common core operations, not a replacement for registry discovery.
 - `artifact.create`
 - `artifact.read`
 - `artifact.download`
+- `artifact.upload`
 - `actionCall.download`
 - `artifact.update`
 - `artifact.archive`

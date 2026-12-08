@@ -169,6 +169,14 @@ binding without sending local paths or bootstrapping another project. Missing
 targets and expired authorization stop; a runtime-selected bridge never starts
 a standalone data daemon. Private downloads retain their registered direct-read
 policy and still require server ownership checks and explicit local destinations.
+Authorized uploads (`artifact.upload` / `POST /api/v1/projects/{project_id}/files/upload`)
+require a verified owner session (`Origin` + `X-CSRF-Token`) or standalone
+daemon-admin authority—never UI tokens or computer runtime credentials—and
+workflow MCP calls require an active run-plan step grant for `artifact.upload`.
+The native MCP bridge strips `source_path` (the server never opens client paths),
+opens one `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` regular-file descriptor with
+pre/mid/post `fstat` TOCTOU verification, streams one no-redirect multipart POST
+without automatic retry, and verifies response project identity and checksums.
 
 ### Computer authorization and local folders
 
@@ -414,7 +422,18 @@ is not admitted by the server owner boundary. Authenticated download operations
 resolve existing Artifact or ActionCall rows and recheck their project ownership
 at the file route. Caller-authored references cannot adopt another project's
 namespace, arbitrary server paths, symlink aliases, or private staging. See
-[private downloads](resources-and-artifacts.md#private-files-and-explicit-local-downloads).
+[private downloads](resources-and-artifacts.md#private-files-and-explicit-local-downloads)
+and [authorized local file uploads](resources-and-artifacts.md#authorized-local-file-uploads).
+
+Authorized uploads stream to private `0600` temporary files inside
+`projects/<project_id>/uploads/` (online) or `uploads/` (standalone), enforce
+`STACKOS_MAX_UPLOAD_BYTES` (default 50 MiB, max int32), bounded multipart
+parts/headers/metadata (64 KiB, max JSON depth 32), explicit ASCII RFC 6838 MIME
+types, UTF-8/finite JSON, and `expected_bytes`/`expected_sha256` matching. Files
+publish atomically via `os.link` with private `managed_file_json` custody and
+intent-bound `IdempotencyKey` (`request_sha256`, HTTP 409 on conflict); failed
+uploads unlink staged/published bytes and `project.delete` cleans up uploaded
+files and rows together.
 
 In standalone mode ordinary generated media remains available from the loopback-local
 `/generated-assets/*` mount without bearer authentication. The reserved
@@ -662,7 +681,7 @@ mutation routes. The
 installable MCP bridge keeps the daemon bearer inside the bridge process rather
 than giving it to the agent. Normal agent workflow writes and external action
 execution go through MCP run-plan grants (`runPlan.claimStep` + step-scoped
-`resource.upsert`, `artifact.create`, `artifact.update`, `artifact.archive`,
+`resource.upsert`, `artifact.create`, `artifact.upload`, `artifact.update`, `artifact.archive`,
 `artifact.supersede`, `learning.create`, `decision.record`, `experiment.*`,
 `context.snapshot`, and `action.execute`). One explicit direct
 provider action can use `action.run`, which still requires workspace project

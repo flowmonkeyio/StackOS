@@ -102,10 +102,13 @@ MCP read tools:
 
 - `artifact.get`
 - `artifact.query`
+- `artifact.read`
+- `artifact.download`
 
-MCP write tool:
+MCP write tools:
 
 - `artifact.create`
+- `artifact.upload`
 - `artifact.update`
 - `artifact.archive`
 - `artifact.supersede`
@@ -211,6 +214,55 @@ REST/CLI callers omit `destination_path` and download the authenticated URI
 using their selected StackOS session; the server never writes a client path.
 An unsupported local-only target fails explicitly and never uses server loopback
 as the user's computer.
+
+### Authorized local file uploads
+
+Use `artifact.upload` (or direct `POST /api/v1/projects/{project_id}/files/upload`
+with `multipart/form-data`) to publish an existing regular local file into
+private managed project storage. The server never opens client filesystem paths.
+
+Online uploads store files with mode `0600` under
+`projects/<project_id>/uploads/<uuid><safe_ext>` beneath generated assets
+(`0700` directories); standalone uploads store under `uploads/<uuid><safe_ext>`.
+Filenames are sanitized for display and safe ASCII extensions while storage names
+are server-generated. Every uploaded artifact records private `managed_file_json`
+custody inside the same serialized transaction as artifact creation and
+intent-bound `IdempotencyKey` persistence, so `project.delete` cleans up both
+the database rows and managed bytes on disk. `metadata_json` rejects `path` and
+`absolute_path` and is deep-redacted; `provenance_json` enforces server-derived
+`actor`, `source: "artifact.upload"`, and `run_id`. Uploads enforce
+`STACKOS_MAX_UPLOAD_BYTES` (default 50 MiB, max signed 32-bit int), bounded
+multipart headers/parts/metadata (64 KiB, max JSON nesting depth 32), explicit
+ASCII RFC 6838 `mime_type` validation, UTF-8/finite JSON checks, and optional
+`expected_bytes`/`expected_sha256` verification before publication. Reusing an
+`idempotency_key` with matching intent returns `replayed: true` (and
+`X-Idempotency-Replay: true`) without creating duplicate files; differing intent
+returns HTTP 409.
+
+Over MCP, `artifact.upload` is raw-only (`allowed_modes=("raw",)`,
+`ack_safe=False`) and step-gated (`grant_policy="run-plan-step-grant"`): it stays
+out of direct and setup toolboxes unless granted to the active running step.
+Native MCP callers pass `source_path` naming an absolute path to an existing
+regular local file. The native bridge intercepts `artifact.upload` with
+`source_path` before `/mcp`, enforces active project scope and `run_token`
+injection, refreshes session headers, strips `source_path` (never transmitted)
+and `Content-Type` (setting `Accept: application/json`), opens the local file
+once with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (rejecting leaf symlinks,
+directories, FIFOs, devices, missing, and oversized files while keeping
+parent-directory symlinks such as macOS `/tmp -> /private/tmp` working),
+verifies `S_ISREG` and pre/mid/post `fstat` `(st_dev, st_ino, st_size, st_mtime_ns)`,
+computes exact `expected_bytes` and `expected_sha256`, rewinds and streams that
+same file descriptor in one no-redirect multipart POST without automatic retry,
+validates returned `project_id`/`bytes`/`sha256`/`download_uri`, and returns
+sanitized MCP `structuredContent`. Local, transport, and HTTP failures return
+structured `local_upload_failed` repair errors with `automatic_retry: false`.
+
+Direct REST/CLI callers POST `multipart/form-data` directly to
+`/api/v1/projects/{project_id}/files/upload` using a verified server owner
+session (`Origin` + `X-CSRF-Token`) or standalone daemon-admin authority;
+standalone UI tokens and computer runtime credentials are refused. Calling
+`artifact.upload` without `source_path` returns structured 422 guidance naming
+`upload_uri`.
 
 Online action-output pointers contain `uri`, `download_operation`, and
 `download_arguments`; they contain no local filesystem path. An online
