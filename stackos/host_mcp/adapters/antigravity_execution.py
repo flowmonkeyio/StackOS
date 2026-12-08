@@ -44,18 +44,20 @@ STACKOS_TOOLS = (
 )
 
 
-def permission_error(diagnostic: str) -> str | None:
-    if re.search(
-        r"\bdenied\b|\bdenial\b|not permitted|soft[- ]den(?:ied|ial)|"
-        r"permission[^\n]{0,120}(?:denied|required)|"
-        r"(?:requires?|requiring)[^\n]{0,40}(?:approval|confirmation)|"
-        r"(?:approval|confirmation)[^\n]{0,80}(?:denied|required)|"
-        r"not allowed[^\n]{0,80}(?:headless|permission)",
-        diagnostic,
-        re.IGNORECASE,
-    ):
-        return "Antigravity soft-denied a required tool action; review native permissions locally."
-    return None
+def permission_diagnostic(diagnostic: str) -> bool:
+    """Recognize permission prose without inferring requiredness or failure."""
+    return (
+        re.search(
+            r"\bdenied\b|\bdenial\b|not permitted|soft[- ]den(?:ied|ial)|"
+            r"permission[^\n]{0,120}(?:denied|required)|"
+            r"(?:requires?|requiring)[^\n]{0,40}(?:approval|confirmation)|"
+            r"(?:approval|confirmation)[^\n]{0,80}(?:denied|required)|"
+            r"not allowed[^\n]{0,80}(?:headless|permission)",
+            diagnostic,
+            re.IGNORECASE,
+        )
+        is not None
+    )
 
 
 def _usage(value: Any) -> dict[str, Any] | None:
@@ -101,6 +103,7 @@ class _Stream:
         self.steps: dict[int, dict[str, Any]] = {}
         self.incomplete_usage = False
         self.initialized = False
+        self.tool_denials = 0
 
     def feed(self, line: str) -> None:
         if not line.strip():
@@ -138,8 +141,8 @@ class _Stream:
                 self.initialized = True
             elif kind == "step_update":
                 info = payload.get("tool_info", {})
-                if isinstance(info, dict) and permission_error(str(info.get("error", ""))):
-                    self.error = permission_error(str(info["error"]))
+                if isinstance(info, dict) and permission_diagnostic(str(info.get("error", ""))):
+                    self.tool_denials = min(1_000_000, self.tool_denials + 1)
                 index = payload.get("step_index")
                 usage_step = "usage" in payload or payload.get("step_type") in {
                     "agent_response",
@@ -209,7 +212,20 @@ class _Stream:
             error = error or "Invalid Antigravity result: missing native structured_output."
             value = None
         return AgentRunResult(
-            0, thread_id=self.session, result=value, error=error, usage=self.usage()
+            0,
+            thread_id=self.session,
+            result=value,
+            error=error,
+            usage=self.usage(),
+            diagnostics=[
+                {
+                    "code": "tool_permission_denied",
+                    "source": "antigravity.tool",
+                    "count": self.tool_denials,
+                }
+            ]
+            if self.tool_denials
+            else [],
         )
 
 
@@ -304,6 +320,14 @@ def run_agent(
     stream = _Stream(resumed=resume_thread_id is not None, project_dir=project_dir)
     attached = False
     last_usage = None
+    permission_notice = False
+
+    def diagnostic(stderr: str) -> None:
+        nonlocal permission_notice
+        # Stderr may quote a denied optional probe or historical failure. The
+        # native terminal, process and schema decide whether this invocation
+        # failed; prose cannot declare a tool required or override that result.
+        permission_notice = permission_diagnostic(stderr)
 
     def observe(line: str) -> None:
         nonlocal attached, last_usage
@@ -336,9 +360,17 @@ def run_agent(
         ),
         {**subprocess_env_for_cli(cli), "STACKOS_WORKSPACE_ROOT": str(project_dir.resolve())},
         process_control=process_control,
-        stderr_error=permission_error,
+        stderr_error=diagnostic,
         on_output_line=observe if on_session is not None or on_usage is not None else None,
     )
+    if permission_notice:
+        result = replace(
+            result,
+            diagnostics=[
+                *result.diagnostics,
+                {"code": "permission_notice", "source": "antigravity.stderr", "count": 1},
+            ],
+        )
     # Plain-text auth diagnostics are useful, but cannot supply structured results.
     if result.error and result.result is not None:
         return replace(result, result=None)

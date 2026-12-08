@@ -71,6 +71,79 @@ def generic_result(status="success", outputs=None, summary="Checked", followups=
     }
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_denial_diagnostics_preserve_report_disposition_and_receipt(
+    session, project_id, tmp_path, monkeypatch, blocked
+):
+    from stackos import task_delivery
+    from stackos.host_mcp.adapters.antigravity_execution import decode_result
+
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="deliver", title="Deliver")
+    repo.create_ticket(project_id=project_id, task_key="deliver", key="first", title="First")
+    calls = []
+
+    def launch(*args, **kwargs):
+        phase = json.loads(args[3])["phase"]
+        calls.append(phase)
+        outputs = (
+            {"fixture": "required"}
+            if blocked
+            else {
+                "commit_sha": commit(tmp_path, "independent-authorized-work")
+                if phase == "delivery"
+                else git(tmp_path, "rev-parse", "HEAD")
+            }
+        )
+        events = [
+            {
+                "event": "step_update",
+                "conversation_id": f"first-{phase}",
+                "step_update": {
+                    "tool_info": {"error": "Permission denied; api_key=private-fixture-value"}
+                },
+            },
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": f"first-{phase}",
+                    "status": "SUCCESS",
+                    "structured_output": generic_result(
+                        "blocked" if blocked else "success",
+                        outputs,
+                        "Required fixture unavailable" if blocked else "Independent check passed",
+                    ),
+                },
+            },
+        ]
+        result = decode_result("\n".join(json.dumps(event) for event in events))
+        assert result.ok  # Valid transport does not decide the report's disposition.
+        return result
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = repo.get(project_id=project_id, task_key="deliver")
+    ticket = snapshot.tickets[0]
+    evidence = ticket.completion_evidence_json["automatic_delivery"]
+    assert calls == (["delivery"] if blocked else ["delivery", "review"])
+    assert ticket.status == ("in-progress" if blocked else "complete")
+    assert ticket.blocker_reason == ("Required fixture unavailable" if blocked else None)
+    assert evidence["delivery"]["validated_outcome"] == ("blocked" if blocked else "success")
+    assert evidence["delivery"]["diagnostics"] == [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+    ]
+    assert "private-fixture-value" not in json.dumps(evidence)
+    if blocked:
+        assert snapshot.tasks[0].metadata_json["delivery"]["status"] == "stopped"
+        assert repo.delivery_ready(project_id=project_id, task_key="deliver") == []
+        assert evidence["sessions"]["delivery"]["thread_id"] == "first-delivery"
+    else:
+        assert evidence["review"]["validated_outcome"] == "success"
+
+
 def test_git_candidate_echo_is_reporting_error_and_retains_finding(
     session, project_id, tmp_path, monkeypatch
 ):
