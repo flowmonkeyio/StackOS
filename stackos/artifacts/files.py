@@ -41,6 +41,9 @@ MAX_UPLOAD_METADATA_BYTES = 64 * 1024
 MAX_UPLOAD_PART_COUNT = 32
 MAX_UPLOAD_HEADER_COUNT = 8
 MAX_UPLOAD_HEADER_SIZE = 4096
+MAX_UPLOAD_JSON_DEPTH = 32
+_MAX_INT64 = 2**63 - 1
+_MAX_INT64_DIGITS = 19
 _MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 _ALLOWED_UPLOAD_FIELDS = frozenset(
     {
@@ -58,9 +61,12 @@ _ALLOWED_UPLOAD_FIELDS = frozenset(
         "run_token",
     }
 )
-_SAFE_EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,16}")
-_SHA256_RE = re.compile(r"[0-9a-f]{64}")
-_MIME_TYPE_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,95}")
+_SAFE_EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,16}", re.ASCII)
+_SHA256_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_MIME_TYPE_RE = re.compile(
+    r"[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,95}",
+    re.ASCII,
+)
 
 
 class UploadTooLargeError(Exception):
@@ -283,12 +289,30 @@ def _decode_disposition_filename(options: dict[bytes, bytes]) -> str | None:
     return decoded
 
 
+def validate_upload_mime_type(raw_mime: str) -> str:
+    """Validate and normalize an explicit ASCII RFC 6838 type/subtype media type."""
+    if not isinstance(raw_mime, str):
+        raise ValidationError("mime_type must be a valid ASCII media type")
+    candidate = raw_mime.strip().lower()
+    if (
+        not candidate
+        or len(candidate) > 160
+        or not candidate.isascii()
+        or _has_control_chars(candidate)
+        or _MIME_TYPE_RE.fullmatch(candidate) is None
+    ):
+        raise ValidationError(
+            "mime_type must be a valid ASCII type/subtype media type of at most 160 characters"
+        )
+    return candidate
+
+
 def _sanitize_part_mime_type(raw_ct: bytes | None) -> str:
     if not raw_ct:
         return "application/octet-stream"
     media_type, _ = parse_options_header(raw_ct)
     candidate = media_type.decode("latin-1", errors="ignore").strip().lower()
-    if _MIME_TYPE_RE.fullmatch(candidate) and len(candidate) <= 160:
+    if candidate.isascii() and _MIME_TYPE_RE.fullmatch(candidate) and len(candidate) <= 160:
         return candidate
     return "application/octet-stream"
 
@@ -297,27 +321,58 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
-def _parse_non_negative_int(value: str, *, field: str) -> int:
+def _parse_non_negative_int(value: str, *, field: str, max_value: int = _MAX_INT64) -> int:
     stripped = value.strip()
     if not stripped or not stripped.isascii() or not stripped.isdigit():
         raise ValidationError(f"{field} must be a non-negative integer")
-    return int(stripped)
+    normalized = stripped.lstrip("0") or "0"
+    if len(normalized) > _MAX_INT64_DIGITS:
+        raise ValidationError(f"{field} is out of supported integer range")
+    parsed = int(normalized)
+    if parsed > max_value:
+        raise ValidationError(f"{field} is out of supported integer range")
+    return parsed
 
 
-def _parse_positive_int(value: str, *, field: str) -> int:
-    parsed = _parse_non_negative_int(value, field=field)
+def _parse_positive_int(value: str, *, field: str, max_value: int = _MAX_INT64) -> int:
+    parsed = _parse_non_negative_int(value, field=field, max_value=max_value)
     if parsed <= 0:
         raise ValidationError(f"{field} must be a positive integer")
     return parsed
 
 
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _validate_json_depth(value: Any, *, max_depth: int, field: str) -> None:
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            raise ValidationError(f"{field} exceeds maximum JSON nesting depth of {max_depth}")
+        if isinstance(current, dict):
+            for child in current.values():
+                if isinstance(child, dict | list):
+                    stack.append((child, depth + 1))
+        elif isinstance(current, list):
+            for child in current:
+                if isinstance(child, dict | list):
+                    stack.append((child, depth + 1))
+
+
 def _parse_json_object(value: str, *, field: str) -> dict[str, Any]:
     try:
-        parsed = json.loads(value)
+        parsed = json.loads(value, parse_constant=_reject_non_finite_json)
+    except RecursionError:
+        raise ValidationError(
+            f"{field} exceeds maximum JSON nesting depth of {MAX_UPLOAD_JSON_DEPTH}"
+        ) from None
     except ValueError:
         raise ValidationError(f"{field} must be valid JSON") from None
     if not isinstance(parsed, dict):
         raise ValidationError(f"{field} must be a JSON object")
+    _validate_json_depth(parsed, max_depth=MAX_UPLOAD_JSON_DEPTH, field=field)
     return parsed
 
 
@@ -327,8 +382,8 @@ def _authorize_upload_caller(
     settings: Settings,
     project_id: int,
 ) -> tuple[str, str]:
-    if type(project_id) is not int or project_id <= 0:
-        raise ValidationError("project_id must be a positive integer")
+    if type(project_id) is not int or project_id <= 0 or project_id > _MAX_INT64:
+        raise ValidationError("project_id must be a valid positive integer")
     auth_scope = getattr(request.state, "auth_scope", None)
     principal = getattr(request.state, "principal", None)
     runtime_conn_id = getattr(request.state, "local_runtime_connection_id", None)
@@ -684,15 +739,7 @@ async def upload_project_file(
                 effective_name = safe_display_name
 
             if "mime_type" in fields:
-                effective_mime_type = fields["mime_type"].strip()
-                if (
-                    not effective_mime_type
-                    or len(effective_mime_type) > 160
-                    or _has_control_chars(effective_mime_type)
-                ):
-                    raise ValidationError(
-                        "mime_type must be a non-empty string of at most 160 characters"
-                    )
+                effective_mime_type = validate_upload_mime_type(fields["mime_type"])
             else:
                 effective_mime_type = _sanitize_part_mime_type(streamed.file_content_type)
 

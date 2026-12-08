@@ -162,7 +162,7 @@ def _identifier(value: Any) -> int:
         result = int(value)
     except (ValueError, TypeError):
         raise ValidationError("invalid project or child identifier") from None
-    if result <= 0:
+    if result <= 0 or result > 2**63 - 1:
         raise ValidationError("invalid project or child identifier")
     return result
 

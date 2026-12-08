@@ -582,16 +582,25 @@ class ArtifactRepository:
         Returns ``(response_payload, replayed)``. Callers must unlink ``path`` whenever
         ``replayed`` is ``True`` or this method raises.
         """
+        max_int64 = 2**63 - 1
+        if type(project_id) is not int or project_id <= 0 or project_id > max_int64:
+            raise ValidationError("project_id must be a valid positive integer")
+        if resource_record_id is not None and (
+            type(resource_record_id) is not int
+            or resource_record_id <= 0
+            or resource_record_id > max_int64
+        ):
+            raise ValidationError("resource_record_id must be a valid positive integer")
         if not isinstance(kind, str) or not kind.strip() or len(kind) > 80:
             raise ValidationError("kind must be a non-empty string of at most 80 characters")
         if not isinstance(uri, str) or not uri or len(uri) > 2048:
             raise ValidationError("uri must be a non-empty string of at most 2048 characters")
         if name is not None and (not isinstance(name, str) or len(name) > 300):
             raise ValidationError("name must be at most 300 characters")
-        if mime_type is not None and (
-            not isinstance(mime_type, str) or not mime_type.strip() or len(mime_type) > 160
-        ):
-            raise ValidationError("mime_type must be a non-empty string of at most 160 characters")
+        if mime_type is not None:
+            from stackos.artifacts.files import validate_upload_mime_type
+
+            mime_type = validate_upload_mime_type(mime_type)
         if idempotency_key is not None and (
             not isinstance(idempotency_key, str)
             or not idempotency_key.strip()
@@ -600,8 +609,8 @@ class ArtifactRepository:
             raise ValidationError(
                 "idempotency_key must be a non-empty string of at most 120 characters"
             )
-        if type(size_bytes) is not int or size_bytes < 0:
-            raise ValidationError("size_bytes must be a non-negative integer")
+        if type(size_bytes) is not int or size_bytes < 0 or size_bytes > max_int64:
+            raise ValidationError("size_bytes must be a valid non-negative integer")
         if metadata_json is not None and (
             "path" in metadata_json or "absolute_path" in metadata_json
         ):

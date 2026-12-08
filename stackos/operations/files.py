@@ -6,13 +6,15 @@ from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
-from stackos.artifacts.files import resolve_file
+from stackos.artifacts.files import resolve_file, validate_upload_mime_type
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
 from stackos.repositories.base import ValidationError
+
+_MAX_INT64 = 2**63 - 1
 
 
 class ArtifactDownloadInput(MCPInput):
@@ -37,7 +39,7 @@ class ActionOutputDownloadInput(MCPInput):
 
 
 class ArtifactUploadInput(MCPInput):
-    project_id: int = Field(gt=0)
+    project_id: int = Field(gt=0, le=_MAX_INT64)
     source_path: str | None = Field(
         default=None,
         description=(
@@ -50,11 +52,21 @@ class ArtifactUploadInput(MCPInput):
     mime_type: str | None = Field(default=None, max_length=160)
     status: Literal["draft", "approved", "superseded", "archived"] = "draft"
     plugin_slug: str | None = None
-    resource_record_id: int | None = Field(default=None, gt=0)
+    resource_record_id: int | None = Field(default=None, gt=0, le=_MAX_INT64)
     metadata_json: dict[str, Any] | None = None
     provenance_json: dict[str, Any] | None = None
-    expected_bytes: int | None = Field(default=None, ge=0)
+    expected_bytes: int | None = Field(default=None, ge=0, le=_MAX_INT64)
     expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
+    @field_validator("mime_type")
+    @classmethod
+    def _validate_mime_type(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return validate_upload_mime_type(value)
+        except ValidationError as exc:
+            raise ValueError(exc.detail) from None
 
     @field_validator("run_token")
     @classmethod

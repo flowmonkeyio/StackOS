@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
 from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 from stackos.auth import derive_ui_token
@@ -961,13 +965,228 @@ def test_project_delete_cleans_uploaded_files_and_records(api, project_id: int) 
     assert not stored_file.exists()
 
 
+def test_explicit_mime_type_validation_and_download_roundtrip(online) -> None:
+    client, settings, state = online
+    project_id = _seed_online_project(client, settings, state["user_id"])
+    login = sign_in(client)
+    client.headers["X-CSRF-Token"] = login["csrf_token"]
+
+    # Invalid / non-ASCII / parameterized explicit MIME values must fail 422 before persistence
+    for bad_mime in (
+        "\u2603/test",
+        "text/plain; charset=\u2603",
+        "not-a-mime",
+        "text/",
+        "/plain",
+        "text/plain; charset=utf-8",
+        "application/pdf\r\nX-Inject: 1",
+    ):
+        resp = client.post(
+            f"/api/v1/projects/{project_id}/files/upload",
+            files={"file": ("ok.bin", b"mime-test-bytes")},
+            data={"mime_type": bad_mime, "idempotency_key": f"bad-mime-{uuid4().hex[:8]}"},
+        )
+        assert resp.status_code == 422, (bad_mime, resp.text)
+
+    assert _uploads_files(settings, project_id, server=True) == []
+    with Session(client.app.state.engine) as session:
+        assert session.exec(select(Artifact).where(Artifact.project_id == project_id)).all() == []
+        assert (
+            session.exec(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.project_id == project_id,
+                    IdempotencyKey.tool_name == "artifact.upload",
+                )
+            ).all()
+            == []
+        )
+
+    # Valid explicit MIME values normalize cleanly and round-trip through GET + artifact.download
+    for raw_mime, normalized_mime in (
+        ("Application/PDF", "application/pdf"),
+        ("image/svg+xml", "image/svg+xml"),
+    ):
+        payload = f"payload-for-{normalized_mime}".encode()
+        uploaded = client.post(
+            f"/api/v1/projects/{project_id}/files/upload",
+            files={"file": ("valid.bin", payload)},
+            data={"mime_type": raw_mime},
+        )
+        assert uploaded.status_code == 200, (raw_mime, uploaded.text)
+        data = uploaded.json()["data"]
+        assert data["content_type"] == normalized_mime
+        assert data["artifact"]["mime_type"] == normalized_mime
+        dl = client.get(data["download_uri"])
+        assert dl.status_code == 200, dl.text
+        assert dl.content == payload
+        assert dl.headers["content-type"].startswith(normalized_mime)
+        op_dl = client.post(
+            "/api/v1/operations/artifact.download/call",
+            json={"arguments": {"project_id": project_id, "artifact_id": data["artifact_id"]}},
+        )
+        assert op_dl.status_code == 200, op_dl.text
+        assert op_dl.json()["content_type"] == normalized_mime
+
+
+def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(online) -> None:
+    client, settings, state = online
+    owner_user = state["user_id"]
+    foreign_user = str(uuid4())
+    project_id = _seed_online_project(client, settings, owner_user)
+    foreign_project = _seed_online_project(client, settings, foreign_user)
+    foreign_record = _create_resource_record(client.app.state.engine, foreign_project)
+    login = sign_in(client)
+    client.headers["X-CSRF-Token"] = login["csrf_token"]
+
+    deep_1100 = '{"a":' + ("[" * 1100) + ("]" * 1100) + "}"
+    deep_33 = '{"a":' + ("[" * 33) + ("]" * 33) + "}"
+    for label, form_data in (
+        ("expected_bytes_5000_digits", {"expected_bytes": "9" * 5000}),
+        ("expected_bytes_gt_int64", {"expected_bytes": str(2**63)}),
+        ("resource_record_id_gt_int64", {"resource_record_id": str(2**63)}),
+        ("resource_record_id_5000_digits", {"resource_record_id": "9" * 5000}),
+        ("metadata_json_depth_1100", {"metadata_json": deep_1100}),
+        ("metadata_json_depth_33", {"metadata_json": deep_33}),
+        ("provenance_json_depth_1100", {"provenance_json": deep_1100}),
+        ("provenance_json_depth_33", {"provenance_json": deep_33}),
+        ("metadata_json_nan", {"metadata_json": '{"x": NaN}'}),
+        ("provenance_json_infinity", {"provenance_json": '{"x": Infinity}'}),
+    ):
+        resp = client.post(
+            f"/api/v1/projects/{project_id}/files/upload",
+            files={"file": ("bad-meta.bin", b"payload")},
+            data=form_data,
+        )
+        assert resp.status_code == 422, (label, resp.status_code, resp.text)
+        body = resp.json()
+        assert body["code"] == -32602
+
+    # Out-of-range project_id in URL path fails 422 rather than DB overflow 500
+    overflow_proj = client.post(
+        f"/api/v1/projects/{2**63}/files/upload",
+        files={"file": ("bad-proj.bin", b"payload")},
+    )
+    assert overflow_proj.status_code == 422, overflow_proj.text
+
+    # Zero artifacts, receipts, or files created across all invalid cases
+    assert _uploads_files(settings, project_id, server=True) == []
+    with Session(client.app.state.engine) as session:
+        assert session.exec(select(Artifact).where(Artifact.project_id == project_id)).all() == []
+        assert (
+            session.exec(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.project_id == project_id,
+                    IdempotencyKey.tool_name == "artifact.upload",
+                )
+            ).all()
+            == []
+        )
+
+    # Representable max int64 missing resource_record_id stays indistinguishable 404 vs foreign
+    max_missing = client.post(
+        f"/api/v1/projects/{project_id}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+        data={"resource_record_id": str(2**63 - 1)},
+    )
+    foreign_rec = client.post(
+        f"/api/v1/projects/{project_id}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+        data={"resource_record_id": str(foreign_record)},
+    )
+    assert max_missing.status_code == 404
+    assert foreign_rec.status_code == 404
+    assert max_missing.json() == foreign_rec.json()
+    assert _uploads_files(settings, project_id, server=True) == []
+
+    # Valid bounded nesting succeeds
+    valid_nested = '{"a":' + ("[" * 10) + "1" + ("]" * 10) + "}"
+    ok = client.post(
+        f"/api/v1/projects/{project_id}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+        data={"metadata_json": valid_nested, "provenance_json": valid_nested},
+    )
+    assert ok.status_code == 200, ok.text
+
+
+def test_concurrent_identical_uploads_serialize_cleanly(api, project_id: int) -> None:
+    settings = api.app.state.settings
+    payload = b"concurrent-sqlite-payload"
+    sha = hashlib.sha256(payload).hexdigest()
+    idem = "concurrent-sqlite-" + uuid4().hex[:8]
+    uploads_dir = settings.generated_assets_dir.resolve() / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    request_sha = hashlib.sha256(f"{project_id}:{sha}:{idem}".encode()).hexdigest()
+
+    staged_paths: list[Path] = []
+    for _ in range(2):
+        staged = uploads_dir / f"{uuid4().hex}.bin"
+        staged.write_bytes(payload)
+        os.chmod(staged, 0o600)
+        staged_paths.append(staged)
+
+    barrier = threading.Barrier(2)
+
+    def _run_worker(path: Path) -> tuple[dict, bool]:
+        uri = (
+            "/generated-assets/"
+            + path.relative_to(settings.generated_assets_dir.resolve()).as_posix()
+        )
+        committed = False
+        try:
+            with Session(api.app.state.engine) as session:
+                barrier.wait(timeout=10)
+                result, replayed = ArtifactRepository(session).create_uploaded_file(
+                    asset_root=settings.generated_assets_dir,
+                    path=path,
+                    project_id=project_id,
+                    kind="file",
+                    uri=uri,
+                    size_bytes=len(payload),
+                    sha256=sha,
+                    request_sha256=request_sha,
+                    mime_type="application/octet-stream",
+                    idempotency_key=idem,
+                )
+                committed = not replayed
+                return result, replayed
+        finally:
+            if not committed and path.exists():
+                path.unlink()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(_run_worker, staged_paths))
+
+    assert sum(1 for _, replayed in outcomes if not replayed) == 1
+    assert sum(1 for _, replayed in outcomes if replayed) == 1
+    assert outcomes[0][0]["data"]["artifact_id"] == outcomes[1][0]["data"]["artifact_id"]
+    assert len(_uploads_files(settings, project_id, server=False)) == 1
+    with Session(api.app.state.engine) as session:
+        assert (
+            len(session.exec(select(Artifact).where(Artifact.project_id == project_id)).all()) == 1
+        )
+        assert (
+            len(
+                session.exec(
+                    select(IdempotencyKey).where(
+                        IdempotencyKey.project_id == project_id,
+                        IdempotencyKey.tool_name == "artifact.upload",
+                        IdempotencyKey.idempotency_key == idem,
+                    )
+                ).all()
+            )
+            == 1
+        )
+
+
 def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None:
-    """Real Auth and PostgreSQL upload, replay, conflict, download, and foreign denial."""
+    """Real Auth and PostgreSQL upload, concurrency, rollback, conflict, download, and denial."""
     env_file = os.environ.get("STACKOS_TEST_POSTGRES_ENV_FILE")
     if not env_file:
         pytest.skip("requires explicit disposable STACKOS_TEST_POSTGRES_ENV_FILE")
 
+    from stackos.auth import UserPrincipal
     from stackos.config import get_settings
+    from stackos.db.connection import make_settings_engine
 
     monkeypatch.setenv("STACKOS_ENV_FILE", env_file)
     selected = get_settings()
@@ -996,6 +1215,11 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
         stdout=server_log,
         stderr=subprocess.STDOUT,
     )
+    engine = make_settings_engine(selected)
+    suffix = uuid4().hex[:12]
+    trigger_fn = f"fail_upload_receipt_{suffix}"
+    trigger_name = f"trg_fail_upload_receipt_{suffix}"
+    rollback_idem = f"pg-rollback-{suffix}"
     try:
         with httpx.Client(base_url=selected.supabase_url + "/auth/v1", headers=headers) as auth:
             for email in users:
@@ -1076,6 +1300,194 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             assert downloaded.status_code == 200
             assert downloaded.content == payload
 
+            # 1. Simultaneous identical uploads over HTTP against the live server
+            concurrent_payload = b"real-postgres-concurrent-http-bytes"
+            concurrent_sha = hashlib.sha256(concurrent_payload).hexdigest()
+            concurrent_idem = f"pg-http-concurrent-{suffix}"
+            files_before_http = _uploads_files(selected, project_id, server=True)
+            http_workers = 3
+            http_barrier = threading.Barrier(http_workers)
+
+            def _http_worker(_idx: int) -> httpx.Response:
+                with httpx.Client(
+                    base_url=selected.server_url,
+                    cookies=client.cookies,
+                    headers=dict(client.headers),
+                    timeout=15,
+                ) as worker:
+                    http_barrier.wait(timeout=10)
+                    return worker.post(
+                        f"/api/v1/projects/{project_id}/files/upload",
+                        files={
+                            "file": (
+                                "concurrent.bin",
+                                concurrent_payload,
+                                "application/octet-stream",
+                            )
+                        },
+                        data={
+                            "expected_bytes": str(len(concurrent_payload)),
+                            "expected_sha256": concurrent_sha,
+                            "idempotency_key": concurrent_idem,
+                        },
+                    )
+
+            with ThreadPoolExecutor(max_workers=http_workers) as pool:
+                http_results = list(pool.map(_http_worker, range(http_workers)))
+            assert all(r.status_code == 200 for r in http_results), [
+                (r.status_code, r.text) for r in http_results
+            ]
+            http_datas = [r.json()["data"] for r in http_results]
+            assert sum(1 for d in http_datas if d["replayed"] is False) == 1
+            assert sum(1 for d in http_datas if d["replayed"] is True) == http_workers - 1
+            assert len({d["artifact_id"] for d in http_datas}) == 1
+            assert len(_uploads_files(selected, project_id, server=True)) == (
+                len(files_before_http) + 1
+            )
+
+            # 2. Overlapping two-connection PostgreSQL row-lock serialization proof
+            db_payload = b"real-postgres-direct-concurrent-bytes"
+            db_sha = hashlib.sha256(db_payload).hexdigest()
+            db_idem = f"pg-db-concurrent-{suffix}"
+            db_req_sha = hashlib.sha256(f"{project_id}:{db_sha}:{db_idem}".encode()).hexdigest()
+            pg_uploads_dir = (
+                selected.generated_assets_dir.resolve() / "projects" / str(project_id) / "uploads"
+            )
+            pg_uploads_dir.mkdir(parents=True, exist_ok=True)
+            files_before_db = _uploads_files(selected, project_id, server=True)
+            db_staged: list[Path] = []
+            for _ in range(2):
+                staged = pg_uploads_dir / f"{uuid4().hex}.bin"
+                staged.write_bytes(db_payload)
+                os.chmod(staged, 0o600)
+                db_staged.append(staged)
+            db_barrier = threading.Barrier(2)
+
+            def _pg_worker(path: Path) -> tuple[dict, bool]:
+                uri = (
+                    "/generated-assets/"
+                    + path.relative_to(selected.generated_assets_dir.resolve()).as_posix()
+                )
+                committed = False
+                try:
+                    with Session(engine) as db_session:
+                        db_session.info["user_principal"] = UserPrincipal(
+                            ids[0], selected.environment_id or ""
+                        )
+                        db_session.info["server_environment_id"] = selected.environment_id
+                        db_barrier.wait(timeout=10)
+                        res_payload, was_replayed = ArtifactRepository(
+                            db_session
+                        ).create_uploaded_file(
+                            asset_root=selected.generated_assets_dir,
+                            path=path,
+                            project_id=project_id,
+                            kind="file",
+                            uri=uri,
+                            size_bytes=len(db_payload),
+                            sha256=db_sha,
+                            request_sha256=db_req_sha,
+                            mime_type="application/octet-stream",
+                            idempotency_key=db_idem,
+                        )
+                        committed = not was_replayed
+                        return res_payload, was_replayed
+                finally:
+                    if not committed and path.exists():
+                        path.unlink()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                db_outcomes = list(pool.map(_pg_worker, db_staged))
+            assert sum(1 for _, rep in db_outcomes if not rep) == 1
+            assert sum(1 for _, rep in db_outcomes if rep) == 1
+            assert (
+                db_outcomes[0][0]["data"]["artifact_id"]
+                == (db_outcomes[1][0]["data"]["artifact_id"])
+            )
+            assert len(_uploads_files(selected, project_id, server=True)) == (
+                len(files_before_db) + 1
+            )
+            with Session(engine) as db_session:
+                assert (
+                    len(
+                        db_session.exec(
+                            select(IdempotencyKey).where(
+                                IdempotencyKey.project_id == project_id,
+                                IdempotencyKey.tool_name == "artifact.upload",
+                                IdempotencyKey.idempotency_key == db_idem,
+                            )
+                        ).all()
+                    )
+                    == 1
+                )
+
+            # 3. Interrupted receipt commit on real PostgreSQL rolls back with zero orphans
+            files_before_rollback = _uploads_files(selected, project_id, server=True)
+            with Session(engine) as db_session:
+                artifacts_before_rollback = len(
+                    db_session.exec(select(Artifact).where(Artifact.project_id == project_id)).all()
+                )
+                db_session.exec(
+                    text(
+                        f"CREATE OR REPLACE FUNCTION {trigger_fn}() RETURNS trigger AS $$ "
+                        f"BEGIN IF NEW.idempotency_key = '{rollback_idem}' THEN "
+                        "RAISE EXCEPTION 'simulated pg receipt failure'; END IF; "
+                        "RETURN NEW; END; $$ LANGUAGE plpgsql"
+                    )
+                )
+                db_session.exec(
+                    text(
+                        f"CREATE TRIGGER {trigger_name} BEFORE INSERT ON idempotency_keys "
+                        f"FOR EACH ROW EXECUTE FUNCTION {trigger_fn}()"
+                    )
+                )
+                db_session.commit()
+
+            try:
+                failed = client.post(
+                    f"/api/v1/projects/{project_id}/files/upload",
+                    files={"file": ("rollback.bin", b"must-roll-back", "application/octet-stream")},
+                    data={"idempotency_key": rollback_idem},
+                )
+                assert failed.status_code == 500, failed.text
+            finally:
+                with Session(engine) as db_session:
+                    db_session.exec(
+                        text(f"DROP TRIGGER IF EXISTS {trigger_name} ON idempotency_keys")
+                    )
+                    db_session.exec(text(f"DROP FUNCTION IF EXISTS {trigger_fn}()"))
+                    db_session.commit()
+
+            assert _uploads_files(selected, project_id, server=True) == files_before_rollback
+            with Session(engine) as db_session:
+                assert (
+                    len(
+                        db_session.exec(
+                            select(Artifact).where(Artifact.project_id == project_id)
+                        ).all()
+                    )
+                    == artifacts_before_rollback
+                )
+                assert (
+                    db_session.exec(
+                        select(IdempotencyKey).where(
+                            IdempotencyKey.project_id == project_id,
+                            IdempotencyKey.tool_name == "artifact.upload",
+                            IdempotencyKey.idempotency_key == rollback_idem,
+                        )
+                    ).all()
+                    == []
+                )
+
+            # Retry after removing the failure succeeds cleanly as a fresh upload
+            recovered = client.post(
+                f"/api/v1/projects/{project_id}/files/upload",
+                files={"file": ("rollback.bin", b"must-roll-back", "application/octet-stream")},
+                data={"idempotency_key": rollback_idem},
+            )
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json()["data"]["replayed"] is False
+
             login(users[1])
             assert (
                 client.post(
@@ -1086,6 +1498,10 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             )
             assert client.get(first_data["download_uri"]).status_code == 404
     finally:
+        with contextlib.suppress(Exception), Session(engine) as db_session:
+            db_session.exec(text(f"DROP TRIGGER IF EXISTS {trigger_name} ON idempotency_keys"))
+            db_session.exec(text(f"DROP FUNCTION IF EXISTS {trigger_fn}()"))
+            db_session.commit()
         process.terminate()
         try:
             process.wait(timeout=10)
@@ -1093,6 +1509,7 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             process.kill()
             process.wait(timeout=5)
         server_log.close()
+        engine.dispose()
         with httpx.Client(base_url=selected.supabase_url + "/auth/v1", headers=headers) as auth:
             for user_id in ids:
                 assert auth.delete("/admin/users/" + user_id).status_code == 200
