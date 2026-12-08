@@ -55,9 +55,16 @@ def project_owner_filter(session: Session):
     )
 
 
+_MAX_DB_INT32 = 2**31 - 1
+
+
 def require_project(session: Session, project_id: int | None) -> Project:
     principal = user_principal(session)
-    row = session.get(Project, project_id) if project_id is not None else None
+    row = (
+        session.get(Project, project_id)
+        if type(project_id) is int and 0 < project_id <= _MAX_DB_INT32
+        else None
+    )
     if row is None or (
         principal is not None
         and (
@@ -162,7 +169,7 @@ def _identifier(value: Any) -> int:
         result = int(value)
     except (ValueError, TypeError):
         raise ValidationError("invalid project or child identifier") from None
-    if result <= 0 or result > 2**63 - 1:
+    if result <= 0 or result > _MAX_DB_INT32:
         raise ValidationError("invalid project or child identifier")
     return result
 

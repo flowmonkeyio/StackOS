@@ -582,24 +582,29 @@ class ArtifactRepository:
         Returns ``(response_payload, replayed)``. Callers must unlink ``path`` whenever
         ``replayed`` is ``True`` or this method raises.
         """
-        max_int64 = 2**63 - 1
-        if type(project_id) is not int or project_id <= 0 or project_id > max_int64:
+        max_int32 = 2**31 - 1
+        if type(project_id) is not int or project_id <= 0 or project_id > max_int32:
             raise ValidationError("project_id must be a valid positive integer")
         if resource_record_id is not None and (
             type(resource_record_id) is not int
             or resource_record_id <= 0
-            or resource_record_id > max_int64
+            or resource_record_id > max_int32
         ):
             raise ValidationError("resource_record_id must be a valid positive integer")
+        if run_id is not None and (type(run_id) is not int or run_id <= 0 or run_id > max_int32):
+            raise ValidationError("run_id must be a valid positive integer")
         if not isinstance(kind, str) or not kind.strip() or len(kind) > 80:
             raise ValidationError("kind must be a non-empty string of at most 80 characters")
         if not isinstance(uri, str) or not uri or len(uri) > 2048:
             raise ValidationError("uri must be a non-empty string of at most 2048 characters")
         if name is not None and (not isinstance(name, str) or len(name) > 300):
             raise ValidationError("name must be at most 300 characters")
-        if mime_type is not None:
-            from stackos.artifacts.files import validate_upload_mime_type
+        from stackos.artifacts.files import (
+            validate_upload_json_object,
+            validate_upload_mime_type,
+        )
 
+        if mime_type is not None:
             mime_type = validate_upload_mime_type(mime_type)
         if idempotency_key is not None and (
             not isinstance(idempotency_key, str)
@@ -609,12 +614,14 @@ class ArtifactRepository:
             raise ValidationError(
                 "idempotency_key must be a non-empty string of at most 120 characters"
             )
-        if type(size_bytes) is not int or size_bytes < 0 or size_bytes > max_int64:
+        if type(size_bytes) is not int or size_bytes < 0 or size_bytes > max_int32:
             raise ValidationError("size_bytes must be a valid non-negative integer")
-        if metadata_json is not None and (
-            "path" in metadata_json or "absolute_path" in metadata_json
-        ):
-            raise ValidationError("metadata_json must not include path or absolute_path")
+        if metadata_json is not None:
+            metadata_json = validate_upload_json_object(metadata_json, field="metadata_json")
+            if "path" in metadata_json or "absolute_path" in metadata_json:
+                raise ValidationError("metadata_json must not include path or absolute_path")
+        if provenance_json is not None:
+            provenance_json = validate_upload_json_object(provenance_json, field="provenance_json")
         status = self._validate_status(status)
 
         # Sync built-in catalog BEFORE opening the serialized upload transaction so

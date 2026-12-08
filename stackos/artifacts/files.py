@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -42,8 +43,7 @@ MAX_UPLOAD_PART_COUNT = 32
 MAX_UPLOAD_HEADER_COUNT = 8
 MAX_UPLOAD_HEADER_SIZE = 4096
 MAX_UPLOAD_JSON_DEPTH = 32
-_MAX_INT64 = 2**63 - 1
-_MAX_INT64_DIGITS = 19
+_MAX_DB_INT32 = 2**31 - 1
 _MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 _ALLOWED_UPLOAD_FIELDS = frozenset(
     {
@@ -321,12 +321,12 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
-def _parse_non_negative_int(value: str, *, field: str, max_value: int = _MAX_INT64) -> int:
+def _parse_non_negative_int(value: str, *, field: str, max_value: int = _MAX_DB_INT32) -> int:
     stripped = value.strip()
     if not stripped or not stripped.isascii() or not stripped.isdigit():
         raise ValidationError(f"{field} must be a non-negative integer")
     normalized = stripped.lstrip("0") or "0"
-    if len(normalized) > _MAX_INT64_DIGITS:
+    if len(normalized) > len(str(max_value)):
         raise ValidationError(f"{field} is out of supported integer range")
     parsed = int(normalized)
     if parsed > max_value:
@@ -334,7 +334,7 @@ def _parse_non_negative_int(value: str, *, field: str, max_value: int = _MAX_INT
     return parsed
 
 
-def _parse_positive_int(value: str, *, field: str, max_value: int = _MAX_INT64) -> int:
+def _parse_positive_int(value: str, *, field: str, max_value: int = _MAX_DB_INT32) -> int:
     parsed = _parse_non_negative_int(value, field=field, max_value=max_value)
     if parsed <= 0:
         raise ValidationError(f"{field} must be a positive integer")
@@ -345,20 +345,58 @@ def _reject_non_finite_json(token: str) -> Any:
     raise ValueError(f"non-finite JSON constant: {token}")
 
 
-def _validate_json_depth(value: Any, *, max_depth: int, field: str) -> None:
+def _validate_utf8_text(value: str, *, field: str) -> None:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValidationError(f"{field} must contain valid UTF-8 strings") from None
+
+
+def validate_upload_json_object(value: Any, *, field: str) -> dict[str, Any]:
+    """Validate JSON object depth, finite numbers, and UTF-8 serialization safety."""
+    if not isinstance(value, dict):
+        raise ValidationError(f"{field} must be a JSON object")
     stack: list[tuple[Any, int]] = [(value, 1)]
     while stack:
         current, depth = stack.pop()
-        if depth > max_depth:
-            raise ValidationError(f"{field} exceeds maximum JSON nesting depth of {max_depth}")
+        if depth > MAX_UPLOAD_JSON_DEPTH:
+            raise ValidationError(
+                f"{field} exceeds maximum JSON nesting depth of {MAX_UPLOAD_JSON_DEPTH}"
+            )
         if isinstance(current, dict):
-            for child in current.values():
+            for key, child in current.items():
+                if not isinstance(key, str):
+                    raise ValidationError(f"{field} object keys must be strings")
+                _validate_utf8_text(key, field=field)
                 if isinstance(child, dict | list):
                     stack.append((child, depth + 1))
+                elif child is None or isinstance(child, bool | int):
+                    continue
+                elif isinstance(child, float):
+                    if not math.isfinite(child):
+                        raise ValidationError(f"{field} must not contain non-finite numbers")
+                elif isinstance(child, str):
+                    _validate_utf8_text(child, field=field)
+                else:
+                    raise ValidationError(f"{field} must contain only JSON values")
         elif isinstance(current, list):
             for child in current:
                 if isinstance(child, dict | list):
                     stack.append((child, depth + 1))
+                elif child is None or isinstance(child, bool | int):
+                    continue
+                elif isinstance(child, float):
+                    if not math.isfinite(child):
+                        raise ValidationError(f"{field} must not contain non-finite numbers")
+                elif isinstance(child, str):
+                    _validate_utf8_text(child, field=field)
+                else:
+                    raise ValidationError(f"{field} must contain only JSON values")
+    try:
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError):
+        raise ValidationError(f"{field} must be valid UTF-8 JSON") from None
+    return value
 
 
 def _parse_json_object(value: str, *, field: str) -> dict[str, Any]:
@@ -370,10 +408,7 @@ def _parse_json_object(value: str, *, field: str) -> dict[str, Any]:
         ) from None
     except ValueError:
         raise ValidationError(f"{field} must be valid JSON") from None
-    if not isinstance(parsed, dict):
-        raise ValidationError(f"{field} must be a JSON object")
-    _validate_json_depth(parsed, max_depth=MAX_UPLOAD_JSON_DEPTH, field=field)
-    return parsed
+    return validate_upload_json_object(parsed, field=field)
 
 
 def _authorize_upload_caller(
@@ -382,7 +417,7 @@ def _authorize_upload_caller(
     settings: Settings,
     project_id: int,
 ) -> tuple[str, str]:
-    if type(project_id) is not int or project_id <= 0 or project_id > _MAX_INT64:
+    if type(project_id) is not int or project_id <= 0 or project_id > _MAX_DB_INT32:
         raise ValidationError("project_id must be a valid positive integer")
     auth_scope = getattr(request.state, "auth_scope", None)
     principal = getattr(request.state, "principal", None)

@@ -25,6 +25,7 @@ from sqlmodel import Session, select
 from stackos.auth import derive_ui_token
 from stackos.config import Settings
 from stackos.db.models import Artifact, IdempotencyKey, Project, UserSession
+from stackos.operations.files import ArtifactUploadInput
 from stackos.project_cleanup import ProjectCleanupService
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ArtifactRepository, ResourceRepository
@@ -1040,9 +1041,14 @@ def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(o
 
     deep_1100 = '{"a":' + ("[" * 1100) + ("]" * 1100) + "}"
     deep_33 = '{"a":' + ("[" * 33) + ("]" * 33) + "}"
+    int4_max = 2**31 - 1
+    int4_overflow = 2**31
     for label, form_data in (
         ("expected_bytes_5000_digits", {"expected_bytes": "9" * 5000}),
+        ("expected_bytes_gt_int4", {"expected_bytes": str(int4_overflow)}),
         ("expected_bytes_gt_int64", {"expected_bytes": str(2**63)}),
+        ("resource_record_id_gt_int4", {"resource_record_id": str(int4_overflow)}),
+        ("resource_record_id_max_int64", {"resource_record_id": str(2**63 - 1)}),
         ("resource_record_id_gt_int64", {"resource_record_id": str(2**63)}),
         ("resource_record_id_5000_digits", {"resource_record_id": "9" * 5000}),
         ("metadata_json_depth_1100", {"metadata_json": deep_1100}),
@@ -1051,6 +1057,17 @@ def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(o
         ("provenance_json_depth_33", {"provenance_json": deep_33}),
         ("metadata_json_nan", {"metadata_json": '{"x": NaN}'}),
         ("provenance_json_infinity", {"provenance_json": '{"x": Infinity}'}),
+        ("metadata_json_exp_pos_inf", {"metadata_json": '{"x": 1e999}'}),
+        ("metadata_json_exp_neg_inf", {"metadata_json": '{"x": -1e999}'}),
+        ("metadata_json_nested_exp_inf", {"metadata_json": '{"a": [{"b": 1e309}]}'}),
+        ("provenance_json_exp_pos_inf", {"provenance_json": '{"x": 1e999}'}),
+        ("provenance_json_exp_neg_inf", {"provenance_json": '{"a": [-1e500]}'}),
+        ("metadata_json_lone_surrogate_val", {"metadata_json": '{"x": "\\ud800"}'}),
+        ("metadata_json_lone_surrogate_key", {"metadata_json": '{"\\ud800": "x"}'}),
+        ("metadata_json_nested_surrogate", {"metadata_json": '{"a": [{"\\udfff": "\\udc00"}]}'}),
+        ("provenance_json_lone_surrogate_val", {"provenance_json": '{"x": "\\ud800"}'}),
+        ("provenance_json_lone_surrogate_key", {"provenance_json": '{"\\ud83d": 1}'}),
+        ("provenance_json_nested_surrogate", {"provenance_json": '{"a": ["\\udfff"]}'}),
     ):
         resp = client.post(
             f"/api/v1/projects/{project_id}/files/upload",
@@ -1061,12 +1078,22 @@ def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(o
         body = resp.json()
         assert body["code"] == -32602
 
-    # Out-of-range project_id in URL path fails 422 rather than DB overflow 500
-    overflow_proj = client.post(
-        f"/api/v1/projects/{2**63}/files/upload",
-        files={"file": ("bad-proj.bin", b"payload")},
+    # Representable max int4 expected_bytes parses and reports byte-count mismatch (422)
+    mismatch_int4 = client.post(
+        f"/api/v1/projects/{project_id}/files/upload",
+        files={"file": ("bad-bytes.bin", b"payload")},
+        data={"expected_bytes": str(int4_max)},
     )
-    assert overflow_proj.status_code == 422, overflow_proj.text
+    assert mismatch_int4.status_code == 422, mismatch_int4.text
+    assert "expected_bytes" in mismatch_int4.text
+
+    # Out-of-range project_id in URL path fails 422 rather than PostgreSQL int4 overflow
+    for bad_project_id in (int4_overflow, 2**63 - 1, 2**63):
+        overflow_proj = client.post(
+            f"/api/v1/projects/{bad_project_id}/files/upload",
+            files={"file": ("bad-proj.bin", b"payload")},
+        )
+        assert overflow_proj.status_code == 422, (bad_project_id, overflow_proj.text)
 
     # Zero artifacts, receipts, or files created across all invalid cases
     assert _uploads_files(settings, project_id, server=True) == []
@@ -1082,11 +1109,23 @@ def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(o
             == []
         )
 
-    # Representable max int64 missing resource_record_id stays indistinguishable 404 vs foreign
+    # Representable max int4 missing project_id and resource_record_id stay indistinguishable 404
+    missing_proj = client.post(
+        f"/api/v1/projects/{int4_max}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+    )
+    foreign_proj_resp = client.post(
+        f"/api/v1/projects/{foreign_project}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+    )
+    assert missing_proj.status_code == 404
+    assert foreign_proj_resp.status_code == 404
+    assert missing_proj.json() == foreign_proj_resp.json()
+
     max_missing = client.post(
         f"/api/v1/projects/{project_id}/files/upload",
         files={"file": ("ok.bin", b"payload")},
-        data={"resource_record_id": str(2**63 - 1)},
+        data={"resource_record_id": str(int4_max)},
     )
     foreign_rec = client.post(
         f"/api/v1/projects/{project_id}/files/upload",
@@ -1098,14 +1137,128 @@ def test_malformed_numeric_and_deep_json_metadata_returns_422_without_mutation(o
     assert max_missing.json() == foreign_rec.json()
     assert _uploads_files(settings, project_id, server=True) == []
 
-    # Valid bounded nesting succeeds
-    valid_nested = '{"a":' + ("[" * 10) + "1" + ("]" * 10) + "}"
+    # Input schema and Settings enforce the same PostgreSQL int4 + JSON safety contract
+    for bad_input in (
+        {"project_id": int4_overflow},
+        {"project_id": project_id, "resource_record_id": int4_overflow},
+        {"project_id": project_id, "expected_bytes": int4_overflow},
+        {"project_id": project_id, "metadata_json": {"x": float("inf")}},
+        {"project_id": project_id, "provenance_json": {"x": "\ud800"}},
+    ):
+        with pytest.raises(PydanticValidationError):
+            ArtifactUploadInput.model_validate(bad_input)
+    ok_inp = ArtifactUploadInput.model_validate(
+        {
+            "project_id": int4_max,
+            "resource_record_id": int4_max,
+            "expected_bytes": int4_max,
+            "metadata_json": {"score": 3.14, "label": "café 🚀"},
+            "provenance_json": {"origin": "日本語"},
+        }
+    )
+    assert ok_inp.project_id == int4_max
+    with pytest.raises(PydanticValidationError):
+        Settings(max_upload_bytes=int4_overflow)
+
+    # Valid finite numbers, Unicode, valid surrogate-pair escape, and bounded nesting round-trip
+    valid_meta_raw = (
+        '{"nested":'
+        + ("[" * 10)
+        + "1"
+        + ("]" * 10)
+        + ',"score":3.14,"small":-1e-100,"big":1e100,"label":"caf\\u00e9 日本語 \\ud83d\\ude80"}'
+    )
+    valid_prov_raw = '{"reviewer":"日本語","emoji":"\\ud83d\\ude80","ratio":0.5}'
+    idem_valid = "valid-json-roundtrip-" + uuid4().hex[:8]
     ok = client.post(
         f"/api/v1/projects/{project_id}/files/upload",
         files={"file": ("ok.bin", b"payload")},
-        data={"metadata_json": valid_nested, "provenance_json": valid_nested},
+        data={
+            "metadata_json": valid_meta_raw,
+            "provenance_json": valid_prov_raw,
+            "idempotency_key": idem_valid,
+        },
     )
     assert ok.status_code == 200, ok.text
+    ok_data = ok.json()["data"]
+    assert ok_data["artifact"]["metadata_json"]["score"] == 3.14
+    assert ok_data["artifact"]["metadata_json"]["label"] == "café 日本語 🚀"
+    assert ok_data["artifact"]["provenance_json"]["emoji"] == "🚀"
+    assert ok_data["artifact"]["provenance_json"]["ratio"] == 0.5
+
+    # Replay, artifact metadata read, and file download all succeed with exact data
+    replay = client.post(
+        f"/api/v1/projects/{project_id}/files/upload",
+        files={"file": ("ok.bin", b"payload")},
+        data={
+            "metadata_json": valid_meta_raw,
+            "provenance_json": valid_prov_raw,
+            "idempotency_key": idem_valid,
+        },
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("x-idempotency-replay") == "true"
+    assert replay.json()["data"]["replayed"] is True
+    assert replay.json()["data"]["artifact_id"] == ok_data["artifact_id"]
+
+    meta_read = client.get(f"/api/v1/artifacts/{ok_data['artifact_id']}")
+    assert meta_read.status_code == 200, meta_read.text
+    meta_body = meta_read.json()
+    assert meta_body["metadata_json"]["label"] == "café 日本語 🚀"
+    assert meta_body["metadata_json"]["score"] == 3.14
+    assert meta_body["provenance_json"]["reviewer"] == "日本語"
+    assert meta_body["provenance_json"]["emoji"] == "🚀"
+
+    dl = client.get(ok_data["download_uri"])
+    assert dl.status_code == 200, dl.text
+    assert dl.content == b"payload"
+
+
+def test_direct_repository_rejects_out_of_range_ids_and_unsafe_json(api, project_id: int) -> None:
+    settings = api.app.state.settings
+    uploads_dir = settings.generated_assets_dir.resolve() / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    staged = uploads_dir / f"{uuid4().hex}.bin"
+    payload = b"repo-guard-bytes"
+    staged.write_bytes(payload)
+    os.chmod(staged, 0o600)
+    uri = (
+        "/generated-assets/"
+        + staged.relative_to(settings.generated_assets_dir.resolve()).as_posix()
+    )
+    sha = hashlib.sha256(payload).hexdigest()
+    int4_overflow = 2**31
+    try:
+        with Session(api.app.state.engine) as session:
+            repo = ArtifactRepository(session)
+            for kwargs in (
+                {"project_id": int4_overflow},
+                {"resource_record_id": int4_overflow},
+                {"size_bytes": int4_overflow},
+                {"metadata_json": {"bad": float("inf")}},
+                {"metadata_json": {"bad": "\ud800"}},
+                {"provenance_json": {"\udc00": "bad"}},
+                {"provenance_json": {"bad": float("nan")}},
+            ):
+                call_kwargs = {
+                    "asset_root": settings.generated_assets_dir,
+                    "path": staged,
+                    "project_id": project_id,
+                    "kind": "file",
+                    "uri": uri,
+                    "size_bytes": len(payload),
+                    "sha256": sha,
+                    "request_sha256": sha,
+                    **kwargs,
+                }
+                with pytest.raises(ValidationError):
+                    repo.create_uploaded_file(**call_kwargs)
+            assert (
+                session.exec(select(Artifact).where(Artifact.project_id == project_id)).all() == []
+            )
+    finally:
+        if staged.exists():
+            staged.unlink()
 
 
 def test_concurrent_identical_uploads_serialize_cleanly(api, project_id: int) -> None:
@@ -1305,6 +1458,10 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             concurrent_sha = hashlib.sha256(concurrent_payload).hexdigest()
             concurrent_idem = f"pg-http-concurrent-{suffix}"
             files_before_http = _uploads_files(selected, project_id, server=True)
+            with Session(engine) as db_session:
+                artifacts_before_http = len(
+                    db_session.exec(select(Artifact).where(Artifact.project_id == project_id)).all()
+                )
             http_workers = 3
             http_barrier = threading.Barrier(http_workers)
 
@@ -1344,6 +1501,27 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             assert len(_uploads_files(selected, project_id, server=True)) == (
                 len(files_before_http) + 1
             )
+            with Session(engine) as db_session:
+                assert (
+                    len(
+                        db_session.exec(
+                            select(Artifact).where(Artifact.project_id == project_id)
+                        ).all()
+                    )
+                    == artifacts_before_http + 1
+                )
+                assert (
+                    len(
+                        db_session.exec(
+                            select(IdempotencyKey).where(
+                                IdempotencyKey.project_id == project_id,
+                                IdempotencyKey.tool_name == "artifact.upload",
+                                IdempotencyKey.idempotency_key == concurrent_idem,
+                            )
+                        ).all()
+                    )
+                    == 1
+                )
 
             # 2. Overlapping two-connection PostgreSQL row-lock serialization proof
             db_payload = b"real-postgres-direct-concurrent-bytes"
@@ -1355,6 +1533,10 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             )
             pg_uploads_dir.mkdir(parents=True, exist_ok=True)
             files_before_db = _uploads_files(selected, project_id, server=True)
+            with Session(engine) as db_session:
+                artifacts_before_db = len(
+                    db_session.exec(select(Artifact).where(Artifact.project_id == project_id)).all()
+                )
             db_staged: list[Path] = []
             for _ in range(2):
                 staged = pg_uploads_dir / f"{uuid4().hex}.bin"
@@ -1408,6 +1590,14 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
                 len(files_before_db) + 1
             )
             with Session(engine) as db_session:
+                assert (
+                    len(
+                        db_session.exec(
+                            select(Artifact).where(Artifact.project_id == project_id)
+                        ).all()
+                    )
+                    == artifacts_before_db + 1
+                )
                 assert (
                     len(
                         db_session.exec(
@@ -1487,6 +1677,80 @@ def test_real_supabase_postgres_file_upload(monkeypatch, tmp_path: Path) -> None
             )
             assert recovered.status_code == 200, recovered.text
             assert recovered.json()["data"]["replayed"] is False
+
+            # 4. PostgreSQL int4 ID boundaries and JSON scalar serialization safety
+            files_before_bounds = _uploads_files(selected, project_id, server=True)
+            with Session(engine) as db_session:
+                artifacts_before_bounds = len(
+                    db_session.exec(select(Artifact).where(Artifact.project_id == project_id)).all()
+                )
+            int4_max = 2**31 - 1
+            int4_overflow = 2**31
+            assert (
+                client.post(
+                    f"/api/v1/projects/{project_id}/files/upload",
+                    files={"file": ("int4.bin", b"x")},
+                    data={"resource_record_id": str(int4_max)},
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    f"/api/v1/projects/{project_id}/files/upload",
+                    files={"file": ("int4.bin", b"x")},
+                    data={"resource_record_id": str(int4_overflow)},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    f"/api/v1/projects/{int4_max}/files/upload",
+                    files={"file": ("int4.bin", b"x")},
+                ).status_code
+                == 404
+            )
+            assert (
+                client.post(
+                    f"/api/v1/projects/{int4_overflow}/files/upload",
+                    files={"file": ("int4.bin", b"x")},
+                ).status_code
+                == 422
+            )
+            for bad_json_data in (
+                {"metadata_json": '{"x": "\\ud800"}'},
+                {"metadata_json": '{"x": 1e999}'},
+                {"provenance_json": '{"x": "\\ud800"}'},
+                {"provenance_json": '{"x": -1e999}'},
+            ):
+                assert (
+                    client.post(
+                        f"/api/v1/projects/{project_id}/files/upload",
+                        files={"file": ("bad-json.bin", b"x")},
+                        data=bad_json_data,
+                    ).status_code
+                    == 422
+                )
+            assert _uploads_files(selected, project_id, server=True) == files_before_bounds
+            with Session(engine) as db_session:
+                assert (
+                    len(
+                        db_session.exec(
+                            select(Artifact).where(Artifact.project_id == project_id)
+                        ).all()
+                    )
+                    == artifacts_before_bounds
+                )
+            unicode_ok = client.post(
+                f"/api/v1/projects/{project_id}/files/upload",
+                files={"file": ("unicode.bin", b"ok-bytes")},
+                data={
+                    "metadata_json": '{"label":"café 🚀","score":3.14}',
+                    "provenance_json": '{"note":"日本語"}',
+                },
+            )
+            assert unicode_ok.status_code == 200, unicode_ok.text
+            unicode_art_id = unicode_ok.json()["data"]["artifact_id"]
+            assert client.get(f"/api/v1/artifacts/{unicode_art_id}").status_code == 200
 
             login(users[1])
             assert (

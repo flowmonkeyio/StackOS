@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 
-from stackos.artifacts.files import resolve_file, validate_upload_mime_type
+from stackos.artifacts.files import (
+    resolve_file,
+    validate_upload_json_object,
+    validate_upload_mime_type,
+)
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
@@ -14,7 +18,7 @@ from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
 from stackos.repositories.base import ValidationError
 
-_MAX_INT64 = 2**63 - 1
+_MAX_DB_INT32 = 2**31 - 1
 
 
 class ArtifactDownloadInput(MCPInput):
@@ -39,7 +43,7 @@ class ActionOutputDownloadInput(MCPInput):
 
 
 class ArtifactUploadInput(MCPInput):
-    project_id: int = Field(gt=0, le=_MAX_INT64)
+    project_id: int = Field(gt=0, le=_MAX_DB_INT32)
     source_path: str | None = Field(
         default=None,
         description=(
@@ -52,10 +56,10 @@ class ArtifactUploadInput(MCPInput):
     mime_type: str | None = Field(default=None, max_length=160)
     status: Literal["draft", "approved", "superseded", "archived"] = "draft"
     plugin_slug: str | None = None
-    resource_record_id: int | None = Field(default=None, gt=0, le=_MAX_INT64)
+    resource_record_id: int | None = Field(default=None, gt=0, le=_MAX_DB_INT32)
     metadata_json: dict[str, Any] | None = None
     provenance_json: dict[str, Any] | None = None
-    expected_bytes: int | None = Field(default=None, ge=0, le=_MAX_INT64)
+    expected_bytes: int | None = Field(default=None, ge=0, le=_MAX_DB_INT32)
     expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
     @field_validator("mime_type")
@@ -65,6 +69,18 @@ class ArtifactUploadInput(MCPInput):
             return None
         try:
             return validate_upload_mime_type(value)
+        except ValidationError as exc:
+            raise ValueError(exc.detail) from None
+
+    @field_validator("metadata_json", "provenance_json")
+    @classmethod
+    def _validate_json_fields(
+        cls, value: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        try:
+            return validate_upload_json_object(value, field=info.field_name or "json")
         except ValidationError as exc:
             raise ValueError(exc.detail) from None
 
