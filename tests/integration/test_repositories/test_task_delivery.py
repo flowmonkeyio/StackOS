@@ -4094,6 +4094,45 @@ def test_native_task_without_route_ref_still_requires_stackos(
         )
 
 
+def test_antigravity_conflicting_workspace_route_rejects_before_queue(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos.host_mcp import bridge, service
+    from stackos.host_mcp.adapters import antigravity
+    from stackos.repositories.workspaces import WorkspaceRepository
+
+    prepared_task(session, project_id)
+    # This test owns both definitions. The general lifecycle fixture normally
+    # writes an unrelated healthy global registration during submit().
+    monkeypatch.setattr(sys.modules[__name__], "write_native_route", lambda *_args: None)
+    home = tmp_path.parent / f"{tmp_path.name}-native-home"
+    home.mkdir()
+    monkeypatch.setattr(service, "default_home", lambda: home)
+    monkeypatch.setattr(bridge, "default_home", lambda: home)
+    WorkspaceRepository(session).connect(
+        project_id=project_id, last_known_root=str(tmp_path), repo_fingerprint=f"route:{tmp_path}"
+    )
+    command = bridge.resolve_bridge_command(runtime="antigravity", workspace_root=tmp_path)
+    entry = {"command": command[0], "args": command[1:]}
+    workspace = tmp_path / ".agents/mcp_config.json"
+    workspace.parent.mkdir()
+    workspace.write_text(json.dumps({"mcpServers": {"stackos": entry}}))
+    global_path = antigravity.config_path(home)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text(
+        json.dumps({"mcpServers": {"stackos": {**entry, "env": {"STACKOS_PORT": "5999"}}}})
+    )
+    repo = TrackerRepository(session)
+    before = repo.get(project_id=project_id, task_key="deliver").model_dump()
+    config_before = (workspace.read_bytes(), global_path.read_bytes())
+    scheduler = QueuedScheduler()
+    with pytest.raises(ValidationError, match="conflicting global and workspace MCP definitions"):
+        submit(session, project_id, tmp_path, scheduler, host_key="antigravity")
+    assert scheduler.jobs == []
+    assert repo.get(project_id=project_id, task_key="deliver").model_dump() == before
+    assert (workspace.read_bytes(), global_path.read_bytes()) == config_before
+
+
 def submit(session: Session, project_id: int, tmp_path: Path, scheduler: QueuedScheduler, **scope):
     task_key = scope.pop("task_key", "deliver")
     arguments = TrackerStartDeliveryInput(

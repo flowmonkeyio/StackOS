@@ -378,6 +378,14 @@ with `--runtime antigravity` and the selected daemon context. It preserves
 foreign entries and malformed files for review. An executable shim alone does
 not prove that Antigravity is installed; discovery requires a successful bounded
 native version probe. See the [native MCP contract](https://antigravity.google/docs/mcp/).
+For task routing, `.agents/mcp_config.json` does not override a same-name global
+server. Antigravity keeps the already-running server on a name collision
+([CLI configuration contract](https://antigravity.google/docs/settings/#other-configuration-files)).
+StackOS rejects conflicting definitions for selected task servers before admission
+or launch, including exact-session resume. Identical JSON definitions are
+unambiguous; differently named entries retain their native scope. Remove a
+conflicting workspace entry and verify that the intended global route matches the
+task. This check neither rewrites native configuration nor proves a live connection.
 The bridge exposes underscore tool names to Antigravity (for example,
 `workspace_startSession` and `toolbox_call`) because its native tool-name
 validator rejects dots. It accepts both spellings at that boundary; operation

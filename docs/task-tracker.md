@@ -695,8 +695,17 @@ instead of copying credentials, and preserves native permission rules, including
 disabled project servers. Worktree checks include the common repository's native
 project disable settings.
 
-Antigravity reads its native `.agents/mcp_config.json` workspace overlay; Grok
-reads `.grok/config.toml`.
+Antigravity reads its native `.agents/mcp_config.json` workspace configuration;
+Grok reads `.grok/config.toml`. Antigravity does not guarantee workspace precedence
+for a name also registered globally: the already-running server keeps that name
+([native configuration contract](https://antigravity.google/docs/settings/#other-configuration-files)).
+StackOS rejects conflicting global/workspace definitions for selected task servers
+before admission and every fresh or resumed launch. Comparison covers the complete
+JSON definitions, including disabled state and fields outside the task fragment;
+identical definitions remain unambiguous. Distinct names and single-scope entries
+retain their native behavior. Repair a collision by removing the conflicting
+workspace entry and verifying the intended global route, without changing global
+trust or claiming that a parsed configuration proves native consumption.
 Their fragment is an expectation to compare against native configuration, never
 an arbitrary external override. Different route leaves reject before queueing or
 spawn with an actionable unsupported-override reason. StackOS never rewrites
