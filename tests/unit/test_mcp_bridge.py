@@ -707,7 +707,7 @@ def test_bridge_antigravity_alias_is_not_enabled_for_other_hosts(runtime: str) -
         proxy.handle(client, payload=payload, line=json.dumps(payload), request_id=1)
     )
     assert result["result"]["isError"] is True
-    assert client.calls == []
+    assert all(call["method"] == "tools/list" for call in client.calls)
 
 
 def test_bridge_toolbox_describes_setup_and_current_step_tools_only() -> None:
@@ -2187,6 +2187,7 @@ def test_bridge_proxy_injects_run_plan_token_for_granted_tool() -> None:
 def test_bridge_proxy_rejects_hidden_direct_tool_calls() -> None:
     proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
     client = _FakeClient()
+    proxy.tool_catalog = {"learning.update": _tool("learning.update")}
     payload = {
         "jsonrpc": "2.0",
         "id": 100,
@@ -2203,6 +2204,25 @@ def test_bridge_proxy_rejects_hidden_direct_tool_calls() -> None:
     assert envelope["result"]["isError"] is True
     assert envelope["result"]["structuredContent"]["code"] == -32007
     assert client.calls == []
+
+
+def test_bridge_proxy_unknown_direct_tool_is_not_a_hidden_operation() -> None:
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
+    client = _FakeClient()
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {"name": "noop", "arguments": {}},
+    }
+    result = json.loads(
+        proxy.handle(client, payload=payload, line=json.dumps(payload), request_id=101)
+    )["result"]
+    assert result["isError"] is True
+    assert result["structuredContent"]["code"] == -32601
+    assert result["structuredContent"]["data"]["reason"] == "unknown_tool"
+    assert "hidden behind" not in result["structuredContent"]["message"]
+    assert all(call["method"] == "tools/list" for call in client.calls)
 
 
 def test_global_scope_failed_refresh_discards_cached_authority(

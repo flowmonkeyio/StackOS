@@ -61,6 +61,7 @@ from stackos.repositories.tracker.schema import (
     TrackerAgentStatsOut,
     TrackerBriefOut,
     TrackerChangedOut,
+    TrackerDetailPageOut,
     TrackerHistoryOut,
     TrackerLaneOut,
     TrackerLinkOut,
@@ -235,6 +236,34 @@ class TrackerQueryMixin:
             rev=tracker.rev,
         )
 
+    @overload
+    def get(
+        self,
+        *,
+        project_id: int,
+        detail_field: str,
+        statuses: list[TrackerItemStatus] | None = None,
+        task_statuses: list[TrackerItemStatus] | None = None,
+        task_key: str | None = None,
+        ticket_keys: list[str] | None = None,
+        ticket_ids: list[int] | None = None,
+        block_state: Literal["blocked", "open"] | None = None,
+        dependency_ticket_key: str | None = None,
+        workflow_key: str | None = None,
+        run_plan_id: int | None = None,
+        assignee: str | None = None,
+        include_graph: bool = True,
+        task_index_only: bool = False,
+        projection: Literal["full", "ui"] = "full",
+        metric_demand: TrackerMetricDemand | None = None,
+        page_size: int | None = None,
+        page_cursor: str | None = None,
+        detail_offset_bytes: int = 0,
+        detail_max_bytes: int = 8192,
+        detail_sha256: str | None = None,
+    ) -> TrackerDetailPageOut: ...
+
+    @overload
     def get(
         self,
         *,
@@ -253,7 +282,53 @@ class TrackerQueryMixin:
         task_index_only: bool = False,
         projection: Literal["full", "ui"] = "full",
         metric_demand: TrackerMetricDemand | None = None,
-    ) -> TrackerSnapshotOut:
+        page_size: int | None = None,
+        page_cursor: str | None = None,
+        detail_field: None = None,
+        detail_offset_bytes: int = 0,
+        detail_max_bytes: int = 8192,
+        detail_sha256: str | None = None,
+    ) -> TrackerSnapshotOut: ...
+
+    def get(
+        self,
+        *,
+        project_id: int,
+        statuses: list[TrackerItemStatus] | None = None,
+        task_statuses: list[TrackerItemStatus] | None = None,
+        task_key: str | None = None,
+        ticket_keys: list[str] | None = None,
+        ticket_ids: list[int] | None = None,
+        block_state: Literal["blocked", "open"] | None = None,
+        dependency_ticket_key: str | None = None,
+        workflow_key: str | None = None,
+        run_plan_id: int | None = None,
+        assignee: str | None = None,
+        include_graph: bool = True,
+        task_index_only: bool = False,
+        projection: Literal["full", "ui"] = "full",
+        metric_demand: TrackerMetricDemand | None = None,
+        page_size: int | None = None,
+        page_cursor: str | None = None,
+        detail_field: str | None = None,
+        detail_offset_bytes: int = 0,
+        detail_max_bytes: int = 8192,
+        detail_sha256: str | None = None,
+    ) -> TrackerSnapshotOut | TrackerDetailPageOut:
+        if (
+            page_size is not None
+            or page_cursor is not None
+            or detail_field is not None
+            or detail_offset_bytes
+            or detail_sha256
+            or detail_max_bytes != 8192
+        ):
+            from stackos.repositories.tracker.bounded_reads import bounded_get
+
+            arguments = dict(locals())
+            arguments.pop("self")
+            arguments.pop("bounded_get")
+            return bounded_get(self, arguments)
         if projection == "ui":
             from stackos.repositories.tracker.ui_projection import ui_snapshot
 

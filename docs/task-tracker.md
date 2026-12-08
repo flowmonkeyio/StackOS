@@ -2937,6 +2937,56 @@ confirm the operator asked for task/dependency tracking without invoking a workf
 -> tracker.verify
 ```
 
+### Bounded agent inventory and exact detail
+
+For project inventory, call `tracker.get` with `task_index_only=true`,
+`include_graph=false`, `page_size=20` and `response_mode="compact"`. For a task's
+ticket inventory, supply its exact `task_key` instead of `task_index_only`.
+Follow `page.next_cursor` as `page_cursor` with the same query and page size.
+The repository selects stable numeric IDs with a SQL limit before hydrating
+records. Pages support task status/workflow filters and, for tickets, explicit
+keys/IDs, lifecycle status, run plan and assignee. Derived `block_state` and
+dependency-neighborhood filters remain scoped graph/brief or unpaged reads;
+explicit pages reject them rather than silently changing their meaning.
+
+`page.returned_count` counts this page, `page.total_matching` counts the selected
+scope, and `page.has_more=false` marks the end of that traversal. `scope_complete`
+describes only the current response: a final page after earlier pages is not a
+complete snapshot. Cursors are bound to the project, tracker, query and tracker
+revision. `tracker_page_stale` requires restarting without the cursor; never
+combine pages from different revisions. Changing a query or project rejects the
+cursor with `tracker_page_scope_mismatch`. Revisions fence tracker membership and
+primary state, not independently changing live usage. A busy project may require
+a fresh traversal; there is no automatic infinite retry.
+
+Explicit compact pages retain every selected member. Legacy unpaged compact
+snapshots still summarize at most 12 tasks and 25 tickets and expose truncation.
+Compact usage retains authoritative totals, nullable/unknown coverage, review
+counts and actual execution identity. It omits historical `samples` and nested
+intervals, sets `samples_included=false`, and reports `available_sample_count`
+for the retained source series. `usage_detail` supplies an exact read. Compact
+search uses inventory fields instead of full goal/description/outcome bodies.
+Raw reads and `projection="ui"` retain usage history; the UI projection remains
+complete and rejects paging/detail arguments. A saturated search is not proof
+that no additional or duplicate work exists.
+
+When one record is too large, use `tracker.get` with its exact `task_key`,
+`include_graph=false`, and either `task_index_only=true` (task) or one
+`ticket_keys` entry (ticket). Set `detail_field` to one existing top-level field,
+such as `completion_evidence_json`, `context_json` or `agent_stats`. This is not a
+JSON-path expression. `detail_max_bytes` defaults to 8192 and allows 4–16384.
+The `kind="tracker_detail"` result contains UTF-8 JSON text in `content_part`,
+with `offset_bytes`, `returned_bytes`, `total_bytes`, `sha256`, `has_more` and
+`next_offset_bytes`. Continue with that offset as `detail_offset_bytes` and the
+same `detail_sha256`. Concatenate the exact UTF-8 bytes, verify length/hash, then
+parse JSON. Individual chunks are not standalone JSON; `value_complete` means
+that one response contains the entire selected value. A changed selected value
+returns `tracker_detail_changed`; unrelated record changes do not invalidate a
+stable field. Volatile usage can change between reads and must not be presented
+as a single frozen history. Invalid UTF-8 offsets reject without skipping bytes.
+These reads create no exports, files or artifacts and retain normal project and
+grant checks.
+
 Use `tracker.brief` before working a ticket. Agent tracker reads such as
 `tracker.status`, `tracker.next`, `tracker.blockers`, `tracker.brief`,
 `tracker.why`, `tracker.execute`, `tracker.verify`, `tracker.history`,

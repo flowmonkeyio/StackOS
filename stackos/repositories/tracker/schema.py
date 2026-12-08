@@ -695,6 +695,38 @@ class TrackerTicketSummaryOut(BaseModel):
     active_execution: ActiveExecutionOut | None = None
 
 
+class TrackerReadPageOut(BaseModel):
+    entity_kind: Literal["tasks", "tickets"]
+    page_size: int
+    returned_count: int
+    total_matching: int
+    read_revision: int
+    has_more: bool
+    next_cursor: str | None = None
+    consistency: Literal["revision_fenced"] = "revision_fenced"
+    relation_scope: Literal["none", "returned_tickets"] = "none"
+
+
+class TrackerDetailPageOut(BaseModel):
+    kind: Literal["tracker_detail"] = "tracker_detail"
+    project_id: int
+    tracker_id: int
+    task_key: str
+    ticket_key: str | None = None
+    read_revision: int
+    field: str
+    content_type: Literal["application/json"] = "application/json"
+    encoding: Literal["utf-8"] = "utf-8"
+    content_part: str
+    offset_bytes: int
+    returned_bytes: int
+    total_bytes: int
+    sha256: str
+    next_offset_bytes: int | None
+    has_more: bool
+    value_complete: bool
+
+
 class TrackerSnapshotOut(BaseModel):
     tracker: TrackerSummaryOut
     lanes: list[TrackerLaneOut]
@@ -708,6 +740,7 @@ class TrackerSnapshotOut(BaseModel):
     scope_complete: bool = True
     metric_scope: Literal["all", "demand"] = "all"
     metric_demand: TrackerMetricDemand | None = None
+    page: TrackerReadPageOut | None = None
 
 
 class AgentStatsUsageOut(BaseModel):

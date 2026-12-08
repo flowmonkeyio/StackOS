@@ -27,6 +27,7 @@ from stackos.mcp.bridge.diagnostics import (
     emit_bridge_diagnostic,
     emit_bridge_startup_completed,
 )
+from stackos.mcp.bridge.protocol import bounded_stdio_response
 from stackos.workspace_identity import (
     is_usable_workspace_root,
     normalize_path,
@@ -809,7 +810,13 @@ def mcp_bridge(
                     )
                     phase = "response_write"
                     started_at = time.monotonic()
-                    sys.stdout.write(bridge_error(None, -32700, f"Parse error: {exc.msg}") + "\n")
+                    sys.stdout.write(
+                        bounded_stdio_response(
+                            bridge_error(None, -32700, f"Parse error: {exc.msg}"),
+                            request_payload={},
+                        )
+                        + "\n"
+                    )
                     sys.stdout.flush()
                     continue
 
@@ -877,6 +884,19 @@ def mcp_bridge(
                         out = bridge_failure_response(request_id, diagnostic)
 
                 if out:
+                    params = payload.get("params", {}) if isinstance(payload, dict) else {}
+                    target = params.get("name") if isinstance(params, dict) else None
+                    if target == "toolbox.call":
+                        call_args = params.get("arguments", {})
+                        target = call_args.get("tool_name") if isinstance(call_args, dict) else None
+                    spec = proxy.tool_catalog.get(target, {}) if isinstance(target, str) else {}
+                    annotations = spec.get("annotations", {})
+                    out = bounded_stdio_response(
+                        out,
+                        request_payload=payload,
+                        read_only=isinstance(annotations, dict)
+                        and annotations.get("readOnlyHint") is True,
+                    )
                     phase = "response_write"
                     lifecycle.stage(phase)
                     started_at = time.monotonic()

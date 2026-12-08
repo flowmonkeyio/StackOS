@@ -99,6 +99,8 @@ def compact_tracker_status(value: Any) -> dict[str, Any]:
 
 def compact_tracker_snapshot(value: Any) -> dict[str, Any]:
     data = _as_dict(value)
+    if data.get("kind") == "tracker_detail":
+        return data
     if data.get("projection") == "ui":
         # UI discovery is deliberately complete; metric demand owns its heavy bound.
         return data
@@ -110,8 +112,9 @@ def compact_tracker_snapshot(value: Any) -> dict[str, Any]:
     graph = _as_dict(data.get("graph"))
     nodes = _as_list(graph.get("nodes"))
     edges = _as_list(graph.get("edges"))
-    task_limit = 12
-    ticket_limit = 25
+    page = _as_dict(data.get("page"))
+    task_limit = len(tasks) if page else 12
+    ticket_limit = len(tickets) if page else 25
     truncated = {
         key: value
         for key, value in {
@@ -125,6 +128,8 @@ def compact_tracker_snapshot(value: Any) -> dict[str, Any]:
             "project_id": _clean(tracker.get("project_id")),
             "tracker_id": _clean(tracker.get("id")),
             "rev": _clean(tracker.get("rev")),
+            "page": page,
+            "scope_complete": bool(data.get("scope_complete", True)) and not truncated,
             "task_count": len(tasks),
             "ticket_count": len(tickets),
             "dependency_count": len(dependencies),
@@ -239,12 +244,12 @@ def compact_tracker_search(value: Any) -> dict[str, Any]:
             "task_count": _clean(data.get("task_count")),
             "ticket_count": _clean(data.get("ticket_count")),
             "tasks": [
-                compact_tracker_task(item)
+                compact_tracker_snapshot_task(item)
                 for item in _as_list(data.get("tasks"))
                 if isinstance(item, dict | BaseModel)
             ],
             "tickets": [
-                compact_tracker_ticket(item)
+                compact_tracker_snapshot_ticket(item)
                 for item in _as_list(data.get("tickets"))
                 if isinstance(item, dict | BaseModel)
             ],
@@ -450,7 +455,22 @@ def _add_agent_stats(result: dict[str, Any], source: dict[str, Any]) -> None:
     metrics = _as_dict(source.get("agent_stats"))
     if metrics:
         # This typed safe projection needs its nulls: unknown usage is not zero.
-        result["agent_stats"] = deepcopy(metrics)
+        summary = deepcopy({key: value for key, value in metrics.items() if key != "samples"})
+        summary["samples_included"] = False
+        summary["available_sample_count"] = len(_as_list(metrics.get("samples")))
+        result["agent_stats"] = summary
+        arguments = {
+            "task_key": source.get("task_key") or source.get("key"),
+            "include_graph": False,
+            "detail_field": "agent_stats",
+        }
+        if isinstance(source.get("project_id"), int):
+            arguments["project_id"] = source["project_id"]
+        if source.get("task_key"):
+            arguments["ticket_keys"] = [source.get("key")]
+        else:
+            arguments["task_index_only"] = True
+        result["usage_detail"] = {"tool_name": "tracker.get", "arguments": arguments}
 
 
 def _add_completion_evidence_flag(result: dict[str, Any], source: dict[str, Any]) -> None:
