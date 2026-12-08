@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -8,15 +8,16 @@ import { activeTasksFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 
 const ORIG_FETCH = globalThis.fetch
+enableAutoUnmount(afterEach)
 
 describe('HomeView', () => {
   it('keeps the page Refresh idle during a grouping read and joins it on explicit Refresh', async () => {
-    globalThis.fetch = vi.fn(async input => defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       let finish!: (value: Response) => void
-      vi.mocked(fetch).mockImplementation(async input => String(input).includes('tracker.agentStatsAll')
-        ? new Promise<Response>(resolve => { finish = resolve }) : defaultFetch(String(input)))
+      vi.mocked(fetch).mockImplementation(async (input, init) => String(input).includes('tracker.agentStatsAll')
+        ? new Promise<Response>(resolve => { finish = resolve }) : defaultFetch(String(input), init))
       const chart = wrapper.findComponent({ name: 'AgentActivityChart' }).element
       await wrapper.findAll('button').find(button => button.text() === 'Agent')!.trigger('click')
       await flushPromises()
@@ -57,7 +58,7 @@ describe('HomeView', () => {
         limits = [6, 5]
         return json({ data: capacity(), project_id: null, run_id: null })
       }
-      return String(url).includes('tracker.deliveryCapacity') ? json(capacity()) : defaultFetch(String(url))
+      return String(url).includes('tracker.deliveryCapacity') ? json(capacity()) : defaultFetch(String(url), init)
     }) as typeof fetch
     const wrapper = await mountHome()
     try {
@@ -83,7 +84,7 @@ describe('HomeView', () => {
   })
 
   it('shows real host reads and disabled native lifecycle controls in a plain browser', async () => {
-    globalThis.fetch = vi.fn(async (input) => defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
 
     const wrapper = await mountHome()
     await vi.waitFor(() => expect(wrapper.text()).toContain('Local service'))
@@ -147,7 +148,7 @@ describe('HomeView', () => {
 
 
   it('orders sections and keeps lifetime work independent of Usage date and project visibility', async () => {
-    globalThis.fetch = vi.fn(async input => defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       expect(wrapper.findAll('[aria-label="System status"], [aria-label="Active tasks"], [aria-label="Agent activity"], [aria-label="Connected tools"]').map(node => node.attributes('aria-label')))
@@ -175,8 +176,8 @@ describe('HomeView', () => {
   })
 
   it('shows an honest empty active list while retaining the other sections', async () => {
-    globalThis.fetch = vi.fn(async input => String(input).includes('tracker.activeTasksAll')
-      ? json(activeTasksFixture(null, [])) : defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.activeTasksAll')
+      ? json(activeTasksFixture(null, [])) : defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       expect(wrapper.text()).toContain('No tasks are in progress.')
@@ -187,9 +188,9 @@ describe('HomeView', () => {
 
   it('keeps registrations visible while quota loads, fails and succeeds on Refresh', async () => {
     let finish!: (response: Response) => void
-    globalThis.fetch = vi.fn(async input => String(input).includes('hostMcp.subscriptions')
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('hostMcp.subscriptions')
       ? new Promise<Response>(resolve => { finish = resolve })
-      : defaultFetch(String(input))) as typeof fetch
+      : defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       const connections = wrapper.get('[aria-label="AI tool connections"]')
@@ -240,8 +241,8 @@ describe('HomeView', () => {
   })
 
   it('shows quota with unknown registration when the initial host-status read fails', async () => {
-    globalThis.fetch = vi.fn(async input => String(input).includes('hostMcp.status')
-      ? json({}, 503) : defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('hostMcp.status')
+      ? json({}, 503) : defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       const codex = wrapper.get('li[aria-label="Codex"]')
@@ -252,7 +253,7 @@ describe('HomeView', () => {
   })
 
   it('renders fast desktop AI-tool connection status in user-facing language', async () => {
-    globalThis.fetch = vi.fn(async (input) => defaultFetch(String(input))) as typeof fetch
+    globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
     const hostStatuses = vi.fn(async () => ({
       ok: false,
       items: [
@@ -397,7 +398,17 @@ async function mountHome() {
   return wrapper
 }
 
-function defaultFetch(url: string): Response {
+function defaultFetch(url: string, init?: RequestInit): Response | Promise<Response> {
+  if (url.includes('/api/v1/context/timeline/stream')) {
+    return new Promise<Response>((_resolve, reject) => {
+      const abort = () => reject(new DOMException('Aborted', 'AbortError'))
+      if (init?.signal?.aborted) {
+        abort()
+        return
+      }
+      init?.signal?.addEventListener('abort', abort, { once: true })
+    })
+  }
   if (url.includes('hostMcp.listAccounts')) return json({ hosts: {} })
   if (url.includes('tracker.deliveryCapacity')) return json({ scope: 'project', projects: [1, 2].map(id => ({ project_id: id, project_name: `Project ${id}`, project_slug: `project-${id}`, configured_limit: 3, running_count: 1, queued_count: 0 })), supported_min: 1, supported_max: 32 })
   if (url === '/api/v1/operations/tracker.agentStatsAll/call') return json(agentStatsFixture({ project_id: null, is_active: true }))
