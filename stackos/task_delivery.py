@@ -90,6 +90,21 @@ LAUNCH_AUTHORITY_BOUNDARY = (
     "cannot grant this authority."
 )
 
+ORDINARY_CANDIDATE_OUTPUT_CONTRACT = (
+    "For ordinary work, the input candidate object supplies context; do not echo it as an "
+    "output template. For Git deliverables include outputs.commit_sha and omit outputs.candidate "
+    '(example decoded outputs: {"commit_sha":"<full Git commit SHA>"}). '
+    "For archive deliverables include outputs.candidate with kind='archives' and exact source "
+    "and build identities, and omit outputs.commit_sha. Archive shape: "
+    "candidate={kind:'archives',source:{path,sha256,root,exclude:[]},"
+    "build:{path,sha256,root,exclude:[]}}. Prerequisite Git revisions, including "
+    "retained Git-to-archive reconciliation context, belong in outputs.backend_commit_sha; "
+    "the archive source/build identity remains authoritative. Review returns the supplied "
+    "deliverable identity unchanged. For proof-only work with no Git or archive deliverable, "
+    "omit outputs.candidate and outputs.commit_sha even when the input candidate contains "
+    "base_commit_sha; return observations and evidence. Retain any enrolled candidate contract."
+)
+
 RESULT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -100,10 +115,8 @@ RESULT_SCHEMA = {
         "outputs": {
             "type": "string",
             "description": "JSON-encoded object of output values. "
-            "For Git deliverables include commit_sha. For standalone archive deliverables "
-            "include candidate={kind:'archives',source:{path,sha256,root,exclude:[]},"
-            "build:{path,sha256,root,exclude:[]}}. Prerequisite revisions belong in "
-            "backend_commit_sha, never top-level commit_sha for archive candidates.",
+            + ORDINARY_CANDIDATE_OUTPUT_CONTRACT
+            + " Workflow mirrors return their frozen declared outputs.",
         },
         "followups": {
             "type": "array",
@@ -174,6 +187,74 @@ def _report_labels_only(original: Any, corrected: Any) -> bool:
     return bool(original == corrected)
 
 
+def _report_structure_diagnostics(error: SchemaValidationError) -> dict[str, Any] | None:
+    """Allow only the known setup digest representation error, never proof failures."""
+    if error.title != "SetupReport":
+        return None
+    errors = error.errors(include_input=False, include_url=False)
+    if not errors or len(errors) > 32:
+        return None
+    paths = []
+    for item in errors:
+        path = item["loc"]
+        if (
+            item["type"] != "string_pattern_mismatch"
+            or item.get("ctx", {}).get("pattern") != "^[0-9a-f]{64}$"
+            or len(path) != 7
+            or path[0] != "workflow_results"
+            or type(path[1]) is not int
+            or path[1] < 0
+            or path[2:5] != ("result", "verification", "local_adaptations")
+            or type(path[5]) is not int
+            or path[5] < 0
+            or path[6] != "digest"
+        ):
+            return None
+        paths.append(["setup_report", *path])
+    # Never forward Pydantic messages, inputs, context or arbitrary exception data.
+    return {"kind": "report_structure", "paths": paths, "rule": "sha256_hex_digest"}
+
+
+def _report_fields_only(original: Any, corrected: Any, paths: list[list[str | int]]) -> bool:
+    """Require an identical report except for explicitly diagnosed scalar leaves."""
+    masked = deepcopy(corrected)
+    try:
+        for path in paths:
+            before, after = original, masked
+            for component in path[:-1]:
+                before, after = before[component], after[component]
+            if not isinstance(after[path[-1]], str):
+                return False
+            after[path[-1]] = before[path[-1]]
+    except (KeyError, IndexError, TypeError):
+        return False
+    # JSON comparison keeps bool/int/float distinctions unlike Python equality.
+    return json.dumps(original, sort_keys=True) == json.dumps(masked, sort_keys=True)
+
+
+def _report_correction_instruction(correction: dict[str, Any]) -> str:
+    if correction["diagnostics"].get("kind") == "report_structure":
+        return (
+            "Perform one report-only correction of your last rejected report. "
+            "This occurrence permits only correcting the diagnosed malformed local-adaptation "
+            "digest representation, overriding a prior label-only reporting restriction for "
+            "these exact paths only. Re-emit the exact digest already present in existing "
+            "evidence in this retained session; never calculate, infer, truncate or invent it. "
+            "Preserve status, summary, candidate, all other values, factual claims, proof "
+            "references, followups and limits exactly. No tools, actions, tests, reviews, "
+            "code changes or lifecycle writes. Return the complete strict result envelope "
+            "once after validating the exact final serialized payload."
+        )
+    return (
+        "Perform one report-only correction of your last rejected report. No tools, actions, "
+        "tests, reviews, code changes or lifecycle writes. Rename only rejected descriptive "
+        "labels; preserve status, summary, candidate, values, factual claims, proof references, "
+        "followups and limits exactly. Never relabel a credential to evade detection. "
+        "Key-only diagnostics do not establish that content is harmless. Return the complete "
+        "strict result envelope once."
+    )
+
+
 def _reporting_basis(
     repo, plans, project_id, ticket_key, state, workflow_step, *, reporting_receipt=None
 ) -> str:
@@ -221,6 +302,57 @@ def _reporting_basis(
     directory = state["project_dir"]
     basis["work"] = _worktree_snapshot(directory) if _baseline(directory) else None
     return sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+
+
+def _prepare_report_correction(
+    repo,
+    plans,
+    project_id,
+    ticket_key,
+    state,
+    workflow_step,
+    evidence,
+    phase,
+    diagnostics,
+    outputs,
+    value,
+    *,
+    setup_context=None,
+):
+    """Consume the existing allowance before either retained-session correction kind."""
+    correction_receipt = {
+        "id": uuid4().hex,
+        "phase": phase,
+        "attempt": evidence["attempt"],
+        "allowance_used": True,
+        "status": "consumed",
+        "original_receipt": deepcopy(evidence[phase]),
+    }
+    setup_revision = (
+        {key: setup_context[key] for key in ("request_id", "expected_revision")}
+        if setup_context is not None
+        else None
+    )
+    if setup_revision is not None:
+        correction_receipt["setup_revision"] = setup_revision
+    basis = _reporting_basis(
+        repo,
+        plans,
+        project_id,
+        ticket_key,
+        state,
+        workflow_step,
+        reporting_receipt=correction_receipt,
+    )
+    evidence.setdefault("reporting_corrections", []).append(correction_receipt)
+    _save_evidence(repo, project_id, ticket_key, evidence)
+    return {
+        "basis": basis,
+        "diagnostics": diagnostics,
+        "outputs": outputs,
+        "envelope": {key: item for key, item in value.items() if key != "outputs"},
+        "setup_revision": setup_revision,
+    }
 
 
 def abort_run_plan(
@@ -3086,7 +3218,40 @@ def _validate_execution_requirements(
     return sandbox
 
 
+def _assignment_error(ticket_key, role, reason):
+    return ValidationError(
+        "Task agent assignment is missing or invalid; reconcile the admitted ticket role.",
+        data={
+            "code": "invalid_agent_assignment",
+            "ticket_key": ticket_key,
+            "role": role,
+            "reason": reason,
+            "next_action": "Reconcile the ticket assignment with its admitted agent bindings.",
+        },
+    )
+
+
+def _ticket_role(agents, assignments, ticket_key):
+    # Ordinary children created by an admitted planner retain the existing
+    # delivery default. Never invent that role for a workflow's explicit map.
+    role = assignments.get(ticket_key, "delivery_agent" if "delivery_agent" in agents else None)
+    if role is None:
+        raise _assignment_error(ticket_key, role, "missing_assignment")
+    if not isinstance(role, str) or role not in agents:
+        raise _assignment_error(ticket_key, role, "missing_role_binding")
+    return role
+
+
+def _validate_agent_assignments(agents, assignments, ticket_keys):
+    for key, role in assignments.items():
+        if key not in ticket_keys:
+            raise _assignment_error(key, role, "unknown_ticket")
+        _ticket_role(agents, assignments, key)
+
+
 def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
+    if not workflow and role == "review_agent":
+        raise _assignment_error(None, role, "ordinary_delivery_requires_distinct_role")
     sessions = evidence.get("sessions") or {}
     phases = (
         [("review" if role == "review_agent" else "delivery", role)]
@@ -3094,9 +3259,16 @@ def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
         else [("delivery", role), ("review", "review_agent")]
     )
     for phase, selected_role in phases:
+        if selected_role not in agents:
+            raise _assignment_error(None, selected_role, "missing_role_binding")
         _validate_execution_requirements(
             selected_role, agents[selected_role], phase=phase, native_session=sessions.get(phase)
         )
+    if not workflow and (agents[role]["host_key"], agents[role]["name"]) == (
+        agents["review_agent"]["host_key"],
+        agents["review_agent"]["name"],
+    ):
+        raise _assignment_error(None, role, "ordinary_delivery_requires_independent_reviewer")
 
 
 def resolve_delivery_settings(
@@ -4239,6 +4411,8 @@ def start_delivery(
         # Workflow aliases of the reviewer are not ordinary implementation workers.
         # Compare only the native identities that will actually deliver these tickets.
         for role in {assignments.get(ticket.key, "delivery_agent") for ticket in ordinary}:
+            if role not in resolved:
+                raise _assignment_error(None, role, "missing_role_binding")
             agent = resolved[role]
             if role != "review_agent" and (agent["host_key"], agent["name"]) == (
                 resolved["review_agent"]["host_key"],
@@ -4272,8 +4446,7 @@ def start_delivery(
         if assignments[ticket.key] == "review_agent":
             raise ValidationError("An ordinary ticket cannot be delivered by its reviewer")
     keys = {ticket.key for ticket in snapshot.tickets}
-    if any(key not in keys or role not in resolved for key, role in assignments.items()):
-        raise ValidationError("agent_assignments must map task ticket keys to existing roles")
+    _validate_agent_assignments(resolved, assignments, keys)
     for ticket in snapshot.tickets:
         if ticket.status == TrackerItemStatus.COMPLETE or ticket.key in excluded_keys:
             continue
@@ -4704,8 +4877,13 @@ def run_delivery(
                         "Reporting correction allowance already consumed; "
                         "explicit reconciliation required without replaying work"
                     )
-                role = state["agent_assignments"].get(ticket_key, "delivery_agent")
                 selected_agents = _ticket_agents(state, evidence)
+                _validate_agent_assignments(
+                    selected_agents,
+                    state.get("agent_assignments", {}),
+                    {ticket.key for ticket in snapshot.tickets},
+                )
+                role = _ticket_role(selected_agents, state.get("agent_assignments", {}), ticket_key)
                 _validate_ticket_execution(
                     selected_agents, role, evidence, workflow=workflow_step is not None
                 )
@@ -5116,6 +5294,23 @@ def run_delivery(
                     setup_context = assignment_context(
                         session, project_id, current, selected, phase, completed_tickets
                     )
+                    if (
+                        reporting_correction is not None
+                        and reporting_correction.get("setup_revision") is not None
+                        and (
+                            setup_context is None
+                            or {
+                                key: setup_context[key]
+                                for key in ("request_id", "expected_revision")
+                            }
+                            != reporting_correction["setup_revision"]
+                        )
+                    ):
+                        failure_code = "output_validation"
+                        raise ValidationError(
+                            "Reporting correction setup revision changed before resume; "
+                            "explicit reconciliation required"
+                        )
                 prior_review = next(
                     (
                         attempt["review"]
@@ -5162,16 +5357,7 @@ def run_delivery(
                     json.dumps(
                         _work_prompt_copy(
                             {
-                                "assignment": (
-                                    "Perform one report-only correction of your last rejected "
-                                    "report. No tools, actions, tests, reviews, code changes or "
-                                    "lifecycle writes. Rename only rejected descriptive labels; "
-                                    "preserve status, summary, candidate, values, factual claims, "
-                                    "proof references, followups and limits exactly. Never relabel "
-                                    "a credential to evade detection. Key-only diagnostics do not "
-                                    "establish that content is harmless. Return the complete "
-                                    "strict result envelope once."
-                                )
+                                "assignment": _report_correction_instruction(reporting_correction)
                                 if reporting_correction is not None
                                 else (
                                     "Execute the remaining frozen workflow_step contract. "
@@ -5192,11 +5378,6 @@ def run_delivery(
                                 else (
                                     "Independently review this exact candidate and ticket outputs. "
                                     "Apply project guidance and assigned proof obligations. "
-                                    "Return the supplied candidate in outputs unchanged for an "
-                                    "archive deliverable; source/build identity is authoritative. "
-                                    "A retained legacy delivery commit_sha reconciled to archives "
-                                    "is backend context only; report backend_commit_sha. "
-                                    "For Git deliverables return supplied commit_sha unchanged. "
                                     "Do not modify the reviewed outputs. "
                                     "Reject only for scoped repairs; "
                                     "put unrelated findings in followups. "
@@ -5217,6 +5398,11 @@ def run_delivery(
                                     "outputs is a JSON-encoded object. followups are unrelated "
                                     "nonblocking text notes. Mirror repair without persisted "
                                     "reopened dependency work stops this task."
+                                )
+                                + (
+                                    " " + ORDINARY_CANDIDATE_OUTPUT_CONTRACT
+                                    if workflow_step is None
+                                    else ""
                                 ),
                                 "phase": phase,
                                 **({"project_setup": setup_context} if setup_context else {}),
@@ -5384,20 +5570,19 @@ def run_delivery(
                         if reporting_correction is not None and (
                             {key: item for key, item in value.items() if key != "outputs"}
                             != reporting_correction["envelope"]
-                            or not _report_labels_only(reporting_correction["outputs"], outputs)
+                            or not (
+                                _report_fields_only(
+                                    reporting_correction["outputs"],
+                                    outputs,
+                                    reporting_correction["diagnostics"]["paths"],
+                                )
+                                if reporting_correction["diagnostics"].get("kind")
+                                == "report_structure"
+                                else _report_labels_only(reporting_correction["outputs"], outputs)
+                            )
                         ):
                             raise ValidationError("Reporting correction changed report content")
                         returned_sha = outputs.get("commit_sha")
-                        if workflow_step is None and "candidate" in outputs:
-                            validation_code = "candidate_validation"
-                            if (
-                                not isinstance(outputs["candidate"], dict)
-                                or outputs["candidate"].get("kind") != "archives"
-                            ):
-                                raise ValidationError(
-                                    "Explicit ordinary candidate must use supported "
-                                    "archive identity"
-                                )
                         archive_contract = workflow_step is None and (
                             evidence.get("candidate", {}).get("kind") == "archives"
                             or (
@@ -5405,16 +5590,44 @@ def run_delivery(
                                 and outputs["candidate"].get("kind") == "archives"
                             )
                         )
-                        if archive_contract:
+                        if archive_contract and state.get("connection_id"):
                             validation_code = "candidate_validation"
                             _archive_directory(state)
+                        invalid_candidate_field = (
+                            workflow_step is None
+                            and "candidate" in outputs
+                            and (
+                                not isinstance(outputs["candidate"], dict)
+                                or outputs["candidate"].get("kind") != "archives"
+                            )
+                        )
+                        if invalid_candidate_field or (
+                            archive_contract and "commit_sha" in outputs
+                        ):
+                            # Output shape does not diagnose a changed deliverable or
+                            # authorize archive reconciliation. Preserve the raw report.
+                            evidence[phase]["validation_context"] = {
+                                "rule": "ordinary_candidate_report",
+                                "paths": [
+                                    "$.candidate" if invalid_candidate_field else "$.commit_sha"
+                                ],
+                                "operation": "tracker.startDelivery",
+                                "phase": phase,
+                                "expected_fields": {
+                                    "git": ["commit_sha"],
+                                    "archives": ["candidate"],
+                                    "proof_only": [],
+                                },
+                            }
+                            raise ValidationError(
+                                "Invalid ordinary candidate report: Git uses outputs.commit_sha "
+                                "and omits outputs.candidate; archives use outputs.candidate "
+                                "with kind='archives' and omit outputs.commit_sha "
+                                "(prerequisite revisions use outputs.backend_commit_sha); "
+                                "proof-only work omits both. Do not echo the input candidate."
+                            )
                         if archive_contract and decision in {"success", "repair", "blocked"}:
                             validation_code = "candidate_validation"
-                            if "commit_sha" in outputs:
-                                raise ValidationError(
-                                    "Archive deliverables must report prerequisite revisions "
-                                    "separately from commit_sha"
-                                )
                             prior_candidate = evidence.get("candidate", {})
                             if prior_candidate.get("kind") != "archives" and (
                                 candidate_required
@@ -5944,39 +6157,75 @@ def run_delivery(
                                 plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
                                 validate_step_expected_outputs(raw_step, outputs)
                                 evidence[phase]["validation_context"].update(diagnostics)
-                                correction_receipt = {
-                                    "id": uuid4().hex,
-                                    "phase": phase,
-                                    "attempt": evidence["attempt"],
-                                    "allowance_used": True,
-                                    "status": "consumed",
-                                    "original_receipt": deepcopy(evidence[phase]),
-                                }
-                                basis = _reporting_basis(
+                                # Persist allowance and safe original identity before any
+                                # continuation. Rehandoff/restart cannot mint a retry.
+                                reporting_correction = _prepare_report_correction(
                                     repo,
                                     plans,
                                     project_id,
                                     ticket_key,
                                     state,
                                     workflow_step,
-                                    reporting_receipt=correction_receipt,
+                                    evidence,
+                                    phase,
+                                    diagnostics,
+                                    outputs,
+                                    value,
+                                    setup_context=setup_context,
                                 )
-                                evidence.setdefault("reporting_corrections", []).append(
-                                    correction_receipt
-                                )
-                                # Persist allowance and safe original identity before any
-                                # continuation. Rehandoff/restart cannot mint a retry.
-                                _save_evidence(repo, project_id, ticket_key, evidence)
-                                reporting_correction = {
-                                    "basis": basis,
-                                    "diagnostics": diagnostics,
-                                    "outputs": outputs,
-                                    "envelope": {
-                                        key: item for key, item in value.items() if key != "outputs"
-                                    },
-                                }
                                 continue
                             failure_code = "output_validation"
+                            raise
+                        except SchemaValidationError as error:
+                            if setup_context is not None:
+                                session.rollback()
+                                evidence[phase]["validated_outcome"] = None
+                            structure_diagnostics = _report_structure_diagnostics(error)
+                            scan = find_run_plan_secret_findings(outputs)
+                            if (
+                                setup_context is not None
+                                and workflow_step.step_id == "prepare"
+                                and accepted
+                                and reporting_correction is None
+                                and structure_diagnostics is not None
+                                and scan.classification_complete
+                                and not scan.findings
+                                and sessions.get(phase, {}).get("thread_id") == result.thread_id
+                                and result.thread_id
+                            ):
+                                raw_plan = plans._fetch_plan(state["run_plan_id"])
+                                raw_step = plans._fetch_step(
+                                    state["run_plan_id"], workflow_step.step_id
+                                )
+                                plans._ensure_no_running_step_actions(raw_plan, raw_step)
+                                plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
+                                validate_step_expected_outputs(raw_step, outputs)
+                                evidence[phase]["validation_error"] = (
+                                    "Setup report digest representation is invalid"
+                                )
+                                evidence[phase]["validation_context"] = structure_diagnostics
+                                reporting_correction = _prepare_report_correction(
+                                    repo,
+                                    plans,
+                                    project_id,
+                                    ticket_key,
+                                    state,
+                                    workflow_step,
+                                    evidence,
+                                    phase,
+                                    structure_diagnostics,
+                                    outputs,
+                                    value,
+                                    setup_context=setup_context,
+                                )
+                                continue
+                            failure_code = "output_validation"
+                            if structure_diagnostics is not None:
+                                raise ValidationError(
+                                    "Setup report digest representation is invalid; "
+                                    "report-only correction unavailable or exhausted",
+                                    data=structure_diagnostics,
+                                ) from error
                             raise
                         except Exception:
                             if setup_context is not None:
@@ -6067,6 +6316,10 @@ def run_delivery(
                 return
             if ticket_key is not None:
                 if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
+                    "invalid_agent_assignment"
+                ):
+                    evidence["assignment_error"] = deepcopy(error.data)
+                if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
                     "execution_requirement_mismatch"
                 ):
                     evidence["execution_requirement_mismatch"] = deepcopy(error.data)
@@ -6089,7 +6342,11 @@ def run_delivery(
                         status=RunPlanStepStatus.BLOCKED,
                         error=str(error),
                     )
-            if (
+            if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
+                "invalid_agent_assignment"
+            ):
+                failure_code = "workflow_changed"
+            elif (
                 isinstance(error, ValidationError)
                 and (error.data or {}).get("code") == "execution_requirement_mismatch"
             ):

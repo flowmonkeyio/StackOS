@@ -2,7 +2,14 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/client'
-import { WorkDurationOutCoverage } from '@/api'
+import {
+  TaskDeliveryStateOutStatus, WorkDurationOutCoverage,
+  TaskDeliveryStopContextOutCode as StopCode,
+  TaskDeliveryStopContextOutPhaseAnyOf0 as StopPhase,
+  TaskDeliveryStopContextOutNext_ownerAnyOf0 as StopOwner,
+  TaskDeliveryStopContextOutNext_actionAnyOf0 as StopAction,
+  TaskDeliveryStopContextOutResume_conditionAnyOf0 as StopResume,
+} from '@/api'
 import { formatDateTime } from '@/lib/stackos/json'
 import { agentStatsFixture } from '@/views/home/agentStatsFixtures'
 import SourceDetailRenderer from '@/components/renderers/SourceDetailRenderer.vue'
@@ -253,14 +260,13 @@ describe('TrackerTaskDetailDialog', () => {
 
   it('explains the stopped ticket in task and ticket details without changing their lifecycle', async () => {
     const source = sourceTicket()
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    const automatic = { ...task(), metadata_json: { delivery: {
-      status: 'stopped', ticket_key: source.key, reason: 'Native failed at Artifact:file:///private/tmp/native.json and "C:/Users/operator/Private Client/native.json". See https://example.test/help',
-      stop_context: { code: 'native_failure', phase: 'delivery', next_owner: 'main_agent',
-        next_action: 'inspect_retained_evidence', resume_condition: 'explicit_rehandoff',
+    const automatic = { ...task(), delivery: {
+      status: TaskDeliveryStateOutStatus.stopped, ticketKey: source.key, reason: 'Native failed at Artifact:file:///private/tmp/native.json and "C:/Users/operator/Private Client/native.json". See https://example.test/help',
+      needs_attention: false, stop_unconfirmed: false,
+      stop_context: { code: StopCode.native_failure, phase: StopPhase.delivery, next_owner: StopOwner.main_agent,
+        next_action: StopAction.inspect_retained_evidence, resume_condition: StopResume.explicit_rehandoff,
         facts: [], evidence_refs: ['tracker-ticket:1:2:attempt:1:delivery'] },
-      job_ref: 'task-delivery:1:1', delivery_agent: agent, review_agent: agent,
-    } } }
+    } }
     const wrapper = mount(TrackerTaskDetailDialog, { props: { modelValue: true, task: automatic, tickets: [source] } })
     const stop = popup().get('.task-delivery-stop')
     expect(stop.text()).toContain('Delivery stopped')
@@ -278,16 +284,15 @@ describe('TrackerTaskDetailDialog', () => {
     expect(ticketStop.text()).toContain(safeReason)
     expect(ticketStop.attributes('title')).toBe(safeReason)
     expect(ticketStop.text()).toContain('Resume requires explicit reconciliation')
-    await wrapper.setProps({ task: { ...automatic, metadata_json: { delivery: { ...automatic.metadata_json.delivery, status: 'running' } } } })
+    await wrapper.setProps({ task: { ...automatic, delivery: { ...automatic.delivery, status: TaskDeliveryStateOutStatus.running } } })
     expect(popup().find('.task-delivery-stop').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('shows Automated beside status and updates when switching tasks or refreshing metadata', async () => {
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    const automatic = { ...task(), metadata_json: { delivery: {
-      status: 'stopped', job_ref: 'task-delivery:1:1', delivery_agent: agent, review_agent: agent,
-    } } }
+  it('shows Automated beside status and updates when switching tasks or refreshing the projection', async () => {
+    const automatic = { ...task(), delivery: {
+      status: TaskDeliveryStateOutStatus.stopped, ticketKey: null, reason: null, stop_context: null, needs_attention: false, stop_unconfirmed: false,
+    } }
     const wrapper = mount(TrackerTaskDetailDialog, { props: { modelValue: true, task: automatic } })
     const badge = popup().findAll('.ui-badge').find(badge => badge.text() === 'Automated')!
     expect(badge.text()).toBe('Automated')
@@ -296,11 +301,9 @@ describe('TrackerTaskDetailDialog', () => {
     expect(popup().find('[data-kind="tracker"][data-status="in-progress"]').exists()).toBe(true)
     await wrapper.setProps({ task: { ...task(), key: 'terminal-managed', owner: 'Codex' } })
     expect(popup().text()).not.toContain('Automated')
-    await wrapper.setProps({ task: { ...automatic, status: 'complete', metadata_json: {
-      delivery: { ...automatic.metadata_json.delivery, status: 'complete' },
-    } } })
+    await wrapper.setProps({ task: { ...automatic, status: 'complete', delivery: { ...automatic.delivery, status: TaskDeliveryStateOutStatus.complete } } })
     expect(popup().findAll('.ui-badge').some(badge => badge.text() === 'Automated')).toBe(true)
-    await wrapper.setProps({ task: { ...automatic, metadata_json: { delivery: [] } } })
+    await wrapper.setProps({ task: { ...automatic, delivery: null } })
     expect(popup().text()).not.toContain('Automated')
     await wrapper.setProps({ task: null })
     expect(popup().text()).not.toContain('Automated')
@@ -318,8 +321,7 @@ describe('TrackerTaskDetailDialog', () => {
       ticket_key: sourceTicket().key, started_at: '2026-11-08T01:00:00Z', live_usage: null, connection_state: null, stop_requested: false,
     }
     const source = { ...sourceTicket(), agent_stats: own, active_execution: execution }
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    const automatic = { ...task(), agent_stats: totals, active_execution: execution, metadata_json: { delivery: { status: 'running', job_ref: 'synthetic:never-execute', delivery_agent: agent, review_agent: agent } } }
+    const automatic = { ...task(), agent_stats: totals, active_execution: execution, delivery: { status: TaskDeliveryStateOutStatus.running, ticketKey: null, reason: null, stop_context: null, needs_attention: false, stop_unconfirmed: false } }
     const wrapper = mount(TrackerTaskDetailDialog, { props: { modelValue: true, task: automatic, tickets: [source] } })
     expect(popup().get('[aria-label="Task total usage"] [data-usage-field="input"] dd').text()).toBe('30')
     expect(popup().findAll('[data-usage-field="input"]')).toHaveLength(1)
@@ -330,7 +332,7 @@ describe('TrackerTaskDetailDialog', () => {
     const usage = popup().get('[aria-label="Ticket total usage"]')
     expect(usage.get('[data-usage-field="input"] dd').text()).toBe('12')
     expect(popup().text()).not.toContain('Current call')
-    await wrapper.setProps({ task: { ...automatic, metadata_json: null } })
+    await wrapper.setProps({ task: { ...automatic, delivery: null } })
     expect(popup().find('[aria-label="Ticket total usage"]').exists()).toBe(false)
     await wrapper.setProps({ ticketKey: '', ticket: null })
     expect(popup().find('[aria-label="Task total usage"]').exists()).toBe(false)

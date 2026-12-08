@@ -10,8 +10,7 @@ import ActiveExecutionLine from '@/components/domain/ActiveExecutionLine.vue'
 import TaskDeliveryStop from '@/components/domain/TaskDeliveryStop.vue'
 
 const execution = { invocation_id: 'owned', ticket_key: 'build', agent: 'sdlc_delivery', host_key: 'codex', model: 'selected', started_at: '2026-11-10T00:00:00Z', live_usage: null, stop_requested: false, connection_state: null }
-const agent = { name: 'worker', instructions: 'Assigned work' }
-const delivery = (extra: Record<string, unknown>) => taskDeliveryState({ metadata_json: { delivery: { status: 'stopped', job_ref: 'owned-job', delivery_agent: agent, review_agent: agent, ticket_key: 'build', reason: 'Connection interrupted', ...extra } } })
+const delivery = (extra: Record<string, unknown>) => taskDeliveryState({ delivery: { status: 'stopped', ticketKey: 'build', reason: 'Connection interrupted', needs_attention: false, stop_unconfirmed: false, ...extra } })
 afterEach(() => vi.useRealTimers())
 
 describe('Work connection observations', () => {
@@ -48,20 +47,20 @@ describe('Work connection observations', () => {
   })
 
   it('retains uncertainty and unconfirmed stops after the invocation exits, until explicit reconciliation', async () => {
-    const unknown = delivery({ uncertain_invocation: 'owned' })
+    const unknown = delivery({ needs_attention: true })
     expect(executionStatus('failed', null, unknown).label).toBe('Outcome unknown')
     const wrapper = mount(TaskDeliveryStop, { props: { delivery: unknown, detailed: true } })
     expect(wrapper.text()).toContain('Outcome unknown')
     expect(wrapper.text()).toContain('Confirm the native outcome')
     const projected = taskDeliveryState({ delivery: { status: 'stopped', ticketKey: 'build', reason: 'Connection interrupted', needs_attention: true, stop_unconfirmed: false } })
     expect(executionStatus('failed', null, projected).label).toBe('Outcome unknown')
-    const stopping = delivery({ needs_attention: true, cancellation: { status: 'stop_unconfirmed' } })
+    const stopping = delivery({ needs_attention: true, stop_unconfirmed: true })
     expect(executionStatus('aborted', null, stopping).label).toBe('Stop pending')
     await wrapper.setProps({ delivery: stopping })
     expect(wrapper.text()).toContain('Stop pending')
     expect(wrapper.text()).toContain('not confirmed')
     expect(executionStatus('aborted', null, taskDeliveryState({ delivery: { status: 'stopped', ticketKey: 'build', reason: null, needs_attention: true, stop_unconfirmed: true } })).label).toBe('Stop pending')
-    const reconciled = delivery({ needs_attention: false, uncertain_invocation: null, cancellation: { status: 'stop_unconfirmed' }, reconciliation: { confirmed_stopped: true } })
+    const reconciled = delivery({ needs_attention: false, stop_unconfirmed: false })
     await wrapper.setProps({ delivery: reconciled })
     expect(wrapper.text()).toContain('Delivery stopped')
     expect(wrapper.text()).not.toContain('Outcome unknown')

@@ -1,6 +1,6 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { WorkDurationOutCoverage } from '@/api'
+import { TaskDeliveryStateOutStatus, WorkDurationOutCoverage } from '@/api'
 import type { BoardColumn, TrackerStatus, TrackerTask } from '@/lib/task-tracker/types'
 import { boardColumnStatus, trackerStatus } from '@/design/status'
 import { UiIcon } from '@/components/ui'
@@ -13,8 +13,7 @@ import { taskPriorities } from './taskPriority'
 
 enableAutoUnmount(afterEach)
 
-const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-const automaticMetadata = { delivery: { status: 'running', job_ref: 'synthetic:never-execute', delivery_agent: agent, review_agent: agent } }
+const automaticDelivery = { status: TaskDeliveryStateOutStatus.running, ticketKey: null, reason: null, stop_context: null, needs_attention: false, stop_unconfirmed: false }
 
 const headerStates = [
   ...Object.entries(trackerStatus).map(([status, { label }]) => ({ status: status as TrackerStatus, label })),
@@ -29,8 +28,8 @@ describe('Board header labels and counts', () => {
       record.key = `${priority}-${total}-${linked}`
       record.id = taskPriorities.indexOf(priority) * 8 + index * 2 + Number(linked) + 1
       record.priority_key = priority
-      record.metadata_json = automaticMetadata
-      if (label === 'Stopped' || label === 'Queued') record.metadata_json = { delivery: { ...automaticMetadata.delivery, status: label.toLowerCase() } }
+      record.delivery = automaticDelivery
+      if (label === 'Stopped' || label === 'Queued') record.delivery = { ...automaticDelivery, status: label.toLowerCase() as TaskDeliveryStateOutStatus }
       if (['Starting', 'Reviewing', 'Delivering', 'Active now'].includes(label)) record.active_execution = {
         invocation_id: record.key, ticket_key: record.key, agent: label === 'Reviewing' ? 'sdlc_delivery_reviewer' : label === 'Delivering' ? 'sdlc_delivery' : 'worker',
         host_key: 'codex', model: 'recorded-model', started_at: '2026-11-13T00:00:00Z',
@@ -151,7 +150,7 @@ describe('Work board presentation', () => {
     const metrics = agentStatsFixture().totals
     const execution = { invocation_id: 'actual-call', ticket_key: 'child', agent: 'sdlc_delivery_reviewer', host_key: 'claude-code', model: 'recorded-model', started_at: '2026-11-08T01:00:00Z', live_usage: null, connection_state: null, stop_requested: false }
     metrics.last_execution = execution
-    const record = { ...task('in-progress'), metadata_json: automaticMetadata, agent_stats: metrics, active_execution: execution }
+    const record = { ...task('in-progress'), delivery: automaticDelivery, agent_stats: metrics, active_execution: execution }
     record.ticket_summary = { ...record.ticket_summary!, blocked_by_titles: ['Actual prerequisite title'] }
     const rows = () => buildTaskProgressRows([structuredClone(record)], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows: rows() } })
@@ -163,8 +162,8 @@ describe('Work board presentation', () => {
     expect(wrapper.find('.vue-flow__handle').exists()).toBe(false)
   })
   it('shows stopped delivery in its projected column and clears it after resume', async () => {
-    const metadata = { delivery: { ...automaticMetadata.delivery, status: 'stopped', ticket_key: 'fix-chart', reason: 'Browser access denied.' } }
-    const record = { ...task('in-progress'), board_column: 'stopped' as BoardColumn, metadata_json: metadata }
+    const delivery = { ...automaticDelivery, status: TaskDeliveryStateOutStatus.stopped, ticketKey: 'fix-chart', reason: 'Browser access denied.' }
+    const record = { ...task('in-progress'), board_column: 'stopped' as BoardColumn, delivery }
     const rows = () => buildTaskProgressRows([structuredClone(record)], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows: rows() } })
     const card = wrapper.get('[aria-label="Stopped"] .tracker-board__card')
@@ -172,28 +171,27 @@ describe('Work board presentation', () => {
     expect(card.text()).toContain('Stopped')
     expect(card.get('.tracker-board__subtitle').attributes('title')).toBe('Browser access denied.')
     expect(card.text()).not.toContain('Blocked by:')
-    record.metadata_json.delivery.status = 'running'
+    record.delivery.status = TaskDeliveryStateOutStatus.running
     record.board_column = 'in-progress'
     await wrapper.setProps({ rows: rows() })
     expect(wrapper.get('[aria-label="In progress"] .tracker-board__card').text()).not.toContain('Delivery stopped')
     expect(wrapper.find('.task-delivery-stop').exists()).toBe(false)
   })
   it('retains terminal lifecycle truth over old delivery metadata', () => {
-    const record = { ...task('complete'), metadata_json: { delivery: { ...automaticMetadata.delivery, status: 'stopped', reason: 'Historical stop' } } }
+    const record = { ...task('complete'), delivery: { ...automaticDelivery, status: TaskDeliveryStateOutStatus.stopped, reason: 'Historical stop' } }
     const rows = buildTaskProgressRows([record], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows } })
     expect(wrapper.get('[aria-label="Done"] .tracker-board__state').text()).toBe('Complete')
     expect(wrapper.get('.tracker-board__subtitle').text()).not.toContain('Historical stop')
     wrapper.unmount()
   })
-  it('indicates persisted automatic delivery and removes the badge when task metadata changes', async () => {
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
+  it('indicates server-projected automatic delivery and removes the badge when its projection changes', async () => {
     const record = task('in-progress')
     const rows = () => buildTaskProgressRows([structuredClone(record)], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows: rows() } })
     expect(wrapper.find('.tracker-board__automated').exists()).toBe(false)
-    for (const status of ['queued', 'running', 'stopped', 'complete']) {
-      record.metadata_json = { delivery: { status, job_ref: 'task-delivery:1:1', delivery_agent: agent, review_agent: agent } }
+    for (const status of Object.values(TaskDeliveryStateOutStatus)) {
+      record.delivery = { ...automaticDelivery, status }
       await wrapper.setProps({ rows: rows() })
       const badge = wrapper.get('.tracker-board__automated')
       expect(badge.text()).toBe('Auto')
@@ -201,14 +199,14 @@ describe('Work board presentation', () => {
       expect(badge.classes()).toContain('text-info-fg')
       expect(badge.element.tagName).toBe('SPAN')
     }
-    record.metadata_json = { delivery: { status: 'running' } }
+    record.delivery = null
     await wrapper.setProps({ rows: rows() })
     expect(wrapper.find('.tracker-board__automated').exists()).toBe(false)
   })
 
   it('renders all three projected fields with exact values, independent missing data and zero', async () => {
     const metrics = agentStatsFixture().totals
-    const record = { ...task('in-progress'), metadata_json: automaticMetadata, agent_stats: metrics }
+    const record = { ...task('in-progress'), delivery: automaticDelivery, agent_stats: metrics }
     const rows = () => buildTaskProgressRows([{ ...record, agent_stats: structuredClone(metrics) }], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows: rows() } })
     expect(wrapper.findAll('dt').map(label => label.text())).toEqual(['Input', 'Cache', 'Output'])
@@ -239,7 +237,7 @@ describe('Work board presentation', () => {
     const wrapper = mount(TrackerBoardPanel, { props: { rows: rows() } })
     expect(wrapper.find('.agent-usage-summary').exists()).toBe(false)
     expect(wrapper.text()).not.toMatch(/Input|Cache|Output|No recorded usage/)
-    record.metadata_json = automaticMetadata
+    record.delivery = automaticDelivery
     await wrapper.setProps({ rows: rows() })
     expect(wrapper.get('.agent-usage-summary').classes()).toContain('agent-usage-summary--compact')
     record.agent_stats.reported_usage.input = null

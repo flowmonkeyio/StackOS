@@ -8,6 +8,7 @@ Scoped amendment: Proof continuity and role-specific duties from v0.8.32.
 Scoped amendment: Remove unavailable Hermes review execution from v0.8.34.
 Scoped amendment: Tracked managed setup through the canonical project setup method from v0.8.35.
 Scoped amendment: Correction-intent selection and unchanged evidence revalidation from v0.8.36.
+Scoped amendment: Runtime-offered malformed setup digest correction from v0.8.38.
 The v0.8.25 adaptation and prior scoped amendments remain; other source deltas are not claimed.
 Workflow: `engineering.tracked-delivery` v0.8.8 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
@@ -667,17 +668,23 @@ adoption, isolated native consumption or installed activation complete.
 
 Bounded reporting-only continuation: Only the supporting runtime may offer
 one persisted allowance after an otherwise successful parsed workflow report
-is rejected with complete key-name-only diagnostics and existing schema,
-dependency and outstanding-action gates pass. In that same native session,
-rename only rejected descriptive labels; preserve status, summary, candidate,
-values, factual claims, proof references, followups and limits exactly.
+is rejected with a supported, complete diagnostic classification. For complete
+key-name-only diagnostics, existing schema, dependency and outstanding-action gates
+must pass; in that same native session, rename only rejected descriptive labels;
+preserve status, summary, candidate, values, factual claims, proof references,
+followups and limits exactly. Separately, an explicitly runtime-offered malformed
+local-adaptation digest correction permits only the exact diagnosed leaf, using
+the exact value already available in retained evidence. Preserve the outer envelope
+and every other value; do not calculate, infer or invent replacement evidence.
 No tools, actions, tests, reviews, code changes or lifecycle writes are allowed;
 do not replay completed work. Key-only diagnostics do not establish harmlessness;
 never relabel a credential to evade detection. Real secret values,
-unknown/incomplete classification, malformed reports, actual denial,
+unknown/incomplete classification, other malformed reports, unavailable evidence,
+changed authority or state, actual denial,
 native failure or a second rejection still stop without fallback.
 The runtime retains original/corrected receipts and sessions; this allowance
 does not consume an ordinary source-repair pass and rehandoff cannot renew it.
+The complete corrected return must pass all original acceptance checks.
 Agents cannot self-authorize this continuation or bypass final validation.
 
 Use tracker.startDelivery with replace_review only under explicit operator authorization for one quiescent stopped ordinary review on its exact clean successful delivery candidate. Pin the expected attempt, native review thread, candidate and current resolved reviewer snapshot digest; optional reviewer_source pins an approved existing same-project binding/source/digest. Use canonical current reviewer selection, preserve host/provider/profile and task-only routing, and never supply raw execution overrides. Retain completed delivery, retired review/session/snapshot/findings/attempts and consumed repair allowance. This explicit transition launches only fresh independent review; ordinary rehandoff and source edits never imply replacement. Reject live, stale, foreign, dirty or ineligible work; replacement failure stays stopped. Inspect original and replacement evidence through existing tracker reads. Specialists return evidence unless explicitly assigned recovery authority; never repair tracker metadata manually or claim installed activation from source proof.

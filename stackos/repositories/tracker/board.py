@@ -4,12 +4,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from sqlalchemy import case, func
+from sqlalchemy import JSON, String, case, func, literal
+from sqlalchemy import column as sa_column
 from sqlmodel import Session, col, select
 
-from stackos.db.json_expressions import json_document, json_kind, json_value
+from stackos.db.json_expressions import (
+    json_document,
+    json_kind,
+    json_object_members,
+    json_value,
+    text_regexp_fullmatch,
+)
 from stackos.db.models import ProjectEvent, TrackerReceiptProjection, TrackerTask, TrackerTicket
-from stackos.repositories.tracker.schema import TaskDeliveryStateOut, TrackerTaskSummaryOut
+from stackos.repositories.tracker.schema import (
+    AGENT_ROLE_PATTERN,
+    TaskDeliveryStateOut,
+    TrackerTaskSummaryOut,
+)
 
 if TYPE_CHECKING:
     from stackos.repositories.tracker.agent_stats import ReceiptProjection
@@ -40,18 +51,40 @@ def nonempty_json_text(column, path: str):
 
 
 def valid_delivery_json(column, prefix: str = "$.delivery"):
-    """Validate the canonical handoff without reading frozen instructions into Python."""
-    paths = (
-        "job_ref",
-        "delivery_agent.name",
-        "delivery_agent.instructions",
-        "review_agent.name",
-        "review_agent.instructions",
+    """Scalar SQL adapter of TaskDeliveryStateOut.from_metadata, including legacy rows."""
+    doc = column if isinstance(getattr(column, "type", None), JSON) else json_document(column)
+    prefix_keys = tuple(prefix.removeprefix("$.").split("."))
+    agents_keys = (*prefix_keys, "agents")
+    agents_type = json_kind(doc, *agents_keys)
+    # Object values can be bare strings or scalars: guard both levels before JSON
+    # paths inspect them, so malformed stored values remain invalid rather than erroring.
+    agents = json_object_members(json_value(doc, *agents_keys)).table_valued(
+        sa_column("key", String), sa_column("value", JSON), sa_column("type", String)
     )
-    valid = nonempty_json_text(column, f"{prefix}.{paths[0]}")
-    for path in paths[1:]:
-        valid = valid & nonempty_json_text(column, f"{prefix}.{path}")
-    return valid
+    agent = case((agents.c.type == "object", agents.c.value), else_=literal({}, JSON))
+    valid_agent = (
+        text_regexp_fullmatch(agents.c.key, AGENT_ROLE_PATTERN)
+        & nonempty_json_text(agent, "$.name")
+        & nonempty_json_text(agent, "$.instructions")
+    )
+    canonical = (
+        (agents_type == "object")
+        & select(1).select_from(agents).exists()
+        & ~select(1).select_from(agents).where(~func.coalesce(valid_agent, False)).exists()
+    )
+    legacy = nonempty_json_text(doc, f"{prefix}.delivery_agent.name")
+    for path in ("delivery_agent.instructions", "review_agent.name", "review_agent.instructions"):
+        legacy = legacy & nonempty_json_text(doc, f"{prefix}.{path}")
+    status_keys = (*prefix_keys, "status")
+    return func.coalesce(
+        nonempty_json_text(doc, f"{prefix}.job_ref")
+        & (json_kind(doc, *status_keys) == "text")
+        & json_value(doc, *status_keys)
+        .as_string()
+        .in_(("queued", "running", "stopped", "complete"))
+        & case((agents_type.is_(None), legacy), else_=canonical),
+        False,
+    )
 
 
 def task_column(task: TrackerTask | TrackerTaskOut, *, has_execution: bool = False) -> BoardColumn:

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { TaskDeliveryStateOutStatus } from '@/api'
 import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import TaskTrackerView from './TaskTrackerView.vue'
@@ -1035,9 +1036,8 @@ describe('Work board navigation', () => {
     wrapper.unmount()
   })
   it('refreshes stopped delivery in the header, graph and inspector without changing task lifecycle', async () => {
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    const delivery = { status: 'stopped', ticket_key: ticketA.key, reason: 'Browser access denied.', job_ref: 'synthetic:never-execute', delivery_agent: agent, review_agent: agent }
-    const automatic = { ...taskA, metadata_json: { delivery } }
+    const delivery = { status: TaskDeliveryStateOutStatus.stopped, ticketKey: ticketA.key, reason: 'Browser access denied.', stop_context: null, needs_attention: false, stop_unconfirmed: false }
+    const automatic = { ...taskA, delivery }
     dataMock([automatic, taskB], [ticketA, ticketB], true)
     const { wrapper, controls, board } = await render('/projects/7/tasks?view=graph&task=task-a')
     const graph = () => wrapper.findComponent({ name: 'TrackerGraphPanel' })
@@ -1047,14 +1047,14 @@ describe('Work board navigation', () => {
     graph().vm.$emit('node-click', { event: { stopPropagation: vi.fn() }, node: graph().props('flow').nodes[0] })
     graph().vm.$emit('openSelectedDetail')
     await flushPromises()
-    expect(wrapper.findComponent({ name: 'TrackerTicketDetailPanel' }).props('parentTask').metadata_json.delivery.status).toBe('stopped')
-    const resumed = { ...automatic, metadata_json: { delivery: { ...delivery, status: 'running' } } }
+    expect(wrapper.findComponent({ name: 'TrackerTicketDetailPanel' }).props('parentTask').delivery.status).toBe('stopped')
+    const resumed = { ...automatic, delivery: { ...delivery, status: TaskDeliveryStateOutStatus.running } }
     dataMock([resumed, taskB], [ticketA, ticketB], true, 2)
     mocks.stream.mock.calls.at(-1)![0].onEvent({ id: 9902, event_type: 'tracker.task.updated', metadata_json: { task_key: 'task-a' } })
     await flushPromises()
     expect(controls().props('taskDelivery')).toEqual({ status: 'running', ticketKey: ticketA.key, reason: null })
     expect(graph().props('flow').nodes[0].data.deliveryStopped).toBe(false)
-    expect(wrapper.findComponent({ name: 'TrackerTicketDetailPanel' }).props('parentTask').metadata_json.delivery.status).toBe('running')
+    expect(wrapper.findComponent({ name: 'TrackerTicketDetailPanel' }).props('parentTask').delivery.status).toBe('running')
     controls().vm.$emit('taskSelect', 'task-b')
     await flushPromises()
     expect(controls().props('taskDelivery')).toBeNull()
@@ -1066,8 +1066,7 @@ describe('Work board navigation', () => {
     beta.reported_usage.total = 12
     const own = structuredClone(alpha)
     own.reported_usage.total = 7
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    const automaticTask = { ...taskA, agent_stats: alpha, metadata_json: { delivery: { status: 'running', job_ref: 'synthetic:never-execute', delivery_agent: agent, review_agent: agent } } }
+    const automaticTask = { ...taskA, agent_stats: alpha, delivery: { status: TaskDeliveryStateOutStatus.running, ticketKey: null, reason: null, stop_context: null, needs_attention: false, stop_unconfirmed: false } }
     dataMock([automaticTask, { ...taskB, agent_stats: beta }], [{ ...ticketA, agent_stats: own }, ticketB], true)
     const { wrapper, controls, board } = await render('/projects/7/tasks?view=graph&task=task-a')
     expect(controls().props('taskAgentStats')).toEqual(alpha)

@@ -1,6 +1,6 @@
 """Bounded JSON selectors shared by SQLite and Postgres queries."""
 
-from sqlalchemy import JSON, String
+from sqlalchemy import JSON, Boolean, String
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.visitors import InternalTraversal
@@ -99,3 +99,55 @@ def _postgres_json_array_members(element, compiler, **kwargs):
         "(SELECT value, json_typeof(value) AS type FROM json_array_elements("
         f"CASE WHEN json_typeof({sql}) = 'array' THEN {sql} ELSE '[]'::json END))"
     )
+
+
+class json_object_members(FunctionElement):
+    """Expand JSON objects into key/value/type columns; other shapes have no members."""
+
+    inherit_cache = True
+
+
+@compiles(json_object_members)
+def _sqlite_json_object_members(element, compiler, **kwargs):
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    return f"json_each(CASE WHEN json_type({sql}) = 'object' THEN {sql} ELSE '{{}}' END)"
+
+
+@compiles(json_object_members, "postgresql")
+def _postgres_json_object_members(element, compiler, **kwargs):
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    return (
+        "(SELECT key, value, json_typeof(value) AS type FROM json_each("
+        f"CASE WHEN json_typeof({sql}) = 'object' THEN {sql} ELSE '{{}}'::json END))"
+    )
+
+
+class text_regexp_fullmatch(FunctionElement):
+    """Portable full-string regex predicate for SQLite REGEXP and PostgreSQL ~."""
+
+    type = Boolean()
+    inherit_cache = True
+    _traverse_internals = FunctionElement._traverse_internals.copy()
+    _traverse_internals.append(("pattern", InternalTraversal.dp_plain_obj))
+
+    def __init__(self, column, pattern: str):
+        self.pattern = pattern
+        super().__init__(column)
+
+
+@compiles(text_regexp_fullmatch)
+def _sqlite_text_regexp_fullmatch(element, compiler, **kwargs):
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    pattern = compiler.render_literal_value(f"(?:{element.pattern})\\Z", String())
+    return f"({sql} REGEXP {pattern})"
+
+
+@compiles(text_regexp_fullmatch, "postgresql")
+def _postgres_text_regexp_fullmatch(element, compiler, **kwargs):
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    pattern = compiler.render_literal_value(element.pattern, String())
+    return f"({sql} ~ {pattern})"

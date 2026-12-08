@@ -72,6 +72,240 @@ def generic_result(status="success", outputs=None, summary="Checked", followups=
     }
 
 
+def test_git_candidate_echo_is_reporting_error_and_retains_finding(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+
+    prepared_task(session, project_id)
+    calls = []
+    rejected = None
+    echoed = None
+
+    def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        nonlocal rejected, echoed
+        packet = json.loads(prompt)
+        key, phase = packet["brief"]["ticket"]["key"], packet["phase"]
+        calls.append((key, phase))
+        if phase == "delivery":
+            outputs = {"commit_sha": commit(tmp_path, key)}
+            result = generic_result(outputs=outputs)
+        else:
+            echoed = deepcopy(packet["candidate"])
+            assert echoed["commit_sha"] == git(tmp_path, "rev-parse", "HEAD")
+            rejected = generic_result(
+                "repair",
+                outputs={
+                    "commit_sha": echoed["commit_sha"],
+                    "candidate": echoed,
+                    "findings": [{"id": "R1", "required_outcome": "Repair the bounded defect"}],
+                },
+                summary="Scoped repair required",
+            )
+            result = rejected
+        return AgentRunResult(0, thread_id=f"{key}-{phase}", result=result)
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = TrackerRepository(session).get(project_id=project_id, task_key="deliver")
+    state = snapshot.tasks[0].metadata_json["delivery"]
+    evidence = snapshot.tickets[0].completion_evidence_json["automatic_delivery"]
+    assert calls == [("first", "delivery"), ("first", "review")]
+    assert state["status"] == "stopped"
+    assert state["stop_context"]["code"] == "output_validation"
+    assert state["stop_context"]["next_action"] == "inspect_retained_evidence"
+    assert state["stop_context"]["resume_condition"] == "explicit_rehandoff"
+    assert "outputs.commit_sha" in evidence["review"]["validation_error"]
+    assert evidence["review"]["validation_context"] == {
+        "rule": "ordinary_candidate_report",
+        "paths": ["$.candidate"],
+        "operation": "tracker.startDelivery",
+        "phase": "review",
+        "expected_fields": {
+            "git": ["commit_sha"],
+            "archives": ["candidate"],
+            "proof_only": [],
+        },
+    }
+    assert evidence["candidate"] == echoed
+    assert evidence["review"]["result"] == rejected
+    assert evidence["review"]["validated_outcome"] is None
+    assert evidence["delivery"]["validated_outcome"] == "success"
+    assert evidence["sessions"]["review"]["thread_id"] == "first-review"
+    assert evidence["repair_count"] == 0
+    assert not evidence.get("reporting_corrections")
+    assert snapshot.tickets[1].status == "not-started"
+
+    # Explicit rehandoff retains the rejected report and finding as history.
+    def corrected_launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        packet = json.loads(prompt)
+        key, phase = packet["brief"]["ticket"]["key"], packet["phase"]
+        if key == "first":
+            assert kwargs["resume_thread_id"] == f"{key}-{phase}"
+        sha = (
+            commit(tmp_path, f"{key}-repair")
+            if phase == "delivery"
+            else packet["candidate"]["commit_sha"]
+        )
+        return AgentRunResult(
+            0, thread_id=f"{key}-{phase}", result=generic_result(outputs={"commit_sha": sha})
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", corrected_launch)
+    repo = TrackerRepository(session)
+    for status in ("in-progress", "not-started"):
+        repo.update_ticket(project_id=project_id, ticket_key="first", patch_json={"status": status})
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = repo.get(project_id=project_id, task_key="deliver")
+    assert [ticket.status for ticket in snapshot.tickets] == ["complete", "complete"]
+    final = snapshot.tickets[0].completion_evidence_json["automatic_delivery"]
+    assert final["attempts"][0]["review"]["result"] == rejected
+    assert (
+        final["attempts"][0]["review"]["validation_context"]
+        == evidence["review"]["validation_context"]
+    )
+    assert final["repair_count"] == 0
+
+
+def test_ordinary_delivery_and_review_share_candidate_output_contract(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+
+    prepared_task(session, project_id)
+    calls = []
+
+    def launch(_host, _directory, _instructions, prompt, schema, **kwargs):
+        packet = json.loads(prompt)
+        key, phase = packet["brief"]["ticket"]["key"], packet["phase"]
+        calls.append((key, phase))
+        for contract in (packet["result_contract"], schema["properties"]["outputs"]["description"]):
+            assert "input candidate" in contract
+            assert "outputs.commit_sha and omit outputs.candidate" in contract
+            assert "omit outputs.candidate and outputs.commit_sha" in contract
+            assert "outputs.backend_commit_sha" in contract
+        assert schema["properties"]["outputs"]["type"] == "string"
+        sha = commit(tmp_path, key) if phase == "delivery" else packet["candidate"]["commit_sha"]
+        return AgentRunResult(
+            0, thread_id=f"{key}-{phase}", result=generic_result(outputs={"commit_sha": sha})
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = TrackerRepository(session).get(project_id=project_id, task_key="deliver")
+    assert [ticket.status for ticket in snapshot.tickets] == ["complete", "complete"]
+    assert calls == [
+        (key, phase) for key in ("first", "second") for phase in ("delivery", "review")
+    ]
+
+
+@pytest.mark.parametrize("damage", ["wrong_sha", "dirty", "ancestry"])
+def test_supported_git_report_retains_candidate_integrity_failures(
+    session, project_id, tmp_path, monkeypatch, damage
+):
+    from stackos import task_delivery
+
+    prepared_task(session, project_id)
+    calls = []
+
+    def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        packet = json.loads(prompt)
+        key, phase = packet["brief"]["ticket"]["key"], packet["phase"]
+        calls.append((key, phase))
+        if phase == "delivery":
+            sha = commit(tmp_path, key)
+        else:
+            sha = packet["candidate"]["commit_sha"]
+            if damage == "wrong_sha":
+                sha = packet["candidate"]["base_commit_sha"]
+            elif damage == "dirty":
+                (tmp_path / "uncommitted").write_text("Uncommitted source")
+            else:
+                git(tmp_path, "checkout", "--orphan", "unrelated")
+                sha = commit(tmp_path, "unrelated-source")
+        return AgentRunResult(
+            0, thread_id=f"{key}-{phase}", result=generic_result(outputs={"commit_sha": sha})
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = TrackerRepository(session).get(project_id=project_id, task_key="deliver")
+    state = snapshot.tasks[0].metadata_json["delivery"]
+    assert calls == [("first", "delivery"), ("first", "review")]
+    assert state["status"] == "stopped"
+    assert state["stop_context"]["code"] == "candidate_validation"
+    assert state["stop_context"]["resume_condition"] == "valid_candidate"
+    assert snapshot.tickets[1].status == "not-started"
+
+
+@pytest.mark.parametrize("role", ["delivery_agent", "review_agent"])
+def test_mirror_domain_candidate_uses_frozen_output_contract(
+    session, project_id, tmp_path, monkeypatch, role
+):
+    from stackos import task_delivery
+
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "domain-candidate",
+            "title": "Domain candidate",
+            "steps": [
+                {
+                    "id": "choose",
+                    "title": "Choose",
+                    "metadata_json": {"agent_assignment": role},
+                    "output_refs": ["candidate"],
+                    "expected_outputs": {
+                        "candidate": {
+                            "required": True,
+                            "type": "object",
+                            "schema_json": {"type": "object"},
+                        }
+                    },
+                }
+            ],
+        },
+    ).data
+    started = plans.start(plan.id, project_id=project_id)
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="choose")
+    outputs = {"candidate": {"kind": "domain-choice", "name": "Selected option"}}
+
+    def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
+        packet = json.loads(prompt)
+        assert "input candidate object" not in packet["result_contract"]
+        return AgentRunResult(0, thread_id="domain-choice", result=generic_result(outputs=outputs))
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(
+        session,
+        project_id,
+        tmp_path,
+        scheduler,
+        task_key=f"workflow-{plan.id}",
+        run_plan_id=plan.id,
+        step_id="choose",
+    )
+    scheduler.run()
+    session.expire_all()
+    final = plans.get(plan.id)
+    assert final.status == "completed"
+    assert final.steps[0].result_json == outputs
+
+
 @pytest.mark.parametrize(
     ("consumed_repair", "observation_result"),
     [
@@ -4423,6 +4657,9 @@ def test_noncoding_outputs_in_git_need_no_candidate_commit(
         report = tmp_path / f"{key}-report"
         if phase == "delivery":
             report.write_text("Observed business facts")
+        else:
+            assert packet["candidate"] == {"base_commit_sha": base}
+            assert "omit outputs.candidate and outputs.commit_sha" in packet["result_contract"]
         assert report.read_text() == "Observed business facts"
         return AgentRunResult(0, thread_id=f"{key}-{phase}", result=generic_result())
 

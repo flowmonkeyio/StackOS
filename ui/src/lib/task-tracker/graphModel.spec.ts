@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import dagre from '@dagrejs/dagre'
+import { TaskDeliveryStateOutStatus } from '@/api'
 
 import {
   buildTrackerFlowModel,
@@ -293,8 +294,7 @@ describe('buildTrackerFlowModel', () => {
     fixture.tickets[0]!.agent_stats = agentStatsFixture().totals
     const data = () => buildTrackerFlowModel(fixture).nodes.find(node => node.id === 'ticket:prepare')!.data!
     expect(data().taskAutomated).toBe(false)
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    fixture.tasks[0]!.metadata_json = { delivery: { status: 'complete', job_ref: 'synthetic:never-execute', delivery_agent: agent, review_agent: agent } }
+    fixture.tasks[0]!.delivery = { status: TaskDeliveryStateOutStatus.complete, ticketKey: null, reason: null, stop_context: null, needs_attention: false, stop_unconfirmed: false }
     expect(data().taskAutomated).toBe(true)
     fixture.tasks = []
     expect(data().taskAutomated).toBe(false)
@@ -460,11 +460,9 @@ describe('buildTrackerFlowModel', () => {
 
   it('preserves graph focus while stopped delivery cannot claim an active agent', () => {
     const stopped = structuredClone(snapshot)
-    const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-    stopped.tasks[0]!.metadata_json = { delivery: {
-      status: 'stopped', ticket_key: 'deliver', reason: 'Browser access denied.', needs_attention: true,
-      job_ref: 'task-delivery:1:10', delivery_agent: agent, review_agent: agent,
-    } }
+    stopped.tasks[0]!.delivery = {
+      status: TaskDeliveryStateOutStatus.stopped, ticketKey: 'deliver', reason: 'Browser access denied.', stop_context: null, needs_attention: true, stop_unconfirmed: false,
+    }
     const model = buildTrackerFlowModel(stopped, {
       selectedNodeId: 'ticket:prepare', activeNodeIds: new Set(['ticket:prepare', 'ticket:deliver']),
     })

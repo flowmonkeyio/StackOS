@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { TrackerTask } from './types'
-import { isAutomaticDeliveryTask, taskDeliveryState } from './delivery'
+import { isAutomaticDeliveryTask, taskDeliveryState, type TaskDeliveryState } from './delivery'
 
-const agent = { name: 'worker', instructions: 'Execute the assigned contract.' }
-const delivery = { status: 'queued', job_ref: 'task-delivery:1:2', delivery_agent: agent, review_agent: agent }
-const task = (metadata_json: unknown) => ({ metadata_json }) as Pick<TrackerTask, 'metadata_json'>
+const delivery = { status: 'queued', ticketKey: null, reason: null }
+const task = (value: unknown) => value as { delivery: TaskDeliveryState }
 
 describe('automatic delivery task indication', () => {
   it.each([
@@ -33,7 +31,7 @@ describe('automatic delivery task indication', () => {
     String.raw`C:\Users\operator\native-result.json`,
     String.raw`\\workstation\share\native-result.json`,
     '/private/tmp/native-result.json',
-  ])('masks local representation %s in retained metadata and lightweight delivery', (path) => {
+  ])('preserves the public delivery privacy boundary for %s', (path) => {
     const link = 'https://docs.example.test/help?q=stop#details'
     const reason = `Native failed at "${path}" (again ${path}). See ${link}`
     const metadata = { delivery: { ...delivery, status: 'stopped', reason } }
@@ -60,7 +58,7 @@ describe('automatic delivery task indication', () => {
     expect(full.reason).not.toContain('/private/tmp')
     expect(taskDeliveryState({ delivery: { ...full, reason } })).toEqual(full)
   })
-  it('projects the same bounded context from full metadata and lightweight delivery', () => {
+  it('retains only bounded public stop context', () => {
     const stop_context = { code: 'no_ready_work', facts: ['explicit_blocker', 'dependency_wait'],
       phase: null, evidence_refs: ['tracker-ticket:1:2'], next_owner: 'main_agent',
       next_action: 'reconcile_prerequisites', resume_condition: 'prerequisites_ready',
@@ -77,31 +75,27 @@ describe('automatic delivery task indication', () => {
     }
   })
   it('projects a stopped execution independently and discards its old reason after resume', () => {
-    const metadata = { delivery: { ...delivery, status: 'stopped', ticket_key: 'fix-chart', reason: 'Browser access denied.' } }
+    const metadata = { delivery: { ...delivery, status: 'stopped', ticketKey: 'fix-chart', reason: 'Browser access denied.' } }
     const before = structuredClone(metadata)
     expect(taskDeliveryState(task(metadata))).toEqual({ status: 'stopped', ticketKey: 'fix-chart', reason: 'Browser access denied.' })
     expect(metadata).toEqual(before)
     expect(taskDeliveryState(task({ delivery: { ...metadata.delivery, status: 'running' } }))).toEqual({ status: 'running', ticketKey: 'fix-chart', reason: null })
-    expect(taskDeliveryState(task({ delivery: { ...delivery, ticket_key: {}, reason: [] } }))).toEqual({ status: 'queued', ticketKey: null, reason: null })
   })
   it.each(['queued', 'running', 'stopped', 'complete'])('retains the method for %s execution', (status) => {
     expect(isAutomaticDeliveryTask(task({ delivery: { ...delivery, status } }))).toBe(true)
   })
 
-  it.each([
-    undefined, null, [], 'automatic', {}, { delivery: null }, { delivery: [] }, { delivery: true },
-    { delivery: 'automatic' }, { delivery: {} }, { delivery: { status: 'running' } },
-    { delivery: { ...delivery, status: 'unknown' } }, { delivery: { ...delivery, status: ['running'] } },
-    { delivery: { ...delivery, job_ref: '' } }, { delivery: { ...delivery, job_ref: '  ' } },
-    { delivery: { ...delivery, job_ref: 1 } }, { delivery: { ...delivery, delivery_agent: null } },
-    { delivery: { ...delivery, delivery_agent: [] } }, { delivery: { ...delivery, review_agent: {} } },
-    { delivery: { ...delivery, review_agent: { name: 'reviewer', instructions: '' } } },
-  ])('ignores absent or malformed metadata: %j', (metadata) => {
-    expect(isAutomaticDeliveryTask(task(metadata))).toBe(false)
+  it.each([undefined, null])('never infers automation from metadata when delivery is %j', (projection) => {
+    const agent = { name: 'worker', instructions: 'Frozen instructions' }
+    for (const bindings of [{ agents: { main_agent: agent } }, { delivery_agent: agent, review_agent: agent }]) {
+      const value = { delivery: projection, metadata_json: { delivery: { status: 'running', job_ref: 'inert', ...bindings } } }
+      expect(isAutomaticDeliveryTask(value)).toBe(false)
+      expect(isAutomaticDeliveryTask({ ...value, delivery: { ...delivery, status: 'running' as const } })).toBe(true)
+    }
   })
 
   it('does not infer a handoff from project defaults or other task identity', () => {
-    expect(isAutomaticDeliveryTask(task({ config_json: { delivery } }))).toBe(false)
+    expect(isAutomaticDeliveryTask(task({ metadata_json: { config_json: { delivery } } }))).toBe(false)
     expect(isAutomaticDeliveryTask(null)).toBe(false)
     expect(isAutomaticDeliveryTask(undefined)).toBe(false)
   })

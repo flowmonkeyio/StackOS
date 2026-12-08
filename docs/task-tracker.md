@@ -788,9 +788,28 @@ All launches use `RESULT_SCHEMA` in
 `outputs` is a JSON-encoded object string so native harnesses can transport
 arbitrary frozen output schemas using a closed envelope. The daemon decodes it,
 rejects nonobjects/malformed JSON, and passes mirror outputs unchanged to the
-run-plan owner's validation. Work may include optional `commit_sha` candidate
-evidence, including mirrors assigned either existing role. The envelope's
+run-plan owner's validation. Ordinary Git deliverables return `outputs.commit_sha`
+and omit `outputs.candidate`; the input `candidate` object is context, not an
+output template. Archive deliverables return `outputs.candidate` with
+`kind: archives` and exact source/build identities, and omit `outputs.commit_sha`.
+Prerequisite Git revisions belong in `outputs.backend_commit_sha`, including
+retained Git-to-archive reconciliation context; archive source/build identity
+remains authoritative. Proof-only work without an enrolled deliverable omits
+both candidate fields even when its input contains `base_commit_sha`. Independent
+review returns the supplied deliverable identity unchanged. Workflow mirrors
+follow their frozen declared outputs and may include optional `commit_sha`
+evidence under either selected role. The envelope's
 `followups` is an array of `{"text":"..."}` objects, empty when none.
+
+Unsupported ordinary candidate shapes, including a Git input-object echo or
+mixed archive and `commit_sha` output fields, stop as `output_validation` with
+static expected-field diagnostics. The safe native report, findings, sessions
+and consumed repair allowance remain retained. Inspect that evidence before an
+explicit rehandoff; a report-format error does not select archive reconciliation
+or trigger an automatic report retry. Runtime does not coerce or drop the invalid
+field. Valid report shape still requires the existing Git SHA, cleanliness,
+ancestry and review equality checks or archive source/build identity checks;
+those failures retain `candidate_validation`.
 
 Agents explicitly map their domain conclusions to a generic disposition.
 The runtime has no domain verdict table. Only `success` advances.
@@ -830,13 +849,18 @@ stop details show concise cause, responsible next action, resume condition and
 evidence references, using current task/ticket navigation without recovery
 controls. Inspect retained ticket evidence before explicit authorized recovery.
 
-A successful workflow report rejected by `runPlan.recordStep` may receive one
+A successful workflow report rejected during canonical acceptance may receive one
 report-only continuation in the same retained native role session. Eligibility
 requires exit zero, a valid outer envelope, one strictly parsed inner JSON object,
-valid frozen output/proof contracts, settled actions, an intact candidate and
-complete trusted key-name-only diagnostics. Duplicate JSON keys, non-JSON numbers,
-trailing content, value-pattern findings and incomplete/unknown classification
-remain failures. Key-only classification never establishes that content is safe.
+valid frozen output contracts, settled actions and an intact candidate. The
+existing secret-label case requires complete trusted key-name-only diagnostics.
+Managed setup preparation also permits the setup model's exact malformed
+`verification.local_adaptations[].digest` representation diagnostic. This narrow
+case requires a complete secret scan with no findings and cannot recover other
+schema errors, missing proof or semantic validation failures. Duplicate JSON keys,
+non-JSON numbers, trailing content, value-pattern findings and incomplete/unknown
+classification remain failures. Key-only classification never establishes that
+content is safe.
 
 Before consuming the allowance, reporting prepares a usable comparison basis
 through the existing admitted workspace semantics. A committed Git workspace
@@ -846,15 +870,24 @@ snapshot; current run, ticket, authority, candidate and session comparisons stil
 apply. Failed preparation stops without spending the opportunity.
 The existing `automatic_delivery.reporting_corrections` receipt then durably
 consumes the allowance before continuation and retains the safe original invocation
-receipt and diagnostic context, omitting the rejected body. The producer may rename
-rejected descriptive labels only; status, summary, candidate, values, proof refs,
-followups and limits must remain identical. The prompt prohibits tools, actions,
-tests, code changes and lifecycle writes. Runtime does not rewrite the report or
-permit credential relabeling to bypass the guard. This is a cooperative reporting
+receipt and diagnostic context. Secret-label rejection omits the rejected body;
+its correction still permits only descriptive label renames with every value
+unchanged. Structural correction retains the secret-scanned original report and
+uses typed, value-free validator paths. Only the named malformed digest leaves may
+change. The agent must re-emit the exact digest already in its retained evidence;
+it may not calculate, infer, truncate or invent one. Status, summary, candidate,
+every other value, proof refs, followups and limits remain identical. The occurrence
+prompt permits this narrow representation repair even when older frozen guidance
+describes only label correction; it changes no native role settings or authority.
+Both kinds share the same allowance and prohibit tools, actions, tests, reviews,
+code changes and lifecycle writes. Runtime does not rewrite reports or permit
+credential relabeling to bypass the guard. This is a cooperative reporting
 contract, not a new host sandbox or a universal guarantee of model obedience.
 
 The corrected return passes strict parsing, schema, secret, native identity,
-candidate and current lifecycle/authority checks again. Applicable Git work
+candidate and current lifecycle/authority checks again. Setup acceptance also
+rechecks source, receipt, adoption and activation evidence atomically; a corrected
+representation cannot establish missing readiness or native proof. Applicable Git work
 fingerprints and assignment state must remain unchanged, including the absence
 of a committed baseline when none was admitted. Only the existing run-plan owner
 accepts the result; accepted predecessors and ordinary `repair_count` remain
@@ -1829,6 +1862,11 @@ Git presence alone does not require a commit or clean worktree: noncoding work
 may execute in a dirty Git directory and return non-Git outputs. Baseline HEAD
 is an observation, not a source-candidate requirement. A valid repository with no
 initial commit supplies no baseline SHA; noncoding work needs no initial commit.
+For proof-only work without a supplied Git or archive deliverable, independent
+review omits `outputs.candidate` and `outputs.commit_sha` and returns its actual
+observations and evidence. A packet containing only `base_commit_sha` records the
+observed baseline; it does not create a deliverable. Explicit Git and archive
+candidates retain their existing identity and review requirements.
 When prior results explicitly require a source candidate, an unowned dirty
 delivery baseline rejects before native invocation. Exact validated owned-work
 resumes retain their existing exception below. First coding-tree preparation
@@ -3299,6 +3337,13 @@ The Work UI provides two views, Board and Graph. It renders:
   lifecycle status in both themes.
   Queued, running, stopped and completed executions retain the badge: it names
   the delivery method. Project agent defaults alone do not add the indication.
+  The server's public `delivery` projection is the shared identity for full and
+  lightweight reads, board membership, placement guards and notifications. It
+  recognizes the admitted frozen `agents` map regardless of role names, including
+  one-role workflows. Historical records without that map retain their validated
+  delivery/review pair; an explicit null, empty or malformed map cannot fall back
+  to aliases. The UI consumes the public projection and never infers automation
+  from raw metadata. Frozen prompts remain excluded from lightweight responses.
 - compact muted Input / Cache / Output metadata only for those automated
   tasks and their tickets, using `isAutomaticDeliveryTask` as the eligibility
   owner. Parent task identity reaches graph nodes and both ticket inspectors;

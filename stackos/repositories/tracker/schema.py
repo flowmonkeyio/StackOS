@@ -15,6 +15,9 @@ from stackos.db.models import (
     TrackerTicketKind,
 )
 
+AGENT_ROLE_PATTERN = r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,159}$"
+AgentRole = Annotated[str, Field(pattern=AGENT_ROLE_PATTERN, strict=True)]
+
 
 class TrackerCorrectionIntent(BaseModel):
     """Typed candidate intent within the existing, otherwise opaque correction record."""
@@ -421,7 +424,7 @@ class TaskDeliveryStateOut(BaseModel):
 
     @classmethod
     def from_metadata(cls, metadata: dict[str, Any] | None) -> TaskDeliveryStateOut | None:
-        delivery = (metadata or {}).get("delivery")
+        delivery = metadata.get("delivery") if isinstance(metadata, dict) else None
         if not isinstance(delivery, dict):
             return None
 
@@ -437,8 +440,18 @@ class TaskDeliveryStateOut(BaseModel):
             return None
         if not nonempty(delivery.get("job_ref")):
             return None
-        for role in ("delivery_agent", "review_agent"):
-            agent = delivery.get(role)
+        # Admission freezes selected roles in agents. Only records predating that
+        # map use the historical engineering pair; an explicit bad map is invalid.
+        agents = (
+            delivery.get("agents")
+            if "agents" in delivery
+            else {role: delivery.get(role) for role in ("delivery_agent", "review_agent")}
+        )
+        if not isinstance(agents, dict) or not agents:
+            return None
+        for role, agent in agents.items():
+            if not isinstance(role, str) or re.fullmatch(AGENT_ROLE_PATTERN, role) is None:
+                return None
             if not isinstance(agent, dict) or not all(
                 nonempty(agent.get(field)) for field in ("name", "instructions")
             ):

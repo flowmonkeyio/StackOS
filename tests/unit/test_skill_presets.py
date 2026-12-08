@@ -76,7 +76,7 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     contract = loaded.preset.operating_contract
     action = loaded.preset.project_adaptation.required_agent_action.lower()
 
-    assert loaded.preset.version == "0.8.37"
+    assert loaded.preset.version == "0.8.38"
     assert loaded.preset.project_adaptation.required is True
     assert loaded.preset.project_adaptation.do_not_use_verbatim is True
     assert "canonical owner" in action
@@ -382,7 +382,7 @@ def test_sdlc_new_recovery_boundaries_resolve_at_the_shared_method_owner() -> No
     boundaries = {
         "Bounded reporting-only continuation:": (
             "one persisted allowance",
-            "complete key-name-only diagnostics",
+            "key-name-only diagnostics",
             "schema, dependency and outstanding-action gates",
             "same native session",
             "No tools, actions, tests, reviews, code changes or lifecycle writes",
@@ -391,6 +391,12 @@ def test_sdlc_new_recovery_boundaries_resolve_at_the_shared_method_owner() -> No
             "unknown/incomplete classification",
             "actual denial",
             "does not consume an ordinary source-repair pass",
+            "explicitly runtime-offered malformed local-adaptation digest correction",
+            "only the exact diagnosed leaf",
+            "exact value already available in retained evidence",
+            "Preserve the outer envelope and every other value",
+            "do not calculate, infer or invent replacement evidence",
+            "complete corrected return must pass all original acceptance checks",
         ),
         "Candidate admission:": (
             "first engineering coding handoff",

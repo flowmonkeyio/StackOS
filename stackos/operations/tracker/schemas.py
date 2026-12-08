@@ -29,10 +29,15 @@ from stackos.mcp.contract import MCPInput
 from stackos.project_setup_execution import MainAgentPreferences
 from stackos.repositories.tracker.agent_stats import stats_timezone
 from stackos.repositories.tracker.inspection_schema import ResultSourceKind
-from stackos.repositories.tracker.schema import TrackerCorrectionIntent, TrackerMetricDemand
+from stackos.repositories.tracker.schema import (
+    AgentRole as AgentRole,
+)
+from stackos.repositories.tracker.schema import (
+    TrackerCorrectionIntent,
+    TrackerMetricDemand,
+)
 
 TrackerResponseMode = Literal["compact", "raw", "standard", "verbose"]
-AgentRole = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,159}$", strict=True)]
 # Patch payloads remain extensible. Only the explicit correction intent reserves
 # typed fields; legacy correction prose and unrelated context remain opaque.
 TICKET_CORRECTION_PATCH_SCHEMA: dict[str, Any] = {

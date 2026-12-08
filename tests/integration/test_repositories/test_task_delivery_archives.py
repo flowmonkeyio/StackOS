@@ -132,7 +132,9 @@ def test_archive_candidate_rejects_unreadable_additional_source_directory(tmp_pa
         archive_candidate(str(tmp_path), candidate)
 
 
-@pytest.mark.parametrize("identity", ["typo", "missing-kind", "null", "string", "omitted"])
+@pytest.mark.parametrize(
+    "identity", ["typo", "missing-kind", "null", "string", "mixed", "damaged", "omitted"]
+)
 def test_initial_explicit_malformed_candidate_fails_closed(
     session, project_id, tmp_path, monkeypatch, identity
 ):
@@ -154,6 +156,8 @@ def test_initial_explicit_malformed_candidate_fails_closed(
         key, phase = packet["brief"]["ticket"]["key"], packet["phase"]
         calls.append((key, phase))
         outputs = {} if identity == "omitted" else {"candidate": candidate}
+        if identity == "mixed":
+            outputs["commit_sha"] = git(tmp_path, "rev-parse", "HEAD")
         return AgentRunResult(0, thread_id=f"{key}-{phase}", result=generic_result(outputs=outputs))
 
     monkeypatch.setattr(task_delivery, "run_agent", launch)
@@ -168,7 +172,7 @@ def test_initial_explicit_malformed_candidate_fails_closed(
         assert [ticket.status for ticket in snapshot.tickets] == ["failed", "not-started"]
         assert calls == [("first", "delivery")]
         assert snapshot.tasks[0].metadata_json["delivery"]["stop_context"]["code"] == (
-            "candidate_validation"
+            "candidate_validation" if identity == "damaged" else "output_validation"
         )
 
 

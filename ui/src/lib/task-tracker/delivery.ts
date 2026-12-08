@@ -1,5 +1,3 @@
-import type { TrackerTask } from './types'
-
 export interface TaskDeliveryState {
   status: 'queued' | 'running' | 'stopped' | 'complete'
   ticketKey: string | null
@@ -67,8 +65,8 @@ export function stopContextResume(context: TaskDeliveryStopContext): string | nu
   return context.resume_condition ? conditions[context.resume_condition] : null
 }
 
-/** The persisted handoff identifies the delivery method even after execution ends. */
-type DeliveryTask = { delivery?: (Omit<TaskDeliveryState, 'stop_context'> & { stop_context?: unknown; needs_attention?: boolean; stop_unconfirmed?: boolean }) | null; metadata_json?: TrackerTask['metadata_json'] }
+/** The server projects persisted handoff identity, including historical records. */
+type DeliveryTask = { delivery?: (Omit<TaskDeliveryState, 'stop_context'> & { stop_context?: unknown; needs_attention?: boolean; stop_unconfirmed?: boolean }) | null }
 
 export function isAutomaticDeliveryTask(task: DeliveryTask | null | undefined): boolean {
   return taskDeliveryState(task) !== null
@@ -76,33 +74,15 @@ export function isAutomaticDeliveryTask(task: DeliveryTask | null | undefined): 
 
 /** Execution state is separate from the task and workflow lifecycle. */
 export function taskDeliveryState(task: DeliveryTask | null | undefined): TaskDeliveryState | null {
-  if (task?.delivery !== undefined) {
-    if (!task.delivery) return null
-    const { stop_context: raw, needs_attention, stop_unconfirmed, ...delivery } = task.delivery
-    const context = delivery.status === 'stopped' ? stopContext(raw) : null
-    return { ...delivery, reason: delivery.status === 'stopped' ? safeReason(delivery.reason) : null, ...(context ? { stop_context: context } : {}),
-      ...(needs_attention === true ? { needsAttention: true } : {}),
-      ...(stop_unconfirmed === true ? { stopUnconfirmed: true } : {}),
-    }
-  }
-  const metadata = task?.metadata_json
-  if (!isRecord(metadata)) return null
-  const delivery = metadata.delivery
-  if (!isRecord(delivery)
-    || typeof delivery.status !== 'string'
-    || !['queued', 'running', 'stopped', 'complete'].includes(delivery.status)
-    || !nonemptyString(delivery.job_ref)
-    || !isFrozenAgent(delivery.delivery_agent)
-    || !isFrozenAgent(delivery.review_agent)) return null
-  const context = delivery.status === 'stopped' ? stopContext(delivery.stop_context) : null
+  if (!task?.delivery) return null
+  const { stop_context: raw, needs_attention, stop_unconfirmed, ...delivery } = task.delivery
+  const context = delivery.status === 'stopped' ? stopContext(raw) : null
   return {
-    status: delivery.status as TaskDeliveryState['status'],
-    ticketKey: nonemptyString(delivery.ticket_key) ? delivery.ticket_key.trim() : null,
+    ...delivery,
     reason: delivery.status === 'stopped' ? safeReason(delivery.reason) : null,
     ...(context ? { stop_context: context } : {}),
-    ...(delivery.needs_attention === true || (delivery.status === 'stopped' && nonemptyString(delivery.uncertain_invocation)) ? { needsAttention: true } : {}),
-    // Reconciliation retains cancellation history but explicitly clears attention.
-    ...(delivery.needs_attention !== false && isRecord(delivery.cancellation) && delivery.cancellation.status === 'stop_unconfirmed' ? { stopUnconfirmed: true } : {}),
+    ...(needs_attention === true ? { needsAttention: true } : {}),
+    ...(stop_unconfirmed === true ? { stopUnconfirmed: true } : {}),
   }
 }
 
@@ -115,7 +95,7 @@ function nonemptyString(value: unknown): value is string {
 }
 
 function safeReason(value: unknown): string | null {
-  // Keep this retained-metadata fallback aligned with TaskDeliveryStateOut.safe_reason.
+  // Preserve the server's TaskDeliveryStateOut.safe_reason privacy boundary.
   return nonemptyString(value) ? value.trim().replace(
     /https?:\/\/[^\s'"<>]+|(?<quote>['"])(?:file:\/+|[A-Za-z]:[\\/]|\/|\\\\)(?:(?!\k<quote>)[^\r\n<>])*\k<quote>|(?<![\w/])(?:file:\/+|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]+|(?<![\w:/])\/[^\s'"<>]+/gi,
     path => {
@@ -124,8 +104,4 @@ function safeReason(value: unknown): string | null {
       return '[local path]' + (path.match(/[.,;:!?)\]}]+$/)?.[0] ?? '')
     },
   ).slice(0, 500) : null
-}
-
-function isFrozenAgent(value: unknown): boolean {
-  return isRecord(value) && nonemptyString(value.name) && nonemptyString(value.instructions)
 }

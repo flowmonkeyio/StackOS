@@ -289,6 +289,8 @@ class SetupActivationEvidence(SetupEvidenceModel):
 
 
 class VerifiedSetup(SetupEvidenceModel):
+    """Preparation evidence; a successful result additionally requires completed checks."""
+
     sources: list[SetupSource] = Field(min_length=1, max_length=100)
     selected_optional_presets: list[str] = Field(default_factory=list, max_length=100)
     role_mapping: list[SetupRoleMapping]
@@ -319,11 +321,7 @@ class VerifiedSetup(SetupEvidenceModel):
                 raise ValueError("source evidence digest does not match content")
         if set(self.checks) != {"syntax", "registration", "references", "behavior"}:
             raise ValueError("all host and behavior checks are required")
-        for check in self.checks.values():
-            if check.status not in {"passed", "not_applicable"} or (
-                check.status == "not_applicable" and not check.reason
-            ):
-                raise ValueError("setup checks must pass or justify non-applicability")
+        self.require_completed_checks(allow_pending_behavior=True)
         if not self.readiness.structurally_ready:
             raise ValueError("structural readiness is required")
         for item in self.obligations:
@@ -347,6 +345,15 @@ class VerifiedSetup(SetupEvidenceModel):
             raise ValueError("every source needs explicit obligation coverage")
         return self
 
+    def require_completed_checks(self, *, allow_pending_behavior: bool = False) -> None:
+        for name, check in self.checks.items():
+            if allow_pending_behavior and name == "behavior" and check.status == "unknown":
+                continue
+            if check.status not in {"passed", "not_applicable"} or (
+                check.status == "not_applicable" and not check.reason
+            ):
+                raise ValueError("setup checks must pass or justify non-applicability")
+
 
 class SetupResult(SetupEvidenceModel):
     attempt_ref: str = Field(min_length=1, max_length=300)
@@ -362,6 +369,8 @@ class SetupResult(SetupEvidenceModel):
     def success_needs_proof(self) -> SetupResult:
         if self.status == "success" and self.verification is None:
             raise ValueError("success requires verified setup evidence")
+        if self.status == "success" and self.verification is not None:
+            self.verification.require_completed_checks()
         if len(self.model_dump_json().encode()) > 2_000_000:
             raise ValueError("setup result exceeds 2 MB")
         return self
@@ -1494,6 +1503,7 @@ class ProjectSetupRepository:
                         data={"workflow_key": key},
                     )
                 proof = VerifiedSetup.model_validate(receipt.successful_json["verification"])
+                proof.require_completed_checks()
                 sources = self.inspect_sources(
                     project_id, key, selected_optional_presets=proof.selected_optional_presets
                 )
@@ -2271,6 +2281,7 @@ class ProjectSetupRepository:
             return out
         if row and row.successful_json:
             applied = VerifiedSetup.model_validate(row.successful_json["verification"])
+            applied.require_completed_checks()
             out.status = (
                 "current"
                 if self._identity(applied.sources) == self._identity(available_sources)

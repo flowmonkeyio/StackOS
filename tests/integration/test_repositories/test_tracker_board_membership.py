@@ -267,12 +267,18 @@ def test_legacy_receipts_and_patch_writer_use_the_same_projection(session, proje
 
 
 @pytest.mark.parametrize("state", ["queued", "running", "stopped", "complete"])
+@pytest.mark.parametrize("role", [None, "main_agent", "custom-role_1"])
 def test_placement_does_not_change_open_handoff_or_restart_completed_one(
-    session, project_id, state
+    session, project_id, state, role
 ):
     repo = TrackerRepository(session)
+    metadata = delivery(state)
+    if role:
+        handoff = metadata["delivery"]
+        handoff["agents"] = {role: handoff.pop("delivery_agent")}
+        handoff.pop("review_agent")
     task = repo.create_task(
-        project_id=project_id, key="task", title="Task", metadata_json=delivery(state)
+        project_id=project_id, key="task", title="Task", metadata_json=metadata
     ).data.task
     intent = dict(
         project_id=project_id,

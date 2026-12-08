@@ -853,8 +853,9 @@ def test_current_workflow_outcome_retains_abort_and_delivery_history(
 
 
 @pytest.mark.parametrize("owner", ["retired", "reserved", "native", "foreign-plan", "foreign-run"])
+@pytest.mark.parametrize("role", [None, "main_agent", "custom-role_1"])
 def test_current_workflow_outcome_reconciles_only_retired_delivery(
-    session: Session, project_id: int, monkeypatch: pytest.MonkeyPatch, owner: str
+    session: Session, project_id: int, monkeypatch: pytest.MonkeyPatch, owner: str, role: str | None
 ) -> None:
     from stackos.host_mcp import service
 
@@ -904,10 +905,14 @@ def test_current_workflow_outcome_reconciles_only_retired_delivery(
         "controller_run_id": started.run_id + 1 if owner == "foreign-run" else started.run_id,
         "delivery_agent": agent,
         "review_agent": {**agent, "name": "frozen-reviewer"},
-        "agents": {"delivery_agent": {"source_digest": "frozen-source"}},
         "mcp_config_ref": {"path": "/fixture/routes.toml", "sha256": "frozen-route"},
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
+    if role:
+        delivery["agents"] = {
+            role: {**delivery.pop("delivery_agent"), "source_digest": "frozen-source"}
+        }
+        delivery.pop("review_agent")
     retained = {"automatic_delivery": {"attempts": [{"attempt": 1, "status": "stopped"}]}}
     tracker.update_task(
         project_id=project_id,
