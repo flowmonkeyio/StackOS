@@ -3271,3 +3271,96 @@ def test_artifact_file_deeply_nested_malformed_error_json_stays_fenced(
     assert fenced.headers["cache-control"] == "no-store"
     assert fenced.headers["referrer-policy"] == "no-referrer"
     assert native.load().user_id == "b"
+
+
+@pytest.mark.parametrize(
+    "reviewed_detail",
+    [
+        "Selected delivery_agent is missing or invalid; provide name and instructions.",
+        "Selected review_agent is missing or invalid; provide name and instructions.",
+        "Selected agent role is missing or invalid; provide name and instructions.",
+        "Ordinary tickets require an independent review_agent binding",
+        "Ordinary delivery and review identities must be independent",
+        "An ordinary ticket cannot be delivered by its reviewer",
+        "Task delivery must retain its admitted agent selection",
+    ],
+)
+def test_start_delivery_catalogue_admits_reviewed_422_literals(catalogue, reviewed_detail):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    args = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "connection_id": "a" * 36,
+        "response_mode": "raw",
+    }
+    err = ErrorResponse(
+        detail=reviewed_detail,
+        code=-32602,
+        data={"private": "never-disclose", "path": "/Users/alice/secret.env"},
+    )
+    state["data_response"] = httpx.Response(422, json=err.model_dump(mode="json"))
+    response = client.post(
+        "/api/v1/operations/tracker.startDelivery/call",
+        headers=_work_headers(client),
+        json={"arguments": args},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == reviewed_detail
+    assert response.json()["code"] == -32602
+    assert response.json()["data"] is None
+    assert "never-disclose" not in response.text
+    assert "/Users/alice" not in response.text
+
+
+@pytest.mark.parametrize(
+    "raw_detail",
+    [
+        (
+            "Resolved delivery_agent is invalid: 2 validation errors for TaskDeliveryAgent\n"
+            "name\n  Field required [type=missing, input_value={}, input_type=dict]\n"
+            "    For further information visit https://errors.pydantic.dev/2.11/v/missing"
+        ),
+        "Unreviewed detail with /Users/alice/secret.env opaque-a csrf-a",
+        "Arbitrary upstream 422 diagnostic",
+    ],
+)
+def test_start_delivery_catalogue_collapses_unreviewed_and_pydantic_422_text(catalogue, raw_detail):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    args = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "connection_id": "a" * 36,
+        "response_mode": "raw",
+    }
+    err = ErrorResponse(
+        detail=raw_detail,
+        code=-32602,
+        data={"private": "never-disclose", "cookie": "opaque-a", "csrf": "csrf-a"},
+    )
+    state["data_response"] = httpx.Response(422, json=err.model_dump(mode="json"))
+    response = client.post(
+        "/api/v1/operations/tracker.startDelivery/call",
+        headers=_work_headers(client),
+        json={"arguments": args},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "invalid request"
+    assert response.json()["code"] == -32602
+    assert response.json()["data"] is None
+    for forbidden in (
+        "pydantic",
+        "TaskDeliveryAgent",
+        "https://",
+        "/Users/alice",
+        "opaque-a",
+        "csrf-a",
+        "never-disclose",
+        "Arbitrary upstream",
+    ):
+        assert forbidden not in response.text

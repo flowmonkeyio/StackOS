@@ -744,6 +744,19 @@ def autostart_status(
         typer.echo(f"autostart: launchctl={message}")
 
 
+def _canonical_env_file_path(value: Path | str) -> Path:
+    raw = str(value)
+    if not raw or not raw.strip():
+        raise typer.BadParameter("environment file must be an absolute path")
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise typer.BadParameter("environment file must be an absolute path")
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise typer.BadParameter("environment file must be a valid absolute path") from exc
+
+
 @app.command(name="mcp-bridge")
 def mcp_bridge(
     env_file: Annotated[
@@ -788,15 +801,20 @@ def mcp_bridge(
     attempt_id = bridge_attempt_id(os.environ.get("STACKOS_BRIDGE_ATTEMPT_ID"))
     import httpx
 
+    selected = os.environ.get("STACKOS_ENV_FILE")
+    resolved_env_file: Path | None = None
     if env_file is not None:
-        selected = os.environ.get("STACKOS_ENV_FILE")
-        if selected is not None and Path(selected) != env_file:
-            raise typer.BadParameter("conflicting selected environment files")
-        os.environ["STACKOS_ENV_FILE"] = str(env_file)
-    if os.environ.get("STACKOS_ENV_FILE") and any(
+        resolved_env_file = _canonical_env_file_path(env_file)
+        if selected is not None:
+            resolved_selected = _canonical_env_file_path(selected)
+            if resolved_selected != resolved_env_file:
+                raise typer.BadParameter("conflicting selected environment files")
+    if (resolved_env_file is not None or selected is not None) and any(
         value is not None for value in (host, port, data_dir, state_dir)
     ):
         raise typer.BadParameter("selected environment file cannot be mixed with bridge overrides")
+    if resolved_env_file is not None:
+        os.environ["STACKOS_ENV_FILE"] = str(resolved_env_file)
     if data_dir is not None:
         os.environ["STACKOS_DATA_DIR"] = str(data_dir)
     if state_dir is not None:

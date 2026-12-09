@@ -1009,6 +1009,13 @@ class ServerSession:
                 "Server delivery requires an owned connected computer",
                 "Connected delivery requires the server invocation exchange",
                 "Native folder and MCP configuration stay on the computer",
+                "Selected delivery_agent is missing or invalid; provide name and instructions.",
+                "Selected review_agent is missing or invalid; provide name and instructions.",
+                "Selected agent role is missing or invalid; provide name and instructions.",
+                "Ordinary tickets require an independent review_agent binding",
+                "Ordinary delivery and review identities must be independent",
+                "An ordinary ticket cannot be delivered by its reviewer",
+                "Task delivery must retain its admitted agent selection",
             },
             "runPlan.abort": {
                 "Run aborted, but managed process termination could not be confirmed. "

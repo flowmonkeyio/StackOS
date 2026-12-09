@@ -3299,6 +3299,25 @@ def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
         raise _assignment_error(None, role, "ordinary_delivery_requires_independent_reviewer")
 
 
+_INVALID_DELIVERY_AGENT_DETAIL = (
+    "Selected delivery_agent is missing or invalid; provide name and instructions."
+)
+_INVALID_REVIEW_AGENT_DETAIL = (
+    "Selected review_agent is missing or invalid; provide name and instructions."
+)
+_INVALID_AGENT_ROLE_DETAIL = (
+    "Selected agent role is missing or invalid; provide name and instructions."
+)
+
+
+def _invalid_agent_role_detail(role: str) -> str:
+    if role == "delivery_agent":
+        return _INVALID_DELIVERY_AGENT_DETAIL
+    if role == "review_agent":
+        return _INVALID_REVIEW_AGENT_DETAIL
+    return _INVALID_AGENT_ROLE_DETAIL
+
+
 def resolve_delivery_settings(
     session: Session,
     *,
@@ -3397,8 +3416,8 @@ def resolve_delivery_settings(
             values.pop("instructions", None)
         try:
             choice = TaskDeliveryAgentOverride.model_validate(values).model_dump(exclude_none=True)
-        except SchemaValidationError as schema_error:
-            raise ValidationError(f"Resolved {role} is invalid: {schema_error}") from schema_error
+        except SchemaValidationError:
+            raise ValidationError(_invalid_agent_role_detail(role)) from None
         choice["host_key"] = _delivery_host(
             defaults, role_host=choice.get("host_key"), host_key=host_key
         )
@@ -3493,8 +3512,8 @@ def resolve_delivery_settings(
                 raise ValidationError("Native project settings are unsupported by this host")
             try:
                 agent = TaskDeliveryAgent.model_validate(choice).model_dump(exclude_none=True)
-            except SchemaValidationError as schema_error:
-                raise ValidationError(f"Resolved {role} is invalid: {schema_error}") from None
+            except SchemaValidationError:
+                raise ValidationError(_invalid_agent_role_detail(role)) from None
         if _defer_requirements_to_tickets:
             sandbox = effective_agent_sandbox(
                 agent["host_key"],

@@ -638,6 +638,133 @@ def test_runtime_bridge_requires_server_login_and_refuses_overlay(selected, monk
     assert result.exit_code == 2 and "cannot be mixed" in result.output
 
 
+def test_mcp_bridge_env_file_canonicalizes_symlink_aliases_and_rejects_invalid_inputs(
+    selected, tmp_path, monkeypatch
+):
+    import tempfile
+
+    canonical_selected = selected.expanduser().resolve(strict=False)
+    alias_dir = tmp_path / "env-alias-dir"
+    alias_dir.symlink_to(selected.parent)
+    alias_env = alias_dir / selected.name
+
+    observed_env_files: list[str | None] = []
+    real_get_settings = daemon_commands.get_settings
+
+    def capture_settings():
+        observed_env_files.append(os.environ.get("STACKOS_ENV_FILE"))
+        return real_get_settings()
+
+    monkeypatch.setattr(daemon_commands, "get_settings", capture_settings)
+    monkeypatch.setattr(
+        daemon_commands,
+        "AgentBridgeProxy",
+        lambda **kwargs: pytest.fail("must not launch proxy without server login"),
+    )
+
+    # 1. Symlink directory alias matches canonical env file and stores resolved path.
+    for env_value, flag_value in (
+        (str(alias_env), str(canonical_selected)),
+        (str(canonical_selected), str(alias_env)),
+        (None, str(alias_env)),
+    ):
+        monkeypatch.delenv("STACKOS_ENV_FILE", raising=False)
+        if env_value is not None:
+            monkeypatch.setenv("STACKOS_ENV_FILE", env_value)
+        observed_env_files.clear()
+        result = CliRunner().invoke(app, ["mcp-bridge", "--env-file", flag_value], input="")
+        assert result.exit_code == 1, result.output
+        assert observed_env_files == [str(canonical_selected)]
+        assert os.environ.get("STACKOS_ENV_FILE") == str(canonical_selected)
+
+    # 2. macOS /tmp vs /private/tmp symlink alias match (when /tmp resolves to /private/tmp).
+    if Path("/tmp").resolve() == Path("/private/tmp"):
+        with tempfile.TemporaryDirectory(
+            prefix="stackos-bridge-env-alias-", dir="/private/tmp"
+        ) as raw_dir:
+            private_env = Path(raw_dir) / "runtime.env"
+            private_env.write_text(selected.read_text(), encoding="utf-8")
+            private_env.chmod(0o600)
+            tmp_alias = Path("/tmp") / Path(raw_dir).name / "runtime.env"
+            for env_value, flag_value in (
+                (str(tmp_alias), str(private_env)),
+                (str(private_env), str(tmp_alias)),
+            ):
+                monkeypatch.setenv("STACKOS_ENV_FILE", env_value)
+                observed_env_files.clear()
+                result = CliRunner().invoke(app, ["mcp-bridge", "--env-file", flag_value], input="")
+                assert result.exit_code == 1, result.output
+                assert observed_env_files == [str(private_env)]
+                assert os.environ.get("STACKOS_ENV_FILE") == str(private_env)
+
+    # 3. Distinct files reject with exit code 2 without mutating STACKOS_ENV_FILE.
+    other = tmp_path / "other.env"
+    other.write_text(selected.read_text(), encoding="utf-8")
+    other.chmod(0o600)
+    monkeypatch.setenv("STACKOS_ENV_FILE", str(canonical_selected))
+    observed_env_files.clear()
+    conflict = CliRunner().invoke(app, ["mcp-bridge", "--env-file", str(other)], input="")
+    assert conflict.exit_code == 2, conflict.output
+    assert "conflicting selected environment files" in conflict.output
+    assert observed_env_files == []
+    assert os.environ.get("STACKOS_ENV_FILE") == str(canonical_selected)
+
+    # 4. Empty and relative paths reject (both flag and inherited STACKOS_ENV_FILE).
+    for bad_flag in ("", "runtime.env", "./runtime.env", "../runtime.env"):
+        monkeypatch.delenv("STACKOS_ENV_FILE", raising=False)
+        res = CliRunner().invoke(app, ["mcp-bridge", "--env-file", bad_flag], input="")
+        assert res.exit_code == 2, (bad_flag, res.output)
+        assert observed_env_files == []
+        assert "STACKOS_ENV_FILE" not in os.environ
+
+    for bad_env in ("", "runtime.env", "./runtime.env"):
+        monkeypatch.setenv("STACKOS_ENV_FILE", bad_env)
+        res = CliRunner().invoke(
+            app, ["mcp-bridge", "--env-file", str(canonical_selected)], input=""
+        )
+        assert res.exit_code == 2, (bad_env, res.output)
+        assert observed_env_files == []
+        assert os.environ.get("STACKOS_ENV_FILE") == bad_env
+
+    # 5. Resolution OSError / RuntimeError converts cleanly to BadParameter (exit 2).
+    for exc_factory in (
+        lambda: OSError("resolution failed"),
+        lambda: RuntimeError("symlink loop"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                Path,
+                "resolve",
+                lambda self, strict=False, _make=exc_factory: (_ for _ in ()).throw(_make()),
+            )
+            monkeypatch.delenv("STACKOS_ENV_FILE", raising=False)
+            err_res = CliRunner().invoke(
+                app, ["mcp-bridge", "--env-file", str(canonical_selected)], input=""
+            )
+            assert err_res.exit_code == 2, err_res.output
+            assert observed_env_files == []
+
+    # 6. Mixed direct flags (--host, --port, --data-dir, --state-dir) reject without env mutation.
+    for extra_flags in (
+        ["--host", "127.0.0.1"],
+        ["--port", "19812"],
+        ["--data-dir", str(tmp_path / "d")],
+        ["--state-dir", str(tmp_path / "s")],
+    ):
+        monkeypatch.delenv("STACKOS_ENV_FILE", raising=False)
+        res_flag = CliRunner().invoke(
+            app, ["mcp-bridge", "--env-file", str(canonical_selected), *extra_flags], input=""
+        )
+        assert res_flag.exit_code == 2 and "cannot be mixed" in res_flag.output
+        assert "STACKOS_ENV_FILE" not in os.environ
+        assert observed_env_files == []
+
+        monkeypatch.setenv("STACKOS_ENV_FILE", str(canonical_selected))
+        res_env = CliRunner().invoke(app, ["mcp-bridge", *extra_flags], input="")
+        assert res_env.exit_code == 2 and "cannot be mixed" in res_env.output
+        assert observed_env_files == []
+
+
 def test_runtime_app_has_no_canonical_routes_database_or_scheduler(selected):
     settings = get_settings()
     from stackos.server import create_app as public_factory

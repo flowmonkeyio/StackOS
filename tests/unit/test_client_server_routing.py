@@ -528,3 +528,30 @@ def test_download_direct_read_policy_does_not_require_a_run(monkeypatch):
     )
     assert not response["result"]["isError"]
     assert len(calls) == 1 and calls[0]["params"]["name"] == "artifact.download"
+
+
+def test_runtime_bridge_env_file_symlink_alias_completes_initialize(
+    native_bridge, tmp_path, monkeypatch
+):
+    import os
+
+    folder, _other, state = native_bridge
+    real_dir = tmp_path / "real-env-dir"
+    real_dir.mkdir()
+    real_env = (real_dir / "runtime.env").resolve(strict=False)
+    real_env.write_text("STACKOS_PROCESS_ROLE=runtime\n", encoding="utf-8")
+    real_env.chmod(0o600)
+    alias_dir = tmp_path / "alias-env-dir"
+    alias_dir.symlink_to(real_dir)
+    alias_env = alias_dir / "runtime.env"
+
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("STACKOS_ENV_FILE", str(alias_env))
+    result = CliRunner().invoke(
+        app,
+        ["mcp-bridge", "--env-file", str(real_env)],
+        input=json.dumps(initialize()) + "\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert state["forwarded_ids"] == [1]
+    assert os.environ.get("STACKOS_ENV_FILE") == str(real_env)

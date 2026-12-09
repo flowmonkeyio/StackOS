@@ -1067,3 +1067,145 @@ def test_unscoped_drain_delivery_binds_connected_job_to_persisted_project_owner(
             .ticket
         )
         assert ticket.status == "complete"
+
+
+def test_connected_start_delivery_emits_finite_reviewed_422_literals_without_pydantic_leaks(
+    connected, monkeypatch
+):
+    from stackos import task_delivery
+    from stackos.repositories.base import ValidationError
+
+    client, _selected, identity, computer, args, jobs = prepare(connected, monkeypatch)
+    assert poll(client, identity, computer).json()["state"] == "idle"
+    minimal = {
+        k: v
+        for k, v in args.items()
+        if k not in {"delivery_agent", "review_agent", "agents", "agent_assignments"}
+    }
+
+    with Session(client.app.state.engine) as session:
+        before_snapshot = (
+            TrackerRepository(session)
+            .get(project_id=identity["project_id"], task_key="connected")
+            .model_dump(mode="json")
+        )
+
+    cases = [
+        (
+            minimal,
+            "Selected delivery_agent is missing or invalid; provide name and instructions.",
+        ),
+        (
+            minimal | {"delivery_agent": {"name": "builder"}},
+            "Selected delivery_agent is missing or invalid; provide name and instructions.",
+        ),
+        (
+            minimal
+            | {
+                "delivery_agent": {"name": "builder", "instructions": "Build"},
+            },
+            "Ordinary tickets require an independent review_agent binding",
+        ),
+        (
+            minimal
+            | {
+                "delivery_agent": {"name": "builder", "instructions": "Build"},
+                "review_agent": {"name": "reviewer"},
+            },
+            "Selected review_agent is missing or invalid; provide name and instructions.",
+        ),
+        (
+            minimal
+            | {
+                "delivery_agent": {"name": "same-agent", "instructions": "Build"},
+                "review_agent": {"name": "same-agent", "instructions": "Review"},
+            },
+            "Ordinary delivery and review identities must be independent",
+        ),
+        (
+            minimal
+            | {
+                "delivery_agent": {"name": "builder", "instructions": "Build"},
+                "review_agent": {"name": "reviewer", "instructions": "Review"},
+                "agent_assignments": {"build": "review_agent"},
+            },
+            "An ordinary ticket cannot be delivered by its reviewer",
+        ),
+        (
+            minimal
+            | {
+                "delivery_agent": {"name": "builder", "instructions": "Build"},
+                "review_agent": {"name": "reviewer", "instructions": "Review"},
+                "agents": {"custom_worker": {"name": "custom-only"}},
+                "agent_assignments": {"build": "custom_worker"},
+            },
+            "Selected agent role is missing or invalid; provide name and instructions.",
+        ),
+    ]
+    for payload, expected_detail in cases:
+        resp = start(client, payload)
+        assert resp.status_code == 422, (payload, resp.status_code, resp.text)
+        assert resp.json()["detail"] == expected_detail
+        assert resp.json()["code"] == -32602
+        for forbidden in (
+            "errors.pydantic.dev",
+            "validation error",
+            "TaskDeliveryAgent",
+            "https://",
+        ):
+            assert forbidden not in resp.text
+
+    # Also verify override-schema failure path (TaskDeliveryAgentOverride) emits finite literals.
+    with Session(client.app.state.engine) as session:
+        for role, expected in (
+            (
+                "delivery_agent",
+                "Selected delivery_agent is missing or invalid; provide name and instructions.",
+            ),
+            (
+                "review_agent",
+                "Selected review_agent is missing or invalid; provide name and instructions.",
+            ),
+            (
+                "custom_worker",
+                "Selected agent role is missing or invalid; provide name and instructions.",
+            ),
+        ):
+            with pytest.raises(ValidationError) as exc_info:
+                task_delivery.resolve_delivery_settings(
+                    session,
+                    project_id=identity["project_id"],
+                    project_dir=None,
+                    role_keys={role},
+                    agents={role: {"execution_requirements": {"unknown_field": True}}},
+                )
+            assert str(exc_info.value) == expected
+            assert "pydantic" not in str(exc_info.value).lower()
+            assert "https://" not in str(exc_info.value)
+
+        after_snapshot = (
+            TrackerRepository(session)
+            .get(project_id=identity["project_id"], task_key="connected")
+            .model_dump(mode="json")
+        )
+    assert after_snapshot == before_snapshot
+    assert jobs == []
+
+    # Retained-selection 422 literal when re-starting after prior admission with changed agent.
+    assert start(client, args).status_code == 200
+    assert len(jobs) == 1
+    with Session(client.app.state.engine) as session:
+        task_delivery._update_delivery(
+            TrackerRepository(session),
+            identity["project_id"],
+            "connected",
+            status="stopped",
+            slot_reserved=False,
+        )
+    changed_resp = start(
+        client,
+        args | {"delivery_agent": {"name": "other-builder", "instructions": "Other"}},
+    )
+    assert changed_resp.status_code == 422, changed_resp.text
+    assert changed_resp.json()["detail"] == "Task delivery must retain its admitted agent selection"
+    assert len(jobs) == 1
