@@ -575,22 +575,33 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
 }
 
 async function refreshTaskContent(taskKey: string): Promise<TrackerTask> {
+  if (!currentScope() || detailTaskKey.value !== taskKey || !Number.isSafeInteger(viewProjectId) || viewProjectId <= 0) {
+    throw new Error('This task is no longer available in this project.')
+  }
   const usageVersion = isCatalogue.value ? 0 : usageCheckpoint()
   const readFocused = async () => {
+    if (!currentScope() || detailTaskKey.value !== taskKey) {
+      throw new Error('This task is no longer available in this project.')
+    }
     const [loaded, detail] = await Promise.all([
       load({ quiet: true, restartStream: false, metricsOnly: true }),
       callOperation<TrackerSnapshot>('tracker.get', isCatalogue.value
-        ? { project_id: projectId.value, task_key: taskKey, projection: 'full', task_index_only: false, include_graph: false }
-        : { project_id: projectId.value, task_key: taskKey, include_graph: false }),
+        ? { project_id: viewProjectId, task_key: taskKey, projection: 'full', task_index_only: false, include_graph: false }
+        : { project_id: viewProjectId, task_key: taskKey, include_graph: false }),
     ])
+    if (!currentScope() || detailTaskKey.value !== taskKey) {
+      throw new Error('This task is no longer available in this project.')
+    }
     if (!loaded) throw new Error('Could not refresh the board.')
     return detail
   }
   const focused = await (isCatalogue.value ? readFocused() : withCurrentDetailMetrics(taskKey, readFocused))
-  if (!currentScope()) throw new Error('This task is no longer available in this project.')
-  if (!isCatalogue.value) patchUsageAfter(focused, projectId.value, usageVersion)
+  if (!currentScope() || detailTaskKey.value !== taskKey) {
+    throw new Error('This task is no longer available in this project.')
+  }
+  if (!isCatalogue.value) patchUsageAfter(focused, viewProjectId, usageVersion)
   const task = focused.tasks.find((item) => item.key === taskKey)
-  if (!task || (isCatalogue.value && (focused.tracker.project_id !== projectId.value || task.project_id !== projectId.value))) {
+  if (!task || (isCatalogue.value && (focused.tracker.project_id !== viewProjectId || task.project_id !== viewProjectId))) {
     throw new Error('This task is no longer available in this project.')
   }
   if (currentScope() && detailTaskKey.value === taskKey) {

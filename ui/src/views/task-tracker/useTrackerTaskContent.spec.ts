@@ -1,8 +1,10 @@
 import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, nextTick, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/client'
 import type { TrackerTask } from '@/lib/task-tracker/types'
+import { useAuthStore } from '@/stores/auth'
 import { useTrackerTaskContent } from './useTrackerTaskContent'
 
 const callOperation = vi.hoisted(() => vi.fn())
@@ -149,4 +151,72 @@ describe('task content persistence', () => {
     window.dispatchEvent(unload)
     expect(unload.defaultPrevented).toBe(false)
   })
+
+  it.each(['unmount-success', 'unmount-failure', 'auth-success', 'auth-failure'] as const)(
+    'fences save continuations across %s without issuing follow-on refresh or publishing stale feedback',
+    async (scenario) => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const auth = useAuthStore(pinia)
+      auth.mode = 'server'
+      auth.environmentId = 'env-1'
+      auth.userId = 'user-a'
+      auth.csrfToken = 'csrf-a'
+      auth.state = { kind: 'ready' }
+      const { wrapper, content, refresh } = setup()
+      let settle!: { resolve: (value: unknown) => void; reject: (err: unknown) => void }
+      callOperation.mockImplementationOnce(
+        () => new Promise((resolve, reject) => { settle = { resolve, reject } }),
+      )
+      content.beginEdit()
+      content.description.value = 'Edited private text'
+      const savePromise = content.save()
+      if (scenario.startsWith('unmount')) wrapper.unmount()
+      else {
+        auth.userId = 'user-b'
+        auth.csrfToken = 'csrf-b'
+      }
+      if (scenario.endsWith('success')) settle.resolve({ data: { task, replayed: false } })
+      else settle.reject(new ApiError('Retired save error', 503, {}))
+      await savePromise
+      expect(refresh).not.toHaveBeenCalled()
+      expect(content.notice.value).toBeNull()
+      expect(content.error.value).toBeNull()
+      expect(content.saving.value).toBe(false)
+      if (!scenario.startsWith('unmount')) wrapper.unmount()
+    },
+  )
+
+  it.each(['success', 'failure'] as const)(
+    'discards late refreshLatest %s after auth switch without mutating draft or conflict state',
+    async (outcome) => {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const auth = useAuthStore(pinia)
+      auth.mode = 'server'
+      auth.environmentId = 'env-1'
+      auth.userId = 'user-a'
+      auth.csrfToken = 'csrf-a'
+      auth.state = { kind: 'ready' }
+      const { wrapper, content, refresh } = setup()
+      let settle!: { resolve: (value: TrackerTask) => void; reject: (err: unknown) => void }
+      refresh.mockImplementationOnce(
+        () => new Promise<TrackerTask>((resolve, reject) => { settle = { resolve, reject } }),
+      )
+      const pending = content.refreshLatest()
+      auth.userId = 'user-b'
+      auth.csrfToken = 'csrf-b'
+      if (outcome === 'success') {
+        settle.resolve({ ...task, description: 'Leaked private revision', updated_at: 'revision-9' })
+      } else {
+        settle.reject(new Error('Retired refresh failure'))
+      }
+      await pending
+      expect(content.latestDescription.value).toBeNull()
+      expect(content.notice.value).toBeNull()
+      expect(content.error.value).toBeNull()
+      expect(content.refreshing.value).toBe(false)
+      wrapper.unmount()
+    },
+  )
 })

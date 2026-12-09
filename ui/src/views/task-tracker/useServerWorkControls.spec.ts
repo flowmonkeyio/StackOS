@@ -2,8 +2,12 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/client'
-import type { TrackerTask } from '@/lib/task-tracker/types'
-import { useServerWorkControls, type ConnectedComputer } from './useServerWorkControls'
+import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
+import {
+  resolveWorkflowDeliveryScope,
+  useServerWorkControls,
+  type ConnectedComputer,
+} from './useServerWorkControls'
 
 const callOperation = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/operations', () => ({ callOperation }))
@@ -39,6 +43,54 @@ function makeTask(overrides: Partial<TrackerTask> = {}): TrackerTask {
     updated_at: '2026-12-01T00:00:00Z',
     started_at: null,
     completed_at: null,
+    ...overrides,
+  }
+}
+
+function makeTicket(overrides: Partial<TrackerTicket> = {}): TrackerTicket {
+  return {
+    id: 10,
+    project_id: 7,
+    tracker_id: 1,
+    task_id: 1,
+    task_key: 'workflow-990',
+    parent_ticket_id: null,
+    parent_ticket_key: null,
+    run_plan_id: 990,
+    run_plan_step_id: 100,
+    run_id: null,
+    agent_request_id: null,
+    key: 'workflow-990-deliver',
+    title: 'Deliver',
+    goal: 'Deliver step',
+    status: 'in-progress',
+    kind: 'ticket',
+    assignee: null,
+    priority_key: 'p1',
+    lane_key: 'planning',
+    order_index: 0,
+    blocker_reason: null,
+    outcome: null,
+    effort: null,
+    source_kind: 'workflow',
+    source_json: { run_plan_id: 990, run_plan_step_id: 100, step_id: 'deliver' },
+    definition_of_done_json: [],
+    constraints_json: [],
+    expected_changes_json: [],
+    allowed_paths_json: [],
+    completion_evidence_json: null,
+    context_json: null,
+    metadata_json: null,
+    created_by: null,
+    claimed_at: null,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    started_at: null,
+    completed_at: null,
+    dependency_keys: [],
+    blocked_by: [],
+    reference_count: 0,
+    link_count: 0,
     ...overrides,
   }
 }
@@ -258,6 +310,164 @@ describe('useServerWorkControls', () => {
     })).toBe(false)
     expect(await controls.startDelivery(makeTask(), [])).toBe(false)
     expect(callOperation).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('selects the canonical running workflow mirror step on completed-first initial handoff', async () => {
+    const { wrapper, controls } = setup()
+    const workflowTask = makeTask({
+      key: 'workflow-990',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 990, template_key: 'engineering.tracked-delivery' },
+      status: 'in-progress',
+      board_column: 'todo',
+    })
+    const completedFirst = makeTicket({
+      id: 1,
+      key: 'workflow-990-plan',
+      status: 'complete',
+      run_plan_step_id: 101,
+      source_json: { run_plan_id: 990, run_plan_step_id: 101, step_id: 'plan' },
+    })
+    const childTicket = makeTicket({
+      id: 2,
+      key: 'child-task-01',
+      source_kind: 'manual',
+      parent_ticket_id: 3,
+      parent_ticket_key: 'workflow-990-verify-delivery',
+      status: 'in-progress',
+      run_plan_step_id: 102,
+      source_json: { run_plan_id: 990, run_plan_step_id: 102, step_id: 'child-step' },
+    })
+    const runningMirror = makeTicket({
+      id: 3,
+      key: 'workflow-990-verify-delivery',
+      status: 'in-progress',
+      run_plan_step_id: 102,
+      source_json: { run_plan_id: 990, run_plan_step_id: 102, step_id: 'verify-delivery' },
+    })
+    const futureMirror = makeTicket({
+      id: 4,
+      key: 'workflow-990-review-delivery',
+      status: 'not-started',
+      run_plan_step_id: 103,
+      source_json: { run_plan_id: 990, run_plan_step_id: 103, step_id: 'review-delivery' },
+    })
+    controls.syncTask(workflowTask.key)
+    callOperation.mockResolvedValueOnce({
+      items: [{ project_id: 7, connection_id: CONN_ID, status: 'authorized', connection_state: 'connected', unresolved_tasks: [] }],
+    })
+    await controls.refreshComputers()
+    controls.selectedConnectionId.value = CONN_ID
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Workflow delivery queued.' } })
+      .mockResolvedValueOnce({ items: [] })
+
+    expect(await controls.startDelivery(workflowTask, [completedFirst, childTicket, runningMirror, futureMirror])).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'verify-delivery',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    wrapper.unmount()
+  })
+
+  it('preserves valid retained workflow recovery scope and rejects missing, ambiguous, or corrupt scope locally', async () => {
+    const { wrapper, controls } = setup()
+    const baseWorkflow = makeTask({
+      key: 'workflow-990',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 990 },
+      status: 'in-progress',
+      board_column: 'stopped',
+    })
+    const authorizedComputer: ConnectedComputer = {
+      project_id: 7,
+      connection_id: CONN_ID,
+      status: 'authorized',
+      connection_state: 'connected',
+      unresolved_tasks: [],
+    }
+    controls.syncTask(baseWorkflow.key)
+    callOperation.mockResolvedValueOnce({ items: [authorizedComputer] })
+    await controls.refreshComputers()
+    controls.selectedConnectionId.value = CONN_ID
+
+    // 1. Valid retained recovery scope is preserved even if no ticket is currently in-progress.
+    const retainedTask = {
+      ...baseWorkflow,
+      metadata_json: { delivery: { status: 'stopped', run_plan_id: 990, step_id: 'deliver' } },
+    }
+    const completedOnly = [
+      makeTicket({ id: 1, key: 'workflow-990-plan', status: 'complete', run_plan_step_id: 101, source_json: { step_id: 'plan' } }),
+    ]
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Resumed delivery.' } })
+      .mockResolvedValueOnce({ items: [authorizedComputer] })
+    expect(await controls.startDelivery(retainedTask, completedOnly)).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'deliver',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    const callsAfterRetained = callOperation.mock.calls.length
+
+    // 2. Missing running mirror step (only completed/not-started mirrors or child tickets) rejects locally without calling tracker.startDelivery.
+    const childOnly = [
+      makeTicket({
+        id: 5,
+        key: 'child-only',
+        source_kind: 'manual',
+        parent_ticket_id: 99,
+        parent_ticket_key: 'workflow-990-deliver',
+        status: 'in-progress',
+        run_plan_step_id: 102,
+        source_json: { step_id: 'deliver' },
+      }),
+    ]
+    expect(resolveWorkflowDeliveryScope(baseWorkflow, [...completedOnly, ...childOnly])).toMatchObject({
+      ok: false,
+      reason: 'missing',
+    })
+    expect(await controls.startDelivery(baseWorkflow, [...completedOnly, ...childOnly])).toBe(false)
+    expect(controls.deliveryError.value).toContain('running (in-progress) workflow step')
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
+
+    // 3. Ambiguous running mirror steps reject locally without calling tracker.startDelivery.
+    const runningA = makeTicket({ id: 11, key: 'workflow-990-step-a', status: 'in-progress', run_plan_step_id: 201, source_json: { step_id: 'step-a' } })
+    const runningB = makeTicket({ id: 12, key: 'workflow-990-step-b', status: 'in-progress', run_plan_step_id: 202, source_json: { step_id: 'step-b' } })
+    expect(resolveWorkflowDeliveryScope(baseWorkflow, [runningA, runningB])).toMatchObject({
+      ok: false,
+      reason: 'ambiguous',
+    })
+    expect(await controls.startDelivery(baseWorkflow, [runningA, runningB])).toBe(false)
+    expect(controls.deliveryError.value).toContain('ambiguous')
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
+
+    // 4. Incomplete or mismatched retained delivery scope rejects locally without guessing another step.
+    const mismatchedRetained = {
+      ...baseWorkflow,
+      metadata_json: { delivery: { status: 'stopped', run_plan_id: 991, step_id: 'deliver' } },
+    }
+    expect(resolveWorkflowDeliveryScope(mismatchedRetained, [runningA])).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(mismatchedRetained, [runningA])).toBe(false)
+    expect(controls.deliveryError.value).toContain('incomplete or mismatched')
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
     wrapper.unmount()
   })
 })

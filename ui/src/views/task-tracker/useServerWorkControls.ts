@@ -53,23 +53,77 @@ function nonEmptyText(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
-function resolveWorkflowDeliveryScope(
+export type WorkflowDeliveryScopeResult =
+  | { ok: true; run_plan_id: number; step_id: string }
+  | { ok: false; reason: 'missing' | 'ambiguous' | 'invalid_retained'; message: string }
+
+export function resolveWorkflowDeliveryScope(
   task: TrackerTask,
   tickets: TrackerTicket[],
-): { run_plan_id: number; step_id: string } | null {
-  const delivery = isRecord(task.metadata_json?.delivery) ? task.metadata_json?.delivery : null
-  if (delivery && isPositiveSafeInt(delivery.run_plan_id)) {
-    const stepId = nonEmptyText(delivery.step_id)
-    if (stepId) return { run_plan_id: delivery.run_plan_id, step_id: stepId }
-  }
+): WorkflowDeliveryScopeResult {
   const sourcePlanId = task.source_json?.run_plan_id
-  if (!isPositiveSafeInt(sourcePlanId)) return null
-  for (const ticket of tickets) {
-    if (ticket.task_key !== task.key || ticket.run_plan_id !== sourcePlanId) continue
-    const stepId = nonEmptyText(ticket.source_json?.step_id)
-    if (stepId) return { run_plan_id: sourcePlanId, step_id: stepId }
+  const delivery = isRecord(task.metadata_json?.delivery) ? task.metadata_json?.delivery : null
+  const hasRetainedScope = Boolean(
+    delivery && (delivery.run_plan_id != null || delivery.step_id != null),
+  )
+  if (hasRetainedScope && delivery) {
+    const retainedPlanId = delivery.run_plan_id
+    const retainedStepId = nonEmptyText(delivery.step_id)
+    if (
+      !isPositiveSafeInt(retainedPlanId) ||
+      !retainedStepId ||
+      (isPositiveSafeInt(sourcePlanId) && retainedPlanId !== sourcePlanId)
+    ) {
+      return {
+        ok: false,
+        reason: 'invalid_retained',
+        message:
+          'Workflow delivery scope on this task is incomplete or mismatched. Refresh or reconcile the workflow task before starting delivery.',
+      }
+    }
+    return { ok: true, run_plan_id: retainedPlanId, step_id: retainedStepId }
   }
-  return null
+  if (!isPositiveSafeInt(sourcePlanId)) {
+    return {
+      ok: false,
+      reason: 'missing',
+      message: 'Workflow delivery requires a linked run plan and running workflow step.',
+    }
+  }
+  const runningMirrorSteps: Array<{ stepId: string }> = []
+  for (const ticket of tickets) {
+    if (
+      ticket.project_id !== task.project_id ||
+      ticket.task_key !== task.key ||
+      ticket.source_kind !== 'workflow' ||
+      ticket.parent_ticket_id !== null ||
+      ticket.parent_ticket_key !== null ||
+      ticket.run_plan_id !== sourcePlanId ||
+      !isPositiveSafeInt(ticket.run_plan_step_id) ||
+      ticket.status !== 'in-progress'
+    ) {
+      continue
+    }
+    const stepId = nonEmptyText(ticket.source_json?.step_id)
+    if (!stepId) continue
+    runningMirrorSteps.push({ stepId })
+  }
+  if (runningMirrorSteps.length === 0) {
+    return {
+      ok: false,
+      reason: 'missing',
+      message: 'Workflow delivery requires one running (in-progress) workflow step before starting delivery.',
+    }
+  }
+  if (runningMirrorSteps.length > 1) {
+    return {
+      ok: false,
+      reason: 'ambiguous',
+      message:
+        'Workflow delivery scope is ambiguous because multiple workflow steps are running. Resolve the active workflow step before starting delivery.',
+    }
+  }
+  return { ok: true, run_plan_id: sourcePlanId, step_id: runningMirrorSteps[0]!.stepId }
 }
 
 function isClientRejection(cause: unknown): boolean {
@@ -403,10 +457,12 @@ export function useServerWorkControls(options: {
     }
     if (task.source_kind === 'workflow') {
       const workflowScope = resolveWorkflowDeliveryScope(task, tickets)
-      if (workflowScope) {
-        args.run_plan_id = workflowScope.run_plan_id
-        args.step_id = workflowScope.step_id
+      if (!workflowScope.ok) {
+        deliveryError.value = workflowScope.message
+        return false
       }
+      args.run_plan_id = workflowScope.run_plan_id
+      args.step_id = workflowScope.step_id
     }
     const controller = new AbortController()
     deliveryController = controller

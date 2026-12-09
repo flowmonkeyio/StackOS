@@ -2329,6 +2329,22 @@ describe('Work board navigation', () => {
     expect(refresh).not.toHaveBeenCalled()
     runAbort.reset()
   })
+
+  it('refuses refreshTaskContent after auth retirement without issuing tracker.get', async () => {
+    const { wrapper, dialog } = await render('/projects/7/tasks?detail=task-a', false, false, false, false, false, true)
+    try {
+      const refreshContent = dialog().props('refreshContent') as (taskKey: string) => Promise<TrackerTask>
+      expect(typeof refreshContent).toBe('function')
+      mocks.callOperation.mockClear()
+      const auth = useAuthStore()
+      auth.userId = 'user-b'
+      auth.csrfToken = 'csrf-b'
+      await expect(refreshContent('task-a')).rejects.toThrow('no longer available')
+      expect(mocks.callOperation).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 function trackerTask(overrides: Partial<TrackerTask> = {}): TrackerTask {

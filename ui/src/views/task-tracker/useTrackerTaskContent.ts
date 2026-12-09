@@ -1,7 +1,9 @@
 import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { TrackerTask } from '@/lib/task-tracker/types'
+import { useAuthStore } from '@/stores/auth'
 
 interface ContentIntent {
   project_id: number
@@ -10,6 +12,13 @@ interface ContentIntent {
   idempotency_key: string
   description?: string
   additional_input?: string
+}
+
+function captureAuthIdentity(): string {
+  if (!getActivePinia()) return 'standalone'
+  const auth = useAuthStore()
+  if (auth.mode !== 'server') return `standalone:${auth.mode}`
+  return JSON.stringify([auth.mode, auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
 }
 
 export function useTrackerTaskContent(options: {
@@ -29,6 +38,8 @@ export function useTrackerTaskContent(options: {
   const baseDescription = ref('')
   const expectedUpdatedAt = ref('')
   let acceptedIdentity = ''
+  let disposed = false
+  let generation = 0
   const descriptionChanged = computed(() => editing.value && description.value !== baseDescription.value)
   const dirty = computed(() => descriptionChanged.value || additionalInput.value.length > 0)
   const busy = computed(() => saving.value || refreshing.value)
@@ -38,12 +49,15 @@ export function useTrackerTaskContent(options: {
   ))
 
   function reset(task = options.task.value): void {
+    generation += 1
     acceptedIdentity = task ? `${task.project_id}:${task.key}` : ''
     editing.value = false
     description.value = task?.description ?? ''
     baseDescription.value = task?.description ?? ''
     expectedUpdatedAt.value = task?.updated_at ?? ''
     additionalInput.value = ''
+    saving.value = false
+    refreshing.value = false
     error.value = null
     notice.value = null
     conflict.value = false
@@ -52,6 +66,7 @@ export function useTrackerTaskContent(options: {
   }
 
   function syncTask(task: TrackerTask | null): void {
+    if (disposed) return
     const identity = task ? `${task.project_id}:${task.key}` : ''
     if (identity !== acceptedIdentity) reset(task)
     else if (!dirty.value && !editing.value && !locked.value && !conflict.value) reset(task)
@@ -59,7 +74,7 @@ export function useTrackerTaskContent(options: {
   reset()
 
   function beginEdit(): void {
-    if (locked.value || !options.task.value) return
+    if (disposed || locked.value || !options.task.value) return
     editing.value = true
     description.value = options.task.value.description ?? ''
     baseDescription.value = description.value
@@ -69,7 +84,7 @@ export function useTrackerTaskContent(options: {
   }
 
   function cancelEdit(): void {
-    if (locked.value) return
+    if (disposed || locked.value) return
     if (descriptionChanged.value && !window.confirm('Discard your description changes?')) return
     editing.value = false
     description.value = baseDescription.value
@@ -77,6 +92,7 @@ export function useTrackerTaskContent(options: {
   }
 
   async function save(): Promise<void> {
+    if (disposed) return
     const task = options.task.value
     if (!task || !canSave.value) return
     if ((descriptionChanged.value && description.value.length > 20_000) || additionalInput.value.length > 20_000) {
@@ -92,18 +108,33 @@ export function useTrackerTaskContent(options: {
       ...(additionalInput.value.trim() ? { additional_input: additionalInput.value } : {}),
     }
     const intent = { ...pendingIntent.value }
+    const requestTaskIdentity = `${intent.project_id}:${intent.task_key}`
+    const requestAuthIdentity = captureAuthIdentity()
+    const requestGeneration = generation
+    const isCurrent = (): boolean => {
+      if (disposed || generation !== requestGeneration) return false
+      const liveTask = options.task.value
+      if (!liveTask || `${liveTask.project_id}:${liveTask.key}` !== requestTaskIdentity) return false
+      return captureAuthIdentity() === requestAuthIdentity
+    }
     saving.value = true
     error.value = null
     notice.value = null
     let saved = false
     try {
       await callOperation('tracker.updateTaskContent', { ...intent, response_mode: 'raw' })
+      if (!isCurrent()) return
       saved = true
       // Mutation receipts (including replays) are snapshots, not the current task index.
       const current = await options.refresh(intent.task_key)
+      if (!isCurrent()) return
+      if (current.project_id !== intent.project_id || current.key !== intent.task_key) {
+        throw new Error('Refreshed task did not match the saved task.')
+      }
       reset(current)
       notice.value = 'Changes saved.'
     } catch (cause) {
+      if (!isCurrent()) return
       if (!saved && cause instanceof ApiError && (cause.status === 409 || cause.status === 412)) {
         pendingIntent.value = null
         conflict.value = true
@@ -121,16 +152,30 @@ export function useTrackerTaskContent(options: {
           : 'The save could not be confirmed. Retry the same submission; it will not be added twice.'
       }
     } finally {
-      saving.value = false
+      if (!disposed && generation === requestGeneration) saving.value = false
     }
   }
 
   async function refreshLatest(): Promise<void> {
+    if (disposed) return
     const task = options.task.value
     if (!task || busy.value || pendingIntent.value) return
+    const requestTaskIdentity = `${task.project_id}:${task.key}`
+    const requestAuthIdentity = captureAuthIdentity()
+    const requestGeneration = generation
+    const isCurrent = (): boolean => {
+      if (disposed || generation !== requestGeneration) return false
+      const liveTask = options.task.value
+      if (!liveTask || `${liveTask.project_id}:${liveTask.key}` !== requestTaskIdentity) return false
+      return captureAuthIdentity() === requestAuthIdentity
+    }
     refreshing.value = true
     try {
       const latest = await options.refresh(task.key)
+      if (!isCurrent()) return
+      if (latest.project_id !== task.project_id || latest.key !== task.key) {
+        throw new Error('Refreshed task did not match the selected task.')
+      }
       expectedUpdatedAt.value = latest.updated_at
       baseDescription.value = latest.description ?? ''
       latestDescription.value = editing.value ? baseDescription.value : null
@@ -138,13 +183,15 @@ export function useTrackerTaskContent(options: {
       error.value = null
       notice.value = 'Latest content loaded. Your draft is unchanged. Review it before saving.'
     } catch {
+      if (!isCurrent()) return
       error.value = 'The latest task could not be loaded. Try again; your draft is still here.'
     } finally {
-      refreshing.value = false
+      if (!disposed && generation === requestGeneration) refreshing.value = false
     }
   }
 
   function confirmLeave(): boolean {
+    if (disposed) return true
     if (busy.value) {
       error.value = 'Please wait for the current request before leaving this task.'
       return false
@@ -159,12 +206,18 @@ export function useTrackerTaskContent(options: {
   }
 
   function beforeUnload(event: BeforeUnloadEvent): void {
-    if (!dirty.value && !busy.value && !pendingIntent.value) return
+    if (disposed || (!dirty.value && !busy.value && !pendingIntent.value)) return
     event.preventDefault()
     event.returnValue = ''
   }
   window.addEventListener('beforeunload', beforeUnload)
-  onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
+  onBeforeUnmount(() => {
+    disposed = true
+    generation += 1
+    saving.value = false
+    refreshing.value = false
+    window.removeEventListener('beforeunload', beforeUnload)
+  })
 
   return {
     editing, description, additionalInput, saving, refreshing, error, notice, conflict,

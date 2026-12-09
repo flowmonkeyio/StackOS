@@ -344,6 +344,85 @@ it('retires an open dirty task draft on account switch without blocking navigati
   wrapper.unmount()
 })
 
+it.each(['success', 'failure'] as const)(
+  'fences in-flight task content save across account switch and unmount on late %s without follow-on tracker.get',
+  async (outcome) => {
+    let settleSave!: { resolve: (response: Response) => void; reject: (err: unknown) => void }
+    const trackerGetArgsAfterSwitch: Array<Record<string, unknown>> = []
+    let switched = false
+    const taskRecord = {
+      id: 1, project_id: 1, tracker_id: 1, key: 'save-task', title: 'Save task',
+      goal: 'Goal', description: 'Original description', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
+      lane_key: 'implementation', owner: null, task_type: 'task', order_index: 0,
+      source_kind: 'manual', source_json: null, definition_of_done_json: [], constraints_json: [], expected_outcomes_json: [],
+      completion_evidence_json: null, context_json: null, metadata_json: null,
+      created_by: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', started_at: null, completed_at: null,
+      active_execution: null, agent_stats: null,
+      ticket_summary: { total_count: 0, terminal_count: 0, blocked_count: 0, status_counts: {}, assignees: [], search_text: '' },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+      if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
+      if (path.endsWith('session')) return json({ status: 'authenticated', user_id: 'a', environment_id: 'test', csrf_token: 'csrf-a' })
+      const args = init.body ? JSON.parse(String(init.body)).arguments : undefined
+      if (path.startsWith('/api/v1/projects?')) return json({ items: [row(1, 'First')], next_cursor: null, total_estimate: 1 })
+      if (path.endsWith('tracker.get/call')) {
+        if (switched) trackerGetArgsAfterSwitch.push(args)
+        return json({
+          tracker: { id: 1, project_id: 1, rev: 1 }, projection: args.task_key ? 'full' : 'ui',
+          tasks: [taskRecord], tickets: [], dependencies: [], lanes: [], priorities: [], links: [], graph: null,
+        })
+      }
+      if (path.endsWith('tracker.taskActivity/call') || path.endsWith('tracker.taskResults/call')) {
+        return json({ project_id: 1, task_key: 'save-task', items: [], next_cursor: null, warnings: [], coverage: 'Recorded' })
+      }
+      if (path.endsWith('localRuntime.list/call')) return json({ items: [] })
+      if (path.endsWith('tracker.updateTaskContent/call')) {
+        return new Promise<Response>((resolve, reject) => { settleSave = { resolve, reject } })
+      }
+      throw new Error(`Unexpected ${path}`)
+    }))
+    const { auth, router, wrapper, click } = await setup()
+    try {
+      await click('First')
+      await wrapper.get('[aria-label="Inspect task #1: Save task"]').trigger('click')
+      await flushPromises()
+      ;(document.querySelector('[data-edit-content]') as HTMLButtonElement).click()
+      await flushPromises()
+      const editor = document.querySelector('[data-description-editor]') as HTMLTextAreaElement
+      editor.value = 'Updated private description'
+      editor.dispatchEvent(new Event('input'))
+      await flushPromises()
+      const saveButton = [...document.querySelectorAll('.ui-dialog__footer button')].find(
+        (button) => button.textContent?.trim() === 'Save description',
+      ) as HTMLButtonElement
+      saveButton.click()
+      await flushPromises()
+
+      // Account switch triggers CatalogueRoot auth.$subscribe -> clearCatalogue + router.replace('/') + unmount TaskTrackerView.
+      switched = true
+      auth.userId = 'b'
+      auth.csrfToken = 'csrf-b'
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
+
+      if (outcome === 'success') {
+        settleSave.resolve(json({ data: { task: { ...taskRecord, description: 'Updated private description', updated_at: '2026-12-02T00:00:00Z' }, rev: 2, input: null, idempotency_key: 'k', request_sha256: 'h', replayed: false }, project_id: 1, run_id: null }))
+      } else {
+        settleSave.reject(new TypeError('Retired save network error'))
+      }
+      await flushPromises()
+      expect(trackerGetArgsAfterSwitch).toEqual([])
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(wrapper.text()).not.toContain('Updated private description')
+      expect(wrapper.text()).not.toContain('Changes saved')
+      expect(wrapper.text()).not.toContain('could not be confirmed')
+    } finally {
+      wrapper.unmount()
+    }
+  },
+)
+
 it.each(['account-success', 'account-error', 'logout-success', 'logout-error'])('retires pending Work across %s', async scenario => {
   let resolve!: (value: Response) => void
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
