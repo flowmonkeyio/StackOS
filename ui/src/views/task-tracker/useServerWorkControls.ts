@@ -41,8 +41,116 @@ export interface CreateManualTaskDraft {
   create_default_ticket: boolean
 }
 
+export interface InlineDeliveryAgentsDraft {
+  deliveryName: string
+  deliveryInstructions: string
+  reviewName: string
+  reviewInstructions: string
+}
+
+export interface InlineCodexAgentPayload {
+  name: string
+  instructions: string
+  host_key: 'codex'
+}
+
+export type InlineDeliveryAgentsValidation =
+  | { state: 'empty'; valid: true; error: null; payload: null }
+  | {
+      state: 'valid'
+      valid: true
+      error: null
+      payload: {
+        delivery_agent: InlineCodexAgentPayload
+        review_agent: InlineCodexAgentPayload
+      }
+    }
+  | { state: 'invalid'; valid: false; error: string; payload: null }
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyRecord(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).length > 0
+}
+
+export function emptyInlineDeliveryAgentsDraft(): InlineDeliveryAgentsDraft {
+  return {
+    deliveryName: '',
+    deliveryInstructions: '',
+    reviewName: '',
+    reviewInstructions: '',
+  }
+}
+
+export function hasRetainedDeliveryAgents(task: TrackerTask): boolean {
+  const delivery = isRecord(task.metadata_json?.delivery) ? task.metadata_json.delivery : null
+  if (
+    delivery &&
+    (isNonEmptyRecord(delivery.agents) ||
+      isNonEmptyRecord(delivery.delivery_agent) ||
+      isNonEmptyRecord(delivery.review_agent))
+  ) {
+    return true
+  }
+  return taskDeliveryState(task) !== null
+}
+
+export function allowsInlineDeliveryAgents(task: TrackerTask, catalogueMode: boolean): boolean {
+  return catalogueMode && task.source_kind !== 'workflow' && !hasRetainedDeliveryAgents(task)
+}
+
+export function validateInlineDeliveryAgents(
+  draft: InlineDeliveryAgentsDraft,
+): InlineDeliveryAgentsValidation {
+  const rawValues = [
+    draft.deliveryName,
+    draft.deliveryInstructions,
+    draft.reviewName,
+    draft.reviewInstructions,
+  ]
+  if (rawValues.every((value) => value.length === 0)) {
+    return { state: 'empty', valid: true, error: null, payload: null }
+  }
+  const deliveryName = draft.deliveryName.trim()
+  const deliveryInstructions = draft.deliveryInstructions.trim()
+  const reviewName = draft.reviewName.trim()
+  const reviewInstructions = draft.reviewInstructions.trim()
+  if (!deliveryName || !deliveryInstructions || !reviewName || !reviewInstructions) {
+    return {
+      state: 'invalid',
+      valid: false,
+      error:
+        'Enter a name and instructions for both delivery and review agents, or leave all four fields blank.',
+      payload: null,
+    }
+  }
+  if (deliveryName === reviewName) {
+    return {
+      state: 'invalid',
+      valid: false,
+      error: 'Delivery and review agent names must be distinct.',
+      payload: null,
+    }
+  }
+  return {
+    state: 'valid',
+    valid: true,
+    error: null,
+    payload: {
+      delivery_agent: {
+        name: deliveryName,
+        instructions: deliveryInstructions,
+        host_key: 'codex',
+      },
+      review_agent: {
+        name: reviewName,
+        instructions: reviewInstructions,
+        host_key: 'codex',
+      },
+    },
+  }
 }
 
 function isPositiveSafeInt(value: unknown): value is number {
@@ -234,6 +342,7 @@ export function computerStatusLabel(item: ConnectedComputer): string {
 export function useServerWorkControls(options: {
   projectId: Readonly<Ref<number>>
   enabled: () => boolean
+  catalogueMode?: () => boolean
   currentScope: () => boolean
   refreshBoard: () => Promise<boolean>
   refreshTaskDetail: (taskKey: string) => Promise<void>
@@ -523,7 +632,11 @@ export function useServerWorkControls(options: {
     return false
   }
 
-  async function startDelivery(task: TrackerTask, tickets: TrackerTicket[]): Promise<boolean> {
+  async function startDelivery(
+    task: TrackerTask,
+    tickets: TrackerTicket[],
+    inlineAgents?: InlineDeliveryAgentsDraft,
+  ): Promise<boolean> {
     if (!options.enabled() || !options.currentScope() || startingDelivery.value || reconciling.value) {
       return false
     }
@@ -557,6 +670,16 @@ export function useServerWorkControls(options: {
       }
       args.run_plan_id = workflowScope.run_plan_id
       args.step_id = workflowScope.step_id
+    } else if (inlineAgents && allowsInlineDeliveryAgents(task, Boolean(options.catalogueMode?.()))) {
+      const inlineValidation = validateInlineDeliveryAgents(inlineAgents)
+      if (!inlineValidation.valid) {
+        deliveryError.value = inlineValidation.error
+        return false
+      }
+      if (inlineValidation.payload) {
+        args.delivery_agent = inlineValidation.payload.delivery_agent
+        args.review_agent = inlineValidation.payload.review_agent
+      }
     }
     const controller = new AbortController()
     deliveryController = controller

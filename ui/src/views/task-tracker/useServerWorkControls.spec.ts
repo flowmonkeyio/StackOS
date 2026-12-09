@@ -1,11 +1,16 @@
 import { mount } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TaskDeliveryStateOutStatus } from '@/api'
 import { ApiError } from '@/lib/client'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import {
+  allowsInlineDeliveryAgents,
+  emptyInlineDeliveryAgentsDraft,
+  hasRetainedDeliveryAgents,
   resolveWorkflowDeliveryScope,
   useServerWorkControls,
+  validateInlineDeliveryAgents,
   type ConnectedComputer,
 } from './useServerWorkControls'
 
@@ -95,10 +100,11 @@ function makeTicket(overrides: Partial<TrackerTicket> = {}): TrackerTicket {
   }
 }
 
-function setup(opts: { enabled?: boolean; existingKeys?: string[]; refreshBoardResult?: boolean } = {}) {
+function setup(opts: { enabled?: boolean; catalogueMode?: boolean; existingKeys?: string[]; refreshBoardResult?: boolean } = {}) {
   callOperation.mockReset()
   const projectId = ref(7)
   const enabled = ref(opts.enabled ?? true)
+  const catalogueMode = ref(opts.catalogueMode ?? false)
   const inScope = ref(true)
   const knownKeys = new Set(opts.existingKeys ?? [])
   const refreshBoard = vi.fn(async () => opts.refreshBoardResult ?? true)
@@ -110,6 +116,7 @@ function setup(opts: { enabled?: boolean; existingKeys?: string[]; refreshBoardR
         controls = useServerWorkControls({
           projectId,
           enabled: () => enabled.value,
+          catalogueMode: () => catalogueMode.value,
           currentScope: () => inScope.value,
           refreshBoard,
           refreshTaskDetail,
@@ -119,7 +126,7 @@ function setup(opts: { enabled?: boolean; existingKeys?: string[]; refreshBoardR
       },
     }),
   )
-  return { wrapper, controls, projectId, enabled, inScope, knownKeys, refreshBoard, refreshTaskDetail }
+  return { wrapper, controls, projectId, enabled, catalogueMode, inScope, knownKeys, refreshBoard, refreshTaskDetail }
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -720,6 +727,253 @@ describe('useServerWorkControls', () => {
     expect(await controls.startDelivery(mismatchedRetained, [runningA])).toBe(false)
     expect(controls.deliveryError.value).toContain('incomplete or mismatched')
     expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
+    wrapper.unmount()
+  })
+
+  it('validates and sends optional inline Codex agents only for fresh ordinary tasks in catalogueMode', async () => {
+    const freshTask = makeTask({ key: 'fresh-ordinary', metadata_json: null })
+    const emptyStubTask = makeTask({ key: 'empty-stub', metadata_json: { delivery: { agents: {} } } })
+    const workflowTask = makeTask({
+      key: 'workflow-990',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 990 },
+      status: 'in-progress',
+    })
+    const retainedAgentsTask = makeTask({
+      key: 'retained-agents',
+      metadata_json: {
+        delivery: {
+          status: 'stopped',
+          agents: {
+            delivery_agent: { name: 'saved-builder', instructions: 'Build', host_key: 'codex' },
+            review_agent: { name: 'saved-reviewer', instructions: 'Review', host_key: 'codex' },
+          },
+        },
+      },
+    })
+    const legacyRetainedTask = makeTask({
+      key: 'legacy-retained',
+      metadata_json: {
+        delivery: {
+          delivery_agent: { name: 'legacy-builder', instructions: 'Build' },
+        },
+      },
+    })
+    const resumedTask = makeTask({
+      key: 'resumed-task',
+      status: 'in-progress',
+      board_column: 'stopped',
+      delivery: {
+        status: TaskDeliveryStateOutStatus.stopped,
+        ticketKey: null,
+        reason: 'Stopped',
+        stop_context: null,
+        needs_attention: false,
+        stop_unconfirmed: false,
+      },
+    })
+
+    // Helper checks mirror backend retention semantics.
+    expect(hasRetainedDeliveryAgents(freshTask)).toBe(false)
+    expect(hasRetainedDeliveryAgents(emptyStubTask)).toBe(false)
+    expect(hasRetainedDeliveryAgents(retainedAgentsTask)).toBe(true)
+    expect(hasRetainedDeliveryAgents(legacyRetainedTask)).toBe(true)
+    expect(hasRetainedDeliveryAgents(resumedTask)).toBe(true)
+    expect(allowsInlineDeliveryAgents(freshTask, true)).toBe(true)
+    expect(allowsInlineDeliveryAgents(freshTask, false)).toBe(false)
+    expect(allowsInlineDeliveryAgents(workflowTask, true)).toBe(false)
+    expect(allowsInlineDeliveryAgents(retainedAgentsTask, true)).toBe(false)
+    expect(allowsInlineDeliveryAgents(legacyRetainedTask, true)).toBe(false)
+    expect(allowsInlineDeliveryAgents(resumedTask, true)).toBe(false)
+
+    // Validation semantics.
+    expect(validateInlineDeliveryAgents(emptyInlineDeliveryAgentsDraft())).toEqual({
+      state: 'empty',
+      valid: true,
+      error: null,
+      payload: null,
+    })
+    expect(
+      validateInlineDeliveryAgents({
+        deliveryName: '   ',
+        deliveryInstructions: '',
+        reviewName: '',
+        reviewInstructions: '',
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateInlineDeliveryAgents({
+        deliveryName: '  same-codex ',
+        deliveryInstructions: 'Build',
+        reviewName: 'same-codex',
+        reviewInstructions: 'Review',
+      }),
+    ).toMatchObject({ state: 'invalid', valid: false })
+    expect(
+      validateInlineDeliveryAgents({
+        deliveryName: '  codex-builder ',
+        deliveryInstructions: '  Deliver changes  ',
+        reviewName: ' codex-reviewer ',
+        reviewInstructions: '  Review independently  ',
+      }),
+    ).toEqual({
+      state: 'valid',
+      valid: true,
+      error: null,
+      payload: {
+        delivery_agent: {
+          name: 'codex-builder',
+          instructions: 'Deliver changes',
+          host_key: 'codex',
+        },
+        review_agent: {
+          name: 'codex-reviewer',
+          instructions: 'Review independently',
+          host_key: 'codex',
+        },
+      },
+    })
+
+    const { wrapper, controls, catalogueMode } = setup({ catalogueMode: true })
+    const computer: ConnectedComputer = {
+      project_id: 7,
+      connection_id: CONN_ID,
+      status: 'authorized',
+      connection_state: 'connected',
+      unresolved_tasks: [],
+    }
+    const validDraft = {
+      deliveryName: '  codex-builder ',
+      deliveryInstructions: '  Implement ticket  ',
+      reviewName: ' codex-reviewer ',
+      reviewInstructions: '  Verify independently  ',
+    }
+
+    controls.syncTask(freshTask.key)
+    callOperation.mockResolvedValueOnce({ items: [computer] })
+    await controls.refreshComputers()
+    controls.selectedConnectionId.value = CONN_ID
+
+    // 1. Blank draft omits delivery_agent/review_agent (1-click defaults path).
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Queued.' } })
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(await controls.startDelivery(freshTask, [], emptyInlineDeliveryAgentsDraft())).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      { project_id: 7, task_key: 'fresh-ordinary', connection_id: CONN_ID },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+
+    // 2. Partial or duplicate inline agents reject locally with zero tracker.startDelivery calls.
+    const callsBeforeInvalid = callOperation.mock.calls.length
+    expect(
+      await controls.startDelivery(freshTask, [], {
+        deliveryName: 'codex-builder',
+        deliveryInstructions: '',
+        reviewName: 'codex-reviewer',
+        reviewInstructions: 'Review',
+      }),
+    ).toBe(false)
+    expect(controls.deliveryError.value).toContain('both delivery and review')
+    expect(
+      await controls.startDelivery(freshTask, [], {
+        deliveryName: 'same',
+        deliveryInstructions: 'Build',
+        reviewName: ' same ',
+        reviewInstructions: 'Review',
+      }),
+    ).toBe(false)
+    expect(controls.deliveryError.value).toContain('distinct')
+    expect(callOperation).toHaveBeenCalledTimes(callsBeforeInvalid)
+
+    // 3. Valid inline agents emit ONLY { name, instructions, host_key: 'codex' } (never source_ref/project_dir/mcp_config_ref).
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Queued inline.' } })
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(await controls.startDelivery(freshTask, [], validDraft)).toBe(true)
+    const inlineCall = callOperation.mock.calls.find(
+      ([name, args]) => name === 'tracker.startDelivery' && 'delivery_agent' in (args as Record<string, unknown>),
+    )
+    expect(inlineCall).toBeDefined()
+    const inlineArgs = inlineCall![1] as Record<string, unknown>
+    expect(inlineArgs).toEqual({
+      project_id: 7,
+      task_key: 'fresh-ordinary',
+      connection_id: CONN_ID,
+      delivery_agent: {
+        name: 'codex-builder',
+        instructions: 'Implement ticket',
+        host_key: 'codex',
+      },
+      review_agent: {
+        name: 'codex-reviewer',
+        instructions: 'Verify independently',
+        host_key: 'codex',
+      },
+    })
+    expect(inlineArgs).not.toHaveProperty('project_dir')
+    expect(inlineArgs).not.toHaveProperty('mcp_config_ref')
+    expect(inlineArgs.delivery_agent).not.toHaveProperty('source_ref')
+    expect(inlineArgs.review_agent).not.toHaveProperty('source_ref')
+
+    // 4. Retained agents, legacy retained agents, and resumed tasks NEVER send delivery_agent/review_agent.
+    for (const blockedTask of [retainedAgentsTask, legacyRetainedTask, resumedTask]) {
+      controls.syncTask(blockedTask.key)
+      controls.selectedConnectionId.value = CONN_ID
+      callOperation
+        .mockResolvedValueOnce({ data: { status: 'queued', message: 'Resumed.' } })
+        .mockResolvedValueOnce({ items: [computer] })
+      expect(await controls.startDelivery(blockedTask, [], validDraft)).toBe(true)
+      expect(callOperation).toHaveBeenCalledWith(
+        'tracker.startDelivery',
+        { project_id: 7, task_key: blockedTask.key, connection_id: CONN_ID },
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      )
+    }
+
+    // 5. Workflow tasks NEVER send delivery_agent/review_agent.
+    const runningMirror = makeTicket({
+      id: 50,
+      key: 'workflow-990-deliver',
+      task_key: 'workflow-990',
+      status: 'in-progress',
+      blocker_reason: null,
+      run_plan_step_id: 500,
+      source_json: { run_plan_id: 990, run_plan_step_id: 500, step_id: 'deliver' },
+    })
+    controls.syncTask(workflowTask.key)
+    controls.selectedConnectionId.value = CONN_ID
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Workflow started.' } })
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(await controls.startDelivery(workflowTask, [runningMirror], validDraft)).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'deliver',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+
+    // 6. Outside catalogueMode, inline agents are never attached even on fresh ordinary tasks.
+    catalogueMode.value = false
+    controls.syncTask(freshTask.key)
+    controls.selectedConnectionId.value = CONN_ID
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Non-catalogue started.' } })
+      .mockResolvedValueOnce({ items: [computer] })
+    const callsBeforeNonCatalogue = callOperation.mock.calls.length
+    expect(await controls.startDelivery(freshTask, [], validDraft)).toBe(true)
+    expect(callOperation.mock.calls[callsBeforeNonCatalogue]).toEqual([
+      'tracker.startDelivery',
+      { project_id: 7, task_key: 'fresh-ordinary', connection_id: CONN_ID },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ])
     wrapper.unmount()
   })
 })

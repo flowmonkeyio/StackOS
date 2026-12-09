@@ -5,6 +5,7 @@ import {
   UiCallout,
   UiCheckbox,
   UiFormField,
+  UiInput,
   UiSelect,
   UiTextarea,
 } from '@/components/ui'
@@ -12,47 +13,120 @@ import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import {
+  allowsInlineDeliveryAgents,
   computerStatusLabel,
+  validateInlineDeliveryAgents,
   type ConnectedComputer,
+  type InlineDeliveryAgentsDraft,
   type UnresolvedDeliveryTarget,
 } from './useServerWorkControls'
 
-const props = defineProps<{
-  task: TrackerTask
-  tickets: TrackerTicket[]
-  computers: ConnectedComputer[]
-  computerOptions: Array<{ value: string; label: string; disabled?: boolean }>
-  selectedConnectionId: string
-  computersLoading: boolean
-  computersError: string | null
-  startingDelivery: boolean
-  deliveryError: string | null
-  deliveryNotice: string | null
-  unresolvedTargets: UnresolvedDeliveryTarget[]
-  reconciling: boolean
-  reconcileError: string | null
-  reconcileNotice: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    task: TrackerTask
+    tickets: TrackerTicket[]
+    computers: ConnectedComputer[]
+    computerOptions: Array<{ value: string; label: string; disabled?: boolean }>
+    selectedConnectionId: string
+    computersLoading: boolean
+    computersError: string | null
+    startingDelivery: boolean
+    deliveryError: string | null
+    deliveryNotice: string | null
+    unresolvedTargets: UnresolvedDeliveryTarget[]
+    reconciling: boolean
+    reconcileError: string | null
+    reconcileNotice: string | null
+    catalogueMode?: boolean
+    sessionKey?: string
+  }>(),
+  {
+    catalogueMode: false,
+    sessionKey: '',
+  },
+)
 
 const emit = defineEmits<{
   (e: 'update:selectedConnectionId', value: string): void
   (e: 'refreshComputers'): void
-  (e: 'startDelivery'): void
+  (e: 'startDelivery', inlineAgents?: InlineDeliveryAgentsDraft): void
   (e: 'reconcile', payload: { target: UnresolvedDeliveryTarget; confirmedStopped: boolean; outcomeNote: string }): void
 }>()
 
 const confirmedStopped = ref(false)
 const outcomeNote = ref('')
+const deliveryAgentName = ref('')
+const deliveryAgentInstructions = ref('')
+const reviewAgentName = ref('')
+const reviewAgentInstructions = ref('')
+
+function resetInlineAgents(): void {
+  deliveryAgentName.value = ''
+  deliveryAgentInstructions.value = ''
+  reviewAgentName.value = ''
+  reviewAgentInstructions.value = ''
+}
+
+const showInlineAgents = computed(() => allowsInlineDeliveryAgents(props.task, props.catalogueMode))
+const inlineAgentsDraft = computed<InlineDeliveryAgentsDraft>(() => ({
+  deliveryName: deliveryAgentName.value,
+  deliveryInstructions: deliveryAgentInstructions.value,
+  reviewName: reviewAgentName.value,
+  reviewInstructions: reviewAgentInstructions.value,
+}))
+const inlineAgentsValidation = computed(() =>
+  showInlineAgents.value
+    ? validateInlineDeliveryAgents(inlineAgentsDraft.value)
+    : { state: 'empty' as const, valid: true as const, error: null, payload: null },
+)
+const inlineAgentsStarted = computed(
+  () => showInlineAgents.value && inlineAgentsValidation.value.state !== 'empty',
+)
+const deliveryNameError = computed(() =>
+  inlineAgentsStarted.value && !deliveryAgentName.value.trim()
+    ? 'Enter a delivery agent name.'
+    : null,
+)
+const deliveryInstructionsError = computed(() =>
+  inlineAgentsStarted.value && !deliveryAgentInstructions.value.trim()
+    ? 'Enter delivery agent instructions.'
+    : null,
+)
+const reviewNameError = computed(() => {
+  if (!inlineAgentsStarted.value) return null
+  const review = reviewAgentName.value.trim()
+  if (!review) return 'Enter a review agent name.'
+  if (review === deliveryAgentName.value.trim()) {
+    return 'Review agent name must differ from delivery agent name.'
+  }
+  return null
+})
+const reviewInstructionsError = computed(() =>
+  inlineAgentsStarted.value && !reviewAgentInstructions.value.trim()
+    ? 'Enter review agent instructions.'
+    : null,
+)
+
 const primaryUnresolved = computed(() => props.unresolvedTargets[0] ?? null)
 const targetIdentity = () =>
   JSON.stringify([
     props.task.project_id,
     props.task.key,
+    props.sessionKey,
     primaryUnresolved.value?.connection_id ?? '',
     primaryUnresolved.value?.handoff_id ?? '',
     primaryUnresolved.value?.invocation_id ?? '',
   ])
+const inlineAgentsIdentity = () =>
+  JSON.stringify([
+    props.task.project_id,
+    props.task.key,
+    props.sessionKey,
+    props.catalogueMode,
+    showInlineAgents.value,
+  ])
 let currentIdentity = targetIdentity()
+let currentInlineAgentsIdentity = inlineAgentsIdentity()
 
 onBeforeUpdate(() => {
   const nextIdentity = targetIdentity()
@@ -60,6 +134,11 @@ onBeforeUpdate(() => {
     currentIdentity = nextIdentity
     confirmedStopped.value = false
     outcomeNote.value = ''
+  }
+  const nextInlineIdentity = inlineAgentsIdentity()
+  if (nextInlineIdentity !== currentInlineAgentsIdentity) {
+    currentInlineAgentsIdentity = nextInlineIdentity
+    resetInlineAgents()
   }
 })
 
@@ -91,8 +170,14 @@ const canStartDelivery = computed(
     !hasUnresolved.value &&
     !props.startingDelivery &&
     !props.reconciling &&
-    Boolean(selectedComputer.value && selectedComputer.value.status === 'authorized'),
+    Boolean(selectedComputer.value && selectedComputer.value.status === 'authorized') &&
+    inlineAgentsValidation.value.valid,
 )
+
+function submitStartDelivery(): void {
+  if (!canStartDelivery.value) return
+  emit('startDelivery', showInlineAgents.value ? { ...inlineAgentsDraft.value } : undefined)
+}
 
 const canReconcile = computed(() => {
   const target = primaryUnresolved.value
@@ -280,6 +365,103 @@ function submitReconcile(): void {
         Selected computer status: {{ computerStatusLabel(selectedComputer) }}.
       </p>
 
+      <div
+        v-if="showInlineAgents"
+        role="group"
+        :aria-labelledby="`inline-agents-heading-${task.key}`"
+        class="space-y-3 rounded-lg border border-subtle bg-bg-surface-alt px-3 py-3"
+        data-inline-delivery-agents
+      >
+        <div class="space-y-1">
+          <p
+            :id="`inline-agents-heading-${task.key}`"
+            class="text-xs font-medium text-fg-strong"
+          >
+            Inline Codex agents (optional)
+          </p>
+          <p class="text-xs text-fg-muted">
+            Leave all four fields blank to use project delivery defaults, or specify distinct Codex delivery and review agents for this task.
+          </p>
+        </div>
+
+        <div class="grid gap-3 md:grid-cols-2">
+          <UiFormField
+            label="Delivery agent name"
+            :input-id="`delivery-agent-name-${task.key}`"
+            :required="inlineAgentsStarted"
+            :error="deliveryNameError"
+          >
+            <UiInput
+              :id="`delivery-agent-name-${task.key}`"
+              :model-value="deliveryAgentName"
+              data-delivery-agent-name
+              placeholder="e.g. codex-delivery"
+              :disabled="startingDelivery || reconciling"
+              @update:model-value="deliveryAgentName = String($event ?? '')"
+            />
+          </UiFormField>
+
+          <UiFormField
+            label="Review agent name"
+            :input-id="`review-agent-name-${task.key}`"
+            :required="inlineAgentsStarted"
+            :error="reviewNameError"
+          >
+            <UiInput
+              :id="`review-agent-name-${task.key}`"
+              :model-value="reviewAgentName"
+              data-review-agent-name
+              placeholder="e.g. codex-review"
+              :disabled="startingDelivery || reconciling"
+              @update:model-value="reviewAgentName = String($event ?? '')"
+            />
+          </UiFormField>
+        </div>
+
+        <UiFormField
+          label="Delivery agent instructions"
+          :input-id="`delivery-agent-instructions-${task.key}`"
+          :required="inlineAgentsStarted"
+          :error="deliveryInstructionsError"
+        >
+          <UiTextarea
+            :id="`delivery-agent-instructions-${task.key}`"
+            v-model="deliveryAgentInstructions"
+            data-delivery-agent-instructions
+            :rows="2"
+            resize="none"
+            placeholder="Role instructions for implementing this task…"
+            :disabled="startingDelivery || reconciling"
+          />
+        </UiFormField>
+
+        <UiFormField
+          label="Review agent instructions"
+          :input-id="`review-agent-instructions-${task.key}`"
+          :required="inlineAgentsStarted"
+          :error="reviewInstructionsError"
+        >
+          <UiTextarea
+            :id="`review-agent-instructions-${task.key}`"
+            v-model="reviewAgentInstructions"
+            data-review-agent-instructions
+            :rows="2"
+            resize="none"
+            placeholder="Role instructions for independent review…"
+            :disabled="startingDelivery || reconciling"
+          />
+        </UiFormField>
+
+        <p
+          v-if="inlineAgentsValidation.error"
+          role="alert"
+          data-inline-agents-error
+          class="text-xs text-danger-fg"
+        >
+          {{ inlineAgentsValidation.error }}
+        </p>
+      </div>
+
       <div class="flex items-center justify-end">
         <UiButton
           variant="primary"
@@ -287,7 +469,7 @@ function submitReconcile(): void {
           data-start-delivery
           :loading="startingDelivery"
           :disabled="!canStartDelivery"
-          @click="$emit('startDelivery')"
+          @click="submitStartDelivery"
         >
           Start delivery
         </UiButton>

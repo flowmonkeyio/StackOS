@@ -34,12 +34,33 @@ const referenceIdentity = () =>
     props.artifact.plugin_slug ?? null,
   ])
 
+const DOWNLOAD_REVOKE_DELAY_MS = 60_000
+const pendingDownloadRevocations = new Map<string, number>()
+
 let renderedReference = referenceIdentity()
 let identityGeneration = 0
 let previewGeneration = 0
 let downloadGeneration = 0
 let previewController: AbortController | null = null
 let downloadController: AbortController | null = null
+
+function scheduleDownloadRevoke(objectUrl: string): void {
+  const existing = pendingDownloadRevocations.get(objectUrl)
+  if (existing !== undefined) window.clearTimeout(existing)
+  const timerId = window.setTimeout(() => {
+    pendingDownloadRevocations.delete(objectUrl)
+    URL.revokeObjectURL(objectUrl)
+  }, DOWNLOAD_REVOKE_DELAY_MS)
+  pendingDownloadRevocations.set(objectUrl, timerId)
+}
+
+function clearPendingDownloadRevocations(): void {
+  for (const [objectUrl, timerId] of pendingDownloadRevocations) {
+    window.clearTimeout(timerId)
+    URL.revokeObjectURL(objectUrl)
+  }
+  pendingDownloadRevocations.clear()
+}
 
 function revokePreviewUrl(): void {
   if (previewBlobUrl.value) {
@@ -103,17 +124,21 @@ async function downloadManaged(): Promise<void> {
     const blob = await apiBlob(href, { signal: controller.signal })
     if (idGen !== identityGeneration || dlGen !== downloadGeneration) return
     const objectUrl = URL.createObjectURL(blob)
+    let link: HTMLAnchorElement | null = null
+    let scheduled = false
     try {
-      const link = document.createElement('a')
+      link = document.createElement('a')
       link.href = objectUrl
       link.download = filename
       link.rel = 'noopener noreferrer'
       link.style.display = 'none'
       document.body.appendChild(link)
       link.click()
-      link.remove()
+      scheduleDownloadRevoke(objectUrl)
+      scheduled = true
     } finally {
-      queueMicrotask(() => URL.revokeObjectURL(objectUrl))
+      link?.remove()
+      if (!scheduled) URL.revokeObjectURL(objectUrl)
     }
   } catch (err) {
     if (idGen !== identityGeneration || dlGen !== downloadGeneration) return
@@ -187,6 +212,7 @@ onBeforeUpdate(() => {
 
 onBeforeUnmount(() => {
   resetReferenceState()
+  clearPendingDownloadRevocations()
 })
 </script>
 

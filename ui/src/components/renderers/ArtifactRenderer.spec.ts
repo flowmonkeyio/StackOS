@@ -131,6 +131,7 @@ describe('ArtifactRenderer managed CSRF Blob downloads and previews', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     Object.defineProperty(URL, 'createObjectURL', { value: originalCreateObjectURL, configurable: true, writable: true })
     Object.defineProperty(URL, 'revokeObjectURL', { value: originalRevokeObjectURL, configurable: true, writable: true })
     vi.restoreAllMocks()
@@ -157,7 +158,8 @@ describe('ArtifactRenderer managed CSRF Blob downloads and previews', () => {
     }
   })
 
-  it('downloads managed artifacts via apiBlob, triggers an attachment click, and revokes the Blob URL', async () => {
+  it('defers managed Blob download revocation across flushPromises and prop switches until 60s elapse', async () => {
+    vi.useFakeTimers()
     const payload = new Blob(['pdf-bytes'], { type: 'application/pdf' })
     clientMocks.apiBlob.mockResolvedValueOnce(payload)
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
@@ -183,8 +185,104 @@ describe('ArtifactRenderer managed CSRF Blob downloads and previews', () => {
     )
     expect(createObjectURL).toHaveBeenCalledWith(payload)
     expect(clickSpy).toHaveBeenCalledTimes(1)
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+    expect(document.body.querySelectorAll('a[download]')).toHaveLength(0)
     expect(w.find('[role="alert"]').exists()).toBe(false)
+    // (1) NOT revoked immediately after click + flushPromises().
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+
+    // (2) NOT revoked when switching artifact props (Artifact A -> B).
+    await w.setProps({
+      artifact: artifact('/generated-assets/projects/3/uploads/other.pdf', {
+        id: 20,
+        project_id: 3,
+        mime_type: 'application/pdf',
+        name: 'Other Report.pdf',
+      }),
+    })
+    await flushPromises()
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+
+    // (3) Revoked once the 60s timeout elapses, and not double-revoked on unmount.
+    vi.advanceTimersByTime(60_000)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+
+    w.unmount()
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears and revokes all pending deferred download timers on unmount', async () => {
+    vi.useFakeTimers()
+    const firstPayload = new Blob(['first-pdf'], { type: 'application/pdf' })
+    const secondPayload = new Blob(['second-pdf'], { type: 'application/pdf' })
+    clientMocks.apiBlob
+      .mockResolvedValueOnce(firstPayload)
+      .mockResolvedValueOnce(secondPayload)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout')
+
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/3/uploads/a.pdf', {
+          id: 21,
+          project_id: 3,
+          mime_type: 'application/pdf',
+          name: 'A.pdf',
+        }),
+      },
+    })
+    await w.get('[data-download-artifact]').trigger('click')
+    await flushPromises()
+
+    await w.setProps({
+      artifact: artifact('/generated-assets/projects/3/uploads/b.pdf', {
+        id: 22,
+        project_id: 3,
+        mime_type: 'application/pdf',
+        name: 'B.pdf',
+      }),
+    })
+    await w.get('[data-download-artifact]').trigger('click')
+    await flushPromises()
+
+    expect(createObjectURL).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+
+    // (4) Unmounting clears pending timers and revokes every remaining object URL once.
+    w.unmount()
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).toHaveBeenNthCalledWith(1, 'blob:stackos-test/1')
+    expect(revokeObjectURL).toHaveBeenNthCalledWith(2, 'blob:stackos-test/2')
+
+    vi.advanceTimersByTime(60_000)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes the temporary download anchor in finally and revokes the URL if link.click throws', async () => {
+    vi.useFakeTimers()
+    clientMocks.apiBlob.mockResolvedValueOnce(new Blob(['pdf-bytes'], { type: 'application/pdf' }))
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw new Error('click blocked')
+    })
+
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/3/uploads/blocked.pdf', {
+          id: 23,
+          project_id: 3,
+          mime_type: 'application/pdf',
+          name: 'Blocked.pdf',
+        }),
+      },
+    })
+    await w.get('[data-download-artifact]').trigger('click')
+    await flushPromises()
+
+    expect(document.body.querySelectorAll('a[download]')).toHaveLength(0)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+    expect(w.get('[role="alert"]').text()).toContain('Download unavailable')
     w.unmount()
   })
 

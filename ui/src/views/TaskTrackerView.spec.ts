@@ -2345,6 +2345,175 @@ describe('Work board navigation', () => {
       wrapper.unmount()
     }
   })
+
+  it('supports inline Codex delivery and review agents for fresh ordinary tasks in catalogueMode, hides them for workflow/retained tasks, and resets drafts on task/session change', async () => {
+    const connId = '33333333-3333-4333-8333-333333333333'
+    const freshA = trackerTask({
+      id: 1,
+      key: 'fresh-a',
+      title: 'Fresh task A',
+      status: 'not-started',
+      board_column: 'todo',
+      source_kind: 'manual',
+      metadata_json: null,
+    })
+    const freshB = trackerTask({
+      id: 2,
+      key: 'fresh-b',
+      title: 'Fresh task B',
+      status: 'not-started',
+      board_column: 'todo',
+      source_kind: 'manual',
+      metadata_json: null,
+    })
+    const retainedTask = trackerTask({
+      id: 3,
+      key: 'retained-task',
+      title: 'Retained agents task',
+      status: 'in-progress',
+      board_column: 'stopped',
+      source_kind: 'manual',
+      metadata_json: {
+        delivery: {
+          status: 'stopped',
+          agents: {
+            delivery_agent: { name: 'saved-delivery', instructions: 'Build', host_key: 'codex' },
+            review_agent: { name: 'saved-review', instructions: 'Review', host_key: 'codex' },
+          },
+        },
+      },
+    })
+    const workflowTask = trackerTask({
+      id: 4,
+      key: 'workflow-42',
+      title: 'Workflow task',
+      status: 'in-progress',
+      board_column: 'todo',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 42 },
+    })
+    const workflowMirror = trackerTicket({
+      id: 40,
+      task_id: 4,
+      task_key: 'workflow-42',
+      key: 'workflow-42-deliver',
+      status: 'in-progress',
+      source_kind: 'workflow',
+      run_plan_id: 42,
+      run_plan_step_id: 401,
+      source_json: { run_plan_id: 42, run_plan_step_id: 401, step_id: 'deliver' },
+    })
+    dataMock([freshA, freshB, retainedTask, workflowTask], [workflowMirror])
+    const baseImpl = mocks.callOperation.getMockImplementation()!
+    mocks.callOperation.mockImplementation(async (name, args, options) => {
+      if (name === 'localRuntime.list') {
+        return {
+          items: [{
+            project_id: 7,
+            connection_id: connId,
+            status: 'authorized',
+            connection_state: 'connected',
+            unresolved_tasks: [],
+          }],
+        }
+      }
+      if (name === 'tracker.startDelivery') {
+        return { data: { task_key: args.task_key, status: 'queued', message: 'Delivery started.' }, project_id: 7, run_id: null }
+      }
+      return baseImpl(name, args, options)
+    })
+
+    const { wrapper } = await render('/projects/7/tasks?detail=fresh-a', true, true, true, false, false, true)
+    try {
+      expect(popup().find('[data-inline-delivery-agents]').exists()).toBe(true)
+
+      // Choose the authorized computer explicitly.
+      await popup().get('[aria-label="Connected delivery"] button[aria-haspopup="listbox"]').trigger('click')
+      await flushPromises()
+      await popup().findAll('[role="option"]').find(option => option.text().includes(connId))!.trigger('click')
+      await flushPromises()
+
+      // Partial entry disables submit and shows inline validation feedback.
+      await popup().get('[data-delivery-agent-name]').setValue('codex-builder')
+      expect(popup().get('[data-start-delivery]').attributes('disabled')).toBeDefined()
+      expect(popup().get('[data-inline-agents-error]').text()).toContain('both delivery and review')
+
+      // Duplicate trimmed names keep submit disabled.
+      await popup().get('[data-delivery-agent-instructions]').setValue('Implement changes')
+      await popup().get('[data-review-agent-name]').setValue(' codex-builder ')
+      await popup().get('[data-review-agent-instructions]').setValue('Review independently')
+      expect(popup().get('[data-start-delivery]').attributes('disabled')).toBeDefined()
+      expect(popup().get('[data-inline-agents-error]').text()).toContain('distinct')
+
+      // Distinct trimmed names enable submit and emit only { name, instructions, host_key: 'codex' }.
+      await popup().get('[data-review-agent-name]').setValue(' codex-reviewer ')
+      expect(popup().get('[data-start-delivery]').attributes('disabled')).toBeUndefined()
+      await popup().get('[data-start-delivery]').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.startDelivery',
+        {
+          project_id: 7,
+          task_key: 'fresh-a',
+          connection_id: connId,
+          delivery_agent: {
+            name: 'codex-builder',
+            instructions: 'Implement changes',
+            host_key: 'codex',
+          },
+          review_agent: {
+            name: 'codex-reviewer',
+            instructions: 'Review independently',
+            host_key: 'codex',
+          },
+        },
+        expect.anything(),
+      )
+
+      // Switching from fresh-a to fresh-b resets inline agent drafts cleanly.
+      await popup().findAll('.ui-dialog__footer button').find(b => b.text() === 'Close')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[aria-label="Inspect task #2: Fresh task B"]').trigger('click')
+      await flushPromises()
+      expect((popup().get('[data-delivery-agent-name]').element as HTMLInputElement).value).toBe('')
+      expect((popup().get('[data-delivery-agent-instructions]').element as HTMLTextAreaElement).value).toBe('')
+      expect((popup().get('[data-review-agent-name]').element as HTMLInputElement).value).toBe('')
+      expect((popup().get('[data-review-agent-instructions]').element as HTMLTextAreaElement).value).toBe('')
+
+      // Auth session change clears inline drafts immediately without Vue watchers.
+      await popup().get('[data-delivery-agent-name]').setValue('temp-builder')
+      await popup().get('[data-review-agent-name]').setValue('temp-reviewer')
+      const auth = useAuthStore()
+      auth.userId = 'user-b'
+      auth.csrfToken = 'csrf-b'
+      await flushPromises()
+      expect((popup().get('[data-delivery-agent-name]').element as HTMLInputElement).value).toBe('')
+      expect((popup().get('[data-review-agent-name]').element as HTMLInputElement).value).toBe('')
+    } finally {
+      wrapper.unmount()
+    }
+
+    // Retained-agents task and workflow task hide inline agent fields completely and never send them.
+    for (const key of ['retained-task', 'workflow-42']) {
+      mocks.callOperation.mockClear()
+      const view = await render(`/projects/7/tasks?detail=${key}`, true, true, true, false, false, true)
+      try {
+        expect(popup().find('[data-inline-delivery-agents]').exists(), key).toBe(false)
+        await popup().get('[aria-label="Connected delivery"] button[aria-haspopup="listbox"]').trigger('click')
+        await flushPromises()
+        await popup().findAll('[role="option"]').find(option => option.text().includes(connId))!.trigger('click')
+        await flushPromises()
+        await popup().get('[data-start-delivery]').trigger('click')
+        await flushPromises()
+        const startCall = mocks.callOperation.mock.calls.find(([name]) => name === 'tracker.startDelivery')
+        expect(startCall, key).toBeDefined()
+        expect(startCall![1]).not.toHaveProperty('delivery_agent')
+        expect(startCall![1]).not.toHaveProperty('review_agent')
+      } finally {
+        view.wrapper.unmount()
+      }
+    }
+  })
 })
 
 function trackerTask(overrides: Partial<TrackerTask> = {}): TrackerTask {

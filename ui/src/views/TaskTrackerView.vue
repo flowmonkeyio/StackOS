@@ -27,7 +27,7 @@ import { useTrackerExecutionContexts } from './task-tracker/useTrackerExecutionC
 import { useTrackerGraphSession } from './task-tracker/useTrackerGraphSession'
 import { useTaskActivity } from './task-tracker/useTaskActivity'
 import { useTaskResults } from './task-tracker/useTaskResults'
-import { useServerWorkControls, type CreateManualTaskDraft, type UnresolvedDeliveryTarget } from './task-tracker/useServerWorkControls'
+import { useServerWorkControls, type CreateManualTaskDraft, type InlineDeliveryAgentsDraft, type UnresolvedDeliveryTarget } from './task-tracker/useServerWorkControls'
 import { useStackOsResourcesStore } from '@/stores/stackosResources'
 import type { LibrarySource } from '@/lib/librarySources'
 import type { ViewMode } from './task-tracker/viewTypes'
@@ -47,6 +47,7 @@ const isReadOnly = computed(() => Boolean(props.readOnlyBoard))
 const isCatalogue = computed(() => Boolean(props.catalogueMode || props.readOnlyBoard || auth.clientMode === 'desktop-catalogue'))
 const serverWorkEnabled = computed(() => !isReadOnly.value && (auth.mode === 'server' || Boolean(props.catalogueMode)))
 const sessionIdentity = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken])
+const currentSessionKey = computed(() => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready]))
 const route = useRoute()
 const router = useRouter()
 const { projectId } = useProjectRouteScope(route)
@@ -98,6 +99,7 @@ const boardEdits = useTaskBoardEdits({ rows: taskRows, projectId, currentScope: 
 const serverWork = useServerWorkControls({
   projectId,
   enabled: () => serverWorkEnabled.value,
+  catalogueMode: () => isCatalogue.value,
   currentScope,
   refreshBoard: () => load({ restartStream: false, quiet: false }),
   refreshTaskDetail: async (taskKey) => {
@@ -105,6 +107,9 @@ const serverWork = useServerWorkControls({
   },
   hasTaskKey: (taskKey) => tasks.value.some((task) => task.key === taskKey),
 })
+const unsubscribeAuth = auth.$subscribe(() => {
+  if (isCatalogue.value && !currentScope()) serverWork.reset()
+}, { flush: 'sync' })
 const detailUnresolvedTargets = computed(() => serverWork.unresolvedForTask(detailTask.value))
 function openCreateTask(): void {
   if (!serverWorkEnabled.value || !currentScope()) return
@@ -117,9 +122,9 @@ async function submitCreateTask(draft: CreateManualTaskDraft): Promise<void> {
 async function refreshUncertainCreate(taskKey: string): Promise<void> {
   if (await serverWork.refreshUncertainCreate(taskKey)) createTaskOpen.value = false
 }
-async function startConnectedDelivery(): Promise<void> {
+async function startConnectedDelivery(inlineAgents?: InlineDeliveryAgentsDraft): Promise<void> {
   if (!detailTask.value) return
-  await serverWork.startDelivery(detailTask.value, detailTickets.value)
+  await serverWork.startDelivery(detailTask.value, detailTickets.value, inlineAgents)
 }
 async function reconcileConnectedOutcome(payload: {
   target: UnresolvedDeliveryTarget
@@ -758,6 +763,7 @@ const removeRouteListener = router.afterEach(async (to, from, failure) => {
       detailSnapshot.value = null
       contextExpanded = false
       taskDialog.value?.syncTask?.(null)
+      serverWork.syncTask('')
       detailError.value = null
       detailLoading.value = false
       results.reset()
@@ -791,6 +797,7 @@ useProjectScopedLoader({
     if (isCatalogue.value && runAbort.selected.value?.projectId === viewProjectId) runAbort.reset()
     void contexts.load(null)
     graph.stopStatusStream()
+    unsubscribeAuth()
     removeRouteListener()
   },
 })
@@ -1020,6 +1027,7 @@ useProjectScopedLoader({
       :reconciling="serverWork.reconciling.value"
       :reconcile-error="serverWork.reconcileError.value"
       :reconcile-notice="serverWork.reconcileNotice.value"
+      :session-key="currentSessionKey"
       @context-demand="setContextDemand"
       @update:model-value="!$event && navigate({ detail: undefined, ticket: undefined })"
       @view-dependencies="viewDependencies"

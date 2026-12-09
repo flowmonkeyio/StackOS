@@ -37,7 +37,7 @@ import ArtifactRenderer from '@/components/renderers/ArtifactRenderer.vue'
 import type { SchemaResourceOut, SchemaTaskActivityItem, SchemaTaskResultItem } from '@/api'
 import type { LibrarySource } from '@/lib/librarySources'
 import type { TaskInspectionPageState } from './useTaskInspectionPage'
-import type { ConnectedComputer, UnresolvedDeliveryTarget } from './useServerWorkControls'
+import type { ConnectedComputer, InlineDeliveryAgentsDraft, UnresolvedDeliveryTarget } from './useServerWorkControls'
 
 import type {
   TaskExecutionContext,
@@ -85,6 +85,7 @@ const props = withDefaults(
     reconciling?: boolean
     reconcileError?: string | null
     reconcileNotice?: string | null
+    sessionKey?: string
   }>(),
   {
     contexts: () => [],
@@ -122,6 +123,7 @@ const props = withDefaults(
     reconciling: false,
     reconcileError: null,
     reconcileNotice: null,
+    sessionKey: '',
   },
 )
 
@@ -139,7 +141,7 @@ defineEmits<{
   (e: 'inspectResult', source: LibrarySource): void
   (e: 'update:selectedConnectionId', value: string): void
   (e: 'refreshComputers'): void
-  (e: 'startDelivery'): void
+  (e: 'startDelivery', inlineAgents?: InlineDeliveryAgentsDraft): void
   (e: 'reconcileOutcome', payload: { target: UnresolvedDeliveryTarget; confirmedStopped: boolean; outcomeNote: string }): void
 }>()
 
@@ -694,9 +696,11 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           :reconciling="reconciling"
           :reconcile-error="reconcileError"
           :reconcile-notice="reconcileNotice"
+          :catalogue-mode="catalogueMode"
+          :session-key="sessionKey"
           @update:selected-connection-id="$emit('update:selectedConnectionId', $event)"
           @refresh-computers="$emit('refreshComputers')"
-          @start-delivery="$emit('startDelivery')"
+          @start-delivery="$emit('startDelivery', $event)"
           @reconcile="$emit('reconcileOutcome', $event)"
         />
         <details
