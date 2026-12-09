@@ -3221,3 +3221,53 @@ def test_server_session_file_request_rejects_invalid_route_before_load(catalogue
         with pytest.raises(ValueError, match="unsupported file route"):
             native.file_request(bad, csrf="csrf-a")
     assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "deep_body",
+    [
+        b"[" * 12000 + b"0" + b"]" * 12000,
+        b'{"":' * 12000 + b"0" + b"}" * 12000,
+    ],
+)
+@pytest.mark.parametrize(
+    "upstream_status,expected_status,expected_code",
+    [
+        (401, 401, "session_expired_or_invalid"),
+        (403, 403, "artifact_access_denied"),
+        (404, 404, "artifact_not_found"),
+        (500, 503, "server_unavailable"),
+    ],
+)
+def test_artifact_file_deeply_nested_malformed_error_json_stays_fenced(
+    catalogue, deep_body, upstream_status, expected_status, expected_code
+):
+    client, native, state, save = catalogue
+    save("a")
+    state["file_response"] = httpx.Response(
+        upstream_status,
+        content=deep_body,
+        headers={"content-type": "application/json"},
+    )
+    res = client.get(
+        "/api/v1/projects/1/files/artifact/14",
+        headers=_artifact_headers(client),
+    )
+    assert res.status_code == expected_status
+    assert res.json() == {"detail": {"code": expected_code}}
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["referrer-policy"] == "no-referrer"
+    assert native.load().user_id == "a"
+
+    # Session replacement during a deeply nested upstream error still fences as 401.
+    state["file_replace"] = True
+    fenced = client.get(
+        "/api/v1/projects/1/files/artifact/14",
+        headers=_artifact_headers(client),
+    )
+    state.pop("file_replace", None)
+    assert fenced.status_code == 401
+    assert fenced.json() == {"detail": {"code": "session_invalid_sign_in_required"}}
+    assert fenced.headers["cache-control"] == "no-store"
+    assert fenced.headers["referrer-policy"] == "no-referrer"
+    assert native.load().user_id == "b"

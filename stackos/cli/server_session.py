@@ -204,7 +204,7 @@ def _raise_file_error(status_code: int, raw_body: bytes) -> NoReturn:
             candidate = parsed["detail"].get("code")
             if isinstance(candidate, str):
                 code = candidate
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         code = None
     if status_code == 401:
         safe_auth = {
