@@ -57,6 +57,73 @@ export type WorkflowDeliveryScopeResult =
   | { ok: true; run_plan_id: number; step_id: string }
   | { ok: false; reason: 'missing' | 'ambiguous' | 'invalid_retained'; message: string }
 
+interface WorkflowStepMirrorEntry {
+  stepId: string
+  ticket: TrackerTicket
+}
+
+function canonicalWorkflowStepMirrors(
+  task: TrackerTask,
+  runPlanId: number,
+  tickets: TrackerTicket[],
+): WorkflowStepMirrorEntry[] {
+  const mirrors: WorkflowStepMirrorEntry[] = []
+  for (const ticket of tickets) {
+    if (
+      ticket.project_id !== task.project_id ||
+      ticket.task_key !== task.key ||
+      ticket.source_kind !== 'workflow' ||
+      ticket.parent_ticket_id !== null ||
+      ticket.parent_ticket_key !== null ||
+      ticket.run_plan_id !== runPlanId ||
+      !isPositiveSafeInt(ticket.run_plan_step_id)
+    ) {
+      continue
+    }
+    const stepId = nonEmptyText(ticket.source_json?.step_id)
+    if (!stepId) continue
+    mirrors.push({ stepId, ticket })
+  }
+  return mirrors
+}
+
+function isRunningWorkflowStepMirror(ticket: TrackerTicket): boolean {
+  // stackos/repositories/tracker/mirrors.py maps both RUNNING and BLOCKED steps
+  // to status 'in-progress', setting blocker_reason only when BLOCKED and
+  // clearing blocker_reason to null whenever a step is RUNNING.
+  return ticket.status === 'in-progress' && !nonEmptyText(ticket.blocker_reason)
+}
+
+function isBlockedWorkflowStepMirror(ticket: TrackerTicket): boolean {
+  return ticket.status === 'in-progress' && nonEmptyText(ticket.blocker_reason) !== null
+}
+
+function selectRunningWorkflowStepMirror(
+  runPlanId: number,
+  mirrors: WorkflowStepMirrorEntry[],
+): WorkflowDeliveryScopeResult {
+  const runningMirrors = mirrors.filter((entry) => isRunningWorkflowStepMirror(entry.ticket))
+  if (runningMirrors.length === 0) {
+    const hasBlockedMirror = mirrors.some((entry) => isBlockedWorkflowStepMirror(entry.ticket))
+    return {
+      ok: false,
+      reason: 'missing',
+      message: hasBlockedMirror
+        ? 'Workflow delivery requires a running (unblocked) workflow step before starting delivery. Resolve the blocked workflow step and reclaim it first.'
+        : 'Workflow delivery requires one running (in-progress) workflow step before starting delivery.',
+    }
+  }
+  if (runningMirrors.length > 1) {
+    return {
+      ok: false,
+      reason: 'ambiguous',
+      message:
+        'Workflow delivery scope is ambiguous because multiple workflow steps are running. Resolve the active workflow step before starting delivery.',
+    }
+  }
+  return { ok: true, run_plan_id: runPlanId, step_id: runningMirrors[0]!.stepId }
+}
+
 export function resolveWorkflowDeliveryScope(
   task: TrackerTask,
   tickets: TrackerTicket[],
@@ -81,7 +148,59 @@ export function resolveWorkflowDeliveryScope(
           'Workflow delivery scope on this task is incomplete or mismatched. Refresh or reconcile the workflow task before starting delivery.',
       }
     }
-    return { ok: true, run_plan_id: retainedPlanId, step_id: retainedStepId }
+    const mirrors = canonicalWorkflowStepMirrors(task, retainedPlanId, tickets)
+    const retainedMatches = mirrors.filter((entry) => entry.stepId === retainedStepId)
+    if (retainedMatches.length > 1) {
+      return {
+        ok: false,
+        reason: 'ambiguous',
+        message:
+          'Workflow delivery scope is ambiguous because multiple workflow step mirrors share the retained step. Refresh or reconcile the workflow task before starting delivery.',
+      }
+    }
+    const retainedMirror = retainedMatches[0] ?? null
+    if (retainedMirror && isRunningWorkflowStepMirror(retainedMirror.ticket)) {
+      return { ok: true, run_plan_id: retainedPlanId, step_id: retainedStepId }
+    }
+    const rawStatus = nonEmptyText(delivery.status)
+    const projectedStatus = taskDeliveryState(task)?.status ?? null
+    const activeDelivery =
+      rawStatus === 'queued' ||
+      rawStatus === 'running' ||
+      projectedStatus === 'queued' ||
+      projectedStatus === 'running'
+    const needsAttention =
+      delivery.needs_attention === true ||
+      nonEmptyText(delivery.uncertain_invocation) !== null ||
+      taskDeliveryState(task)?.needsAttention === true
+    const resumableStatus =
+      !activeDelivery &&
+      !needsAttention &&
+      (rawStatus === 'stopped' ||
+        rawStatus === 'complete' ||
+        (rawStatus === null && (projectedStatus === 'stopped' || projectedStatus === 'complete')))
+    if (retainedMirror && retainedMirror.ticket.status === 'complete' && resumableStatus) {
+      return selectRunningWorkflowStepMirror(retainedPlanId, mirrors)
+    }
+    if (retainedMirror && isBlockedWorkflowStepMirror(retainedMirror.ticket)) {
+      return {
+        ok: false,
+        reason: 'invalid_retained',
+        message: `Retained workflow step "${retainedStepId}" is blocked and cannot start delivery. Resolve the blocker and reclaim that step before starting delivery.`,
+      }
+    }
+    if (retainedMirror) {
+      return {
+        ok: false,
+        reason: 'invalid_retained',
+        message: `Retained workflow step "${retainedStepId}" is currently ${retainedMirror.ticket.status} and is not running. Refresh, reclaim, or reconcile the workflow task before starting delivery.`,
+      }
+    }
+    return {
+      ok: false,
+      reason: 'invalid_retained',
+      message: `Retained workflow step "${retainedStepId}" is not available as a running workflow step on this task. Refresh or reconcile the workflow task before starting delivery.`,
+    }
   }
   if (!isPositiveSafeInt(sourcePlanId)) {
     return {
@@ -90,40 +209,10 @@ export function resolveWorkflowDeliveryScope(
       message: 'Workflow delivery requires a linked run plan and running workflow step.',
     }
   }
-  const runningMirrorSteps: Array<{ stepId: string }> = []
-  for (const ticket of tickets) {
-    if (
-      ticket.project_id !== task.project_id ||
-      ticket.task_key !== task.key ||
-      ticket.source_kind !== 'workflow' ||
-      ticket.parent_ticket_id !== null ||
-      ticket.parent_ticket_key !== null ||
-      ticket.run_plan_id !== sourcePlanId ||
-      !isPositiveSafeInt(ticket.run_plan_step_id) ||
-      ticket.status !== 'in-progress'
-    ) {
-      continue
-    }
-    const stepId = nonEmptyText(ticket.source_json?.step_id)
-    if (!stepId) continue
-    runningMirrorSteps.push({ stepId })
-  }
-  if (runningMirrorSteps.length === 0) {
-    return {
-      ok: false,
-      reason: 'missing',
-      message: 'Workflow delivery requires one running (in-progress) workflow step before starting delivery.',
-    }
-  }
-  if (runningMirrorSteps.length > 1) {
-    return {
-      ok: false,
-      reason: 'ambiguous',
-      message:
-        'Workflow delivery scope is ambiguous because multiple workflow steps are running. Resolve the active workflow step before starting delivery.',
-    }
-  }
-  return { ok: true, run_plan_id: sourcePlanId, step_id: runningMirrorSteps[0]!.stepId }
+  return selectRunningWorkflowStepMirror(
+    sourcePlanId,
+    canonicalWorkflowStepMirrors(task, sourcePlanId, tickets),
+  )
 }
 
 function isClientRejection(cause: unknown): boolean {

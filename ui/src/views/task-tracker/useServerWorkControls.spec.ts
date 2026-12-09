@@ -378,7 +378,78 @@ describe('useServerWorkControls', () => {
     wrapper.unmount()
   })
 
-  it('preserves valid retained workflow recovery scope and rejects missing, ambiguous, or corrupt scope locally', async () => {
+  it('distinguishes blocked mirrors from running mirrors during initial workflow handoff', async () => {
+    const { wrapper, controls } = setup()
+    const workflowTask = makeTask({
+      key: 'workflow-990',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 990, template_key: 'engineering.tracked-delivery' },
+      status: 'in-progress',
+      board_column: 'todo',
+    })
+    const authorizedComputer: ConnectedComputer = {
+      project_id: 7,
+      connection_id: CONN_ID,
+      status: 'authorized',
+      connection_state: 'connected',
+      unresolved_tasks: [],
+    }
+    const blockedSibling = makeTicket({
+      id: 21,
+      key: 'workflow-990-discover',
+      status: 'in-progress',
+      blocker_reason: 'Waiting on credentials',
+      run_plan_step_id: 201,
+      source_json: { run_plan_id: 990, run_plan_step_id: 201, step_id: 'discover' },
+    })
+    const runningMirror = makeTicket({
+      id: 22,
+      key: 'workflow-990-verify-delivery',
+      status: 'in-progress',
+      blocker_reason: null,
+      run_plan_step_id: 202,
+      source_json: { run_plan_id: 990, run_plan_step_id: 202, step_id: 'verify-delivery' },
+    })
+    controls.syncTask(workflowTask.key)
+    callOperation.mockResolvedValueOnce({ items: [authorizedComputer] })
+    await controls.refreshComputers()
+    controls.selectedConnectionId.value = CONN_ID
+
+    // Blocked sibling + running mirror selects the sole running mirror (no false ambiguity).
+    expect(resolveWorkflowDeliveryScope(workflowTask, [blockedSibling, runningMirror])).toEqual({
+      ok: true,
+      run_plan_id: 990,
+      step_id: 'verify-delivery',
+    })
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Workflow delivery queued.' } })
+      .mockResolvedValueOnce({ items: [authorizedComputer] })
+    expect(await controls.startDelivery(workflowTask, [blockedSibling, runningMirror])).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'verify-delivery',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    const callsAfterBlockedSibling = callOperation.mock.calls.length
+
+    // Sole blocked mirror (no running mirror) rejects locally without calling tracker.startDelivery.
+    expect(resolveWorkflowDeliveryScope(workflowTask, [blockedSibling])).toMatchObject({
+      ok: false,
+      reason: 'missing',
+    })
+    expect(await controls.startDelivery(workflowTask, [blockedSibling])).toBe(false)
+    expect(controls.deliveryError.value).toContain('blocked workflow step')
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterBlockedSibling)
+    wrapper.unmount()
+  })
+
+  it('preserves eligible running retained scope, advances past completed retained scope only to a sole running step, and rejects ineligible scope locally', async () => {
     const { wrapper, controls } = setup()
     const baseWorkflow = makeTask({
       key: 'workflow-990',
@@ -399,18 +470,38 @@ describe('useServerWorkControls', () => {
     await controls.refreshComputers()
     controls.selectedConnectionId.value = CONN_ID
 
-    // 1. Valid retained recovery scope is preserved even if no ticket is currently in-progress.
+    // 1. Valid retained recovery scope is preserved when its mirror ticket is currently running (unblocked).
     const retainedTask = {
       ...baseWorkflow,
       metadata_json: { delivery: { status: 'stopped', run_plan_id: 990, step_id: 'deliver' } },
     }
-    const completedOnly = [
-      makeTicket({ id: 1, key: 'workflow-990-plan', status: 'complete', run_plan_step_id: 101, source_json: { step_id: 'plan' } }),
-    ]
+    const completedPlan = makeTicket({
+      id: 1,
+      key: 'workflow-990-plan',
+      status: 'complete',
+      run_plan_step_id: 101,
+      source_json: { step_id: 'plan' },
+    })
+    const runningDeliver = makeTicket({
+      id: 2,
+      key: 'workflow-990-deliver',
+      status: 'in-progress',
+      blocker_reason: null,
+      run_plan_step_id: 102,
+      source_json: { step_id: 'deliver' },
+    })
+    const blockedOther = makeTicket({
+      id: 3,
+      key: 'workflow-990-other',
+      status: 'in-progress',
+      blocker_reason: 'Blocked sibling',
+      run_plan_step_id: 103,
+      source_json: { step_id: 'other' },
+    })
     callOperation
       .mockResolvedValueOnce({ data: { status: 'queued', message: 'Resumed delivery.' } })
       .mockResolvedValueOnce({ items: [authorizedComputer] })
-    expect(await controls.startDelivery(retainedTask, completedOnly)).toBe(true)
+    expect(await controls.startDelivery(retainedTask, [completedPlan, runningDeliver, blockedOther])).toBe(true)
     expect(callOperation).toHaveBeenCalledWith(
       'tracker.startDelivery',
       {
@@ -422,12 +513,118 @@ describe('useServerWorkControls', () => {
       },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
-    const callsAfterRetained = callOperation.mock.calls.length
 
-    // 2. Missing running mirror step (only completed/not-started mirrors or child tickets) rejects locally without calling tracker.startDelivery.
+    // 2. Completed retained scope (discovery complete) with verify-delivery running NEVER submits discovery;
+    // it resolves the sole running unblocked step (verify-delivery) permitted by start_delivery.
+    const staleCompletedRetained = {
+      ...baseWorkflow,
+      metadata_json: { delivery: { status: 'stopped', run_plan_id: 990, step_id: 'discovery' } },
+    }
+    const completedDiscovery = makeTicket({
+      id: 4,
+      key: 'workflow-990-discovery',
+      status: 'complete',
+      run_plan_step_id: 104,
+      source_json: { step_id: 'discovery' },
+    })
+    const runningVerify = makeTicket({
+      id: 5,
+      key: 'workflow-990-verify-delivery',
+      status: 'in-progress',
+      blocker_reason: null,
+      run_plan_step_id: 105,
+      source_json: { step_id: 'verify-delivery' },
+    })
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Started verify-delivery.' } })
+      .mockResolvedValueOnce({ items: [authorizedComputer] })
+    expect(
+      await controls.startDelivery(staleCompletedRetained, [completedDiscovery, blockedOther, runningVerify]),
+    ).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'verify-delivery',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(
+      callOperation.mock.calls.some(
+        ([name, args]) => name === 'tracker.startDelivery' && (args as { step_id?: string })?.step_id === 'discovery',
+      ),
+    ).toBe(false)
+    const callsAfterValidStarts = callOperation.mock.calls.length
+
+    // 3. Completed retained scope with no running step (or multiple running steps) rejects locally.
+    expect(
+      resolveWorkflowDeliveryScope(staleCompletedRetained, [completedDiscovery, blockedOther]),
+    ).toMatchObject({ ok: false, reason: 'missing' })
+    expect(await controls.startDelivery(staleCompletedRetained, [completedDiscovery, blockedOther])).toBe(false)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
+
+    const runningA = makeTicket({ id: 11, key: 'workflow-990-step-a', status: 'in-progress', blocker_reason: null, run_plan_step_id: 201, source_json: { step_id: 'step-a' } })
+    const runningB = makeTicket({ id: 12, key: 'workflow-990-step-b', status: 'in-progress', blocker_reason: null, run_plan_step_id: 202, source_json: { step_id: 'step-b' } })
+    expect(
+      resolveWorkflowDeliveryScope(staleCompletedRetained, [completedDiscovery, runningA, runningB]),
+    ).toMatchObject({ ok: false, reason: 'ambiguous' })
+    expect(await controls.startDelivery(staleCompletedRetained, [completedDiscovery, runningA, runningB])).toBe(false)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
+
+    // 4. Ineligible retained scope (missing mirror, blocked retained mirror, failed retained mirror, or active delivery)
+    // rejects locally without submitting the stale step or guessing another step.
+    expect(resolveWorkflowDeliveryScope(retainedTask, [completedPlan])).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(retainedTask, [completedPlan])).toBe(false)
+
+    const blockedRetainedMirror = makeTicket({
+      id: 13,
+      key: 'workflow-990-deliver',
+      status: 'in-progress',
+      blocker_reason: 'Blocked on fixture',
+      run_plan_step_id: 102,
+      source_json: { step_id: 'deliver' },
+    })
+    expect(resolveWorkflowDeliveryScope(retainedTask, [blockedRetainedMirror, runningVerify])).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(retainedTask, [blockedRetainedMirror, runningVerify])).toBe(false)
+    expect(controls.deliveryError.value).toContain('blocked')
+
+    const failedRetainedMirror = makeTicket({
+      id: 14,
+      key: 'workflow-990-deliver',
+      status: 'failed',
+      run_plan_step_id: 102,
+      source_json: { step_id: 'deliver' },
+    })
+    expect(resolveWorkflowDeliveryScope(retainedTask, [failedRetainedMirror, runningVerify])).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(retainedTask, [failedRetainedMirror, runningVerify])).toBe(false)
+
+    const activeDeliveryTask = {
+      ...baseWorkflow,
+      metadata_json: { delivery: { status: 'running', run_plan_id: 990, step_id: 'discovery' } },
+    }
+    expect(resolveWorkflowDeliveryScope(activeDeliveryTask, [completedDiscovery, runningVerify])).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(activeDeliveryTask, [completedDiscovery, runningVerify])).toBe(false)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
+
+    // 5. Missing running mirror step (only completed/not-started mirrors or child tickets) rejects locally without calling tracker.startDelivery.
     const childOnly = [
       makeTicket({
-        id: 5,
+        id: 15,
         key: 'child-only',
         source_kind: 'manual',
         parent_ticket_id: 99,
@@ -437,26 +634,24 @@ describe('useServerWorkControls', () => {
         source_json: { step_id: 'deliver' },
       }),
     ]
-    expect(resolveWorkflowDeliveryScope(baseWorkflow, [...completedOnly, ...childOnly])).toMatchObject({
+    expect(resolveWorkflowDeliveryScope(baseWorkflow, [completedPlan, ...childOnly])).toMatchObject({
       ok: false,
       reason: 'missing',
     })
-    expect(await controls.startDelivery(baseWorkflow, [...completedOnly, ...childOnly])).toBe(false)
+    expect(await controls.startDelivery(baseWorkflow, [completedPlan, ...childOnly])).toBe(false)
     expect(controls.deliveryError.value).toContain('running (in-progress) workflow step')
-    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
 
-    // 3. Ambiguous running mirror steps reject locally without calling tracker.startDelivery.
-    const runningA = makeTicket({ id: 11, key: 'workflow-990-step-a', status: 'in-progress', run_plan_step_id: 201, source_json: { step_id: 'step-a' } })
-    const runningB = makeTicket({ id: 12, key: 'workflow-990-step-b', status: 'in-progress', run_plan_step_id: 202, source_json: { step_id: 'step-b' } })
+    // 6. Ambiguous running mirror steps reject locally without calling tracker.startDelivery.
     expect(resolveWorkflowDeliveryScope(baseWorkflow, [runningA, runningB])).toMatchObject({
       ok: false,
       reason: 'ambiguous',
     })
     expect(await controls.startDelivery(baseWorkflow, [runningA, runningB])).toBe(false)
     expect(controls.deliveryError.value).toContain('ambiguous')
-    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
 
-    // 4. Incomplete or mismatched retained delivery scope rejects locally without guessing another step.
+    // 7. Incomplete or mismatched retained delivery scope rejects locally without guessing another step.
     const mismatchedRetained = {
       ...baseWorkflow,
       metadata_json: { delivery: { status: 'stopped', run_plan_id: 991, step_id: 'deliver' } },
@@ -467,7 +662,7 @@ describe('useServerWorkControls', () => {
     })
     expect(await controls.startDelivery(mismatchedRetained, [runningA])).toBe(false)
     expect(controls.deliveryError.value).toContain('incomplete or mismatched')
-    expect(callOperation).toHaveBeenCalledTimes(callsAfterRetained)
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterValidStarts)
     wrapper.unmount()
   })
 })
