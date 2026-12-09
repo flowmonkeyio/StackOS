@@ -369,6 +369,10 @@ _DARWIN_PROC_BSDINFO_SIZE = 136
 _DARWIN_LIBSYSTEM: Any | None = None
 
 
+class _ProcessDiscoveryError(RuntimeError):
+    """Raised when live process-tree discovery cannot prove an empty descendant set."""
+
+
 @dataclass(frozen=True)
 class _ProcessIdentity:
     """Verified process identity combining pid, ppid, pgid, and start timestamp."""
@@ -384,7 +388,12 @@ def _darwin_libsystem() -> Any | None:
     if sys.platform != "darwin":
         return None
     if _DARWIN_LIBSYSTEM is None:
-        _DARWIN_LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        try:
+            _DARWIN_LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        except OSError as exc:
+            raise _ProcessDiscoveryError(
+                f"Unable to load Darwin libSystem for process discovery: {exc}"
+            ) from exc
     return _DARWIN_LIBSYSTEM
 
 
@@ -393,16 +402,22 @@ def _read_process_identity(pid: int) -> _ProcessIdentity | None:
     if pid <= 0 or os.name != "posix":
         return None
     if sys.platform == "darwin":
-        lib = _darwin_libsystem()
+        try:
+            lib = _darwin_libsystem()
+        except _ProcessDiscoveryError:
+            return None
         if lib is not None:
             buf = ctypes.create_string_buffer(_DARWIN_PROC_BSDINFO_SIZE)
-            ret = lib.proc_pidinfo(
-                ctypes.c_int(pid),
-                ctypes.c_int(_DARWIN_PROC_PIDTBSDINFO),
-                ctypes.c_uint64(0),
-                buf,
-                ctypes.c_int(_DARWIN_PROC_BSDINFO_SIZE),
-            )
+            try:
+                ret = lib.proc_pidinfo(
+                    ctypes.c_int(pid),
+                    ctypes.c_int(_DARWIN_PROC_PIDTBSDINFO),
+                    ctypes.c_uint64(0),
+                    buf,
+                    ctypes.c_int(_DARWIN_PROC_BSDINFO_SIZE),
+                )
+            except OSError:
+                return None
             if ret == _DARWIN_PROC_BSDINFO_SIZE:
                 pbi_pid, pbi_ppid = struct.unpack_from("=II", buf.raw, 12)
                 pbi_pgid = struct.unpack_from("=I", buf.raw, 100)[0]
@@ -455,15 +470,20 @@ def _read_process_identity(pid: int) -> _ProcessIdentity | None:
 
 
 def _list_child_pids(parent_pid: int) -> list[int]:
-    """List direct child PIDs of ``parent_pid`` (including separate-session children)."""
-    if parent_pid <= 0 or os.name != "posix":
-        return []
+    """List direct child PIDs of ``parent_pid``; raise on discovery failure, never guess empty."""
+    if parent_pid <= 0:
+        raise _ProcessDiscoveryError(f"Invalid parent pid={parent_pid} for child discovery")
+    if os.name != "posix":
+        raise _ProcessDiscoveryError("Process-tree child discovery requires POSIX")
     if sys.platform == "darwin":
         lib = _darwin_libsystem()
-        if lib is not None:
-            capacity = 128
-            while capacity <= 16384:
-                buf = (ctypes.c_int32 * capacity)()
+        if lib is None:
+            raise _ProcessDiscoveryError("Darwin libSystem unavailable for child discovery")
+        capacity = 128
+        while capacity <= 16384:
+            buf = (ctypes.c_int32 * capacity)()
+            ctypes.set_errno(0)
+            try:
                 count = int(
                     lib.proc_listchildpids(
                         ctypes.c_int(parent_pid),
@@ -471,16 +491,31 @@ def _list_child_pids(parent_pid: int) -> list[int]:
                         ctypes.sizeof(buf),
                     )
                 )
-                if count <= 0:
-                    return []
-                if count < capacity:
-                    return [int(buf[idx]) for idx in range(count) if int(buf[idx]) > 0]
-                capacity *= 2
-            return []
+            except OSError as exc:
+                raise _ProcessDiscoveryError(
+                    f"proc_listchildpids({parent_pid}) failed: {exc}"
+                ) from exc
+            err = ctypes.get_errno()
+            if count < 0 or err != 0:
+                raise _ProcessDiscoveryError(
+                    f"proc_listchildpids({parent_pid}) failed with code={count}, errno={err}"
+                )
+            if count == 0:
+                return []
+            if count < capacity:
+                return [int(buf[idx]) for idx in range(count) if int(buf[idx]) > 0]
+            capacity *= 2
+        raise _ProcessDiscoveryError(
+            f"proc_listchildpids({parent_pid}) exceeded max buffer capacity ({capacity})"
+        )
     proc_root = Path("/proc")
     if proc_root.is_dir():
         children: list[int] = []
-        for entry in proc_root.iterdir():
+        try:
+            entries = list(proc_root.iterdir())
+        except OSError as exc:
+            raise _ProcessDiscoveryError(f"Unable to enumerate /proc: {exc}") from exc
+        for entry in entries:
             if not entry.name.isdigit():
                 continue
             ident = _read_process_identity(int(entry.name))
@@ -495,10 +530,12 @@ def _list_child_pids(parent_pid: int) -> list[int]:
             timeout=2.0,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _ProcessDiscoveryError(f"ps child discovery failed: {exc}") from exc
     if result.returncode != 0:
-        return []
+        raise _ProcessDiscoveryError(
+            f"ps child discovery exited with code {result.returncode}: {result.stderr.strip()}"
+        )
     discovered: list[int] = []
     for line in result.stdout.splitlines():
         parts = line.split()
@@ -532,7 +569,7 @@ def _collect_descendant_identities(
     *,
     exclude_pids: frozenset[int] = frozenset(),
 ) -> dict[int, _ProcessIdentity]:
-    """Recursively collect all descendant process identities of ``root_pid``."""
+    """Recursively collect only verified descendant process identities of ``root_pid``."""
     protected = exclude_pids | _ancestor_pids(os.getpid())
     discovered: dict[int, _ProcessIdentity] = {}
     queue: deque[int] = deque([root_pid])
@@ -544,50 +581,23 @@ def _collect_descendant_identities(
                 continue
             visited.add(child_pid)
             ident = _read_process_identity(child_pid)
-            if ident is not None:
-                discovered[child_pid] = ident
-                queue.append(child_pid)
+            if ident is None:
+                try:
+                    os.kill(child_pid, 0)
+                except ProcessLookupError:
+                    continue
+                except PermissionError as exc:
+                    raise _ProcessDiscoveryError(
+                        f"Permission denied inspecting live child pid={child_pid}: {exc}"
+                    ) from exc
+                raise _ProcessDiscoveryError(
+                    f"Unable to read verified identity for live child pid={child_pid}"
+                )
+            if ident.ppid != parent:
+                continue
+            discovered[child_pid] = ident
+            queue.append(child_pid)
     return discovered
-
-
-def _discover_scoped_marker_processes(
-    markers: tuple[str, ...],
-    *,
-    exclude_pids: frozenset[int] = frozenset(),
-) -> dict[int, _ProcessIdentity]:
-    """Host defense-in-depth scan for reparented fixture children carrying unique temp paths."""
-    if not markers or os.name != "posix":
-        return {}
-    try:
-        result = subprocess.run(
-            ["ps", "-axo", "pid=,command="],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    if result.returncode != 0:
-        return {}
-    protected = exclude_pids | _ancestor_pids(os.getpid())
-    found: dict[int, _ProcessIdentity] = {}
-    for line in result.stdout.splitlines():
-        parts = line.strip().split(maxsplit=1)
-        if len(parts) < 2:
-            continue
-        try:
-            pid_val = int(parts[0])
-        except ValueError:
-            continue
-        if pid_val <= 1 or pid_val in protected:
-            continue
-        command_line = parts[1]
-        if any(marker in command_line for marker in markers):
-            ident = _read_process_identity(pid_val)
-            if ident is not None:
-                found[pid_val] = ident
-    return found
 
 
 def _is_process_group_retired(
@@ -739,7 +749,7 @@ def _retire_single_process(
 
 
 class _ManagedDaemon:
-    """Lifecycle wrapper for an isolated ``stackos serve`` subprocess and its native children."""
+    """Lifecycle wrapper for an isolated ``stackos serve`` subprocess and its owned descendants."""
 
     def __init__(
         self,
@@ -750,7 +760,6 @@ class _ManagedDaemon:
         codex_home: Path | None = None,
         command: list[str] | None = None,
         env: dict[str, str] | None = None,
-        path_markers: tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.env_file = env_file.resolve()
@@ -760,10 +769,10 @@ class _ManagedDaemon:
             list(command) if command is not None else [sys.executable, "-m", "stackos", "serve"]
         )
         self._explicit_env = dict(env) if env is not None else None
-        self.path_markers = tuple(m for m in path_markers if m)
         self.process: subprocess.Popen[bytes] | None = None
         self._daemon_identity: _ProcessIdentity | None = None
         self._tracked_descendants: dict[int, _ProcessIdentity] = {}
+        self._last_discovery_error: str | None = None
         self._log_handle: Any | None = None
 
     def is_running(self) -> bool:
@@ -787,27 +796,79 @@ class _ManagedDaemon:
         )
         self._daemon_identity = _read_process_identity(self.process.pid)
         self._tracked_descendants = {}
+        self._last_discovery_error = None
 
     def snapshot_descendants(
         self,
         *,
         exclude_pids: frozenset[int] = frozenset(),
     ) -> dict[int, _ProcessIdentity]:
-        """Record exact identities of any current descendants (including separate-session kids)."""
+        """Record exact identities of verified descendants (never arbitrary argv matches)."""
         proc = self.process
-        own_exclude = set(exclude_pids)
-        if proc is not None:
-            own_exclude.add(proc.pid)
-            if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
+            try:
                 tree = _collect_descendant_identities(proc.pid, exclude_pids=exclude_pids)
-                self._tracked_descendants.update(tree)
-        if self.path_markers:
-            scoped = _discover_scoped_marker_processes(
-                self.path_markers,
-                exclude_pids=frozenset(own_exclude),
-            )
-            self._tracked_descendants.update(scoped)
+            except (_ProcessDiscoveryError, OSError) as exc:
+                self._last_discovery_error = str(exc)
+                raise _ProcessDiscoveryError(
+                    f"{self.name} descendant discovery failed: {exc}"
+                ) from exc
+            if proc.poll() is not None:
+                msg = (
+                    f"{self.name} exited (code={proc.returncode}) during descendant discovery; "
+                    "cannot prove final descendant set"
+                )
+                self._last_discovery_error = msg
+                raise _ProcessDiscoveryError(msg)
+            self._last_discovery_error = None
+            self._tracked_descendants.update(tree)
         return dict(self._tracked_descendants)
+
+    def _retire_snapshot(
+        self,
+        snapshot: dict[int, _ProcessIdentity],
+        *,
+        daemon_pid: int | None,
+        daemon_pgid: int | None,
+        timeout: float,
+    ) -> list[str]:
+        separate_groups: dict[int, list[_ProcessIdentity]] = {}
+        same_group: list[_ProcessIdentity] = []
+        for ident in snapshot.values():
+            if daemon_pid is not None and ident.pid == daemon_pid:
+                continue
+            if ident.pgid != daemon_pgid and ident.pgid != os.getpgrp():
+                separate_groups.setdefault(ident.pgid, []).append(ident)
+            else:
+                same_group.append(ident)
+
+        pass_errors: list[str] = []
+        for pgid, members in sorted(separate_groups.items()):
+            leader = next((m for m in members if m.pid == pgid), None)
+            retired, err = _retire_process_group(
+                pgid,
+                leader_ident=leader,
+                member_idents=members,
+                timeout=timeout,
+            )
+            if retired:
+                for member in members:
+                    self._tracked_descendants.pop(member.pid, None)
+            else:
+                pass_errors.append(
+                    f"{self.name} descendant group pgid={pgid}: {err or 'unconfirmed'}"
+                )
+
+        for ident in same_group:
+            retired, err = _retire_single_process(ident, timeout=timeout)
+            if retired:
+                self._tracked_descendants.pop(ident.pid, None)
+            else:
+                pass_errors.append(
+                    f"{self.name} descendant pid={ident.pid}: {err or 'unconfirmed'}"
+                )
+
+        return pass_errors
 
     def retire_descendants(
         self,
@@ -815,63 +876,69 @@ class _ManagedDaemon:
         timeout: float = 8.0,
         exclude_pids: frozenset[int] = frozenset(),
     ) -> tuple[bool, str | None]:
-        """Retire all tracked and active descendant processes/groups and confirm exit."""
+        """Retire all verified owned descendants; fail closed on discovery unavailability."""
         daemon_pid = self.process.pid if self.process is not None else None
         daemon_pgid = (
             self._daemon_identity.pgid if self._daemon_identity is not None else daemon_pid
         )
         errors: list[str] = []
+        discovery_errors: list[str] = []
         deadline = time.monotonic() + timeout
 
+        if self.process is not None and self.process.poll() is not None:
+            discovery_errors.append(
+                f"{self.name} exited unexpectedly (code={self.process.returncode}) "
+                "before final descendant inspection"
+            )
+        if self._last_discovery_error is not None and (
+            self.process is None or self.process.poll() is not None
+        ):
+            discovery_errors.append(
+                f"{self.name} prior descendant discovery failed: {self._last_discovery_error}"
+            )
+
         while True:
-            snapshot = self.snapshot_descendants(exclude_pids=exclude_pids)
+            try:
+                snapshot = self.snapshot_descendants(exclude_pids=exclude_pids)
+            except (_ProcessDiscoveryError, OSError) as exc:
+                discovery_errors.append(str(exc))
+                if self._tracked_descendants:
+                    remaining_budget = max(0.5, min(deadline - time.monotonic(), 4.0))
+                    errors.extend(
+                        self._retire_snapshot(
+                            dict(self._tracked_descendants),
+                            daemon_pid=daemon_pid,
+                            daemon_pgid=daemon_pgid,
+                            timeout=remaining_budget,
+                        )
+                    )
+                return False, "; ".join([*discovery_errors, *errors])
+
             if not snapshot:
-                return (len(errors) == 0, "; ".join(errors) or None)
+                combined = [*discovery_errors, *errors]
+                return (len(combined) == 0, "; ".join(combined) or None)
 
-            separate_groups: dict[int, list[_ProcessIdentity]] = {}
-            same_group: list[_ProcessIdentity] = []
-            for ident in snapshot.values():
-                if daemon_pid is not None and ident.pid == daemon_pid:
-                    continue
-                if ident.pgid != daemon_pgid and ident.pgid != os.getpgrp():
-                    separate_groups.setdefault(ident.pgid, []).append(ident)
-                else:
-                    same_group.append(ident)
-
-            pass_errors: list[str] = []
             remaining_budget = max(0.5, min(deadline - time.monotonic(), 4.0))
-            for pgid, members in sorted(separate_groups.items()):
-                leader = next((m for m in members if m.pid == pgid), None)
-                retired, err = _retire_process_group(
-                    pgid,
-                    leader_ident=leader,
-                    member_idents=members,
-                    timeout=remaining_budget,
-                )
-                if retired:
-                    for member in members:
-                        self._tracked_descendants.pop(member.pid, None)
-                else:
-                    pass_errors.append(
-                        f"{self.name} descendant group pgid={pgid}: {err or 'unconfirmed'}"
-                    )
-
-            for ident in same_group:
-                retired, err = _retire_single_process(ident, timeout=remaining_budget)
-                if retired:
-                    self._tracked_descendants.pop(ident.pid, None)
-                else:
-                    pass_errors.append(
-                        f"{self.name} descendant pid={ident.pid}: {err or 'unconfirmed'}"
-                    )
-
+            pass_errors = self._retire_snapshot(
+                snapshot,
+                daemon_pid=daemon_pid,
+                daemon_pgid=daemon_pgid,
+                timeout=remaining_budget,
+            )
             if pass_errors:
                 errors.extend(pass_errors)
-                return False, "; ".join(errors)
+                return False, "; ".join([*discovery_errors, *errors])
 
             # Rescan once to confirm no late-forked descendant survived.
-            if not self.snapshot_descendants(exclude_pids=exclude_pids):
-                return True, None
+            try:
+                remaining = self.snapshot_descendants(exclude_pids=exclude_pids)
+            except (_ProcessDiscoveryError, OSError) as exc:
+                discovery_errors.append(str(exc))
+                return False, "; ".join([*discovery_errors, *errors])
+
+            if not remaining:
+                combined = [*discovery_errors, *errors]
+                return (len(combined) == 0, "; ".join(combined) or None)
             if time.monotonic() >= deadline:
                 leftover = sorted(self._tracked_descendants.keys())
                 return (
@@ -885,12 +952,20 @@ class _ManagedDaemon:
         timeout: float = 15.0,
         exclude_pids: frozenset[int] = frozenset(),
     ) -> tuple[bool, str | None]:
-        """Retire separate-session descendants and the daemon's own process group."""
+        """Retire verified owned descendants and the daemon's own process group."""
         errors: list[str] = []
         proc = self.process
 
-        # Capture descendants BEFORE signaling the daemon so ppid lineage is intact.
-        captured_before_stop = self.snapshot_descendants(exclude_pids=exclude_pids)
+        # Capture verified descendants BEFORE signaling the daemon so ppid lineage is intact.
+        exited_unexpectedly = proc is not None and proc.poll() is not None
+        if exited_unexpectedly and proc is not None:
+            errors.append(f"{self.name} exited unexpectedly (code={proc.returncode}) before stop()")
+        try:
+            captured_before_stop = self.snapshot_descendants(exclude_pids=exclude_pids)
+        except (_ProcessDiscoveryError, OSError) as exc:
+            errors.append(f"{self.name} pre-stop descendant discovery failed: {exc}")
+            captured_before_stop = dict(self._tracked_descendants)
+
         if self._tracked_descendants:
             # First pass stops active separate-session children; any unreaped zombie is
             # re-verified below after the parent daemon exits and PID 1 reaps it.
@@ -906,21 +981,27 @@ class _ManagedDaemon:
                 ident for ident in captured_before_stop.values() if ident.pgid == pgid
             ]
             if proc.poll() is None:
-                if pgid > 1 and pgid != os.getpgrp():
-                    with suppress(ProcessLookupError):
+                try:
+                    if pgid > 1 and pgid != os.getpgrp():
                         os.killpg(pgid, signal.SIGTERM)
-                else:
-                    with suppress(ProcessLookupError):
+                    else:
                         proc.send_signal(signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                except OSError as exc:
+                    errors.append(f"{self.name} SIGTERM failed: {exc}")
                 try:
                     proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    if pgid > 1 and pgid != os.getpgrp():
-                        with suppress(ProcessLookupError):
+                    try:
+                        if pgid > 1 and pgid != os.getpgrp():
                             os.killpg(pgid, signal.SIGKILL)
-                    else:
-                        with suppress(ProcessLookupError):
+                        else:
                             proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    except OSError as exc:
+                        errors.append(f"{self.name} SIGKILL failed: {exc}")
                     with suppress(subprocess.TimeoutExpired):
                         proc.wait(timeout=5.0)
 
@@ -945,13 +1026,20 @@ class _ManagedDaemon:
                 self._daemon_identity = None
 
         # Final verification of all tracked separate-session descendants after daemon exit.
-        if self._tracked_descendants or self.path_markers:
+        if self._tracked_descendants:
             desc_ok, desc_err = self.retire_descendants(
                 timeout=min(timeout / 2.0, 5.0),
                 exclude_pids=exclude_pids,
             )
             if not desc_ok:
                 errors.append(desc_err or f"{self.name} descendant retirement unconfirmed")
+
+        if self._last_discovery_error is not None and not any(
+            self._last_discovery_error in entry for entry in errors
+        ):
+            errors.append(
+                f"{self.name} descendant discovery unconfirmed: {self._last_discovery_error}"
+            )
 
         if self.process is None and self._log_handle is not None:
             with suppress(OSError):
@@ -983,7 +1071,8 @@ def _wait_until(
     last_error: str | None = None
     while time.monotonic() < deadline:
         for daemon in daemons:
-            daemon.snapshot_descendants()
+            with suppress(_ProcessDiscoveryError):
+                daemon.snapshot_descendants()
             if daemon.process is not None and daemon.process.poll() is not None:
                 raise AssertionError(
                     f"{daemon.name} exited unexpectedly (code={daemon.process.returncode}) "
@@ -1116,12 +1205,21 @@ def _run_live_teardown(
     server_pid = server_daemon.process.pid if server_daemon.process is not None else None
     server_exclude = frozenset({server_pid}) if server_pid is not None else frozenset()
 
+    def _safe_is_running(daemon: _ManagedDaemon) -> bool:
+        try:
+            return daemon.is_running()
+        except Exception as exc:
+            teardown_errors.append(
+                f"Checking {daemon.name} liveness failed: {type(exc).__name__}: {exc}"
+            )
+            return False
+
     # Phase 1: Retire active work through canonical owners BEFORE disconnecting or stopping.
     if (
         owner_server_client is not None
         and owner_project_id is not None
         and upload_plan_id is not None
-        and server_daemon.is_running()
+        and _safe_is_running(server_daemon)
     ):
         try:
             abort_resp = owner_server_client.post(
@@ -1142,7 +1240,7 @@ def _run_live_teardown(
                     f"HTTP runPlan.abort({upload_plan_id}) failed with "
                     f"status={abort_resp.status_code}: {abort_resp.text[:300]}"
                 )
-        except httpx.HTTPError as exc:
+        except Exception as exc:
             teardown_errors.append(
                 f"HTTP runPlan.abort({upload_plan_id}) raised {type(exc).__name__}: {exc}"
             )
@@ -1152,13 +1250,18 @@ def _run_live_teardown(
     project_ids = [pid for pid, _ in created_projects]
     settle_deadline = time.monotonic() + settle_timeout
     while True:
-        native_retired_ok, native_retire_err = runtime_daemon.retire_descendants(
-            timeout=min(settle_timeout, 6.0),
-            exclude_pids=server_exclude,
-        )
+        try:
+            native_retired_ok, native_retire_err = runtime_daemon.retire_descendants(
+                timeout=min(settle_timeout, 6.0),
+                exclude_pids=server_exclude,
+            )
+        except Exception as exc:
+            native_retired_ok = False
+            native_retire_err = f"{type(exc).__name__}: {exc}"
+            break
         if not native_retired_ok:
             break
-        if not server_daemon.is_running() or not project_ids:
+        if not _safe_is_running(server_daemon) or not project_ids:
             break
         try:
             active_deliveries = _has_active_delivery_tasks(engine, project_ids)
@@ -1190,12 +1293,21 @@ def _run_live_teardown(
 
     # Phase 2: Disconnect binding only after native retirement is confirmed.
     connection_file = runtime_state / "connection.json"
-    if owner_project_id is not None and connection_file.exists():
+    connection_exists = False
+    if owner_project_id is not None:
+        try:
+            connection_exists = connection_file.exists()
+        except OSError as exc:
+            teardown_errors.append(
+                f"Checking local connection file {connection_file} failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
+    if owner_project_id is not None and connection_exists:
         if not native_retired_ok:
             teardown_errors.append(
                 "Skipped stackos disconnect because native child retirement was unconfirmed"
             )
-        elif not server_daemon.is_running():
+        elif not _safe_is_running(server_daemon):
             teardown_errors.append(
                 "Skipped stackos disconnect because server daemon was not running; "
                 "local connection.json remained"
@@ -1228,11 +1340,20 @@ def _run_live_teardown(
             except Exception as exc:
                 teardown_errors.append(f"stackos disconnect failed: {type(exc).__name__}: {exc}")
 
-    # Phase 3: Stop both daemons with full process-group + separate-session verification.
-    runtime_ok, runtime_err = runtime_daemon.stop(exclude_pids=server_exclude)
+    # Phase 3: Stop both daemons independently with exception isolation.
+    try:
+        runtime_ok, runtime_err = runtime_daemon.stop(exclude_pids=server_exclude)
+    except Exception as exc:
+        runtime_ok = False
+        runtime_err = f"{type(exc).__name__}: {exc}"
     if not runtime_ok:
         teardown_errors.append(f"runtime daemon stop unconfirmed: {runtime_err}")
-    server_ok, server_err = server_daemon.stop()
+
+    try:
+        server_ok, server_err = server_daemon.stop()
+    except Exception as exc:
+        server_ok = False
+        server_err = f"{type(exc).__name__}: {exc}"
     if not server_ok:
         teardown_errors.append(f"server daemon stop unconfirmed: {server_err}")
     processes_retired = native_retired_ok and runtime_ok and server_ok
@@ -1527,7 +1648,6 @@ def test_node_g_live_end_to_end_flow(
         env_file=runtime_env,
         log_path=work_root / "logs" / "runtime.log",
         codex_home=codex_home,
-        path_markers=(str(runtime_env), str(repo_dir), str(codex_home)),
     )
 
     suffix = uuid4().hex[:10]
@@ -2525,7 +2645,8 @@ def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
         "gemini": {"exists": False, "entries": {}},
     }
 
-    # Part A: Real parent daemon spawns a start_new_session=True native child + grandchild.
+    # Part A: Real parent daemon spawns a start_new_session=True native child + grandchild,
+    # while an unrelated sibling referencing the exact fixture paths stays excluded (F1a).
     pid_file = tmp_path / "spawned-pids.txt"
     parent_script = (
         "import pathlib, subprocess, sys, time\n"
@@ -2562,6 +2683,17 @@ def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
         command=[sys.executable, "-c", "import time; time.sleep(60)"],
         env=dict(os.environ),
     )
+    unrelated_sibling = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+            "--unrelated-observer",
+            str(runtime_env),
+            str(tmp_path),
+        ],
+        start_new_session=True,
+    )
     settings_a = _dummy_supabase_settings(tmp_path / "case-a")
     settings_a.ensure_dirs()
     engine_a = make_engine(settings_a.db_path)
@@ -2585,6 +2717,12 @@ def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
         assert os.getpgid(child_pid) == child_pid
         assert child_pid != parent_pid
         assert os.getpgid(grandchild_pid) == child_pid
+
+        # F1a: Unrelated sibling referencing fixture paths must never enter tracked descendants.
+        tracked_now = runtime_daemon.snapshot_descendants()
+        assert child_pid in tracked_now
+        assert grandchild_pid in tracked_now
+        assert unrelated_sibling.pid not in tracked_now
 
         disconnect_observed_child_dead: list[bool] = []
 
@@ -2630,7 +2768,14 @@ def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
                 os.killpg(retired_pgid, 0)
         with pytest.raises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
+        # F1a: Unrelated sibling referencing runtime.env & tmp_path stayed alive and untouched.
+        assert unrelated_sibling.poll() is None
+        os.kill(unrelated_sibling.pid, 0)
     finally:
+        with suppress(ProcessLookupError):
+            os.killpg(unrelated_sibling.pid, signal.SIGKILL)
+        with suppress(subprocess.TimeoutExpired):
+            unrelated_sibling.wait(timeout=5.0)
         server_daemon.stop(timeout=3.0)
         runtime_daemon.stop(timeout=3.0)
         engine_a.dispose()
@@ -2847,9 +2992,158 @@ def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
     finally:
         engine_c_final.dispose()
 
+    # Part D (F1b): Discovery unavailability MUST fail closed (never treated as empty set),
+    # retain dependent state, and still execute independent cleanup with a surviving child.
+    if sys.platform == "darwin":
+
+        class _FailingLib:
+            @staticmethod
+            def proc_listchildpids(*_args: Any) -> int:
+                return -1
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sys.modules[__name__], "_darwin_libsystem", lambda: _FailingLib())
+            with pytest.raises(_ProcessDiscoveryError, match="code=-1"):
+                _list_child_pids(os.getpid())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "freebsd")
+        patch.setattr(Path, "is_dir", lambda _self: False)
+        patch.setattr(
+            subprocess,
+            "run",
+            lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError("ps denied")),
+        )
+        with pytest.raises(_ProcessDiscoveryError, match="ps child discovery failed"):
+            _list_child_pids(os.getpid())
+
+    disc_pid_file = tmp_path / "disc-fail-child.txt"
+    disc_daemon = _ManagedDaemon(
+        name="sandbox-disc-fail",
+        env_file=runtime_env,
+        log_path=tmp_path / "logs" / "sandbox-disc-fail.log",
+        command=[sys.executable, "-c", unreaped_script, str(disc_pid_file)],
+        env=dict(os.environ),
+    )
+    disc_server = _ManagedDaemon(
+        name="sandbox-disc-server",
+        env_file=runtime_env,
+        log_path=tmp_path / "logs" / "sandbox-disc-server.log",
+        command=[sys.executable, "-c", "import time; time.sleep(60)"],
+        env=dict(os.environ),
+    )
+    settings_d = _dummy_supabase_settings(tmp_path / "case-d")
+    settings_d.ensure_dirs()
+    engine_d = make_engine(settings_d.db_path)
+    SQLModel.metadata.create_all(engine_d)
+    with Session(engine_d) as session:
+        proj_d = (
+            ProjectRepository(session)
+            .create(slug="disc-fail-retained", name="Disc Fail Retained", domain="example.test")
+            .data
+        )
+        session.add(_dummy_user_session("user-d1", "tok-disc-1"))
+        session.commit()
+        proj_d_id, proj_d_slug = proj_d.id, proj_d.slug
+
+    _write_private_file(connection_file, "{}")
+    disc_child_pid: int | None = None
+    disc_server.start()
+    disc_daemon.start()
+    try:
+        # Wait for the separate-session child WITHOUT passing disc_daemon to daemons=
+        # so _tracked_descendants stays empty before the simulated discovery failure.
+        _wait_until(
+            "separate-session child spawn for F1b",
+            lambda: (
+                disc_pid_file.is_file()
+                and disc_pid_file.read_text(encoding="utf-8").strip().isdigit()
+            ),
+            timeout=10.0,
+            interval=0.05,
+        )
+        disc_child_pid = int(disc_pid_file.read_text(encoding="utf-8").strip())
+        assert os.getpgid(disc_child_pid) == disc_child_pid
+
+        disc_disconnect_calls: list[int] = []
+        disc_auth_calls: list[str] = []
+        disc_home_checked = False
+
+        def check_home_d() -> dict[str, Any]:
+            nonlocal disc_home_checked
+            disc_home_checked = True
+            return home_snapshot
+
+        def record_disc_disconnect(pid: int) -> subprocess.CompletedProcess[str]:
+            disc_disconnect_calls.append(pid)
+            return subprocess.CompletedProcess(args=["disconnect"], returncode=0)
+
+        def fail_list_children(_parent_pid: int) -> list[int]:
+            raise _ProcessDiscoveryError("simulated proc_listchildpids failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sys.modules[__name__], "_list_child_pids", fail_list_children)
+            retire_ok, retire_err = disc_daemon.retire_descendants(timeout=1.0)
+            assert retire_ok is False
+            assert retire_err is not None
+            assert "simulated proc_listchildpids failure" in retire_err
+            os.killpg(disc_child_pid, 0)  # Child is genuinely still alive!
+
+            with pytest.raises(AssertionError) as exc_d:
+                _run_live_teardown(
+                    server_settings=settings_d,
+                    engine=engine_d,
+                    server_daemon=disc_server,
+                    runtime_daemon=disc_daemon,
+                    runtime_env=runtime_env,
+                    runtime_state=runtime_state,
+                    codex_home=None,
+                    created_projects=[(proj_d_id, proj_d_slug)],
+                    created_user_ids=["user-d1"],
+                    owner_project_id=proj_d_id,
+                    upload_plan_id=None,
+                    owner_server_client=None,
+                    foreign_server_client=None,
+                    home_before=home_snapshot,
+                    settle_timeout=1.0,
+                    auth_transport=_recording_auth_transport(disc_auth_calls, status_code=204),
+                    disconnect_fn=record_disc_disconnect,
+                    snapshot_host_homes_fn=check_home_d,
+                )
+
+        err_d = str(exc_d.value)
+        assert "simulated proc_listchildpids failure" in err_d
+        assert "Skipped stackos disconnect" in err_d
+        assert "Retained project state" in err_d
+        assert disc_disconnect_calls == []
+        assert disc_auth_calls == ["user-d1"]
+        assert disc_home_checked is True
+        assert disc_server.is_running() is False
+
+        verify_d = make_engine(settings_d.db_path)
+        try:
+            with Session(verify_d) as session:
+                assert session.get(Project, proj_d_id) is not None
+                assert (
+                    session.exec(
+                        select(UserSession).where(UserSession.user_id == "user-d1")
+                    ).first()
+                    is None
+                )
+        finally:
+            verify_d.dispose()
+    finally:
+        if disc_child_pid is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(disc_child_pid, signal.SIGKILL)
+        disc_server.stop(timeout=3.0)
+        disc_daemon.stop(timeout=3.0)
+        engine_d.dispose()
+
 
 def test_delete_supabase_user_verifies_status_and_teardown_accumulates_failures(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Bounded sandbox proof for F2: strict Auth cleanup verification and error accumulation."""
     settings = _dummy_supabase_settings(tmp_path / "auth-unit")
@@ -2980,3 +3274,128 @@ def test_delete_supabase_user_verifies_status_and_teardown_accumulates_failures(
             )
     finally:
         verify_engine.dispose()
+
+    # F2 process-phase exception isolation: raised OSError from retire_descendants and raised
+    # PermissionError from runtime.stop MUST NOT abort server.stop, engine.dispose, Auth
+    # deletions, or host-home integrity checks.
+    def _assert_process_exception_isolation(
+        failure_kind: str,
+        exc_to_raise: Exception,
+        target_method: str,
+    ) -> None:
+        case_settings = _dummy_supabase_settings(tmp_path / f"proc-exc-{failure_kind}")
+        case_settings.ensure_dirs()
+        case_engine = make_engine(case_settings.db_path)
+        SQLModel.metadata.create_all(case_engine)
+        with Session(case_engine) as session:
+            session.add(_dummy_user_session(f"user-{failure_kind}", f"tok-{failure_kind}"))
+            session.commit()
+
+        case_state = tmp_path / f"state-{failure_kind}"
+        case_state.mkdir(parents=True, exist_ok=True)
+        _write_private_file(case_state / "connection.json", "{}")
+
+        case_runtime = _ManagedDaemon(
+            name=f"rt-{failure_kind}",
+            env_file=runtime_env,
+            log_path=tmp_path / "logs" / f"rt-{failure_kind}.log",
+        )
+        case_server = _ManagedDaemon(
+            name=f"srv-{failure_kind}",
+            env_file=runtime_env,
+            log_path=tmp_path / "logs" / f"srv-{failure_kind}.log",
+        )
+
+        observed_events: list[str] = []
+
+        def _raise_exc(*_args: Any, **_kwargs: Any) -> Any:
+            observed_events.append(f"raised:{target_method}")
+            raise exc_to_raise
+
+        def _record_rt_stop(*_args: Any, **_kwargs: Any) -> tuple[bool, str | None]:
+            observed_events.append("runtime.stop")
+            return True, None
+
+        def _record_srv_stop(*_args: Any, **_kwargs: Any) -> tuple[bool, str | None]:
+            observed_events.append("server.stop")
+            return True, None
+
+        def _record_project_delete(
+            _session: Session, _settings: Settings, _pid: int, _slug: str
+        ) -> Any:
+            observed_events.append("project.delete")
+            raise AssertionError("project.delete must not run when process retirement failed")
+
+        def _record_disconnect(_pid: int) -> subprocess.CompletedProcess[str]:
+            observed_events.append("disconnect")
+            return subprocess.CompletedProcess(args=["disconnect"], returncode=0)
+
+        def _record_home() -> dict[str, Any]:
+            observed_events.append("home.check")
+            return home_before
+
+        auth_deleted: list[str] = []
+        with monkeypatch.context() as patch:
+            if target_method == "retire_descendants":
+                patch.setattr(case_runtime, "retire_descendants", _raise_exc)
+                patch.setattr(case_runtime, "stop", _record_rt_stop)
+            else:
+                patch.setattr(case_runtime, "stop", _raise_exc)
+            patch.setattr(case_server, "stop", _record_srv_stop)
+
+            with pytest.raises(AssertionError) as proc_exc_info:
+                _run_live_teardown(
+                    server_settings=case_settings,
+                    engine=case_engine,
+                    server_daemon=case_server,
+                    runtime_daemon=case_runtime,
+                    runtime_env=runtime_env,
+                    runtime_state=case_state,
+                    codex_home=None,
+                    created_projects=[(77, f"retained-{failure_kind}")],
+                    created_user_ids=[f"user-{failure_kind}"],
+                    owner_project_id=77,
+                    upload_plan_id=None,
+                    owner_server_client=None,
+                    foreign_server_client=None,
+                    home_before=home_before,
+                    settle_timeout=1.0,
+                    auth_transport=_recording_auth_transport(auth_deleted, status_code=204),
+                    delete_project_fn=_record_project_delete,
+                    disconnect_fn=_record_disconnect,
+                    snapshot_host_homes_fn=_record_home,
+                )
+
+        proc_err_msg = str(proc_exc_info.value)
+        assert str(exc_to_raise) in proc_err_msg
+        assert "Retained project state" in proc_err_msg
+        assert "server.stop" in observed_events
+        assert "home.check" in observed_events
+        assert "project.delete" not in observed_events
+        if target_method == "retire_descendants":
+            assert "runtime.stop" in observed_events
+            assert "disconnect" not in observed_events
+        assert auth_deleted == [f"user-{failure_kind}"]
+
+        verify_case = make_engine(case_settings.db_path)
+        try:
+            with Session(verify_case) as session:
+                assert (
+                    session.exec(
+                        select(UserSession).where(UserSession.user_id == f"user-{failure_kind}")
+                    ).first()
+                    is None
+                )
+        finally:
+            verify_case.dispose()
+
+    _assert_process_exception_isolation(
+        "retire_oserror",
+        OSError("simulated discovery OSError"),
+        "retire_descendants",
+    )
+    _assert_process_exception_isolation(
+        "stop_eperm",
+        PermissionError("simulated stop EPERM"),
+        "stop",
+    )
