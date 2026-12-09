@@ -175,30 +175,34 @@ STACKOS_TEST_POSTGRES_ENV_FILE=/private/tmp/stackos-dev-a/server.env \
   .venv/bin/python -m pytest tests/integration/test_node_g_live_flow.py -q -n0
 ```
 
-That live suite isolates itself without touching host configs or standalone state:
-it writes `STACKOS_NATIVE_MCP_CONFIG_REF` inside a disposable `0600` `runtime.env`
-(never mixed as a process environment override alongside `STACKOS_ENV_FILE`),
-initializes a temporary `CODEX_HOME/config.toml` with a base `[mcp_servers.stackos]`
-entry plus a clean `mcp_config_ref` TOML overriding only `args`/`cwd` (copying only
-read-only auth credentials and verifying `~/.codex` and `~/.gemini` remain untouched),
-and starts/claims a separate single-step `run_plan` granting `["artifact.upload"]`
-(keeping `run_plan_id` detached from the ordinary task `tracker.startDelivery` and
-passing top-level `run_id` on `toolbox.call`). It covers real Supabase Auth + PG17,
-`stackos connect`, real Codex delivery and independent Codex review, connected
-`mcp-bridge` `artifact.upload`, Desktop Catalogue SHA-256 download,
-reconnect/reconcile without replay, foreign-user zero-mutation denials,
-session-switch cleanup, and clean teardown.
+That source-tree live suite runs isolated `stackos serve` server/runtime processes
+and HTTP Desktop Catalogue requests without touching host configs, standalone state,
+or any `.app` bundle: it writes `STACKOS_NATIVE_MCP_CONFIG_REF` inside a disposable
+`0600` `runtime.env` (never mixed as a process environment override alongside
+`STACKOS_ENV_FILE`), initializes a temporary `CODEX_HOME/config.toml` with a base
+`[mcp_servers.stackos]` entry plus a clean `mcp_config_ref` TOML overriding only
+`args`/`cwd` (copying only read-only auth credentials and verifying `~/.codex` and
+`~/.gemini` remain untouched), and starts/claims a separate single-step `run_plan`
+granting `["artifact.upload"]` (keeping `run_plan_id` detached from the ordinary task
+`tracker.startDelivery` and passing top-level `run_id` on `toolbox.call`). It covers
+real Supabase Auth + PG17, `stackos connect`, real Codex delivery and independent
+Codex review, connected `mcp-bridge` `artifact.upload`, Desktop Catalogue SHA-256
+download, reconnect/reconcile without replay, foreign-user zero-mutation denials,
+session-switch cleanup, and clean teardown; it does not build, launch, or verify a
+`.app` bundle.
 
 Auth and runtime startup owners consume the same selected settings.
 Selecting a server/runtime role refuses the standalone SQLite path. Existing
 standalone settings remain available for the current installation and isolated
 source test fixtures.
 No install, launchd, host registration or installed-app change is part of this
-preparation. Isolated unsigned `desktop/dist/mac-arm64/StackOS.app` payload
-verification (launching the unsigned development bundle against a disposable
-`STACKOS_ENV_FILE` fixture) is distinct from replacing `/Applications/StackOS.app`
-or performing a signed/notarized installed upgrade; the `server` branch remains
-separate from `main`, and hosted deployment (`workflow-798`) has not been executed.
+preparation. Separately building and verifying an isolated unsigned
+`desktop/dist/mac-arm64/StackOS.app` payload (launching the unsigned development
+bundle against a disposable `STACKOS_ENV_FILE` fixture) proves only that isolated
+unsigned bundle and is distinct from both source live-fixture execution and
+replacing `/Applications/StackOS.app` or performing a signed/notarized installed
+upgrade; the `server` branch remains separate from `main`, and hosted deployment
+(`workflow-798`) has not been executed.
 See the [current server feature map](server-placement.md).
 
 ### Browser and desktop server sign-in

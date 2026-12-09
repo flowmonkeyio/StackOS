@@ -17,6 +17,7 @@ explicitly prepared disposable local Supabase ``server.env`` file so default
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import hashlib
 import json
 import os
@@ -25,12 +26,15 @@ import shlex
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
 import tomllib
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -38,19 +42,23 @@ from uuid import uuid4
 import httpx
 import pytest
 import tomlkit
+from pydantic import SecretStr
 from sqlalchemy import delete
-from sqlmodel import Session, col, select
+from sqlmodel import Session, SQLModel, col, select
 
 from stackos.config import Settings, get_settings
-from stackos.db.connection import make_settings_engine
+from stackos.db.connection import make_engine, make_settings_engine
 from stackos.db.migrate import upgrade_to_head
 from stackos.db.model_auth import UserSession
-from stackos.db.models import Artifact, Run, RunStatus, TrackerTask
+from stackos.db.models import Artifact, Project, TrackerTask
 from stackos.host_mcp.adapters import codex as codex_adapter
+from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.toml_config import read_mcp_config_ref
 from stackos.local_runtime.connection import LocalConnectionStore
 from stackos.project_cleanup import ProjectCleanupService
+from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.tracker import TrackerRepository
+from stackos.task_delivery import abort_run_plan
 
 _SETTINGS_FIELD_ENV_KEYS: frozenset[str] = frozenset(
     f"STACKOS_{name.upper()}" for name in Settings.model_fields
@@ -356,8 +364,382 @@ def _load_settings_from_env_file(
         return get_settings()
 
 
+_DARWIN_PROC_PIDTBSDINFO = 3
+_DARWIN_PROC_BSDINFO_SIZE = 136
+_DARWIN_LIBSYSTEM: Any | None = None
+
+
+@dataclass(frozen=True)
+class _ProcessIdentity:
+    """Verified process identity combining pid, ppid, pgid, and start timestamp."""
+
+    pid: int
+    ppid: int
+    pgid: int
+    start_key: str
+
+
+def _darwin_libsystem() -> Any | None:
+    global _DARWIN_LIBSYSTEM
+    if sys.platform != "darwin":
+        return None
+    if _DARWIN_LIBSYSTEM is None:
+        _DARWIN_LIBSYSTEM = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    return _DARWIN_LIBSYSTEM
+
+
+def _read_process_identity(pid: int) -> _ProcessIdentity | None:
+    """Read exact process identity without relying on /bin/ps when native APIs exist."""
+    if pid <= 0 or os.name != "posix":
+        return None
+    if sys.platform == "darwin":
+        lib = _darwin_libsystem()
+        if lib is not None:
+            buf = ctypes.create_string_buffer(_DARWIN_PROC_BSDINFO_SIZE)
+            ret = lib.proc_pidinfo(
+                ctypes.c_int(pid),
+                ctypes.c_int(_DARWIN_PROC_PIDTBSDINFO),
+                ctypes.c_uint64(0),
+                buf,
+                ctypes.c_int(_DARWIN_PROC_BSDINFO_SIZE),
+            )
+            if ret == _DARWIN_PROC_BSDINFO_SIZE:
+                pbi_pid, pbi_ppid = struct.unpack_from("=II", buf.raw, 12)
+                pbi_pgid = struct.unpack_from("=I", buf.raw, 100)[0]
+                start_sec, start_usec = struct.unpack_from("=QQ", buf.raw, 120)
+                if pbi_pid == pid:
+                    return _ProcessIdentity(
+                        pid=int(pbi_pid),
+                        ppid=int(pbi_ppid),
+                        pgid=int(pbi_pgid),
+                        start_key=f"{start_sec}.{start_usec:06d}",
+                    )
+            return None
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.is_file():
+        try:
+            text = proc_stat.read_text(encoding="utf-8", errors="replace")
+            tail = text[text.rfind(")") + 2 :].split()
+            return _ProcessIdentity(
+                pid=pid,
+                ppid=int(tail[1]),
+                pgid=int(tail[2]),
+                start_key=str(tail[19]),
+            )
+        except (OSError, ValueError, IndexError):
+            return None
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "ppid=,pgid=,lstart="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    parts = result.stdout.strip().split(maxsplit=2)
+    if len(parts) < 3:
+        return None
+    try:
+        return _ProcessIdentity(
+            pid=pid,
+            ppid=int(parts[0]),
+            pgid=int(parts[1]),
+            start_key=parts[2].strip(),
+        )
+    except ValueError:
+        return None
+
+
+def _list_child_pids(parent_pid: int) -> list[int]:
+    """List direct child PIDs of ``parent_pid`` (including separate-session children)."""
+    if parent_pid <= 0 or os.name != "posix":
+        return []
+    if sys.platform == "darwin":
+        lib = _darwin_libsystem()
+        if lib is not None:
+            capacity = 128
+            while capacity <= 16384:
+                buf = (ctypes.c_int32 * capacity)()
+                count = int(
+                    lib.proc_listchildpids(
+                        ctypes.c_int(parent_pid),
+                        buf,
+                        ctypes.sizeof(buf),
+                    )
+                )
+                if count <= 0:
+                    return []
+                if count < capacity:
+                    return [int(buf[idx]) for idx in range(count) if int(buf[idx]) > 0]
+                capacity *= 2
+            return []
+    proc_root = Path("/proc")
+    if proc_root.is_dir():
+        children: list[int] = []
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            ident = _read_process_identity(int(entry.name))
+            if ident is not None and ident.ppid == parent_pid:
+                children.append(ident.pid)
+        return children
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,ppid="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    discovered: list[int] = []
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            try:
+                pid_val, ppid_val = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            if ppid_val == parent_pid:
+                discovered.append(pid_val)
+    return discovered
+
+
+def _ancestor_pids(pid: int) -> frozenset[int]:
+    """Collect ``pid`` and its ancestor chain so teardown never signals the test harness."""
+    ancestors: set[int] = set()
+    current = pid
+    for _ in range(64):
+        if current <= 1 or current in ancestors:
+            break
+        ancestors.add(current)
+        ident = _read_process_identity(current)
+        if ident is None or ident.ppid <= 1:
+            break
+        current = ident.ppid
+    return frozenset(ancestors)
+
+
+def _collect_descendant_identities(
+    root_pid: int,
+    *,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> dict[int, _ProcessIdentity]:
+    """Recursively collect all descendant process identities of ``root_pid``."""
+    protected = exclude_pids | _ancestor_pids(os.getpid())
+    discovered: dict[int, _ProcessIdentity] = {}
+    queue: deque[int] = deque([root_pid])
+    visited: set[int] = {root_pid}
+    while queue:
+        parent = queue.popleft()
+        for child_pid in _list_child_pids(parent):
+            if child_pid in visited or child_pid in protected:
+                continue
+            visited.add(child_pid)
+            ident = _read_process_identity(child_pid)
+            if ident is not None:
+                discovered[child_pid] = ident
+                queue.append(child_pid)
+    return discovered
+
+
+def _discover_scoped_marker_processes(
+    markers: tuple[str, ...],
+    *,
+    exclude_pids: frozenset[int] = frozenset(),
+) -> dict[int, _ProcessIdentity]:
+    """Host defense-in-depth scan for reparented fixture children carrying unique temp paths."""
+    if not markers or os.name != "posix":
+        return {}
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode != 0:
+        return {}
+    protected = exclude_pids | _ancestor_pids(os.getpid())
+    found: dict[int, _ProcessIdentity] = {}
+    for line in result.stdout.splitlines():
+        parts = line.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            continue
+        try:
+            pid_val = int(parts[0])
+        except ValueError:
+            continue
+        if pid_val <= 1 or pid_val in protected:
+            continue
+        command_line = parts[1]
+        if any(marker in command_line for marker in markers):
+            ident = _read_process_identity(pid_val)
+            if ident is not None:
+                found[pid_val] = ident
+    return found
+
+
+def _is_process_group_retired(
+    pgid: int,
+    leader_ident: _ProcessIdentity | None,
+    *,
+    ps_identity: dict[str, Any] | None = None,
+) -> tuple[bool, str | None]:
+    """Confirm process group exit fail-closed via ESRCH and identity observation."""
+    if ps_identity is not None:
+        observed = ManagedProcessControl.observe_identity(ps_identity)
+        if observed != "stopped":
+            return False, f"pgid={pgid} observed state={observed}"
+    if leader_ident is not None:
+        try:
+            os.kill(leader_ident.pid, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            return False, f"permission denied probing pid={leader_ident.pid}: {exc}"
+        else:
+            current = _read_process_identity(leader_ident.pid)
+            if current == leader_ident:
+                return False, f"leader pid={leader_ident.pid} still alive"
+            if current is not None and current.pgid == pgid:
+                return False, f"changed_native_owner pid={leader_ident.pid} in pgid={pgid}"
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True, None
+    except PermissionError as exc:
+        return False, f"permission denied probing pgid={pgid}: {exc}"
+    return False, f"surviving process group pgid={pgid}"
+
+
+def _retire_process_group(
+    pgid: int,
+    *,
+    leader_ident: _ProcessIdentity | None,
+    member_idents: list[_ProcessIdentity],
+    timeout: float = 5.0,
+) -> tuple[bool, str | None]:
+    """Retire one verified process group via TERM -> wait -> KILL and confirm ESRCH."""
+    if os.name != "posix":
+        return False, "process-group retirement requires POSIX"
+    if pgid <= 1 or pgid == os.getpgrp():
+        return False, f"refusing to signal protected process group pgid={pgid}"
+
+    ps_identity = (
+        ManagedProcessControl._identity(leader_ident.pid)
+        if leader_ident is not None and leader_ident.pid == pgid
+        else None
+    )
+    retired, detail = _is_process_group_retired(pgid, leader_ident, ps_identity=ps_identity)
+    if retired:
+        return True, None
+
+    tracked = ([leader_ident] if leader_ident is not None else []) + list(member_idents)
+
+    def _verify_group_ownership() -> tuple[bool, str | None]:
+        if leader_ident is not None:
+            current_leader = _read_process_identity(leader_ident.pid)
+            if current_leader is not None and current_leader != leader_ident:
+                return False, f"changed_native_owner pid={leader_ident.pid}; refusing to signal"
+            if current_leader == leader_ident:
+                return True, None
+        for ident in tracked:
+            current = _read_process_identity(ident.pid)
+            if current == ident:
+                return True, None
+        return False, f"surviving_native_group pgid={pgid} without verified matching identity"
+
+    last_detail = detail
+    for sig, wait_budget in ((signal.SIGTERM, timeout), (signal.SIGKILL, min(timeout, 3.0))):
+        retired, last_detail = _is_process_group_retired(
+            pgid, leader_ident, ps_identity=ps_identity
+        )
+        if retired:
+            return True, None
+        owned, own_err = _verify_group_ownership()
+        if not owned:
+            return False, own_err
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            return False, f"permission denied signaling pgid={pgid} with {sig.name}: {exc}"
+        deadline = time.monotonic() + wait_budget
+        while time.monotonic() < deadline:
+            retired, last_detail = _is_process_group_retired(
+                pgid, leader_ident, ps_identity=ps_identity
+            )
+            if retired:
+                return True, None
+            time.sleep(0.05)
+
+    retired, last_detail = _is_process_group_retired(pgid, leader_ident, ps_identity=ps_identity)
+    return retired, None if retired else (last_detail or f"pgid={pgid} did not retire")
+
+
+def _retire_single_process(
+    ident: _ProcessIdentity,
+    *,
+    timeout: float = 5.0,
+) -> tuple[bool, str | None]:
+    """Retire one verified PID sharing its parent's process group."""
+    if os.name != "posix":
+        return False, "process retirement requires POSIX"
+    if ident.pid <= 1 or ident.pid in _ancestor_pids(os.getpid()):
+        return False, f"refusing to signal protected pid={ident.pid}"
+
+    def _exited() -> tuple[bool, str | None]:
+        try:
+            os.kill(ident.pid, 0)
+        except ProcessLookupError:
+            return True, None
+        except PermissionError as exc:
+            return False, f"permission denied probing pid={ident.pid}: {exc}"
+        current = _read_process_identity(ident.pid)
+        if current is None:
+            return False, f"pid={ident.pid} still present (unreaped/zombie)"
+        if current != ident:
+            return True, None
+        return False, f"pid={ident.pid} still alive"
+
+    done, _detail = _exited()
+    if done:
+        return True, None
+    for sig, wait_budget in ((signal.SIGTERM, timeout), (signal.SIGKILL, min(timeout, 3.0))):
+        done, _detail = _exited()
+        if done:
+            return True, None
+        if _read_process_identity(ident.pid) != ident:
+            return _exited()
+        try:
+            os.kill(ident.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError as exc:
+            return False, f"permission denied signaling pid={ident.pid} with {sig.name}: {exc}"
+        deadline = time.monotonic() + wait_budget
+        while time.monotonic() < deadline:
+            done, _detail = _exited()
+            if done:
+                return True, None
+            time.sleep(0.05)
+    return _exited()
+
+
 class _ManagedDaemon:
-    """Lifecycle wrapper for an isolated ``stackos serve`` subprocess."""
+    """Lifecycle wrapper for an isolated ``stackos serve`` subprocess and its native children."""
 
     def __init__(
         self,
@@ -366,43 +748,221 @@ class _ManagedDaemon:
         env_file: Path,
         log_path: Path,
         codex_home: Path | None = None,
+        command: list[str] | None = None,
+        env: dict[str, str] | None = None,
+        path_markers: tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.env_file = env_file.resolve()
         self.log_path = log_path
         self.codex_home = codex_home
+        self.command = (
+            list(command) if command is not None else [sys.executable, "-m", "stackos", "serve"]
+        )
+        self._explicit_env = dict(env) if env is not None else None
+        self.path_markers = tuple(m for m in path_markers if m)
         self.process: subprocess.Popen[bytes] | None = None
+        self._daemon_identity: _ProcessIdentity | None = None
+        self._tracked_descendants: dict[int, _ProcessIdentity] = {}
         self._log_handle: Any | None = None
+
+    def is_running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
 
     def start(self) -> None:
         assert self.process is None or self.process.poll() is not None
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log_handle = self.log_path.open("ab")
+        proc_env = (
+            dict(self._explicit_env)
+            if self._explicit_env is not None
+            else _clean_subprocess_env(self.env_file, codex_home=self.codex_home)
+        )
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "stackos", "serve"],
-            env=_clean_subprocess_env(self.env_file, codex_home=self.codex_home),
+            self.command,
+            env=proc_env,
             stdout=self._log_handle,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        self._daemon_identity = _read_process_identity(self.process.pid)
+        self._tracked_descendants = {}
 
-    def stop(self, *, timeout: float = 15.0) -> None:
+    def snapshot_descendants(
+        self,
+        *,
+        exclude_pids: frozenset[int] = frozenset(),
+    ) -> dict[int, _ProcessIdentity]:
+        """Record exact identities of any current descendants (including separate-session kids)."""
         proc = self.process
-        if proc is not None and proc.poll() is None:
-            with suppress(ProcessLookupError):
-                proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                with suppress(ProcessLookupError):
-                    proc.kill()
-                with suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=5.0)
-        self.process = None
-        if self._log_handle is not None:
+        own_exclude = set(exclude_pids)
+        if proc is not None:
+            own_exclude.add(proc.pid)
+            if proc.poll() is None:
+                tree = _collect_descendant_identities(proc.pid, exclude_pids=exclude_pids)
+                self._tracked_descendants.update(tree)
+        if self.path_markers:
+            scoped = _discover_scoped_marker_processes(
+                self.path_markers,
+                exclude_pids=frozenset(own_exclude),
+            )
+            self._tracked_descendants.update(scoped)
+        return dict(self._tracked_descendants)
+
+    def retire_descendants(
+        self,
+        *,
+        timeout: float = 8.0,
+        exclude_pids: frozenset[int] = frozenset(),
+    ) -> tuple[bool, str | None]:
+        """Retire all tracked and active descendant processes/groups and confirm exit."""
+        daemon_pid = self.process.pid if self.process is not None else None
+        daemon_pgid = (
+            self._daemon_identity.pgid if self._daemon_identity is not None else daemon_pid
+        )
+        errors: list[str] = []
+        deadline = time.monotonic() + timeout
+
+        while True:
+            snapshot = self.snapshot_descendants(exclude_pids=exclude_pids)
+            if not snapshot:
+                return (len(errors) == 0, "; ".join(errors) or None)
+
+            separate_groups: dict[int, list[_ProcessIdentity]] = {}
+            same_group: list[_ProcessIdentity] = []
+            for ident in snapshot.values():
+                if daemon_pid is not None and ident.pid == daemon_pid:
+                    continue
+                if ident.pgid != daemon_pgid and ident.pgid != os.getpgrp():
+                    separate_groups.setdefault(ident.pgid, []).append(ident)
+                else:
+                    same_group.append(ident)
+
+            pass_errors: list[str] = []
+            remaining_budget = max(0.5, min(deadline - time.monotonic(), 4.0))
+            for pgid, members in sorted(separate_groups.items()):
+                leader = next((m for m in members if m.pid == pgid), None)
+                retired, err = _retire_process_group(
+                    pgid,
+                    leader_ident=leader,
+                    member_idents=members,
+                    timeout=remaining_budget,
+                )
+                if retired:
+                    for member in members:
+                        self._tracked_descendants.pop(member.pid, None)
+                else:
+                    pass_errors.append(
+                        f"{self.name} descendant group pgid={pgid}: {err or 'unconfirmed'}"
+                    )
+
+            for ident in same_group:
+                retired, err = _retire_single_process(ident, timeout=remaining_budget)
+                if retired:
+                    self._tracked_descendants.pop(ident.pid, None)
+                else:
+                    pass_errors.append(
+                        f"{self.name} descendant pid={ident.pid}: {err or 'unconfirmed'}"
+                    )
+
+            if pass_errors:
+                errors.extend(pass_errors)
+                return False, "; ".join(errors)
+
+            # Rescan once to confirm no late-forked descendant survived.
+            if not self.snapshot_descendants(exclude_pids=exclude_pids):
+                return True, None
+            if time.monotonic() >= deadline:
+                leftover = sorted(self._tracked_descendants.keys())
+                return (
+                    False,
+                    f"{self.name} descendants still present after timeout: pids={leftover}",
+                )
+
+    def stop(
+        self,
+        *,
+        timeout: float = 15.0,
+        exclude_pids: frozenset[int] = frozenset(),
+    ) -> tuple[bool, str | None]:
+        """Retire separate-session descendants and the daemon's own process group."""
+        errors: list[str] = []
+        proc = self.process
+
+        # Capture descendants BEFORE signaling the daemon so ppid lineage is intact.
+        captured_before_stop = self.snapshot_descendants(exclude_pids=exclude_pids)
+        if self._tracked_descendants:
+            # First pass stops active separate-session children; any unreaped zombie is
+            # re-verified below after the parent daemon exits and PID 1 reaps it.
+            self.retire_descendants(
+                timeout=min(timeout / 2.0, 5.0),
+                exclude_pids=exclude_pids,
+            )
+
+        if proc is not None:
+            daemon_ident = self._daemon_identity or _read_process_identity(proc.pid)
+            pgid = daemon_ident.pgid if daemon_ident is not None else proc.pid
+            same_group_members = [
+                ident for ident in captured_before_stop.values() if ident.pgid == pgid
+            ]
+            if proc.poll() is None:
+                if pgid > 1 and pgid != os.getpgrp():
+                    with suppress(ProcessLookupError):
+                        os.killpg(pgid, signal.SIGTERM)
+                else:
+                    with suppress(ProcessLookupError):
+                        proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    if pgid > 1 and pgid != os.getpgrp():
+                        with suppress(ProcessLookupError):
+                            os.killpg(pgid, signal.SIGKILL)
+                    else:
+                        with suppress(ProcessLookupError):
+                            proc.kill()
+                    with suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=5.0)
+
+            if proc.poll() is None:
+                errors.append(f"{self.name} root pid={proc.pid} did not exit")
+            elif pgid > 1 and pgid != os.getpgrp():
+                group_members = [
+                    *([daemon_ident] if daemon_ident is not None else []),
+                    *same_group_members,
+                ]
+                retired, err = _retire_process_group(
+                    pgid,
+                    leader_ident=daemon_ident,
+                    member_idents=group_members,
+                    timeout=min(timeout / 2.0, 5.0),
+                )
+                if not retired:
+                    errors.append(f"{self.name} group pgid={pgid}: {err or 'unconfirmed'}")
+
+            if proc.poll() is not None:
+                self.process = None
+                self._daemon_identity = None
+
+        # Final verification of all tracked separate-session descendants after daemon exit.
+        if self._tracked_descendants or self.path_markers:
+            desc_ok, desc_err = self.retire_descendants(
+                timeout=min(timeout / 2.0, 5.0),
+                exclude_pids=exclude_pids,
+            )
+            if not desc_ok:
+                errors.append(desc_err or f"{self.name} descendant retirement unconfirmed")
+
+        if self.process is None and self._log_handle is not None:
             with suppress(OSError):
                 self._log_handle.close()
             self._log_handle = None
+
+        return (len(errors) == 0, "; ".join(errors) or None)
+
+    def assert_stopped(self, *, timeout: float = 15.0) -> None:
+        retired, err = self.stop(timeout=timeout)
+        assert retired, err
 
     def tail_log(self, max_chars: int = 4000) -> str:
         if not self.log_path.is_file():
@@ -423,6 +983,7 @@ def _wait_until(
     last_error: str | None = None
     while time.monotonic() < deadline:
         for daemon in daemons:
+            daemon.snapshot_descendants()
             if daemon.process is not None and daemon.process.poll() is not None:
                 raise AssertionError(
                     f"{daemon.name} exited unexpectedly (code={daemon.process.returncode}) "
@@ -477,18 +1038,316 @@ def _create_supabase_user(
     return str(response.json()["id"])
 
 
-def _delete_supabase_user(settings: Settings, user_id: str) -> None:
+def _delete_supabase_user(
+    settings: Settings,
+    user_id: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> None:
+    """Delete a synthetic Supabase Auth user and fail closed on transport or HTTP errors."""
     if settings.supabase_url is None or settings.supabase_service_role_key is None:
-        return
-    service_key = settings.supabase_service_role_key.get_secret_value()
-    with suppress(httpx.HTTPError), httpx.Client(timeout=15.0, trust_env=False) as client:
-        client.delete(
-            f"{settings.supabase_url}/auth/v1/admin/users/{user_id}",
-            headers={
-                "apikey": service_key,
-                "Authorization": f"Bearer {service_key}",
-            },
+        raise RuntimeError(
+            f"Cannot delete Supabase Auth user {user_id}: Supabase admin settings are missing"
         )
+    service_key = settings.supabase_service_role_key.get_secret_value()
+    try:
+        with httpx.Client(timeout=15.0, trust_env=False, transport=transport) as client:
+            response = client.delete(
+                f"{settings.supabase_url}/auth/v1/admin/users/{user_id}",
+                headers={
+                    "apikey": service_key,
+                    "Authorization": f"Bearer {service_key}",
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Transport error deleting Supabase Auth user {user_id}: {exc}") from exc
+    if response.status_code not in {200, 204, 404}:
+        raise RuntimeError(
+            f"Supabase Auth user {user_id} deletion failed with HTTP "
+            f"{response.status_code}: {response.text[:300]}"
+        )
+
+
+def _has_active_delivery_tasks(engine: Any, project_ids: list[int]) -> list[tuple[int, str, str]]:
+    """Read-only check for active delivery state; never mutates tracker rows."""
+    if not project_ids:
+        return []
+    active: list[tuple[int, str, str]] = []
+    with Session(engine) as session:
+        rows = session.exec(
+            select(TrackerTask).where(col(TrackerTask.project_id).in_(project_ids))
+        ).all()
+        for task_row in rows:
+            delivery = (task_row.metadata_json or {}).get("delivery")
+            if isinstance(delivery, dict):
+                status = delivery.get("status")
+                if status in {"queued", "running"}:
+                    active.append((task_row.project_id, task_row.key, str(status)))
+    return active
+
+
+def _run_live_teardown(
+    *,
+    server_settings: Settings,
+    engine: Any,
+    server_daemon: _ManagedDaemon,
+    runtime_daemon: _ManagedDaemon,
+    runtime_env: Path,
+    runtime_state: Path,
+    codex_home: Path | None,
+    created_projects: list[tuple[int, str]],
+    created_user_ids: list[str],
+    owner_project_id: int | None,
+    upload_plan_id: int | None,
+    owner_server_client: httpx.Client | None,
+    foreign_server_client: httpx.Client | None,
+    home_before: dict[str, Any],
+    forbidden_sqlite_paths: tuple[Path, ...] = (),
+    primary_error: BaseException | None = None,
+    settle_timeout: float = 15.0,
+    auth_transport: httpx.BaseTransport | None = None,
+    delete_project_fn: Callable[[Session, Settings, int, str], Any] | None = None,
+    disconnect_fn: Callable[[int], subprocess.CompletedProcess[str]] | None = None,
+    snapshot_host_homes_fn: Callable[[], dict[str, Any]] = _snapshot_host_homes,
+) -> None:
+    """Run every teardown phase independently, never masking unconfirmed active work."""
+    teardown_errors: list[str] = []
+    upload_plan_aborted = upload_plan_id is None
+    server_pid = server_daemon.process.pid if server_daemon.process is not None else None
+    server_exclude = frozenset({server_pid}) if server_pid is not None else frozenset()
+
+    # Phase 1: Retire active work through canonical owners BEFORE disconnecting or stopping.
+    if (
+        owner_server_client is not None
+        and owner_project_id is not None
+        and upload_plan_id is not None
+        and server_daemon.is_running()
+    ):
+        try:
+            abort_resp = owner_server_client.post(
+                "/api/v1/operations/runPlan.abort/call",
+                json={
+                    "arguments": {
+                        "project_id": owner_project_id,
+                        "run_plan_id": upload_plan_id,
+                        "reason": "Node G live E2E teardown",
+                        "response_mode": "raw",
+                    }
+                },
+            )
+            if abort_resp.status_code == 200:
+                upload_plan_aborted = True
+            else:
+                teardown_errors.append(
+                    f"HTTP runPlan.abort({upload_plan_id}) failed with "
+                    f"status={abort_resp.status_code}: {abort_resp.text[:300]}"
+                )
+        except httpx.HTTPError as exc:
+            teardown_errors.append(
+                f"HTTP runPlan.abort({upload_plan_id}) raised {type(exc).__name__}: {exc}"
+            )
+
+    native_retired_ok = True
+    native_retire_err: str | None = None
+    project_ids = [pid for pid, _ in created_projects]
+    settle_deadline = time.monotonic() + settle_timeout
+    while True:
+        native_retired_ok, native_retire_err = runtime_daemon.retire_descendants(
+            timeout=min(settle_timeout, 6.0),
+            exclude_pids=server_exclude,
+        )
+        if not native_retired_ok:
+            break
+        if not server_daemon.is_running() or not project_ids:
+            break
+        try:
+            active_deliveries = _has_active_delivery_tasks(engine, project_ids)
+        except Exception as exc:
+            teardown_errors.append(
+                f"Active delivery inspection failed during teardown: {type(exc).__name__}: {exc}"
+            )
+            break
+        if not active_deliveries:
+            break
+        if time.monotonic() >= settle_deadline:
+            break
+        time.sleep(0.25)
+
+    if not native_retired_ok:
+        teardown_errors.append(
+            f"Active native child retirement unconfirmed: {native_retire_err or 'unknown'}"
+        )
+
+    for client_name, client in (
+        ("owner_server_client", owner_server_client),
+        ("foreign_server_client", foreign_server_client),
+    ):
+        if client is not None:
+            try:
+                client.close()
+            except Exception as exc:
+                teardown_errors.append(f"Closing {client_name} failed: {type(exc).__name__}: {exc}")
+
+    # Phase 2: Disconnect binding only after native retirement is confirmed.
+    connection_file = runtime_state / "connection.json"
+    if owner_project_id is not None and connection_file.exists():
+        if not native_retired_ok:
+            teardown_errors.append(
+                "Skipped stackos disconnect because native child retirement was unconfirmed"
+            )
+        elif not server_daemon.is_running():
+            teardown_errors.append(
+                "Skipped stackos disconnect because server daemon was not running; "
+                "local connection.json remained"
+            )
+        else:
+            try:
+                if disconnect_fn is not None:
+                    disc_result = disconnect_fn(owner_project_id)
+                else:
+                    disc_result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-m",
+                            "stackos",
+                            "disconnect",
+                            "--project-id",
+                            str(owner_project_id),
+                        ],
+                        env=_clean_subprocess_env(runtime_env, codex_home=codex_home),
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                if disc_result.returncode != 0:
+                    detail = (disc_result.stderr or disc_result.stdout or "").strip()[:300]
+                    teardown_errors.append(
+                        f"stackos disconnect exited with code {disc_result.returncode}: {detail}"
+                    )
+            except Exception as exc:
+                teardown_errors.append(f"stackos disconnect failed: {type(exc).__name__}: {exc}")
+
+    # Phase 3: Stop both daemons with full process-group + separate-session verification.
+    runtime_ok, runtime_err = runtime_daemon.stop(exclude_pids=server_exclude)
+    if not runtime_ok:
+        teardown_errors.append(f"runtime daemon stop unconfirmed: {runtime_err}")
+    server_ok, server_err = server_daemon.stop()
+    if not server_ok:
+        teardown_errors.append(f"server daemon stop unconfirmed: {server_err}")
+    processes_retired = native_retired_ok and runtime_ok and server_ok
+
+    # Phase 4: Honest database cleanup — NEVER mask blockers with metadata/status rewrites.
+    try:
+        if not processes_retired:
+            if created_projects:
+                teardown_errors.append(
+                    "Retained project state because daemon or native child retirement "
+                    "was unconfirmed"
+                )
+        else:
+            if (
+                owner_project_id is not None
+                and upload_plan_id is not None
+                and not upload_plan_aborted
+            ):
+                try:
+                    with Session(engine) as session:
+                        abort_run_plan(
+                            session,
+                            run_plan_id=upload_plan_id,
+                            project_id=owner_project_id,
+                            reason="Node G live E2E teardown",
+                        )
+                        upload_plan_aborted = True
+                except Exception as exc:
+                    teardown_errors.append(
+                        f"Canonical abort_run_plan({upload_plan_id}) failed: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+
+            for project_id, slug in created_projects:
+                try:
+                    with Session(engine) as session:
+                        if delete_project_fn is not None:
+                            cleanup_result = delete_project_fn(
+                                session, server_settings, project_id, slug
+                            )
+                        else:
+                            cleanup_result = asyncio.run(
+                                ProjectCleanupService(session, server_settings).delete(
+                                    project_id,
+                                    confirmation={
+                                        "permanent": True,
+                                        "project_id": project_id,
+                                        "project_slug": slug,
+                                    },
+                                )
+                            )
+                    if cleanup_result.status not in {"deleted", "missing"}:
+                        teardown_errors.append(
+                            f"Project {project_id} ({slug}) cleanup did not delete "
+                            f"(state retained): status={cleanup_result.status}, "
+                            f"blockers={cleanup_result.blockers}, "
+                            f"error_code={cleanup_result.error_code}"
+                        )
+                except Exception as exc:
+                    teardown_errors.append(
+                        f"Project {project_id} ({slug}) cleanup failed: {type(exc).__name__}: {exc}"
+                    )
+
+        if created_user_ids:
+            try:
+                with engine.begin() as connection:
+                    connection.execute(
+                        delete(UserSession).where(col(UserSession.user_id).in_(created_user_ids))
+                    )
+            except Exception as exc:
+                teardown_errors.append(f"UserSession cleanup failed: {type(exc).__name__}: {exc}")
+    finally:
+        try:
+            engine.dispose()
+        except Exception as exc:
+            teardown_errors.append(f"Engine dispose failed: {type(exc).__name__}: {exc}")
+
+    # Phase 5: Always delete EVERY synthetic Supabase Auth user and verify status.
+    for user_id in created_user_ids:
+        try:
+            _delete_supabase_user(server_settings, user_id, transport=auth_transport)
+        except Exception as exc:
+            teardown_errors.append(str(exc))
+
+    # Phase 6: Always verify forbidden SQLite files and host home integrity.
+    for db_path in forbidden_sqlite_paths:
+        try:
+            if db_path.exists():
+                teardown_errors.append(f"Unexpected SQLite database exists at {db_path}")
+        except Exception as exc:
+            teardown_errors.append(
+                f"Checking SQLite absence at {db_path} failed: {type(exc).__name__}: {exc}"
+            )
+
+    try:
+        home_after = snapshot_host_homes_fn()
+        if home_after != home_before:
+            changed_roots = [
+                key
+                for key in sorted(set(home_before) | set(home_after))
+                if home_before.get(key) != home_after.get(key)
+            ]
+            teardown_errors.append(f"Host home integrity violated; mutated roots={changed_roots}")
+    except Exception as exc:
+        teardown_errors.append(f"Host home integrity check failed: {type(exc).__name__}: {exc}")
+
+    # Phase 7: Surface every accumulated teardown failure cleanly.
+    if teardown_errors:
+        numbered = "\n".join(
+            f"  {index}. {message}" for index, message in enumerate(teardown_errors, start=1)
+        )
+        summary = f"Node G live teardown failed with {len(teardown_errors)} error(s):\n{numbered}"
+        if primary_error is not None:
+            raise AssertionError(summary) from primary_error
+        raise AssertionError(summary)
 
 
 def _server_login_client(server_url: str, email: str, password: str) -> tuple[httpx.Client, str]:
@@ -668,6 +1527,7 @@ def test_node_g_live_end_to_end_flow(
         env_file=runtime_env,
         log_path=work_root / "logs" / "runtime.log",
         codex_home=codex_home,
+        path_markers=(str(runtime_env), str(repo_dir), str(codex_home)),
     )
 
     suffix = uuid4().hex[:10]
@@ -685,6 +1545,7 @@ def test_node_g_live_end_to_end_flow(
 
     upgrade_to_head(server_settings)
     engine = make_settings_engine(server_settings)
+    primary_error: BaseException | None = None
     try:
         assert engine.dialect.name == "postgresql"
         assert not (server_settings.data_dir / "stackos.db").exists()
@@ -1078,7 +1939,7 @@ def test_node_g_live_end_to_end_flow(
 
             # 10. Transient server outage -> local readiness survives -> reconnect without replay.
             connection_bytes_before = connection_file.read_bytes()
-            server_daemon.stop()
+            server_daemon.assert_stopped()
             local_during_outage = catalogue.get("/api/v1/health?readiness=local")
             assert local_during_outage.status_code == 200, local_during_outage.text
             assert local_during_outage.json()["connection_state"] == "configured"
@@ -1246,7 +2107,7 @@ def test_node_g_live_end_to_end_flow(
             assert fenced_start.status_code == 409, fenced_start.text
 
             # Restart runtime while needs_attention is active: stays fenced with zero replay.
-            runtime_daemon.stop()
+            runtime_daemon.assert_stopped()
             runtime_daemon.start()
             _wait_until(
                 "runtime restart while fenced",
@@ -1507,7 +2368,7 @@ def test_node_g_live_end_to_end_flow(
             assert not rec_delivery.get("uncertain_invocation")
 
             # Restart runtime after reconciliation -> returns to connected/idle with zero replay.
-            runtime_daemon.stop()
+            runtime_daemon.assert_stopped()
             runtime_daemon.start()
             _wait_until(
                 "runtime local readiness after reconcile",
@@ -1590,94 +2451,532 @@ def test_node_g_live_end_to_end_flow(
 
             _catalogue_logout(catalogue, catalogue_origin, owner_csrf_2)
             assert not session_file.exists()
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
-        if owner_server_client is not None:
-            if owner_project_id is not None and upload_plan_id is not None:
-                with suppress(httpx.HTTPError):
-                    owner_server_client.post(
-                        "/api/v1/operations/runPlan.abort/call",
-                        json={
-                            "arguments": {
-                                "project_id": owner_project_id,
-                                "run_plan_id": upload_plan_id,
-                                "reason": "Node G live E2E teardown",
-                                "response_mode": "raw",
-                            }
-                        },
-                    )
-            owner_server_client.close()
-        if foreign_server_client is not None:
-            foreign_server_client.close()
+        _run_live_teardown(
+            server_settings=server_settings,
+            engine=engine,
+            server_daemon=server_daemon,
+            runtime_daemon=runtime_daemon,
+            runtime_env=runtime_env,
+            runtime_state=runtime_state,
+            codex_home=codex_home,
+            created_projects=created_projects,
+            created_user_ids=created_user_ids,
+            owner_project_id=owner_project_id,
+            upload_plan_id=upload_plan_id,
+            owner_server_client=owner_server_client,
+            foreign_server_client=foreign_server_client,
+            home_before=home_before,
+            forbidden_sqlite_paths=(
+                server_settings.data_dir / "stackos.db",
+                runtime_data / "stackos.db",
+            ),
+            primary_error=primary_error,
+        )
 
-        if owner_project_id is not None and (runtime_state / "connection.json").exists():
-            with suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    [
-                        sys.executable,
-                        "-m",
-                        "stackos",
-                        "disconnect",
-                        "--project-id",
-                        str(owner_project_id),
-                    ],
-                    env=_clean_subprocess_env(runtime_env, codex_home=codex_home),
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    check=False,
-                )
 
-        runtime_daemon.stop()
-        server_daemon.stop()
+def _dummy_supabase_settings(root: Path) -> Settings:
+    base = Settings(data_dir=(root / "data").resolve(), state_dir=(root / "state").resolve())
+    values = base.model_dump()
+    values["supabase_url"] = "http://127.0.0.1:54321"
+    values["supabase_service_role_key"] = SecretStr("service-role-test-key")
+    return Settings.model_construct(**values)
 
-        try:
-            for project_id, slug in created_projects:
-                with Session(engine) as session:
-                    # Retire any synthetic running Run rows or active delivery metadata if
-                    # the test aborted mid-flight so ProjectCleanupService always deletes cleanly.
-                    for task_row in session.exec(
-                        select(TrackerTask).where(TrackerTask.project_id == project_id)
-                    ).all():
-                        meta = dict(task_row.metadata_json or {})
-                        delivery = meta.get("delivery")
-                        if isinstance(delivery, dict) and delivery.get("status") in {
-                            "queued",
-                            "running",
-                        }:
-                            meta["delivery"] = {**delivery, "status": "stopped"}
-                            task_row.metadata_json = meta
-                            session.add(task_row)
-                    for run_row in session.exec(
-                        select(Run).where(
-                            Run.project_id == project_id,
-                            Run.status == RunStatus.RUNNING,
-                        )
-                    ).all():
-                        run_row.status = RunStatus.ABORTED
-                        session.add(run_row)
-                    session.commit()
-                    cleanup_result = asyncio.run(
-                        ProjectCleanupService(session, server_settings).delete(
-                            project_id,
-                            confirmation={
-                                "permanent": True,
-                                "project_id": project_id,
-                                "project_slug": slug,
-                            },
-                        )
-                    )
-                    assert cleanup_result.status in {"deleted", "missing"}, cleanup_result
-            if created_user_ids:
-                with engine.begin() as connection:
-                    connection.execute(
-                        delete(UserSession).where(col(UserSession.user_id).in_(created_user_ids))
-                    )
-        finally:
-            engine.dispose()
 
-        for user_id in created_user_ids:
-            _delete_supabase_user(server_settings, user_id)
+def _recording_auth_transport(
+    recorded: list[str],
+    *,
+    status_code: int = 204,
+) -> httpx.MockTransport:
+    def _handle(request: httpx.Request) -> httpx.Response:
+        recorded.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(status_code)
 
-        assert not (server_settings.data_dir / "stackos.db").exists()
-        assert not (runtime_data / "stackos.db").exists()
-        assert _snapshot_host_homes() == home_before
+    return httpx.MockTransport(_handle)
+
+
+def _dummy_user_session(user_id: str, token_digest: str) -> UserSession:
+    return UserSession(
+        token_digest=token_digest,
+        environment_id="node-g-unit",
+        server_origin="http://127.0.0.1:5299",
+        user_id=user_id,
+        csrf_digest=f"csrf-{token_digest}",
+        encrypted_payload=b"ciphertext",
+        nonce=b"123456789012",
+        expires_at=int(time.time()) + 3600,
+    )
+
+
+def test_teardown_retires_separate_session_native_child_and_reports_unconfirmed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bounded sandbox proof for F1: separate-session child retirement and zero metadata masking."""
+    runtime_env = _write_private_file(tmp_path / "runtime.env", "STACKOS_PROCESS_ROLE=runtime\n")
+    runtime_state = tmp_path / "runtime-state"
+    runtime_state.mkdir(parents=True, exist_ok=True)
+    connection_file = _write_private_file(runtime_state / "connection.json", "{}")
+    home_snapshot = {
+        "codex": {"exists": False, "entries": {}},
+        "gemini": {"exists": False, "entries": {}},
+    }
+
+    # Part A: Real parent daemon spawns a start_new_session=True native child + grandchild.
+    pid_file = tmp_path / "spawned-pids.txt"
+    parent_script = (
+        "import pathlib, subprocess, sys, time\n"
+        "child_code = (\n"
+        "    'import pathlib, subprocess, sys, time; '\n"
+        '    \'gc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]); \'\n'
+        '    \'pathlib.Path(sys.argv[1]).write_text(f"{gc.pid}", encoding="utf-8"); \'\n'
+        "    'time.sleep(60)'\n"
+        ")\n"
+        "gc_file = pathlib.Path(sys.argv[1]).with_suffix('.gc')\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', child_code, str(gc_file)],\n"
+        "    start_new_session=True,\n"
+        ")\n"
+        "deadline = time.monotonic() + 10.0\n"
+        "while not gc_file.is_file() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.05)\n"
+        "gc_pid = gc_file.read_text(encoding='utf-8').strip()\n"
+        "pathlib.Path(sys.argv[1]).write_text(f'{child.pid} {gc_pid}', encoding='utf-8')\n"
+        "child.wait()\n"
+        "time.sleep(60)\n"
+    )
+    runtime_daemon = _ManagedDaemon(
+        name="sandbox-runtime",
+        env_file=runtime_env,
+        log_path=tmp_path / "logs" / "sandbox-runtime.log",
+        command=[sys.executable, "-c", parent_script, str(pid_file)],
+        env=dict(os.environ),
+    )
+    server_daemon = _ManagedDaemon(
+        name="sandbox-server",
+        env_file=runtime_env,
+        log_path=tmp_path / "logs" / "sandbox-server.log",
+        command=[sys.executable, "-c", "import time; time.sleep(60)"],
+        env=dict(os.environ),
+    )
+    settings_a = _dummy_supabase_settings(tmp_path / "case-a")
+    settings_a.ensure_dirs()
+    engine_a = make_engine(settings_a.db_path)
+    SQLModel.metadata.create_all(engine_a)
+
+    server_daemon.start()
+    runtime_daemon.start()
+    try:
+        _wait_until(
+            "separate-session child and grandchild spawn",
+            lambda: pid_file.is_file() and len(pid_file.read_text(encoding="utf-8").split()) == 2,
+            timeout=10.0,
+            interval=0.05,
+            daemons=(server_daemon, runtime_daemon),
+        )
+        child_pid, grandchild_pid = (
+            int(part) for part in pid_file.read_text(encoding="utf-8").split()
+        )
+        assert runtime_daemon.process is not None
+        parent_pid = runtime_daemon.process.pid
+        assert os.getpgid(child_pid) == child_pid
+        assert child_pid != parent_pid
+        assert os.getpgid(grandchild_pid) == child_pid
+
+        disconnect_observed_child_dead: list[bool] = []
+
+        def fake_disconnect(_project_id: int) -> subprocess.CompletedProcess[str]:
+            # Native child MUST already be retired with ESRCH before disconnect runs.
+            try:
+                os.killpg(child_pid, 0)
+            except ProcessLookupError:
+                disconnect_observed_child_dead.append(True)
+            else:
+                disconnect_observed_child_dead.append(False)
+            connection_file.unlink(missing_ok=True)
+            return subprocess.CompletedProcess(args=["stackos", "disconnect"], returncode=0)
+
+        deleted_auth: list[str] = []
+        ok_transport = _recording_auth_transport(deleted_auth, status_code=204)
+
+        _run_live_teardown(
+            server_settings=settings_a,
+            engine=engine_a,
+            server_daemon=server_daemon,
+            runtime_daemon=runtime_daemon,
+            runtime_env=runtime_env,
+            runtime_state=runtime_state,
+            codex_home=None,
+            created_projects=[],
+            created_user_ids=["user-a"],
+            owner_project_id=1,
+            upload_plan_id=None,
+            owner_server_client=None,
+            foreign_server_client=None,
+            home_before=home_snapshot,
+            settle_timeout=5.0,
+            auth_transport=ok_transport,
+            disconnect_fn=fake_disconnect,
+            snapshot_host_homes_fn=lambda: home_snapshot,
+        )
+
+        assert disconnect_observed_child_dead == [True]
+        assert deleted_auth == ["user-a"]
+        for retired_pgid in (child_pid, parent_pid):
+            with pytest.raises(ProcessLookupError):
+                os.killpg(retired_pgid, 0)
+        with pytest.raises(ProcessLookupError):
+            os.kill(grandchild_pid, 0)
+    finally:
+        server_daemon.stop(timeout=3.0)
+        runtime_daemon.stop(timeout=3.0)
+        engine_a.dispose()
+
+    # Part B: Daemon stop() also retires an unreaped separate-session child cleanly.
+    unreaped_pid_file = tmp_path / "unreaped-child.txt"
+    unreaped_script = (
+        "import pathlib, subprocess, sys, time\n"
+        "child = subprocess.Popen(\n"
+        "    [sys.executable, '-c', 'import time; time.sleep(60)'],\n"
+        "    start_new_session=True,\n"
+        ")\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')\n"
+        "time.sleep(60)\n"
+    )
+    unreaped_daemon = _ManagedDaemon(
+        name="sandbox-unreaped",
+        env_file=runtime_env,
+        log_path=tmp_path / "logs" / "sandbox-unreaped.log",
+        command=[sys.executable, "-c", unreaped_script, str(unreaped_pid_file)],
+        env=dict(os.environ),
+    )
+    unreaped_daemon.start()
+    try:
+        _wait_until(
+            "unreaped separate-session child spawn",
+            lambda: (
+                unreaped_pid_file.is_file()
+                and unreaped_pid_file.read_text(encoding="utf-8").strip().isdigit()
+            ),
+            timeout=10.0,
+            interval=0.05,
+            daemons=(unreaped_daemon,),
+        )
+        unreaped_child_pid = int(unreaped_pid_file.read_text(encoding="utf-8").strip())
+        assert unreaped_daemon.process is not None
+        unreaped_parent_pid = unreaped_daemon.process.pid
+        assert os.getpgid(unreaped_child_pid) == unreaped_child_pid
+        assert unreaped_child_pid != unreaped_parent_pid
+
+        stopped_ok, stop_err = unreaped_daemon.stop(timeout=5.0)
+        assert stopped_ok, stop_err
+        with pytest.raises(ProcessLookupError):
+            os.killpg(unreaped_child_pid, 0)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(unreaped_parent_pid, 0)
+    finally:
+        unreaped_daemon.stop(timeout=3.0)
+
+    # Part C: Unconfirmed native retirement and blocked ProjectCleanupService NEVER mask
+    # active delivery metadata; both retain project state, run remaining cleanup, and fail loudly.
+    settings_c = _dummy_supabase_settings(tmp_path / "case-c")
+    settings_c.ensure_dirs()
+    engine_c = make_engine(settings_c.db_path)
+    SQLModel.metadata.create_all(engine_c)
+    with Session(engine_c) as session:
+        project = (
+            ProjectRepository(session)
+            .create(
+                slug="mid-delivery-blocked",
+                name="Mid Delivery Blocked",
+                domain="example.test",
+            )
+            .data
+        )
+        TrackerRepository(session).create_task(
+            project_id=project.id,
+            key="active-task-1",
+            title="Active Mid-Delivery Task",
+        )
+        task_row = session.exec(
+            select(TrackerTask).where(
+                TrackerTask.project_id == project.id,
+                TrackerTask.key == "active-task-1",
+            )
+        ).one()
+        task_row.metadata_json = {"delivery": {"status": "running", "handoff_id": "handoff-live"}}
+        session.add(task_row)
+        session.add(_dummy_user_session("user-c1", "tok-mid-1"))
+        session.commit()
+        project_id = project.id
+        project_slug = project.slug
+        assert task_row.id is not None
+        task_id = task_row.id
+
+    _write_private_file(connection_file, "{}")
+    idle_server = _ManagedDaemon(
+        name="idle-server", env_file=runtime_env, log_path=tmp_path / "logs" / "idle-s.log"
+    )
+    idle_runtime = _ManagedDaemon(
+        name="idle-runtime", env_file=runtime_env, log_path=tmp_path / "logs" / "idle-r.log"
+    )
+
+    # C1: Unconfirmed native retirement skips disconnect & project deletion while running Auth/home.
+    disconnect_called: list[int] = []
+    auth_calls_c1: list[str] = []
+    home_checked_c1 = False
+
+    def check_home_c1() -> dict[str, Any]:
+        nonlocal home_checked_c1
+        home_checked_c1 = True
+        return home_snapshot
+
+    def record_disconnect(pid: int) -> subprocess.CompletedProcess[str]:
+        disconnect_called.append(pid)
+        return subprocess.CompletedProcess(args=["disconnect"], returncode=0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            idle_runtime,
+            "retire_descendants",
+            lambda **_: (False, "surviving_native_group pgid=999999"),
+        )
+        with pytest.raises(AssertionError) as exc_c1:
+            _run_live_teardown(
+                server_settings=settings_c,
+                engine=engine_c,
+                server_daemon=idle_server,
+                runtime_daemon=idle_runtime,
+                runtime_env=runtime_env,
+                runtime_state=runtime_state,
+                codex_home=None,
+                created_projects=[(project_id, project_slug)],
+                created_user_ids=["user-c1"],
+                owner_project_id=project_id,
+                upload_plan_id=None,
+                owner_server_client=None,
+                foreign_server_client=None,
+                home_before=home_snapshot,
+                settle_timeout=1.0,
+                auth_transport=_recording_auth_transport(auth_calls_c1, status_code=204),
+                disconnect_fn=record_disconnect,
+                snapshot_host_homes_fn=check_home_c1,
+            )
+
+    err_c1 = str(exc_c1.value)
+    assert "Active native child retirement unconfirmed" in err_c1
+    assert "Skipped stackos disconnect" in err_c1
+    assert "Retained project state" in err_c1
+    assert disconnect_called == []
+    assert auth_calls_c1 == ["user-c1"]
+    assert home_checked_c1 is True
+
+    # Verify DB state was NOT masked or deleted, while UserSession cleanup still succeeded.
+    engine_c_verify = make_engine(settings_c.db_path)
+    try:
+        with Session(engine_c_verify) as session:
+            retained_project = session.get(Project, project_id)
+            retained_task = session.get(TrackerTask, task_id)
+            assert retained_project is not None
+            assert retained_task is not None
+            assert (retained_task.metadata_json or {})["delivery"]["status"] == "running"
+            assert (
+                session.exec(select(UserSession).where(UserSession.user_id == "user-c1")).first()
+                is None
+            )
+
+            # Re-add a UserSession for C2 so we prove real ProjectCleanupService blocked path.
+            session.add(_dummy_user_session("user-c2", "tok-mid-2"))
+            session.commit()
+
+        # C2: Confirmed process retirement + real ProjectCleanupService blocked by active delivery.
+        connection_file.unlink(missing_ok=True)
+        auth_calls_c2: list[str] = []
+        home_checked_c2 = False
+
+        def check_home_c2() -> dict[str, Any]:
+            nonlocal home_checked_c2
+            home_checked_c2 = True
+            return home_snapshot
+
+        with pytest.raises(AssertionError) as exc_c2:
+            _run_live_teardown(
+                server_settings=settings_c,
+                engine=engine_c_verify,
+                server_daemon=idle_server,
+                runtime_daemon=idle_runtime,
+                runtime_env=runtime_env,
+                runtime_state=runtime_state,
+                codex_home=None,
+                created_projects=[(project_id, project_slug)],
+                created_user_ids=["user-c2"],
+                owner_project_id=project_id,
+                upload_plan_id=None,
+                owner_server_client=None,
+                foreign_server_client=None,
+                home_before=home_snapshot,
+                settle_timeout=1.0,
+                auth_transport=_recording_auth_transport(auth_calls_c2, status_code=200),
+                snapshot_host_homes_fn=check_home_c2,
+            )
+
+        err_c2 = str(exc_c2.value)
+        assert "status=blocked" in err_c2
+        assert "admitted_delivery" in err_c2
+        assert auth_calls_c2 == ["user-c2"]
+        assert home_checked_c2 is True
+    finally:
+        engine_c_verify.dispose()
+
+    # Final check: Project and active delivery metadata remained untouched (never rewritten).
+    engine_c_final = make_engine(settings_c.db_path)
+    try:
+        with Session(engine_c_final) as session:
+            retained_project = session.get(Project, project_id)
+            retained_task = session.get(TrackerTask, task_id)
+            assert retained_project is not None
+            assert retained_task is not None
+            assert (retained_task.metadata_json or {})["delivery"]["status"] == "running"
+            assert (
+                session.exec(select(UserSession).where(UserSession.user_id == "user-c2")).first()
+                is None
+            )
+    finally:
+        engine_c_final.dispose()
+
+
+def test_delete_supabase_user_verifies_status_and_teardown_accumulates_failures(
+    tmp_path: Path,
+) -> None:
+    """Bounded sandbox proof for F2: strict Auth cleanup verification and error accumulation."""
+    settings = _dummy_supabase_settings(tmp_path / "auth-unit")
+    settings.ensure_dirs()
+
+    # Accepted terminal responses: 200, 204, 404.
+    for status_code in (200, 204, 404):
+        _delete_supabase_user(
+            settings,
+            f"user-{status_code}",
+            transport=httpx.MockTransport(lambda _req, code=status_code: httpx.Response(code)),
+        )
+
+    # Non-success HTTP statuses must fail loudly instead of being ignored.
+    for status_code in (401, 403, 500):
+        with pytest.raises(RuntimeError, match=f"HTTP {status_code}"):
+            _delete_supabase_user(
+                settings,
+                f"user-{status_code}",
+                transport=httpx.MockTransport(
+                    lambda _req, code=status_code: httpx.Response(code, text="admin error")
+                ),
+            )
+
+    # Transport errors must fail loudly instead of being suppressed.
+    def raise_connect_error(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with pytest.raises(RuntimeError, match="Transport error deleting Supabase Auth user user-net"):
+        _delete_supabase_user(
+            settings,
+            "user-net",
+            transport=httpx.MockTransport(raise_connect_error),
+        )
+
+    # Missing Supabase admin settings must fail loudly.
+    missing_settings = Settings(data_dir=tmp_path / "m-data", state_dir=tmp_path / "m-state")
+    with pytest.raises(RuntimeError, match="Supabase admin settings are missing"):
+        _delete_supabase_user(missing_settings, "user-missing")
+
+    # Teardown must continue running UserSession cleanup, engine.dispose, ALL Auth deletions,
+    # forbidden SQLite check, and host home integrity even after project cleanup raises.
+    engine = make_engine(settings.db_path)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(_dummy_user_session("user-ok-204", "tok-acc-1"))
+        session.commit()
+
+    runtime_env = _write_private_file(tmp_path / "runtime.env", "STACKOS_PROCESS_ROLE=runtime\n")
+    runtime_state = tmp_path / "runtime-state"
+    runtime_state.mkdir(parents=True, exist_ok=True)
+    stray_sqlite = _write_private_file(tmp_path / "stray-stackos.db", b"sqlite-stub")
+    idle_server = _ManagedDaemon(
+        name="acc-server", env_file=runtime_env, log_path=tmp_path / "logs" / "acc-s.log"
+    )
+    idle_runtime = _ManagedDaemon(
+        name="acc-runtime", env_file=runtime_env, log_path=tmp_path / "logs" / "acc-r.log"
+    )
+
+    attempted_auth_deletes: list[str] = []
+
+    def mixed_auth_handler(request: httpx.Request) -> httpx.Response:
+        user_id = request.url.path.rsplit("/", 1)[-1]
+        attempted_auth_deletes.append(user_id)
+        if user_id == "user-fail-500":
+            return httpx.Response(500, text="internal server error")
+        if user_id == "user-conn-err":
+            raise httpx.ConnectError("auth unreachable", request=request)
+        return httpx.Response(204)
+
+    def failing_project_delete(
+        _session: Session, _settings: Settings, project_id: int, slug: str
+    ) -> Any:
+        raise RuntimeError(f"simulated pg cleanup crash for {project_id}/{slug}")
+
+    home_before = {
+        "codex": {"exists": True, "entries": {"config.toml": {"sha256": "aaa"}}},
+        "gemini": {"exists": True, "entries": {}},
+    }
+    home_mutated = {
+        "codex": {"exists": True, "entries": {"config.toml": {"sha256": "bbb"}}},
+        "gemini": {"exists": True, "entries": {}},
+    }
+    primary_exc = RuntimeError("primary live assertion failed")
+
+    with pytest.raises(AssertionError) as exc_info:
+        _run_live_teardown(
+            server_settings=settings,
+            engine=engine,
+            server_daemon=idle_server,
+            runtime_daemon=idle_runtime,
+            runtime_env=runtime_env,
+            runtime_state=runtime_state,
+            codex_home=None,
+            created_projects=[(42, "node-g-crash")],
+            created_user_ids=["user-fail-500", "user-ok-204", "user-conn-err"],
+            owner_project_id=42,
+            upload_plan_id=None,
+            owner_server_client=None,
+            foreign_server_client=None,
+            home_before=home_before,
+            forbidden_sqlite_paths=(stray_sqlite,),
+            primary_error=primary_exc,
+            settle_timeout=1.0,
+            auth_transport=httpx.MockTransport(mixed_auth_handler),
+            delete_project_fn=failing_project_delete,
+            snapshot_host_homes_fn=lambda: home_mutated,
+        )
+
+    assert exc_info.value.__cause__ is primary_exc
+    assert attempted_auth_deletes == ["user-fail-500", "user-ok-204", "user-conn-err"]
+    message = str(exc_info.value)
+    assert "simulated pg cleanup crash for 42/node-g-crash" in message
+    assert "HTTP 500" in message
+    assert "Transport error deleting Supabase Auth user user-conn-err" in message
+    assert f"Unexpected SQLite database exists at {stray_sqlite}" in message
+    assert "Host home integrity violated; mutated roots=['codex']" in message
+
+    # Confirm UserSession cleanup still executed despite project cleanup raising earlier.
+    verify_engine = make_engine(settings.db_path)
+    try:
+        with Session(verify_engine) as session:
+            assert (
+                session.exec(
+                    select(UserSession).where(UserSession.user_id == "user-ok-204")
+                ).first()
+                is None
+            )
+    finally:
+        verify_engine.dispose()

@@ -435,9 +435,20 @@ end-to-end local server/runtime flow:
   Codex delivery and independent Codex review + connected `artifact.upload` +
   Desktop Catalogue SHA-256 download + reconnect/reconcile without replay +
   foreign-user zero-mutation denials + session-switch cleanup + full teardown.
-- **Honest boundaries.** Executing the live fixture suite or building and verifying
-  an isolated unsigned `desktop/dist/mac-arm64/StackOS.app` payload with
-  `STACKOS_ENV_FILE` proves only that isolated unsigned bundle against a disposable
-  local fixture; it does **not** replace `/Applications/StackOS.app`, does **not**
-  mutate launchd or host registrations, does **not** merge the `server` branch into
-  `main`, and does **not** execute hosted deployment (`workflow-798`).
+- **Honest boundaries.** Keep source live-fixture proof and isolated desktop
+  payload proof distinct:
+  - Executing [`tests/integration/test_node_g_live_flow.py`](../tests/integration/test_node_g_live_flow.py)
+    against a disposable local Supabase fixture proves the source-tree
+    `stackos serve` server and runtime processes, HTTP Desktop Catalogue,
+    `stackos connect`, real Codex delivery and independent Codex review,
+    connected `mcp-bridge` `artifact.upload`, SHA-256 download,
+    reconnect/reconcile, foreign-user denials, and session-switch cleanup; it
+    does **not** build, launch, or verify a `.app` bundle.
+  - Independently building and verifying an isolated unsigned
+    `desktop/dist/mac-arm64/StackOS.app` payload with `STACKOS_ENV_FILE` proves
+    only that isolated unsigned development bundle against a disposable local
+    fixture.
+  - Neither check replaces `/Applications/StackOS.app`, proves a
+    signed/notarized installed upgrade, mutates launchd or host registrations
+    (`~/.codex`, `~/.gemini`), merges the `server` branch into `main`, or
+    executes hosted deployment (`workflow-798`).
