@@ -274,11 +274,32 @@ def _workflow_ticket_json(raw: dict[str, Any], context: dict[str, Any]) -> dict[
     return ticket
 
 
+def _verified_server_actor(ctx: MCPContext) -> str | None:
+    from stackos.repositories.project_access import user_principal
+
+    principal = user_principal(ctx.session) if ctx.session is not None else None
+    if principal is None and ctx.principal is not None:
+        principal = ctx.principal
+    if principal is None:
+        return None
+    if ctx.extras.get("trusted_local_admin"):
+        raise ValidationError("verified users do not have local-admin authority")
+    return f"server-user:{principal.environment_id}:{principal.user_id}"
+
+
+def _board_actor(ctx: MCPContext) -> str | None:
+    server_actor = _verified_server_actor(ctx)
+    if server_actor is not None:
+        return server_actor
+    return "local-user:operator" if str(ctx.extras.get("auth_scope")).startswith("ui-") else None
+
+
 async def tracker_create_task(
     inp: TrackerCreateTaskInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
+    server_actor = _verified_server_actor(ctx)
     env = TrackerRepository(ctx.session).create_task(
         project_id=inp.project_id,
         key=inp.key,
@@ -298,7 +319,7 @@ async def tracker_create_task(
         completion_evidence_json=inp.completion_evidence_json,
         context_json=inp.context_json,
         metadata_json=inp.metadata_json,
-        created_by=inp.created_by,
+        created_by=server_actor if server_actor is not None else inp.created_by,
         create_default_ticket=inp.create_default_ticket,
     )
     return WriteEnvelope[TrackerMutationOut](
@@ -419,9 +440,7 @@ async def tracker_update_task_priority(
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
     env = TrackerRepository(ctx.session).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
-        actor="local-user:operator"
-        if str(ctx.extras.get("auth_scope")).startswith("ui-")
-        else None,
+        actor=_board_actor(ctx),
     )
     return WriteEnvelope[TrackerTaskBoardOut](data=env.data, project_id=env.project_id)
 
@@ -433,9 +452,7 @@ async def tracker_reorder_task(
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
     env = TrackerRepository(ctx.session).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
-        actor="local-user:operator"
-        if str(ctx.extras.get("auth_scope")).startswith("ui-")
-        else None,
+        actor=_board_actor(ctx),
     )
     return WriteEnvelope[TrackerTaskBoardOut](data=env.data, project_id=env.project_id)
 
@@ -447,9 +464,7 @@ async def tracker_place_task(
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
     env = TrackerRepository(ctx.session).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
-        actor="local-user:operator"
-        if str(ctx.extras.get("auth_scope")).startswith("ui-")
-        else None,
+        actor=_board_actor(ctx),
     )
     return WriteEnvelope[TrackerTaskBoardOut](data=env.data, project_id=env.project_id)
 

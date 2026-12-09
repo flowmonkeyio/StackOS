@@ -8,7 +8,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from stackos.auth import session_cookie_name
-from stackos.cli.server_session import SCHEDULE_PATHS, ServerSession
+from stackos.cli.server_session import (
+    ABORT_REQUEST_TIMEOUT,
+    DATA_REQUEST_TIMEOUT,
+    SCHEDULE_PATHS,
+    WORK_OPERATION_PATHS,
+    ServerSession,
+)
 from stackos.local_runtime.catalogue import mount_catalogue
 
 
@@ -25,7 +31,7 @@ def catalogue(settings, monkeypatch):
     )
     native = ServerSession(selected)
     original = httpx.Client
-    state = {"calls": [], "user": "a", "failure": None, "replace": False}
+    state = {"calls": [], "timeouts": [], "user": "a", "failure": None, "replace": False}
 
     def save(user):
         with original() as client:
@@ -73,6 +79,7 @@ def catalogue(settings, monkeypatch):
             "/api/v1/operations/tracker.get/call",
             "/api/v1/operations/tracker.updateTaskContent/call",
             *SCHEDULE_PATHS,
+            *WORK_OPERATION_PATHS,
         }:
             if state.get("data_replace"):
                 save("b")
@@ -105,9 +112,11 @@ def catalogue(settings, monkeypatch):
             return httpx.Response(200, json={"status": "signed_out"})
         return httpx.Response(200, json=identity)
 
-    monkeypatch.setattr(
-        httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(upstream), **kw)
-    )
+    def make_client(**kw):
+        state["timeouts"].append(kw.get("timeout"))
+        return original(transport=httpx.MockTransport(upstream), **kw)
+
+    monkeypatch.setattr(httpx, "Client", make_client)
     app = FastAPI()
     mount_catalogue(app, selected)
     with TestClient(app, base_url="http://127.0.0.1:19511") as client:
@@ -203,6 +212,15 @@ def schedule_row():
                         "server_url": "http://127.0.0.1:19510",
                         "status": "authorized",
                         "connection_state": "disconnected",
+                        "needs_attention": False,
+                        "last_seen_at": None,
+                        "invocation_id": None,
+                        "last_known_state": None,
+                        "needed_action": (
+                            "Restore the connection and wait for the retained result; "
+                            "do not relaunch."
+                        ),
+                        "unresolved_tasks": [],
                     }
                 ]
             },
@@ -238,6 +256,12 @@ def test_automation_native_canonical_shapes(catalogue, operation, args, result):
             "connection_id",
             "status",
             "connection_state",
+            "needs_attention",
+            "last_seen_at",
+            "invocation_id",
+            "last_known_state",
+            "needed_action",
+            "unresolved_tasks",
         }
 
 
@@ -1336,4 +1360,1048 @@ def test_focused_input_denied_before_credentials(catalogue, change):
         },
     )
     assert response.status_code == 400
+    assert state["calls"] == []
+
+
+def _work_headers(client, **extra):
+    return {
+        "Origin": str(client.base_url).rstrip("/"),
+        "X-CSRF-Token": "csrf-a",
+        **extra,
+    }
+
+
+def _sample_task(project_id=1, key="task-a", priority_key="p1", lane_key="implementation"):
+    return {
+        "id": 7,
+        "project_id": project_id,
+        "tracker_id": 1,
+        "key": key,
+        "title": "Task A",
+        "goal": "Goal",
+        "description": "Description",
+        "status": "not-started",
+        "priority_key": priority_key,
+        "lane_key": lane_key,
+        "owner": None,
+        "task_type": "task",
+        "order_index": 0,
+        "source_kind": "manual",
+        "source_json": None,
+        "definition_of_done_json": [],
+        "constraints_json": [],
+        "expected_outcomes_json": [],
+        "completion_evidence_json": None,
+        "context_json": None,
+        "metadata_json": None,
+        "created_by": "server-user:catalogue-test:a",
+        "created_at": "2026-12-01T00:00:00",
+        "updated_at": "2026-12-01T00:00:01",
+        "started_at": None,
+        "completed_at": None,
+        "board_column": "backlog" if lane_key == "backlog" else "todo",
+    }
+
+
+def _sample_tracker(project_id=1, rev=2):
+    return {
+        "id": 1,
+        "project_id": project_id,
+        "key": "default",
+        "name": "Default",
+        "description": "",
+        "rev": rev,
+        "config_json": {},
+        "created_at": "2026-12-01T00:00:00",
+        "updated_at": "2026-12-01T00:00:01",
+    }
+
+
+def test_local_runtime_list_preserves_attention_fields_and_rejects_malformed(catalogue):
+    client, _native, state, save = catalogue
+    save("a")
+    item = {
+        "connection_id": "a" * 36,
+        "project_id": 1,
+        "user_id": "a",
+        "environment_id": "catalogue-test",
+        "server_url": "http://127.0.0.1:19510",
+        "status": "authorized",
+        "connection_state": "needs_attention",
+        "needs_attention": True,
+        "last_seen_at": 1796083200.5,
+        "invocation_id": "inv-123",
+        "last_known_state": "unknown",
+        "needed_action": (
+            "Confirm the native outcome and that owned work has stopped; reconcile explicitly."
+        ),
+        "unresolved_tasks": [
+            {"task_key": "task-a", "handoff_id": "handoff-1", "invocation_id": "inv-123"}
+        ],
+        "credential_digest": "never-disclose",
+    }
+    state["data_response"] = httpx.Response(200, json={"items": [item]})
+    response = client.post(
+        "/api/v1/operations/localRuntime.list/call",
+        headers=_work_headers(client),
+        json={"arguments": {"project_id": 1, "response_mode": "raw"}},
+    )
+    assert response.status_code == 200, response.text
+    projected = response.json()["items"][0]
+    assert projected == {
+        "project_id": 1,
+        "connection_id": "a" * 36,
+        "status": "authorized",
+        "connection_state": "needs_attention",
+        "needs_attention": True,
+        "last_seen_at": 1796083200.5,
+        "invocation_id": "inv-123",
+        "last_known_state": "unknown",
+        "needed_action": item["needed_action"],
+        "unresolved_tasks": [
+            {"task_key": "task-a", "handoff_id": "handoff-1", "invocation_id": "inv-123"}
+        ],
+    }
+    assert "never-disclose" not in response.text
+    for bad in (
+        item | {"needs_attention": 1},
+        item | {"last_known_state": "bogus"},
+        item | {"last_seen_at": -1},
+        item | {"last_seen_at": True},
+        item | {"unresolved_tasks": [{"task_key": "task-a", "handoff_id": "h", "extra": 1}]},
+    ):
+        state["data_response"] = httpx.Response(200, json={"items": [bad]})
+        bad_resp = client.post(
+            "/api/v1/operations/localRuntime.list/call",
+            headers=_work_headers(client),
+            json={"arguments": {"project_id": 1, "response_mode": "raw"}},
+        )
+        assert bad_resp.status_code == 503
+
+
+def test_focused_full_work_read_admits_exact_shape_and_rejects_variants(catalogue, monkeypatch):
+    client, native, state, save = catalogue
+    save("a")
+    before = native.load()
+    full_args = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "projection": "full",
+        "task_index_only": False,
+        "include_graph": False,
+        "response_mode": "raw",
+    }
+    response = client.post(
+        "/api/v1/operations/tracker.get/call",
+        headers=_work_headers(client),
+        json={"arguments": full_args},
+    )
+    assert response.status_code == 200, response.text
+    assert json.loads(state["calls"][-1].content) == {"arguments": full_args}
+    assert native.load() == before
+
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid full read opened session")
+    )
+    for bad in (
+        {**full_args, "metric_demand": None},
+        {**full_args, "metric_demand": {"task_keys": [], "ticket_keys": []}},
+        {**full_args, "task_index_only": True},
+        {**full_args, "include_graph": True},
+        {**full_args, "task_key": " "},
+        {**full_args, "run_plan_id": 1},
+        {**full_args, "response_mode": "compact"},
+        {k: v for k, v in full_args.items() if k != "task_key"},
+    ):
+        bad_resp = client.post(
+            "/api/v1/operations/tracker.get/call",
+            headers=_work_headers(client),
+            json={"arguments": bad},
+        )
+        assert bad_resp.status_code == 400
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/auth/login",
+        "/api/v1/operations/tracker.get/call",
+        "/api/v1/operations/tracker.updateTaskContent/call",
+        "/api/v1/operations/schedule.list/call",
+        *WORK_OPERATION_PATHS,
+    ],
+)
+def test_all_catalogue_json_post_routes_reject_duplicate_keys_before_load(
+    catalogue, monkeypatch, path
+):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("duplicate JSON opened private session")
+    )
+    body = (
+        '{"email":"a@example.test","email":"b@example.test","password":"pw"}'
+        if path.endswith("/login")
+        else '{"arguments":{"project_id":1,"project_id":2,"response_mode":"raw"}}'
+    )
+    response = client.post(
+        path,
+        headers={
+            "Origin": str(client.base_url).rstrip("/"),
+            "Content-Type": "application/json",
+            "X-CSRF-Token": "csrf-a",
+        },
+        content=body,
+    )
+    assert response.status_code == 400
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        ("/api/v1/auth/refresh", None),
+        ("/api/v1/auth/logout", None),
+        (
+            "/api/v1/operations/tracker.get/call",
+            {"arguments": work_arguments()},
+        ),
+        (
+            "/api/v1/operations/tracker.updateTaskContent/call",
+            {"arguments": content_arguments()},
+        ),
+        (
+            "/api/v1/operations/schedule.list/call",
+            {"arguments": {"project_id": 1, "response_mode": "raw"}},
+        ),
+        (
+            "/api/v1/operations/tracker.updateTaskPriority/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "expected_status": "not-started",
+                    "expected_updated_at": "2026-12-01T00:00:00",
+                    "idempotency_key": "prio-1",
+                    "priority_key": "p1",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.reorderTask/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "expected_status": "not-started",
+                    "expected_updated_at": "2026-12-01T00:00:00",
+                    "idempotency_key": "move-1",
+                    "anchor_task_key": "task-b",
+                    "placement": "before",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.placeTask/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "expected_status": "not-started",
+                    "expected_updated_at": "2026-12-01T00:00:00",
+                    "idempotency_key": "place-1",
+                    "board_column": "backlog",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.createTask/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "key": "manual-1",
+                    "title": "Manual 1",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.taskActivity/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "limit": 3,
+                    "cursor": None,
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.taskResults/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "limit": 20,
+                    "cursor": None,
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.startDelivery/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "connection_id": "a" * 36,
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
+            "/api/v1/operations/runPlan.abort/call",
+            {"arguments": {"project_id": 1, "run_plan_id": 42, "response_mode": "raw"}},
+        ),
+        (
+            "/api/v1/operations/localRuntime.reconcile/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "connection_id": "a" * 36,
+                    "task_key": "task-a",
+                    "handoff_id": "handoff-1",
+                    "invocation_id": None,
+                    "confirmed_stopped": True,
+                    "outcome_note": "Confirmed stopped.",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+    ],
+)
+@pytest.mark.parametrize("csrf_case", ["missing", "duplicate"])
+def test_all_authenticated_post_routes_require_single_csrf_before_load(
+    catalogue, monkeypatch, path, payload, csrf_case
+):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid CSRF opened private session")
+    )
+    headers: list[tuple[str, str]] = [("Origin", str(client.base_url).rstrip("/"))]
+    if payload is not None:
+        headers.append(("Content-Type", "application/json"))
+    if csrf_case == "duplicate":
+        headers.extend([("X-CSRF-Token", "csrf-a"), ("X-CSRF-Token", "csrf-a")])
+    response = client.post(
+        path,
+        headers=headers,
+        content=json.dumps(payload) if payload is not None else b"",
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "session_invalid_sign_in_required"
+    assert state["calls"] == []
+
+
+def test_board_write_catalogue_success_conflict_and_fail_closed(catalogue, monkeypatch):
+    from datetime import datetime
+
+    from stackos.api.errors import ErrorResponse
+    from stackos.repositories.tracker.mutations import board_request_sha256
+
+    client, native, state, save = catalogue
+    save("a")
+    for op, extra in (
+        ("tracker.updateTaskPriority", {"priority_key": "p1"}),
+        ("tracker.reorderTask", {"anchor_task_key": "task-b", "placement": "before"}),
+        ("tracker.placeTask", {"board_column": "backlog"}),
+    ):
+        args = {
+            "project_id": 1,
+            "task_key": "task-a",
+            "expected_status": "not-started",
+            "expected_updated_at": "2026-12-01T00:00:00",
+            "idempotency_key": f"intent-{op}",
+            "response_mode": "raw",
+            **extra,
+        }
+        digest = board_request_sha256(
+            project_id=1,
+            task_key="task-a",
+            expected_status="not-started",
+            expected_updated_at=datetime.fromisoformat(args["expected_updated_at"]),
+            priority_key=extra.get("priority_key"),
+            board_column=extra.get("board_column"),
+            anchor_task_key=extra.get("anchor_task_key"),
+            placement=extra.get("placement"),
+            environment_id="catalogue-test",
+            user_id="a",
+        )
+        receipt = {
+            "data": {
+                "task": _sample_task(
+                    lane_key="backlog" if op == "tracker.placeTask" else "implementation"
+                ),
+                "affected_task_keys": ["task-a"],
+                "changed": True,
+                "rev": 3,
+                "idempotency_key": args["idempotency_key"],
+                "request_sha256": digest,
+                "replayed": False,
+            },
+            "run_id": None,
+            "project_id": 1,
+        }
+        state["data_response"] = httpx.Response(200, json=receipt)
+        ok = client.post(
+            f"/api/v1/operations/{op}/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["data"]["request_sha256"] == digest
+
+        # Mismatched request_sha256 must fail closed to 503 with zero auto-retry.
+        bad_receipt = {**receipt, "data": {**receipt["data"], "request_sha256": "0" * 64}}
+        state["data_response"] = httpx.Response(200, json=bad_receipt)
+        posts_before = sum(r.method == "POST" for r in state["calls"])
+        mismatched = client.post(
+            f"/api/v1/operations/{op}/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        )
+        assert mismatched.status_code == 503
+        assert sum(r.method == "POST" for r in state["calls"]) == posts_before + 1
+
+        # Canonical 409 conflict projection preserves safe fields and strips private ones.
+        conflict = ErrorResponse(
+            detail="task changed; refresh before saving again",
+            code=-32008,
+            data={
+                "task_key": "task-a",
+                "current_status": "in-progress",
+                "current_updated_at": "2026-12-01T00:00:05",
+                "next_operations": ["tracker.get"],
+                "private": "never-disclose",
+            },
+        )
+        state["data_response"] = httpx.Response(409, json=conflict.model_dump(mode="json"))
+        err = client.post(
+            f"/api/v1/operations/{op}/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        )
+        assert err.status_code == 409
+        assert err.json()["detail"] == "task changed; refresh before saving again"
+        assert err.json()["data"] == {
+            "task_key": "task-a",
+            "current_status": "in-progress",
+            "current_updated_at": "2026-12-01T00:00:05",
+            "next_operations": ["tracker.get"],
+        }
+        assert "never-disclose" not in err.text
+
+    # Lost write never auto-retries; replaced session fences outcome.
+    state["data_network"] = True
+    state["data_replace"] = True
+    posts_before = sum(r.method == "POST" for r in state["calls"])
+    fenced = client.post(
+        "/api/v1/operations/tracker.updateTaskPriority/call",
+        headers=_work_headers(client),
+        json={
+            "arguments": {
+                "project_id": 1,
+                "task_key": "task-a",
+                "expected_status": "not-started",
+                "expected_updated_at": "2026-12-01T00:00:00",
+                "idempotency_key": "lost-1",
+                "priority_key": "p0",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert fenced.status_code == 401
+    assert sum(r.method == "POST" for r in state["calls"]) == posts_before + 1
+    assert native.load().user_id == "b"
+
+    # Invalid inputs reject before ServerSession.load().
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid board write opened session")
+    )
+    for bad in (
+        {"priority_key": "p9"},
+        {"priority_key": "p1", "run_token": "x"},
+        {"priority_key": "p1", "expected_etag": "1:1"},
+        {"priority_key": "p1", "actor": "spoof"},
+    ):
+        resp = client.post(
+            "/api/v1/operations/tracker.updateTaskPriority/call",
+            headers=_work_headers(client),
+            json={
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "task-a",
+                    "expected_status": "not-started",
+                    "expected_updated_at": "2026-12-01T00:00:00",
+                    "idempotency_key": "bad-1",
+                    "response_mode": "raw",
+                    **bad,
+                }
+            },
+        )
+        assert resp.status_code == 400
+    assert state["calls"] == []
+
+
+def test_create_task_catalogue_manual_only_and_forbids_unsafe_fields(catalogue, monkeypatch):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    args = {
+        "project_id": 1,
+        "key": "manual-work",
+        "title": "Manual Work",
+        "goal": "Deliver manually",
+        "description": "Details",
+        "priority_key": "p1",
+        "lane_key": "backlog",
+        "source_kind": "manual",
+        "create_default_ticket": True,
+        "response_mode": "raw",
+    }
+    receipt = {
+        "data": {
+            "tracker": _sample_tracker(),
+            "task": _sample_task(key="manual-work", lane_key="backlog"),
+            "ticket": None,
+            "tickets": [],
+            "rev": 2,
+        },
+        "run_id": None,
+        "project_id": 1,
+    }
+    state["data_response"] = httpx.Response(200, json=receipt)
+    ok = client.post(
+        "/api/v1/operations/tracker.createTask/call",
+        headers=_work_headers(client),
+        json={"arguments": args},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["data"]["task"]["key"] == "manual-work"
+
+    # Cross-project 200 fails closed.
+    state["data_response"] = httpx.Response(
+        200,
+        json={
+            **receipt,
+            "data": {**receipt["data"], "task": _sample_task(project_id=2, key="manual-work")},
+        },
+    )
+    assert (
+        client.post(
+            "/api/v1/operations/tracker.createTask/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        ).status_code
+        == 503
+    )
+
+    # Duplicate key 409 projects safe detail and task_key.
+    conflict = ErrorResponse(
+        detail="tracker task key already exists",
+        code=-32008,
+        data={"task_key": "manual-work", "extra": "private"},
+    )
+    state["data_response"] = httpx.Response(409, json=conflict.model_dump(mode="json"))
+    dup = client.post(
+        "/api/v1/operations/tracker.createTask/call",
+        headers=_work_headers(client),
+        json={"arguments": args},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["detail"] == "tracker task key already exists"
+    assert dup.json()["data"] == {"task_key": "manual-work"}
+
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid createTask opened session")
+    )
+    for bad in (
+        {"source_kind": "workflow"},
+        {"source_json": {"run_plan_id": 1}},
+        {"metadata_json": {"delivery": {"status": "running"}}},
+        {"context_json": {"operator_inputs": []}},
+        {"completion_evidence_json": {"summary": "fake"}},
+        {"created_by": "spoof"},
+        {"run_token": "tok"},
+        {"expected_etag": "1:1"},
+        {"create_default_ticket": 1},
+        {"key": "   "},
+        {"title": ""},
+    ):
+        resp = client.post(
+            "/api/v1/operations/tracker.createTask/call",
+            headers=_work_headers(client),
+            json={"arguments": {**args, **bad}},
+        )
+        assert resp.status_code == 400
+    assert state["calls"] == []
+
+
+def test_task_activity_and_results_catalogue_validation_and_scope(catalogue, monkeypatch):
+    client, _native, state, save = catalogue
+    save("a")
+    activity_body = {
+        "project_id": 1,
+        "task_id": 7,
+        "task_key": "task-a",
+        "items": [],
+        "next_cursor": None,
+        "coverage": "Persisted linked project events.",
+        "warnings": [],
+    }
+    state["data_response"] = httpx.Response(200, json=activity_body)
+    resp = client.post(
+        "/api/v1/operations/tracker.taskActivity/call",
+        headers=_work_headers(client),
+        json={
+            "arguments": {
+                "project_id": 1,
+                "task_key": "task-a",
+                "limit": 3,
+                "cursor": None,
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["task_key"] == "task-a"
+
+    results_body = {
+        "project_id": 1,
+        "task_id": 7,
+        "task_key": "task-a",
+        "source_kind": "artifact",
+        "items": [],
+        "next_cursor": None,
+        "coverage": "Explicit associations only.",
+        "warnings": [],
+    }
+    state["data_response"] = httpx.Response(200, json=results_body)
+    resp = client.post(
+        "/api/v1/operations/tracker.taskResults/call",
+        headers=_work_headers(client),
+        json={
+            "arguments": {
+                "project_id": 1,
+                "task_key": "task-a",
+                "source_kind": "artifact",
+                "limit": 20,
+                "cursor": None,
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["source_kind"] == "artifact"
+
+    # Cross-task / cross-project 200 fails closed.
+    state["data_response"] = httpx.Response(200, json={**results_body, "project_id": 2})
+    assert (
+        client.post(
+            "/api/v1/operations/tracker.taskResults/call",
+            headers=_work_headers(client),
+            json={"arguments": {"project_id": 1, "task_key": "task-a", "response_mode": "raw"}},
+        ).status_code
+        == 503
+    )
+
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid inspection opened session")
+    )
+    for path, bad in (
+        (
+            "/api/v1/operations/tracker.taskActivity/call",
+            {"project_id": 1, "task_key": "task-a", "limit": 0, "response_mode": "raw"},
+        ),
+        (
+            "/api/v1/operations/tracker.taskActivity/call",
+            {"project_id": 1, "task_key": "task-a", "limit": True, "response_mode": "raw"},
+        ),
+        (
+            "/api/v1/operations/tracker.taskActivity/call",
+            {
+                "project_id": 1,
+                "task_key": "task-a",
+                "source_kind": "artifact",
+                "response_mode": "raw",
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.taskResults/call",
+            {"project_id": 1, "task_key": "task-a", "limit": 201, "response_mode": "raw"},
+        ),
+        (
+            "/api/v1/operations/tracker.taskResults/call",
+            {
+                "project_id": 1,
+                "task_key": "task-a",
+                "source_kind": "unknown",
+                "response_mode": "raw",
+            },
+        ),
+        (
+            "/api/v1/operations/tracker.taskResults/call",
+            {"project_id": 1, "task_key": "task-a", "run_token": "x", "response_mode": "raw"},
+        ),
+    ):
+        assert (
+            client.post(path, headers=_work_headers(client), json={"arguments": bad}).status_code
+            == 400
+        )
+    assert state["calls"] == []
+
+
+def test_start_delivery_catalogue_connected_only_conflicts_and_forbids_local_fields(
+    catalogue, monkeypatch
+):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    base_args = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "connection_id": "a" * 36,
+        "base_commit_sha": "b" * 40,
+        "host_key": "codex",
+        "delivery_agent": {"name": "builder", "instructions": "Build it"},
+        "review_agent": {"name": "reviewer", "instructions": "Review it"},
+        "agents": {"delivery": {"name": "builder", "instructions": "Build it"}},
+        "agent_assignments": {"ticket-1": "delivery"},
+        "run_plan_id": 9,
+        "step_id": "deliver",
+        "response_mode": "raw",
+    }
+    receipt = {
+        "data": {
+            "task_key": "task-a",
+            "status": "queued",
+            "ticket_key": None,
+            "job_ref": "task-delivery:1:7:handoff-1",
+            "run_plan_id": 9,
+            "step_id": "deliver",
+            "recommended_tool": "tracker.get",
+            "message": "Inspect this task with tracker.get, task_key and response_mode=raw.",
+        },
+        "run_id": None,
+        "project_id": 1,
+    }
+    state["data_response"] = httpx.Response(200, json=receipt)
+    ok = client.post(
+        "/api/v1/operations/tracker.startDelivery/call",
+        headers=_work_headers(client),
+        json={"arguments": base_args},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json() == receipt
+
+    # Canonical 409 computer conflict preserves reviewed detail.
+    conflict = ErrorResponse(
+        detail="Computer disconnected; connect and poll before admission",
+        code=-32008,
+        data={"private": "never-disclose"},
+    )
+    state["data_response"] = httpx.Response(409, json=conflict.model_dump(mode="json"))
+    err = client.post(
+        "/api/v1/operations/tracker.startDelivery/call",
+        headers=_work_headers(client),
+        json={"arguments": base_args},
+    )
+    assert err.status_code == 409
+    assert err.json()["detail"] == "Computer disconnected; connect and poll before admission"
+    assert err.json()["data"] is None
+    assert "never-disclose" not in err.text
+
+    # Lost write never auto-retries.
+    state["data_network"] = True
+    posts_before = sum(r.method == "POST" for r in state["calls"])
+    lost = client.post(
+        "/api/v1/operations/tracker.startDelivery/call",
+        headers=_work_headers(client),
+        json={"arguments": base_args},
+    )
+    assert lost.status_code == 503
+    assert sum(r.method == "POST" for r in state["calls"]) == posts_before + 1
+    state.pop("data_network")
+
+    # Forbidden local/recovery fields reject before ServerSession.load().
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid startDelivery opened session")
+    )
+    minimal = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "connection_id": "a" * 36,
+        "response_mode": "raw",
+    }
+    source_ref = {
+        "host_key": "codex",
+        "native_name": "builder",
+        "source_path": ".codex/agents/builder.toml",
+    }
+    for bad in (
+        {**minimal, "project_dir": "/private/repo"},
+        {**minimal, "mcp_config_ref": {"path": "/tmp/mcp.toml", "sha256": "a" * 64}},
+        {**minimal, "delivery_agent": {"source_ref": source_ref}},
+        {**minimal, "review_agent": {"source_ref": source_ref}},
+        {**minimal, "agents": {"delivery": {"source_ref": source_ref}}},
+        {**minimal, "replace_review": {"ticket_key": "t"}},
+        {**minimal, "reconcile_candidate": {"ticket_key": "t"}},
+        {**minimal, "run_token": "tok"},
+        {**minimal, "expected_etag": "1:1"},
+        {**minimal, "connection_id": "short"},
+        {**minimal, "run_plan_id": 9},
+        {k: v for k, v in minimal.items() if k != "connection_id"},
+    ):
+        resp = client.post(
+            "/api/v1/operations/tracker.startDelivery/call",
+            headers=_work_headers(client),
+            json={"arguments": bad},
+        )
+        assert resp.status_code == 400
+    assert state["calls"] == []
+
+
+def test_run_plan_abort_catalogue_timeout_and_stop_unconfirmed_projection(catalogue, monkeypatch):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    abort_args = {
+        "project_id": 1,
+        "run_plan_id": 42,
+        "reason": "Operator stopped workflow.",
+        "response_mode": "raw",
+    }
+    abort_success = {
+        "data": {
+            "id": 42,
+            "project_id": 1,
+            "run_id": 5,
+            "template_id": None,
+            "template_version_id": None,
+            "context_snapshot_id": None,
+            "key": "workflow-42",
+            "title": "Workflow 42",
+            "goal": "Execute workflow",
+            "status": "aborted",
+            "template_key": "engineering.tracked-delivery",
+            "template_version": "0.8.9",
+            "template_source": "builtin",
+            "created_by": "server-user:catalogue-test:a",
+            "created_at": "2026-12-01T00:00:00",
+            "updated_at": "2026-12-01T00:00:02",
+            "started_at": "2026-12-01T00:00:01",
+            "completed_at": "2026-12-01T00:00:02",
+            "template_origin_path": None,
+            "template_snapshot_json": None,
+            "inputs_json": {},
+            "selected_context_json": None,
+            "context_filters_json": None,
+            "grant_snapshot_json": None,
+            "budget_snapshot_json": None,
+            "policy_snapshot_json": None,
+            "output_contract_json": None,
+            "metadata_json": None,
+            "steps": [],
+            "approval_requests": [],
+            "cancellation": {
+                "status": "managed_stopped",
+                "invocation_count": 1,
+                "stopped_count": 1,
+                "prevented_count": 0,
+                "external_sessions_terminated": False,
+            },
+        },
+        "run_id": 5,
+        "project_id": 1,
+    }
+    state["data_response"] = httpx.Response(200, json=abort_success)
+    ok_abort = client.post(
+        "/api/v1/operations/runPlan.abort/call",
+        headers=_work_headers(client),
+        json={"arguments": abort_args},
+    )
+    assert ok_abort.status_code == 200, ok_abort.text
+    assert ok_abort.json()["data"]["cancellation"]["status"] == "managed_stopped"
+    assert state["timeouts"][-1] == ABORT_REQUEST_TIMEOUT
+
+    cancellation = {
+        "status": "stop_unconfirmed",
+        "invocation_count": 1,
+        "stopped_count": 0,
+        "prevented_count": 0,
+        "external_sessions_terminated": False,
+    }
+    unconfirmed = ErrorResponse(
+        detail=(
+            "Run aborted, but managed process termination could not be confirmed. "
+            "External sessions were not terminated."
+        ),
+        code=-32008,
+        data={
+            "run_plan_id": 42,
+            "status": "aborted",
+            "cancellation": cancellation,
+            "next_operations": ["runPlan.get", "runPlan.abort"],
+            "private": "never-disclose",
+        },
+    )
+    state["data_response"] = httpx.Response(409, json=unconfirmed.model_dump(mode="json"))
+    response = client.post(
+        "/api/v1/operations/runPlan.abort/call",
+        headers=_work_headers(client),
+        json={"arguments": abort_args},
+    )
+    assert response.status_code == 409
+    assert state["timeouts"][-1] == ABORT_REQUEST_TIMEOUT
+    assert ABORT_REQUEST_TIMEOUT > DATA_REQUEST_TIMEOUT
+    body = response.json()
+    assert body["detail"] == unconfirmed.detail
+    assert body["data"] == {
+        "run_plan_id": 42,
+        "status": "aborted",
+        "cancellation": cancellation,
+        "next_operations": ["runPlan.get", "runPlan.abort"],
+    }
+    assert "never-disclose" not in response.text
+
+    # Unsafe cancellation payload is stripped while preserving safe 409 class.
+    bad_cancel = ErrorResponse(
+        detail=unconfirmed.detail,
+        code=-32008,
+        data={
+            "run_plan_id": 999,
+            "status": "aborted",
+            "cancellation": {**cancellation, "extra": "csrf-a"},
+            "next_operations": ["other.op"],
+        },
+    )
+    state["data_response"] = httpx.Response(409, json=bad_cancel.model_dump(mode="json"))
+    stripped = client.post(
+        "/api/v1/operations/runPlan.abort/call",
+        headers=_work_headers(client),
+        json={"arguments": abort_args},
+    )
+    assert stripped.status_code == 409
+    assert stripped.json()["data"] == {"status": "aborted"}
+    assert "csrf-a" not in stripped.text
+
+    # Invalid inputs (including caller actor) reject before ServerSession.load().
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid abort opened session")
+    )
+    for bad in (
+        {**abort_args, "actor": "local-console"},
+        {**abort_args, "run_token": "tok"},
+        {**abort_args, "expected_etag": "1:1"},
+        {**abort_args, "run_plan_id": True},
+        {k: v for k, v in abort_args.items() if k != "project_id"},
+    ):
+        assert (
+            client.post(
+                "/api/v1/operations/runPlan.abort/call",
+                headers=_work_headers(client),
+                json={"arguments": bad},
+            ).status_code
+            == 400
+        )
+    assert state["calls"] == []
+
+
+def test_reconcile_catalogue_success_conflict_and_validation(catalogue, monkeypatch):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    for invocation_id in ("inv-123", None):
+        args = {
+            "project_id": 1,
+            "connection_id": "a" * 36,
+            "task_key": "task-a",
+            "handoff_id": "handoff-1",
+            "invocation_id": invocation_id,
+            "confirmed_stopped": True,
+            "outcome_note": "Verified process exited cleanly.",
+            "response_mode": "raw",
+        }
+        state["data_response"] = httpx.Response(
+            200,
+            json={"task_key": "task-a", "connection_id": "a" * 36, "reconciled": True},
+        )
+        ok = client.post(
+            "/api/v1/operations/localRuntime.reconcile/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json() == {"task_key": "task-a", "connection_id": "a" * 36, "reconciled": True}
+
+    conflict = ErrorResponse(
+        detail="Task outcome/identity changed or controller still active",
+        code=-32008,
+    )
+    state["data_response"] = httpx.Response(409, json=conflict.model_dump(mode="json"))
+    err = client.post(
+        "/api/v1/operations/localRuntime.reconcile/call",
+        headers=_work_headers(client),
+        json={"arguments": args},
+    )
+    assert err.status_code == 409
+    assert err.json()["detail"] == "Task outcome/identity changed or controller still active"
+
+    # Mismatched 200 fails closed.
+    state["data_response"] = httpx.Response(
+        200, json={"task_key": "task-a", "connection_id": "b" * 36, "reconciled": True}
+    )
+    assert (
+        client.post(
+            "/api/v1/operations/localRuntime.reconcile/call",
+            headers=_work_headers(client),
+            json={"arguments": args},
+        ).status_code
+        == 503
+    )
+
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid reconcile opened session")
+    )
+    for bad in (
+        {**args, "confirmed_stopped": False},
+        {**args, "confirmed_stopped": 1},
+        {**args, "outcome_note": "   "},
+        {**args, "run_token": "tok"},
+        {**args, "expected_etag": "1:1"},
+        {k: v for k, v in args.items() if k != "invocation_id"},
+    ):
+        assert (
+            client.post(
+                "/api/v1/operations/localRuntime.reconcile/call",
+                headers=_work_headers(client),
+                json={"arguments": bad},
+            ).status_code
+            == 400
+        )
     assert state["calls"] == []

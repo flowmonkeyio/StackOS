@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import JSON, String, and_, column, false, or_
 from sqlalchemy import select as sql_select
 from sqlmodel import Session, col, select
 
 from stackos.artifacts import redact_secrets
 from stackos.context.repository import ContextRepository
+from stackos.db.json_expressions import json_array_members, json_kind, json_scalar_text
 from stackos.db.models import (
     Artifact,
     ContextSnapshot,
@@ -73,14 +74,23 @@ class TaskResultsMixin:
         snapshot_ids = select(ContextSnapshot.id).where(
             ContextSnapshot.project_id == project_id, col(ContextSnapshot.run_id).in_(scope.runs)
         )
-        # json_each admits only integer array entries, never string/bool IDs.
-        runs = func.json_each(Experiment.linked_run_ids_json).table_valued("value", "type")
-        experiment_condition = (
-            sql_select(1)
-            .select_from(runs)
-            .where(runs.c.type == "integer", runs.c.value.in_(scope.runs))
-            .exists()
-        )
+        # Admit only integer array entries, never string/bool/float IDs.
+        if scope.runs:
+            runs = json_array_members(Experiment.linked_run_ids_json).table_valued(
+                column("value", JSON), column("type", String)
+            )
+            experiment_condition: Any = and_(
+                json_kind(Experiment.linked_run_ids_json) == "array",
+                sql_select(1)
+                .select_from(runs)
+                .where(
+                    runs.c.type == "integer",
+                    json_scalar_text(runs.c.value).in_([str(r) for r in scope.runs]),
+                )
+                .exists(),
+            )
+        else:
+            experiment_condition = false()
         candidates: list[tuple[ResultSourceKind, Any, Any]] = [
             ("resource_record", ResourceRecord, record_condition),
             (
@@ -95,13 +105,7 @@ class TaskResultsMixin:
             ),
             ("decision", Decision, col(Decision.run_id).in_(scope.runs)),
             ("learning", Learning, col(Learning.source_snapshot_id).in_(snapshot_ids)),
-            (
-                "experiment",
-                Experiment,
-                and_(
-                    func.json_type(Experiment.linked_run_ids_json) == "array", experiment_condition
-                ),
-            ),
+            ("experiment", Experiment, experiment_condition),
         ]
         items: list[TaskResultItem] = []
         for kind, model, condition in candidates:

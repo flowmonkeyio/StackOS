@@ -10,12 +10,15 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from stackos.local_runtime.exchange import InvocationExchange, InvocationReport
 from stackos.repositories.tracker import TrackerRepository
 
-pytest_plugins = ["tests.integration.test_routes.test_local_runtime_exchange"]
+pytest_plugins = [
+    "tests.integration.test_routes.test_local_runtime_exchange",
+    "tests.integration.test_routes.test_project_privacy",
+]
 
 
 @pytest.mark.parametrize("retired", [False, True])
@@ -456,3 +459,611 @@ def test_connection_admission_honors_prior_task_outcome_after_transport_restart(
         )
         assert original.tasks[0].metadata_json["delivery"] == state
         assert original.tickets[0].completion_evidence_json == history
+
+
+def test_postgres_dialect_compilation_for_json_expressions_and_task_results():
+    from sqlalchemy import JSON, String, and_, column, select
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    from stackos.db.json_expressions import (
+        json_array_members,
+        json_kind,
+        json_object_members,
+        json_scalar_text,
+    )
+    from stackos.db.models import Experiment, ProjectEvent, TrackerTask
+    from stackos.repositories.tracker.board import valid_delivery_json
+    from stackos.repositories.tracker.events import tracker_batch_task_filter
+
+    runs = json_array_members(Experiment.linked_run_ids_json).table_valued(
+        column("value", JSON), column("type", String)
+    )
+    exp_stmt = select(Experiment.id).where(
+        and_(
+            json_kind(Experiment.linked_run_ids_json) == "array",
+            select(1)
+            .select_from(runs)
+            .where(runs.c.type == "integer", json_scalar_text(runs.c.value).in_(["7", "9"]))
+            .exists(),
+        )
+    )
+    pg_exp_sql = str(exp_stmt.compile(dialect=postgresql.dialect()))
+    sqlite_exp_sql = str(exp_stmt.compile(dialect=sqlite.dialect()))
+    assert "FROM LATERAL (SELECT value, (CASE json_typeof(value)" in pg_exp_sql
+    assert "THEN 'integer' ELSE 'real' END" in pg_exp_sql
+    assert "json_typeof(value) AS type" not in pg_exp_sql
+    assert "(anon_1.value #>> '{}') IN" in pg_exp_sql
+    assert "json_each(" not in pg_exp_sql and "json_type(" not in pg_exp_sql
+    assert "CAST(anon_1.value AS TEXT) IN" in sqlite_exp_sql
+
+    pg_events_sql = str(
+        select(ProjectEvent.id)
+        .where(tracker_batch_task_filter(task_key="task-a", task_id=1))
+        .compile(dialect=postgresql.dialect())
+    )
+    assert "FROM LATERAL (SELECT value, (CASE json_typeof(value)" in pg_events_sql
+
+    pg_board_sql = str(
+        select(TrackerTask.id)
+        .where(valid_delivery_json(TrackerTask.metadata_json))
+        .compile(dialect=postgresql.dialect())
+    )
+    assert "FROM LATERAL (SELECT key, value, (CASE json_typeof(value)" in pg_board_sql
+
+    obj_members = json_object_members(TrackerTask.metadata_json).table_valued(
+        column("key", String), column("value", JSON), column("type", String)
+    )
+    pg_obj_sql = str(
+        select(TrackerTask.id)
+        .where(select(1).select_from(obj_members).where(obj_members.c.type == "integer").exists())
+        .compile(dialect=postgresql.dialect())
+    )
+    assert "FROM LATERAL (SELECT key, value, (CASE json_typeof(value)" in pg_obj_sql
+
+
+def test_server_mode_work_operations_owner_foreign_runtime_and_actor_boundaries(
+    private_api, monkeypatch
+):
+    from stackos.db.models import Experiment, ProjectEvent, Run, TrackerRevision
+    from stackos.operations.dispatcher import OperationDispatcher
+    from stackos.repositories.run_plans import RunPlanRepository
+    from tests.integration.test_routes.test_project_privacy import create_project
+
+    client, selected, users, login = private_api
+    trusted_flags: list[tuple[str, bool]] = []
+    original_dispatch = OperationDispatcher.dispatch
+
+    async def spy_dispatch(self, name, arguments, **kwargs):
+        trusted_flags.append((name, bool(kwargs.get("trusted_local_admin"))))
+        return await original_dispatch(self, name, arguments, **kwargs)
+
+    monkeypatch.setattr(OperationDispatcher, "dispatch", spy_dispatch)
+
+    login("u1")
+    owned_project = create_project(client, "u1")
+    expected_actor = f"server-user:{selected.environment_id}:{users['u1']}"
+
+    # 1. tracker.createTask derives server-user actor (never trusts caller created_by).
+    created = client.post(
+        "/api/v1/operations/tracker.createTask/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "key": "alpha",
+                "title": "Alpha",
+                "created_by": "spoofed-actor",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert created.status_code == 200, created.text
+    alpha = created.json()["data"]["task"]
+    assert alpha["created_by"] == expected_actor
+
+    second = client.post(
+        "/api/v1/operations/tracker.createTask/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "key": "beta",
+                "title": "Beta",
+                "created_by": "spoofed-2",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert second.status_code == 200, second.text
+
+    # 2. Board edits: updateTaskPriority, reorderTask, placeTask.
+    prio = client.post(
+        "/api/v1/operations/tracker.updateTaskPriority/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "prio-1",
+                "priority_key": "p0",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert prio.status_code == 200, prio.text
+    alpha = prio.json()["data"]["task"]
+    assert alpha["priority_key"] == "p0"
+
+    reorder = client.post(
+        "/api/v1/operations/tracker.reorderTask/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "move-1",
+                "anchor_task_key": "beta",
+                "placement": "before",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert reorder.status_code == 200, reorder.text
+    alpha = reorder.json()["data"]["task"]
+
+    place = client.post(
+        "/api/v1/operations/tracker.placeTask/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "place-1",
+                "board_column": "backlog",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert place.status_code == 200, place.text
+    assert place.json()["data"]["task"]["board_column"] == "backlog"
+
+    with Session(client.app.state.engine) as session:
+        board_revs = session.exec(
+            select(TrackerRevision).where(
+                TrackerRevision.project_id == owned_project,
+                TrackerRevision.change_kind == "board",
+            )
+        ).all()
+        assert len(board_revs) >= 2
+        assert all(rev.actor == expected_actor for rev in board_revs)
+        assert all("authenticated_identity" not in (rev.patch_json or {}) for rev in board_revs)
+        create_rev = session.exec(
+            select(TrackerRevision).where(
+                TrackerRevision.project_id == owned_project,
+                TrackerRevision.change_kind == "create",
+                TrackerRevision.entity_key == "alpha",
+            )
+        ).one()
+        assert create_rev.actor == expected_actor
+        board_events = session.exec(
+            select(ProjectEvent).where(
+                ProjectEvent.project_id == owned_project,
+                ProjectEvent.event_type.in_(["tracker.task.changed", "tracker.tasks.changed"]),
+            )
+        ).all()
+        assert board_events and all(
+            (evt.metadata_json or {}).get("actor") == expected_actor for evt in board_events
+        )
+
+        # Seed a linked run + Experiment (plus malformed non-integer lookalikes) for taskResults.
+        run = Run(project_id=owned_project, kind="run-plan", status="running")
+        session.add(run)
+        session.flush()
+        run_id = run.id
+        assert run_id is not None
+        TrackerRepository(session).create_ticket(
+            project_id=owned_project,
+            task_key="alpha",
+            key="alpha-work",
+            title="Alpha work",
+        )
+        from stackos.db.models import TrackerTicket
+
+        ticket_row = session.exec(
+            select(TrackerTicket).where(
+                TrackerTicket.project_id == owned_project, TrackerTicket.key == "alpha-work"
+            )
+        ).one()
+        ticket_row.run_id = run_id
+        session.add(ticket_row)
+        good_exp = Experiment(
+            project_id=owned_project,
+            hypothesis="Valid integer run link",
+            linked_run_ids_json=[run_id],
+        )
+        str_exp = Experiment(
+            project_id=owned_project,
+            hypothesis="String lookalike must be excluded",
+            linked_run_ids_json=[str(run_id)],  # type: ignore[list-item]
+        )
+        bool_exp = Experiment(
+            project_id=owned_project,
+            hypothesis="Bool lookalike must be excluded",
+            linked_run_ids_json=[True],  # type: ignore[list-item]
+        )
+        session.add_all([good_exp, str_exp, bool_exp])
+        session.commit()
+        good_exp_id = good_exp.id
+
+        # Create a workflow run plan for runPlan.abort verification.
+        plan = (
+            RunPlanRepository(session)
+            .create(
+                project_id=owned_project,
+                run_plan_json={
+                    "schema_version": "stackos.run-plan.v1",
+                    "key": "abort-actor-check",
+                    "title": "Abort actor check",
+                    "steps": [{"id": "work", "title": "Work"}],
+                },
+            )
+            .data
+        )
+        RunPlanRepository(session).start(plan.id, project_id=owned_project)
+        plan_id = plan.id
+
+    # 3. tracker.taskActivity & tracker.taskResults (populated and empty runs).
+    activity = client.post(
+        "/api/v1/operations/tracker.taskActivity/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "limit": 50,
+                "cursor": None,
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert activity.status_code == 200, activity.text
+    assert activity.json()["task_key"] == "alpha"
+
+    results = client.post(
+        "/api/v1/operations/tracker.taskResults/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "source_kind": "experiment",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert results.status_code == 200, results.text
+    assert [item["source_id"] for item in results.json()["items"]] == [good_exp_id]
+
+    empty_results = client.post(
+        "/api/v1/operations/tracker.taskResults/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "task_key": "beta",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert empty_results.status_code == 200, empty_results.text
+    assert empty_results.json()["items"] == []
+
+    # 4. runPlan.abort derives server-user actor (ignoring spoofed actor).
+    aborted = client.post(
+        "/api/v1/operations/runPlan.abort/call",
+        json={
+            "arguments": {
+                "project_id": owned_project,
+                "run_plan_id": plan_id,
+                "reason": "Operator aborted",
+                "actor": "spoofed-console",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert aborted.status_code == 200, aborted.text
+    with Session(client.app.state.engine) as session:
+        abort_revs = session.exec(
+            select(TrackerRevision).where(
+                TrackerRevision.project_id == owned_project,
+                TrackerRevision.entity_key == f"workflow-{plan_id}",
+            )
+        ).all()
+        assert any(rev.actor == expected_actor for rev in abort_revs)
+        assert not any(rev.actor == "spoofed-console" for rev in abort_revs)
+
+    # 5. Computer runtime credential is strictly refused (403) on all Work operations.
+    issued = client.post(
+        "/api/v1/operations/localRuntime.authorize/call",
+        json={"arguments": {"project_id": owned_project}},
+    )
+    assert issued.status_code == 200, issued.text
+    computer_token = issued.json()["credential"]
+    conn_id = issued.json()["connection_id"]
+    work_calls = [
+        (
+            "tracker.updateTaskPriority",
+            {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "rt-prio",
+                "priority_key": "p2",
+                "response_mode": "raw",
+            },
+        ),
+        (
+            "tracker.reorderTask",
+            {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "rt-move",
+                "anchor_task_key": "beta",
+                "placement": "before",
+                "response_mode": "raw",
+            },
+        ),
+        (
+            "tracker.placeTask",
+            {
+                "project_id": owned_project,
+                "task_key": "alpha",
+                "expected_status": alpha["status"],
+                "expected_updated_at": alpha["updated_at"],
+                "idempotency_key": "rt-place",
+                "board_column": "todo",
+                "response_mode": "raw",
+            },
+        ),
+        (
+            "tracker.taskActivity",
+            {"project_id": owned_project, "task_key": "alpha", "response_mode": "raw"},
+        ),
+        (
+            "tracker.taskResults",
+            {"project_id": owned_project, "task_key": "alpha", "response_mode": "raw"},
+        ),
+        (
+            "tracker.createTask",
+            {"project_id": owned_project, "key": "rt-task", "title": "RT", "response_mode": "raw"},
+        ),
+        (
+            "localRuntime.reconcile",
+            {
+                "project_id": owned_project,
+                "connection_id": conn_id,
+                "task_key": "alpha",
+                "handoff_id": "h",
+                "invocation_id": None,
+                "confirmed_stopped": True,
+                "outcome_note": "no",
+                "response_mode": "raw",
+            },
+        ),
+    ]
+    saved_csrf = client.headers.pop("X-CSRF-Token")
+    saved_cookies = dict(client.cookies)
+    client.cookies.clear()
+    for op_name, op_args in work_calls:
+        resp = client.post(
+            f"/api/v1/operations/{op_name}/call",
+            headers={"Authorization": f"Bearer {computer_token}"},
+            json={"arguments": op_args},
+        )
+        assert resp.status_code == 403, (op_name, resp.status_code, resp.text)
+
+    # 6. Foreign verified user (u2) receives indistinguishable 404 on all operations.
+    client.cookies.update(saved_cookies)
+    client.headers["X-CSRF-Token"] = saved_csrf
+    login("u2")
+    for op_name, op_args in work_calls:
+        resp = client.post(
+            f"/api/v1/operations/{op_name}/call",
+            json={"arguments": op_args},
+        )
+        assert resp.status_code == 404, (op_name, resp.status_code, resp.text)
+
+    # 7. None of the dispatched operations ever set trusted_local_admin=True in server mode.
+    assert trusted_flags and all(not flag for _, flag in trusted_flags)
+
+
+def test_abort_preserves_principal_and_reserve_delivery_never_stops_foreign_tenant(
+    private_api, monkeypatch
+):
+    from stackos import task_delivery
+    from stackos.repositories.run_plans import RunPlanRepository
+    from tests.integration.test_routes.test_project_privacy import create_project
+
+    client, selected, users, login = private_api
+    expected_actor = f"server-user:{selected.environment_id}:{users['u1']}"
+    scheduler = client.app.state.scheduler
+    monkeypatch.setattr(scheduler, "task_delivery_drain", None, raising=False)
+    scheduled_jobs: list[tuple] = []
+    monkeypatch.setattr(scheduler, "add_job", lambda fn, **kw: scheduled_jobs.append((fn, kw)))
+
+    # Tenant B (u2) owns a queued connected task waiting for drain.
+    login("u2")
+    project_b = create_project(client, "u2")
+    conn_b = client.post(
+        "/api/v1/operations/localRuntime.authorize/call",
+        json={"arguments": {"project_id": project_b}},
+    ).json()["connection_id"]
+    with Session(client.app.state.engine) as session:
+        repo = TrackerRepository(session)
+        repo.create_task(project_id=project_b, key="tenant-b-queued", title="Tenant B queued")
+        task_delivery._update_delivery(
+            repo,
+            project_b,
+            "tenant-b-queued",
+            status="queued",
+            admission_id=task_delivery._admission_id(scheduler),
+            slot_reserved=False,
+            handoff_id="handoff-b",
+            job_ref="task-delivery:b:handoff-b",
+            connection_id=conn_b,
+            delivery_agent={"name": "builder", "instructions": "Build"},
+            review_agent={"name": "reviewer", "instructions": "Review"},
+        )
+
+    # Tenant A (u1) owns a started workflow run plan with a reserved slot.
+    login("u1")
+    project_a = create_project(client, "u1")
+    with Session(client.app.state.engine) as session:
+        plan = (
+            RunPlanRepository(session)
+            .create(
+                project_id=project_a,
+                run_plan_json={
+                    "schema_version": "stackos.run-plan.v1",
+                    "key": "tenant-a-abort",
+                    "title": "Tenant A abort",
+                    "steps": [{"id": "work", "title": "Work"}],
+                },
+            )
+            .data
+        )
+        started = RunPlanRepository(session).start(plan.id, project_id=project_a).data
+        repo = TrackerRepository(session)
+        task_delivery._update_delivery(
+            repo,
+            project_a,
+            f"workflow-{plan.id}",
+            status="running",
+            admission_id=task_delivery._admission_id(scheduler),
+            slot_reserved=True,
+            handoff_id="handoff-a",
+            job_ref="task-delivery:a:handoff-a",
+            run_plan_id=plan.id,
+            controller_run_id=started.run_id,
+            step_id="work",
+            delivery_agent={"name": "builder", "instructions": "Build"},
+            review_agent={"name": "reviewer", "instructions": "Review"},
+        )
+        plan_id = plan.id
+
+    aborted = client.post(
+        "/api/v1/operations/runPlan.abort/call",
+        json={
+            "arguments": {
+                "project_id": project_a,
+                "run_plan_id": plan_id,
+                "reason": "Tenant A aborts own workflow",
+                "actor": "spoof",
+                "response_mode": "raw",
+            }
+        },
+    )
+    assert aborted.status_code == 200, aborted.text
+    # Tenant A's slot was released under its preserved principal, and Tenant B's
+    # queued task was NEVER touched, stopped, or scheduled by Tenant A's drain.
+    assert not scheduled_jobs
+    with Session(client.app.state.engine) as session:
+        from stackos.db.models import TrackerRevision
+
+        repo = TrackerRepository(session)
+        task_a = repo.get(project_id=project_a, task_key=f"workflow-{plan_id}").tasks[0]
+        assert task_a.metadata_json["delivery"]["slot_reserved"] is False
+        revs = session.exec(
+            select(TrackerRevision).where(
+                TrackerRevision.project_id == project_a,
+                TrackerRevision.entity_key == f"workflow-{plan_id}",
+            )
+        ).all()
+        assert any(rev.actor == expected_actor for rev in revs)
+        task_b = repo.get(project_id=project_b, task_key="tenant-b-queued").tasks[0]
+        assert task_b.metadata_json["delivery"]["status"] == "queued"
+        assert task_b.metadata_json["delivery"]["slot_reserved"] is False
+
+
+def test_unscoped_drain_delivery_binds_connected_job_to_persisted_project_owner(
+    connected, monkeypatch
+):
+    from stackos import task_delivery
+    from stackos.db.models import Project
+
+    client, _selected, identity, computer, args, jobs = prepare(connected, monkeypatch)
+    assert poll(client, identity, computer).json()["state"] == "idle"
+    # Hold drain during start so the task remains queued for the unscoped scheduler drain.
+    monkeypatch.setattr(task_delivery, "drain_delivery", lambda **kw: None)
+    started = start(client, args)
+    assert started.status_code == 200, started.text
+    assert not jobs
+    monkeypatch.undo()
+
+    # Re-apply scheduler.add_job spy after undo and run unscoped drain_delivery.
+    monkeypatch.setattr(
+        client.app.state.scheduler, "add_job", lambda fn, **kw: jobs.append((fn, kw))
+    )
+    task_delivery.drain_delivery(
+        session_factory=lambda: Session(client.app.state.engine),
+        scheduler=client.app.state.scheduler,
+    )
+    assert len(jobs) == 1
+    fn, job = jobs[0]
+    job_factory = job["kwargs"]["session_factory"]
+    with Session(client.app.state.engine) as reader:
+        project = reader.get(Project, identity["project_id"])
+        assert project is not None
+        expected_owner = project.owner_user_id
+        expected_env = project.environment_id
+    with job_factory() as bound:
+        assert bound.info["user_principal"].user_id == expected_owner
+        assert bound.info["user_principal"].environment_id == expected_env
+        assert bound.info["server_environment_id"] == expected_env
+
+    # Prove the bound job_session_factory runs connected delivery end-to-end through poll/report.
+    with ThreadPoolExecutor() as pool:
+        future = pool.submit(fn, **job["kwargs"])
+        for phase in ("delivery", "review"):
+            deadline = time.monotonic() + 10
+            while True:
+                received = poll(client, identity, computer).json()
+                if received["state"] == "launch":
+                    break
+                assert not future.done(), future.exception()
+                assert time.monotonic() < deadline, received
+                time.sleep(0.01)
+            report = client.post(
+                "/api/v1/operations/localRuntime.report/call",
+                json={
+                    "arguments": identity
+                    | {
+                        "report": {
+                            "invocation_id": received["invocation_id"],
+                            "attempt": received["scope"]["attempt"],
+                            "state": "completed",
+                            "outcome": {
+                                "exit_code": 0,
+                                "thread_id": phase + "-session",
+                                "result": {
+                                    "status": "success",
+                                    "summary": "Verified",
+                                    "outputs": json.dumps({"commit_sha": "b" * 40}),
+                                    "followups": [],
+                                },
+                            },
+                        }
+                    }
+                },
+                headers={"Authorization": computer},
+            )
+            assert report.status_code == 200, report.text
+        future.result(timeout=10)
+    with Session(client.app.state.engine) as session:
+        ticket = (
+            TrackerRepository(session)
+            .brief(project_id=identity["project_id"], ticket_key="build")
+            .ticket
+        )
+        assert ticket.status == "complete"

@@ -150,6 +150,43 @@ _TICKET_JSON_PATCH_FIELDS = (
 )
 
 
+def board_request_sha256(
+    *,
+    project_id: int,
+    task_key: str,
+    expected_status: TrackerItemStatus | str,
+    expected_updated_at: datetime,
+    priority_key: str | None = None,
+    board_column: BoardColumn | None = None,
+    anchor_task_key: str | None = None,
+    placement: str | None = None,
+    environment_id: str | None = None,
+    user_id: str | None = None,
+) -> str:
+    """Canonical board intent digest; standalone bytes remain unchanged."""
+    expected = (
+        expected_updated_at.astimezone(UTC).replace(tzinfo=None)
+        if expected_updated_at.tzinfo
+        else expected_updated_at
+    )
+    intent: dict[str, Any] = {
+        "project_id": project_id,
+        "task_key": task_key,
+        "expected_status": _status_value(expected_status),
+        "expected_updated_at": expected.isoformat(),
+        "priority_key": priority_key,
+        "anchor_task_key": anchor_task_key,
+        "placement": placement,
+        **({"board_column": board_column} if board_column is not None else {}),
+    }
+    if environment_id is not None and user_id is not None:
+        intent["authenticated_identity"] = {
+            "environment_id": environment_id,
+            "user_id": user_id,
+        }
+    return hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
+
+
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
@@ -492,6 +529,12 @@ class TrackerMutationMixin:
             if expected_updated_at.tzinfo
             else expected_updated_at
         )
+        from stackos.repositories.project_access import user_principal
+        from stackos.repositories.projects import ProjectRepository
+
+        principal = user_principal(self._s)
+        if principal is not None:
+            actor = f"server-user:{principal.environment_id}:{principal.user_id}"
         intent = {
             "project_id": project_id,
             "task_key": task_key,
@@ -502,7 +545,18 @@ class TrackerMutationMixin:
             "placement": placement,
             **({"board_column": board_column} if column_edit else {}),
         }
-        fingerprint = hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
+        fingerprint = board_request_sha256(
+            project_id=project_id,
+            task_key=task_key,
+            expected_status=expected_status,
+            expected_updated_at=expected,
+            priority_key=priority_key,
+            board_column=board_column,
+            anchor_task_key=anchor_task_key,
+            placement=placement,
+            environment_id=principal.environment_id if principal is not None else None,
+            user_id=principal.user_id if principal is not None else None,
+        )
         operation = (
             "tracker.placeTask"
             if column_edit
@@ -511,9 +565,14 @@ class TrackerMutationMixin:
             else "tracker.reorderTask"
         )
         try:
-            # Reserve the SQLite writer before reading status, anchors or retry receipts.
-            self._s.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            # Reserve the writer before reading status, anchors or retry receipts.
+            connection = self._s.connection()
+            if connection.dialect.name == "postgresql":
+                connection.exec_driver_sql("LOCK TABLE tracker_tasks IN SHARE ROW EXCLUSIVE MODE")
+            else:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
+            ProjectRepository(self._s).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})

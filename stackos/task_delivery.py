@@ -355,10 +355,35 @@ def _prepare_report_correction(
     }
 
 
+def _bound_session_factory(
+    base_factory: Callable[[], Session],
+    principal: Any,
+    server_environment_id: str | None,
+) -> Callable[[], Session]:
+    if principal is None and server_environment_id is None:
+        return base_factory
+
+    def factory() -> Session:
+        bound = base_factory()
+        if principal is not None:
+            bound.info["user_principal"] = principal
+        if server_environment_id is not None:
+            bound.info["server_environment_id"] = server_environment_id
+        return bound
+
+    return factory
+
+
 def abort_run_plan(
     session, *, run_plan_id, project_id=None, reason=None, actor=None, scheduler=None
 ):
     """Coordinate the existing lifecycle owner and exact registered native launches."""
+    from stackos.repositories.project_access import user_principal
+
+    principal = user_principal(session)
+    server_environment_id = session.info.get("server_environment_id")
+    if principal is not None:
+        actor = f"server-user:{principal.environment_id}:{principal.user_id}"
     with managed_launch_lock:
         plans = RunPlanRepository(session)
         plan = plans.get(run_plan_id, project_id=project_id)
@@ -455,18 +480,21 @@ def abort_run_plan(
     if scheduler is not None and state.get("job_ref"):
         with suppress(JobLookupError):
             scheduler.remove_job(state["job_ref"], jobstore="memory")
+    bound_factory = _bound_session_factory(
+        lambda: Session(session.get_bind()), principal, server_environment_id
+    )
     if task and state.get("slot_reserved") and state.get("handoff_id"):
         # Only confirmed termination/prevention can free an aborted handoff's
         # slot. Native I/O stays outside the launch lock, and a newer handoff
         # must never be released by this abort's late confirmation.
         _release_delivery_slot(
-            session_factory=lambda: Session(session.get_bind()),
+            session_factory=bound_factory,
             project_id=project_id,
             task_key=task.key,
             handoff_id=state["handoff_id"],
         )
     if scheduler is not None:
-        _request_delivery_drain(lambda: Session(session.get_bind()), scheduler)
+        _request_delivery_drain(bound_factory, scheduler)
     return env, cancellation
 
 
@@ -3826,6 +3854,9 @@ def delivery_capacity(
 
 def _reserve_delivery(session_factory, scheduler):
     """Reserve one slot under the existing launch lock, before job registration."""
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Project
+    from stackos.repositories.project_access import project_owner_filter, user_principal
     from stackos.repositories.projects import ProjectRepository
 
     with managed_launch_lock, session_factory() as session:
@@ -3836,14 +3867,20 @@ def _reserve_delivery(session_factory, scheduler):
         capacities = {
             row["project_id"]: row for row in delivery_capacity(session, scheduler)["projects"]
         }
-        tasks = session.exec(
+        principal = user_principal(session)
+        query = (
             select(TrackerTask)
             .where(
                 col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string() == identity,
                 col(TrackerTask.metadata_json)["delivery"]["status"].as_string() == "queued",
             )
             .order_by(TrackerTask.id)
-        ).all()
+        )
+        if principal is not None:
+            query = query.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
+                project_owner_filter(session)
+            )
+        tasks = session.exec(query).all()
         repo = TrackerRepository(session)
         for task in tasks:
             capacity = capacities[task.project_id]
@@ -3863,12 +3900,26 @@ def _reserve_delivery(session_factory, scheduler):
             if state.get("slot_reserved"):
                 continue
             try:
-                ProjectRepository(session).require_available(task.project_id, reserve=True)
+                project = ProjectRepository(session).require_available(
+                    task.project_id, reserve=True
+                )
             except (NotFoundError, ConflictError):
                 _update_delivery(
                     repo, task.project_id, task.key, status="stopped", reason="Project unavailable."
                 )
                 continue
+            owner_principal: UserPrincipal | None = None
+            if principal is None and state.get("connection_id"):
+                if not project.owner_user_id or not project.environment_id:
+                    _update_delivery(
+                        repo,
+                        task.project_id,
+                        task.key,
+                        status="stopped",
+                        reason="Project unavailable.",
+                    )
+                    continue
+                owner_principal = UserPrincipal(project.owner_user_id, project.environment_id)
             changes = {"slot_reserved": True}
             checkpoint = state.get("upgrade_checkpoint") or {}
             if checkpoint.get("status") == "consumed" and checkpoint.get(
@@ -3882,7 +3933,7 @@ def _reserve_delivery(session_factory, scheduler):
                     "continuation_dispatch_started": True,
                 }
             _update_delivery(repo, task.project_id, task.key, **changes)
-            return task.project_id, task.key, state
+            return task.project_id, task.key, state, owner_principal
         return None
 
 
@@ -3897,7 +3948,12 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
     ):
         return
     while reserved := _reserve_delivery(session_factory, scheduler):
-        project_id, task_key, state = reserved
+        project_id, task_key, state, owner_principal = reserved
+        job_session_factory = (
+            _bound_session_factory(session_factory, owner_principal, owner_principal.environment_id)
+            if owner_principal is not None
+            else session_factory
+        )
         # Keep registration outside managed_launch_lock. Abort must be able to
         # fence a callback even while scheduler registration is blocked.
         try:
@@ -3908,7 +3964,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                 jobstore="memory",
                 executor=task_executor(scheduler, project_id),
                 kwargs={
-                    "session_factory": session_factory,
+                    "session_factory": job_session_factory,
                     "project_id": project_id,
                     "task_key": task_key,
                     "handoff_id": state["handoff_id"],

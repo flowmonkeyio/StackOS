@@ -12,17 +12,33 @@ from starlette.responses import JSONResponse
 from stackos.cli.server_session import (
     CONTENT_PATH,
     SCHEDULE_PATHS,
+    WORK_OPERATION_PATHS,
     ServerSession,
     SessionFailure,
     catalogue_content_arguments,
     catalogue_schedule_arguments,
     catalogue_work_arguments,
+    catalogue_work_operation_arguments,
 )
 from stackos.config import Settings
 
 CLIENT_MODE = "desktop-catalogue"
 AUTH_PATH = "/api/v1/auth/"
 WORK_PATH: Literal["/api/v1/operations/tracker.get/call"] = "/api/v1/operations/tracker.get/call"
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate json key")
+        result[key] = value
+    return result
+
+
+def _require_single_csrf(request: Request) -> None:
+    if len(request.headers.getlist("x-csrf-token")) != 1:
+        raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
 
 
 def mount_catalogue(app: FastAPI, settings: Settings) -> None:
@@ -38,6 +54,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         WORK_PATH: "POST",
         CONTENT_PATH: "POST",
         **dict.fromkeys(SCHEDULE_PATHS, "POST"),
+        **dict.fromkeys(WORK_OPERATION_PATHS, "POST"),
     }
 
     @app.middleware("http")
@@ -77,6 +94,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 WORK_PATH,
                 CONTENT_PATH,
                 *SCHEDULE_PATHS,
+                *WORK_OPERATION_PATHS,
             } and (
                 request.headers.get("content-length", "0") != "0"
                 or "transfer-encoding" in request.headers
@@ -106,7 +124,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
     ) -> dict | JSONResponse:
         try:
             csrf = request.headers.get("x-csrf-token")
-            if action in SCHEDULE_PATHS:
+            if action in SCHEDULE_PATHS or action in WORK_OPERATION_PATHS:
                 body = selected.data_request("POST", action, csrf=csrf, params=params)
                 return body
             if action == "projects" or action == "work" or action == "content":
@@ -157,29 +175,41 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             data.extend(chunk)
             if len(data) > 512 * 1024:
                 raise HTTPException(413, {"code": "invalid_automation_input"})
-
-        def unique_object(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("duplicate automation key")
-                result[key] = value
-            return result
-
         try:
             args = catalogue_schedule_arguments(
-                request.url.path, json.loads(data, object_pairs_hook=unique_object)
+                request.url.path, json.loads(data, object_pairs_hook=_unique_object)
             )
         except (ValueError, UnicodeError, TypeError):
             raise HTTPException(400, {"code": "invalid_automation_input"}) from None
-        if len(request.headers.getlist("x-csrf-token")) != 1:
-            raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
+        _require_single_csrf(request)
         from starlette.concurrency import run_in_threadpool
 
         return await run_in_threadpool(invoke, request.url.path, request, args)
 
     for path in SCHEDULE_PATHS:
         app.add_api_route(path, automation, methods=["POST"])
+
+    async def work_operation(request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            raise HTTPException(400, {"code": "invalid_work_input"})
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 512 * 1024:
+                raise HTTPException(413, {"code": "invalid_work_input"})
+        try:
+            args = catalogue_work_operation_arguments(
+                request.url.path, json.loads(data, object_pairs_hook=_unique_object)
+            )
+        except (ValueError, UnicodeError, TypeError):
+            raise HTTPException(400, {"code": "invalid_work_input"}) from None
+        _require_single_csrf(request)
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke, request.url.path, request, args)
+
+    for path in WORK_OPERATION_PATHS:
+        app.add_api_route(path, work_operation, methods=["POST"])
 
     @app.get(AUTH_PATH + "ui-token")
     def bootstrap():
@@ -195,9 +225,10 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             if len(data) > 65536:
                 raise HTTPException(413, {"code": "invalid_work_input"})
         try:
-            args = catalogue_work_arguments(json.loads(data))
+            args = catalogue_work_arguments(json.loads(data, object_pairs_hook=_unique_object))
         except (ValueError, UnicodeError, TypeError):
             raise HTTPException(400, {"code": "invalid_work_input"}) from None
+        _require_single_csrf(request)
         from starlette.concurrency import run_in_threadpool
 
         return await run_in_threadpool(invoke, "work", request, args)
@@ -211,21 +242,11 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             data.extend(chunk)
             if len(data) > 512 * 1024:
                 raise HTTPException(413, {"code": "invalid_content_input"})
-
-        def unique_object(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("duplicate content key")
-                result[key] = value
-            return result
-
         try:
-            args = catalogue_content_arguments(json.loads(data, object_pairs_hook=unique_object))
+            args = catalogue_content_arguments(json.loads(data, object_pairs_hook=_unique_object))
         except (ValueError, UnicodeError, TypeError):
             raise HTTPException(400, {"code": "invalid_content_input"}) from None
-        if len(request.headers.getlist("x-csrf-token")) != 1:
-            raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
+        _require_single_csrf(request)
         from starlette.concurrency import run_in_threadpool
 
         return await run_in_threadpool(invoke, "content", request, args)
@@ -244,7 +265,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             if len(data) > 8192:
                 raise HTTPException(413, {"code": "invalid_login_input"})
         try:
-            body = json.loads(data)
+            body = json.loads(data, object_pairs_hook=_unique_object)
             if (
                 not isinstance(body, dict)
                 or set(body) != {"email", "password"}
@@ -269,10 +290,12 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
 
     @app.post(AUTH_PATH + "refresh")
     def refresh(request: Request):
+        _require_single_csrf(request)
         return invoke("refresh", request)
 
     @app.post(AUTH_PATH + "logout")
     def logout(request: Request):
+        _require_single_csrf(request)
         return invoke("logout", request)
 
     @app.get("/api/v1/projects")
@@ -295,6 +318,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 raise ValueError
         except ValueError:
             raise HTTPException(400, {"code": "invalid_project_query"}) from None
+        _require_single_csrf(request)
         from starlette.concurrency import run_in_threadpool
 
         return await run_in_threadpool(invoke, "projects", request, params)

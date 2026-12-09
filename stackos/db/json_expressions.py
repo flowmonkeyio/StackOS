@@ -63,11 +63,7 @@ def _sqlite_json_kind(element, compiler, **kwargs):
     return f"json_type({sql})"
 
 
-@compiles(json_kind, "postgresql")
-def _postgres_json_kind(element, compiler, **kwargs):
-    (column,) = element.clauses
-    selected = json_value(column, *element.path)
-    sql = compiler.process(selected, **kwargs)
+def _postgres_json_type_sql(sql: str) -> str:
     kind = f"json_typeof({sql})"
     text = f"({sql} #>> '{{}}')"
     return (
@@ -76,6 +72,32 @@ def _postgres_json_kind(element, compiler, **kwargs):
         f"WHEN 'number' THEN CASE WHEN {text} ~ '^-?[0-9]+$' "
         f"THEN 'integer' ELSE 'real' END ELSE {kind} END)"
     )
+
+
+@compiles(json_kind, "postgresql")
+def _postgres_json_kind(element, compiler, **kwargs):
+    (column,) = element.clauses
+    selected = json_value(column, *element.path)
+    return _postgres_json_type_sql(compiler.process(selected, **kwargs))
+
+
+class json_scalar_text(FunctionElement):
+    """Extract a scalar JSON member as text on both SQLite and PostgreSQL."""
+
+    type = String()
+    inherit_cache = True
+
+
+@compiles(json_scalar_text)
+def _sqlite_json_scalar_text(element, compiler, **kwargs):
+    (column,) = element.clauses
+    return f"CAST({compiler.process(column, **kwargs)} AS TEXT)"
+
+
+@compiles(json_scalar_text, "postgresql")
+def _postgres_json_scalar_text(element, compiler, **kwargs):
+    (column,) = element.clauses
+    return f"({compiler.process(column, **kwargs)} #>> '{{}}')"
 
 
 class json_array_members(FunctionElement):
@@ -96,7 +118,8 @@ def _postgres_json_array_members(element, compiler, **kwargs):
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return (
-        "(SELECT value, json_typeof(value) AS type FROM json_array_elements("
+        f"LATERAL (SELECT value, {_postgres_json_type_sql('value')} AS type "
+        "FROM json_array_elements("
         f"CASE WHEN json_typeof({sql}) = 'array' THEN {sql} ELSE '[]'::json END))"
     )
 
@@ -119,7 +142,8 @@ def _postgres_json_object_members(element, compiler, **kwargs):
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return (
-        "(SELECT key, value, json_typeof(value) AS type FROM json_each("
+        f"LATERAL (SELECT key, value, {_postgres_json_type_sql('value')} AS type "
+        "FROM json_each("
         f"CASE WHEN json_typeof({sql}) = 'object' THEN {sql} ELSE '{{}}'::json END))"
     )
 

@@ -471,3 +471,470 @@ def test_bulk_arrival_failure_rolls_back_rank_receipt_events_and_revision(
     assert all(ticket.completion_evidence_json is None for ticket in after.tickets)
     assert [row.id for row in session.exec(select(TrackerRevision)).all()] == revisions
     assert [row.id for row in session.exec(select(ProjectEvent)).all()] == events
+
+
+def test_board_write_standalone_fingerprint_unchanged_and_server_isolation(session, project_id):
+    import hashlib
+    import json
+
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import IdempotencyKey, Project
+    from stackos.repositories.base import NotFoundError
+
+    repo = TrackerRepository(session)
+    task = repo.create_task(project_id=project_id, key="board-fp", title="Board FP").data.task
+    expected_standalone = hashlib.sha256(
+        json.dumps(
+            {
+                "project_id": project_id,
+                "task_key": task.key,
+                "expected_status": task.status,
+                "expected_updated_at": task.updated_at.isoformat(),
+                "priority_key": "p0",
+                "anchor_task_key": None,
+                "placement": None,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    local = repo.update_task_board(
+        project_id=project_id,
+        task_key=task.key,
+        expected_status=task.status,
+        expected_updated_at=task.updated_at,
+        idempotency_key="local-intent",
+        priority_key="p0",
+        actor="local-user:operator",
+    ).data
+    assert local.request_sha256 == expected_standalone
+
+    # Bind project to server principal; legacy standalone receipt cannot be adopted.
+    project = session.get(Project, project_id)
+    assert project is not None
+    project.owner_user_id = "owner-a"
+    project.environment_id = "board-env"
+    session.add(project)
+    session.commit()
+
+    session.info["user_principal"] = UserPrincipal("owner-a", "board-env")
+    session.info["server_environment_id"] = "board-env"
+    with pytest.raises(ConflictError, match="different Board intent"):
+        repo.update_task_board(
+            project_id=project_id,
+            task_key=task.key,
+            expected_status=task.status,
+            expected_updated_at=task.updated_at,
+            idempotency_key="local-intent",
+            priority_key="p0",
+        )
+
+    # Server write appends authenticated_identity to fingerprint OUTSIDE patch_json
+    # and derives server-user actor regardless of caller actor string.
+    saved = repo.update_task_board(
+        project_id=project_id,
+        task_key=task.key,
+        expected_status=local.task.status,
+        expected_updated_at=local.task.updated_at,
+        idempotency_key="server-intent",
+        priority_key="p1",
+        actor="spoofed-actor",
+    ).data
+    assert saved.request_sha256 != expected_standalone
+    rev = session.exec(
+        select(TrackerRevision)
+        .where(
+            TrackerRevision.project_id == project_id,
+            TrackerRevision.change_kind == "board",
+        )
+        .order_by(TrackerRevision.id.desc())
+    ).first()
+    assert rev is not None
+    assert rev.actor == "server-user:board-env:owner-a"
+    assert "authenticated_identity" not in (rev.patch_json or {})
+    assert session.exec(select(IdempotencyKey)).all()
+
+    # Foreign user gets NotFoundError inside the locked transaction.
+    session.info["user_principal"] = UserPrincipal("owner-b", "board-env")
+    with pytest.raises(NotFoundError):
+        repo.update_task_board(
+            project_id=project_id,
+            task_key=task.key,
+            expected_status=saved.task.status,
+            expected_updated_at=saved.task.updated_at,
+            idempotency_key="foreign-intent",
+            priority_key="p3",
+        )
+
+    # Cleanup-in-progress project fails ConflictError inside the locked transaction.
+    session.info["user_principal"] = UserPrincipal("owner-a", "board-env")
+    project = session.get(Project, project_id)
+    assert project is not None
+    project.cleanup_json = {"status": "deleting"}
+    session.add(project)
+    session.commit()
+    with pytest.raises(ConflictError, match="cleanup"):
+        repo.update_task_board(
+            project_id=project_id,
+            task_key=task.key,
+            expected_status=saved.task.status,
+            expected_updated_at=saved.task.updated_at,
+            idempotency_key="cleanup-intent",
+            priority_key="p2",
+        )
+
+
+async def _exercise_server_work_operations_e2e(engine, selected, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from apscheduler.schedulers.background import BackgroundScheduler
+    from sqlalchemy import delete
+
+    from stackos import task_delivery
+    from stackos.auth import UserPrincipal
+    from stackos.db.models import Experiment, Project, Run, TrackerTicket
+    from stackos.local_runtime.exchange import InvocationExchange
+    from stackos.operations.dispatcher import OperationDispatcher
+    from stackos.operations.registry import build_operation_registry
+    from stackos.repositories.projects import ProjectRepository
+    from stackos.repositories.run_plans import RunPlanRepository
+    from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
+
+    principal = UserPrincipal(str(uuid4()), selected.environment_id)
+    expected_actor = f"server-user:{principal.environment_id}:{principal.user_id}"
+    project_id: int | None = None
+    scheduler = BackgroundScheduler()
+    exchange = InvocationExchange()
+    try:
+        with Session(engine) as session:
+            session.info["user_principal"] = principal
+            session.info["server_environment_id"] = selected.environment_id
+            project_id = (
+                ProjectRepository(session)
+                .create(
+                    slug="pg-work-" + uuid4().hex,
+                    name="PG Work proof",
+                    domain="example.test",
+                )
+                .data.id
+            )
+        assert project_id is not None
+        dispatcher = OperationDispatcher(build_operation_registry())
+        registry = build_operation_registry()
+
+        def bind(s: Session) -> Session:
+            s.info["user_principal"] = principal
+            s.info["server_environment_id"] = selected.environment_id
+            return s
+
+        # 1. tracker.createTask + board edits (LOCK TABLE IN SHARE ROW EXCLUSIVE MODE).
+        with Session(engine) as session:
+            bind(session)
+            t1 = (
+                await dispatcher.dispatch(
+                    "tracker.createTask",
+                    {
+                        "project_id": project_id,
+                        "key": "pg-alpha",
+                        "title": "PG Alpha",
+                        "created_by": "spoof",
+                        "response_mode": "raw",
+                    },
+                    session=session,
+                    surface="rest",
+                    settings=selected,
+                    auth_scope="verified-user",
+                )
+            ).payload["data"]["task"]
+            assert t1["created_by"] == expected_actor
+            await dispatcher.dispatch(
+                "tracker.createTask",
+                {
+                    "project_id": project_id,
+                    "key": "pg-beta",
+                    "title": "PG Beta",
+                    "response_mode": "raw",
+                },
+                session=session,
+                surface="rest",
+                settings=selected,
+                auth_scope="verified-user",
+            )
+            prio = (
+                await dispatcher.dispatch(
+                    "tracker.updateTaskPriority",
+                    {
+                        "project_id": project_id,
+                        "task_key": "pg-alpha",
+                        "expected_status": t1["status"],
+                        "expected_updated_at": t1["updated_at"],
+                        "idempotency_key": "pg-prio-1",
+                        "priority_key": "p0",
+                        "response_mode": "raw",
+                    },
+                    session=session,
+                    surface="rest",
+                    settings=selected,
+                    auth_scope="verified-user",
+                )
+            ).payload["data"]
+            t1 = prio["task"]
+            assert t1["priority_key"] == "p0"
+            reordered = (
+                await dispatcher.dispatch(
+                    "tracker.reorderTask",
+                    {
+                        "project_id": project_id,
+                        "task_key": "pg-alpha",
+                        "expected_status": t1["status"],
+                        "expected_updated_at": t1["updated_at"],
+                        "idempotency_key": "pg-move-1",
+                        "anchor_task_key": "pg-beta",
+                        "placement": "before",
+                        "response_mode": "raw",
+                    },
+                    session=session,
+                    surface="rest",
+                    settings=selected,
+                    auth_scope="verified-user",
+                )
+            ).payload["data"]
+            t1 = reordered["task"]
+            placed = (
+                await dispatcher.dispatch(
+                    "tracker.placeTask",
+                    {
+                        "project_id": project_id,
+                        "task_key": "pg-alpha",
+                        "expected_status": t1["status"],
+                        "expected_updated_at": t1["updated_at"],
+                        "idempotency_key": "pg-place-1",
+                        "board_column": "backlog",
+                        "response_mode": "raw",
+                    },
+                    session=session,
+                    surface="rest",
+                    settings=selected,
+                    auth_scope="verified-user",
+                )
+            ).payload["data"]
+            assert placed["task"]["board_column"] == "backlog"
+            # Verify LATERAL json_array_members on real PG via taskActivity (reorder batch event).
+            act = (
+                await dispatcher.dispatch(
+                    "tracker.taskActivity",
+                    {
+                        "project_id": project_id,
+                        "task_key": "pg-alpha",
+                        "response_mode": "raw",
+                    },
+                    session=session,
+                    surface="rest",
+                    settings=selected,
+                    auth_scope="verified-user",
+                )
+            ).payload
+            assert any(item["kind"] == "tracker.tasks.changed" for item in act["items"])
+
+        # 2. LATERAL + normalized type + scalar text extraction in taskResults and board SQL.
+        with Session(engine) as session:
+            bind(session)
+            run = Run(project_id=project_id, kind="run-plan", status="running")
+            session.add(run)
+            session.flush()
+            run_id = run.id
+            assert run_id is not None
+            repo = TrackerRepository(session)
+            repo.create_ticket(
+                project_id=project_id, task_key="pg-alpha", key="pg-child", title="PG Child"
+            )
+            ticket_row = session.exec(
+                select(TrackerTicket).where(
+                    TrackerTicket.project_id == project_id, TrackerTicket.key == "pg-child"
+                )
+            ).one()
+            ticket_row.run_id = run_id
+            session.add(ticket_row)
+            good_exp = Experiment(
+                project_id=project_id, hypothesis="Int run", linked_run_ids_json=[run_id]
+            )
+            bad_str = Experiment(
+                project_id=project_id,
+                hypothesis="Str run",
+                linked_run_ids_json=[str(run_id)],  # type: ignore[list-item]
+            )
+            bad_bool = Experiment(
+                project_id=project_id,
+                hypothesis="Bool run",
+                linked_run_ids_json=[True],  # type: ignore[list-item]
+            )
+            bad_float = Experiment(
+                project_id=project_id,
+                hypothesis="Float run",
+                linked_run_ids_json=[float(run_id) + 0.5],  # type: ignore[list-item]
+            )
+            session.add_all([good_exp, bad_str, bad_bool, bad_float])
+            session.commit()
+            good_exp_id = good_exp.id
+
+            res = repo.task_results(
+                project_id=project_id, task_key="pg-alpha", source_kind="experiment"
+            )
+            assert [item.source_id for item in res.items] == [good_exp_id]
+            empty_res = repo.task_results(project_id=project_id, task_key="pg-beta")
+            assert empty_res.items == []
+
+            # 3. Connected startDelivery, runPlan.abort, and localRuntime.reconcile on real PG.
+            conn = LocalRuntimeConnectionRepository(session).authorize(
+                project_id, selected.server_url
+            )
+            conn_row = LocalRuntimeConnectionRepository(session).owned(
+                project_id, conn["connection_id"]
+            )
+            exchange.poll(conn_row, None)
+            repo.create_task(project_id=project_id, key="pg-deliv", title="PG Delivery")
+            repo.create_ticket(
+                project_id=project_id, task_key="pg-deliv", key="pg-deliv-1", title="Work"
+            )
+            jobs: list[tuple] = []
+            monkeypatch.setattr(scheduler, "add_job", lambda fn, **kw: jobs.append((fn, kw)))
+            started_deliv = task_delivery.start_delivery(
+                session=session,
+                session_factory=lambda: bind(Session(engine)),
+                scheduler=scheduler,
+                project_id=project_id,
+                task_key="pg-deliv",
+                connection_id=conn["connection_id"],
+                local_invocations=exchange,
+                delivery_agent={"name": "builder", "instructions": "Build"},
+                review_agent={"name": "reviewer", "instructions": "Review"},
+            )
+            assert started_deliv["status"] == "queued"
+            assert len(jobs) == 1
+
+            # Verify valid_delivery_json (LATERAL json_object_members) compiles & runs on PG.
+            from stackos.repositories.tracker.board import valid_delivery_json
+
+            valid_ids = session.exec(
+                select(TrackerTask.id).where(
+                    TrackerTask.project_id == project_id,
+                    valid_delivery_json(TrackerTask.metadata_json),
+                )
+            ).all()
+            assert len(valid_ids) >= 1
+
+            # Reconcile an interrupted uncertain task on real PG.
+            task_delivery._update_delivery(
+                repo,
+                project_id,
+                "pg-deliv",
+                status="stopped",
+                slot_reserved=False,
+                needs_attention=True,
+                uncertain_invocation="pg-inv-1",
+            )
+            state_after = (
+                repo.get(project_id=project_id, task_key="pg-deliv")
+                .tasks[0]
+                .metadata_json["delivery"]
+            )
+            reconciled = task_delivery.reconcile_connected_delivery(
+                session,
+                conn_row,
+                exchange,
+                task_key="pg-deliv",
+                handoff_id=state_after["handoff_id"],
+                invocation_id="pg-inv-1",
+                outcome_note="Confirmed stopped on PG.",
+            )
+            assert reconciled["reconciled"] is True
+
+            # runPlan.abort derives server-user actor on real PG.
+            plan = (
+                RunPlanRepository(session)
+                .create(
+                    project_id=project_id,
+                    run_plan_json={
+                        "schema_version": "stackos.run-plan.v1",
+                        "key": "pg-abort-plan",
+                        "title": "PG Abort",
+                        "steps": [{"id": "work", "title": "Work"}],
+                    },
+                )
+                .data
+            )
+            RunPlanRepository(session).start(plan.id, project_id=project_id)
+            env, cancel = task_delivery.abort_run_plan(
+                session,
+                run_plan_id=plan.id,
+                project_id=project_id,
+                reason="PG abort check",
+                actor="spoof",
+                scheduler=scheduler,
+            )
+            assert env.data.status == "aborted"
+            assert cancel["status"] == "state_only"
+            abort_revs = session.exec(
+                select(TrackerRevision).where(
+                    TrackerRevision.project_id == project_id,
+                    TrackerRevision.entity_key == f"workflow-{plan.id}",
+                )
+            ).all()
+            assert any(rev.actor == expected_actor for rev in abort_revs)
+            assert registry.get("tracker.taskResults") is not None
+    finally:
+        if project_id is not None:
+            with Session(engine) as cleanup:
+                cleanup.execute(delete(Project).where(Project.id == project_id))
+                cleanup.commit()
+
+
+@pytest.mark.asyncio
+async def test_server_work_operations_e2e_on_sqlite(tmp_path, monkeypatch):
+    from pydantic import SecretStr
+
+    from stackos.config import Settings
+    from stackos.db.connection import make_engine
+    from stackos.db.migrate import upgrade_to_head
+
+    base = Settings(
+        data_dir=tmp_path / "data",
+        state_dir=tmp_path / "state",
+    )
+    upgrade_to_head(base)
+    selected = base.model_copy(
+        update={
+            "process_role": "server",
+            "environment_id": "sqlite-work-e2e",
+            "server_url": "http://127.0.0.1:18510",
+            "supabase_url": "http://127.0.0.1:18521",
+            "supabase_anon_key": SecretStr("synthetic-anon"),
+        }
+    )
+    engine = make_engine(base.db_path)
+    try:
+        await _exercise_server_work_operations_e2e(engine, selected, monkeypatch)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_postgres_work_operations_and_json_expressions(monkeypatch):
+    import os
+
+    from stackos.config import get_settings
+    from stackos.db.connection import make_settings_engine
+    from stackos.db.migrate import upgrade_to_head
+
+    env_file = os.environ.get("STACKOS_TEST_POSTGRES_ENV_FILE")
+    if not env_file:
+        pytest.skip("real Postgres requires explicit STACKOS_TEST_POSTGRES_ENV_FILE")
+    monkeypatch.setenv("STACKOS_ENV_FILE", env_file)
+    selected = get_settings()
+    assert selected.process_role == "server"
+    upgrade_to_head(selected)
+    engine = make_settings_engine(selected)
+    assert engine.dialect.name == "postgresql"
+    try:
+        await _exercise_server_work_operations_e2e(engine, selected, monkeypatch)
+    finally:
+        engine.dispose()
