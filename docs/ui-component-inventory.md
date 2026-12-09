@@ -515,7 +515,8 @@ Graph navigation) in `catalogueMode`. Opening a task loads a focused full
 `TrackerTaskResults` + CSRF-authenticated Blob `ArtifactRenderer`, and
 `TrackerConnectedDeliverySection` (explicit `localRuntime.list` computer
 selection with zero default pick, `tracker.startDelivery` requiring an eligible
-non-blocked running workflow step, and explicit `localRuntime.reconcile`);
+non-blocked running workflow step for workflow tasks while permitting manual
+tasks without workflow scope, and explicit `localRuntime.reconcile`);
 Refresh refetches, and close/scope/auth changes retire pending reads and
 mutations. In `catalogueMode`, standalone-only plumbing stays disabled: Graph
 mode (`include_graph: true`), SSE streams, shared usage-cache merges,
