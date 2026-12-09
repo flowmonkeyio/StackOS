@@ -865,8 +865,9 @@ class ServerSession:
                     if isinstance(data.get(key), str) and data[key] == (params or {}).get(key):
                         projected[key] = data[key]
                 valid_statuses = {status.value for status in TrackerItemStatus}
-                if data.get("current_status") in valid_statuses:
-                    projected["current_status"] = data["current_status"]
+                current_status = data.get("current_status")
+                if isinstance(current_status, str) and current_status in valid_statuses:
+                    projected["current_status"] = current_status
                 current_updated = data.get("current_updated_at")
                 if isinstance(current_updated, str) and len(current_updated) <= 40:
                     try:
@@ -882,8 +883,9 @@ class ServerSession:
             elif work_op_name == "tracker.startDelivery":
                 if data.get("code") == "delivery-handoff-retiring":
                     projected["code"] = data["code"]
-                if data.get("board_column") in _SAFE_BOARD_COLUMNS:
-                    projected["board_column"] = data["board_column"]
+                board_column = data.get("board_column")
+                if isinstance(board_column, str) and board_column in _SAFE_BOARD_COLUMNS:
+                    projected["board_column"] = board_column
                 if data.get("next_operations") in (
                     ["tracker.get"],
                     ["tracker.get", "tracker.placeTask"],
@@ -894,8 +896,13 @@ class ServerSession:
                     params or {}
                 ).get("run_plan_id"):
                     projected["run_plan_id"] = data["run_plan_id"]
-                if data.get("status") in {"aborted", "completed", "failed"}:
-                    projected["status"] = data["status"]
+                abort_status = data.get("status")
+                if isinstance(abort_status, str) and abort_status in {
+                    "aborted",
+                    "completed",
+                    "failed",
+                }:
+                    projected["status"] = abort_status
                 cancellation = data.get("cancellation")
                 if (
                     isinstance(cancellation, dict)
@@ -907,6 +914,7 @@ class ServerSession:
                         "prevented_count",
                         "external_sessions_terminated",
                     }
+                    and isinstance(cancellation["status"], str)
                     and cancellation["status"] in _SAFE_CANCELLATION_STATUSES
                     and all(
                         type(cancellation[k]) is int and cancellation[k] >= 0

@@ -2405,3 +2405,235 @@ def test_reconcile_catalogue_success_conflict_and_validation(catalogue, monkeypa
             == 400
         )
     assert state["calls"] == []
+
+
+def test_malformed_optional_conflict_diagnostics_preserve_controlled_409_and_fencing(catalogue):
+    from stackos.api.errors import ErrorResponse
+
+    client, native, state, save = catalogue
+    save("a")
+
+    def post_conflict(path: str, args: dict, detail: str, data: dict):
+        conflict = ErrorResponse(detail=detail, code=-32008, data=data)
+        state["data_response"] = httpx.Response(409, json=conflict.model_dump(mode="json"))
+        posts_before = sum(r.method == "POST" for r in state["calls"])
+        resp = client.post(path, headers=_work_headers(client), json={"arguments": args})
+        assert sum(r.method == "POST" for r in state["calls"]) == posts_before + 1
+        return resp
+
+    # 1. All three Board operations: valid conflict control + list/dict current_status omission.
+    board_cases = (
+        ("tracker.updateTaskPriority", {"priority_key": "p1"}),
+        ("tracker.reorderTask", {"anchor_task_key": "task-b", "placement": "before"}),
+        ("tracker.placeTask", {"board_column": "backlog"}),
+    )
+    for op, extra in board_cases:
+        path = f"/api/v1/operations/{op}/call"
+        args = {
+            "project_id": 1,
+            "task_key": "task-a",
+            "expected_status": "not-started",
+            "expected_updated_at": "2026-12-01T00:00:00",
+            "idempotency_key": f"malformed-{op}",
+            "response_mode": "raw",
+            **extra,
+        }
+        detail = "task changed; refresh before saving again"
+        valid = post_conflict(
+            path,
+            args,
+            detail,
+            {
+                "task_key": "task-a",
+                "current_status": "in-progress",
+                "current_updated_at": "2026-12-01T00:00:05",
+                "next_operations": ["tracker.get"],
+                "private": "never-disclose",
+            },
+        )
+        assert valid.status_code == 409, valid.text
+        assert valid.json()["detail"] == detail
+        assert valid.json()["data"] == {
+            "task_key": "task-a",
+            "current_status": "in-progress",
+            "current_updated_at": "2026-12-01T00:00:05",
+            "next_operations": ["tracker.get"],
+        }
+        for bad_value in ([], {}):
+            only_bad = post_conflict(path, args, detail, {"current_status": bad_value})
+            assert only_bad.status_code == 409, only_bad.text
+            assert only_bad.json()["detail"] == detail
+            assert only_bad.json()["data"] is None
+            mixed = post_conflict(
+                path,
+                args,
+                detail,
+                {
+                    "task_key": "task-a",
+                    "current_status": bad_value,
+                    "current_updated_at": "2026-12-01T00:00:05",
+                    "next_operations": ["tracker.get"],
+                    "private": "never-disclose",
+                },
+            )
+            assert mixed.status_code == 409, mixed.text
+            assert mixed.json()["detail"] == detail
+            assert mixed.json()["data"] == {
+                "task_key": "task-a",
+                "current_updated_at": "2026-12-01T00:00:05",
+                "next_operations": ["tracker.get"],
+            }
+            assert "never-disclose" not in mixed.text
+
+    # 2. tracker.startDelivery: valid conflict control + list/dict board_column omission.
+    start_path = "/api/v1/operations/tracker.startDelivery/call"
+    start_args = {
+        "project_id": 1,
+        "task_key": "task-a",
+        "connection_id": "a" * 36,
+        "response_mode": "raw",
+    }
+    start_detail = (
+        "Fresh automatic delivery requires a prepared Todo task. "
+        "Place Backlog work in Todo before an explicit handoff; "
+        "manually active work stays manual."
+    )
+    valid_start = post_conflict(
+        start_path,
+        start_args,
+        start_detail,
+        {
+            "code": "delivery-handoff-retiring",
+            "board_column": "backlog",
+            "next_operations": ["tracker.get", "tracker.placeTask"],
+            "private": "never-disclose",
+        },
+    )
+    assert valid_start.status_code == 409, valid_start.text
+    assert valid_start.json()["detail"] == start_detail
+    assert valid_start.json()["data"] == {
+        "code": "delivery-handoff-retiring",
+        "board_column": "backlog",
+        "next_operations": ["tracker.get", "tracker.placeTask"],
+    }
+    assert "never-disclose" not in valid_start.text
+    for bad_value in ({}, []):
+        only_bad = post_conflict(start_path, start_args, start_detail, {"board_column": bad_value})
+        assert only_bad.status_code == 409, only_bad.text
+        assert only_bad.json()["detail"] == start_detail
+        assert only_bad.json()["data"] is None
+        mixed = post_conflict(
+            start_path,
+            start_args,
+            start_detail,
+            {
+                "code": "delivery-handoff-retiring",
+                "board_column": bad_value,
+                "next_operations": ["tracker.get"],
+                "private": "never-disclose",
+            },
+        )
+        assert mixed.status_code == 409, mixed.text
+        assert mixed.json()["detail"] == start_detail
+        assert mixed.json()["data"] == {
+            "code": "delivery-handoff-retiring",
+            "next_operations": ["tracker.get"],
+        }
+        assert "never-disclose" not in mixed.text
+
+    # 3. runPlan.abort: valid control + list/dict status & cancellation.status omission.
+    abort_path = "/api/v1/operations/runPlan.abort/call"
+    abort_args = {"project_id": 1, "run_plan_id": 42, "response_mode": "raw"}
+    abort_detail = (
+        "Run aborted, but managed process termination could not be confirmed. "
+        "External sessions were not terminated."
+    )
+    valid_cancel = {
+        "status": "stop_unconfirmed",
+        "invocation_count": 1,
+        "stopped_count": 0,
+        "prevented_count": 0,
+        "external_sessions_terminated": False,
+    }
+    valid_abort = post_conflict(
+        abort_path,
+        abort_args,
+        abort_detail,
+        {
+            "run_plan_id": 42,
+            "status": "aborted",
+            "cancellation": valid_cancel,
+            "next_operations": ["runPlan.get", "runPlan.abort"],
+            "private": "never-disclose",
+        },
+    )
+    assert valid_abort.status_code == 409, valid_abort.text
+    assert valid_abort.json()["detail"] == abort_detail
+    assert valid_abort.json()["data"] == {
+        "run_plan_id": 42,
+        "status": "aborted",
+        "cancellation": valid_cancel,
+        "next_operations": ["runPlan.get", "runPlan.abort"],
+    }
+    assert "never-disclose" not in valid_abort.text
+    for bad_value in ([], {}):
+        bad_status_only = post_conflict(abort_path, abort_args, abort_detail, {"status": bad_value})
+        assert bad_status_only.status_code == 409, bad_status_only.text
+        assert bad_status_only.json()["detail"] == abort_detail
+        assert bad_status_only.json()["data"] is None
+
+        bad_cancel_only = post_conflict(
+            abort_path,
+            abort_args,
+            abort_detail,
+            {"cancellation": {**valid_cancel, "status": bad_value}},
+        )
+        assert bad_cancel_only.status_code == 409, bad_cancel_only.text
+        assert bad_cancel_only.json()["detail"] == abort_detail
+        assert bad_cancel_only.json()["data"] is None
+
+        mixed_abort = post_conflict(
+            abort_path,
+            abort_args,
+            abort_detail,
+            {
+                "run_plan_id": 42,
+                "status": bad_value,
+                "cancellation": {**valid_cancel, "status": bad_value},
+                "next_operations": ["runPlan.get", "runPlan.abort"],
+                "private": "never-disclose",
+            },
+        )
+        assert mixed_abort.status_code == 409, mixed_abort.text
+        assert mixed_abort.json()["detail"] == abort_detail
+        assert mixed_abort.json()["data"] == {
+            "run_plan_id": 42,
+            "next_operations": ["runPlan.get", "runPlan.abort"],
+        }
+        assert "never-disclose" not in mixed_abort.text
+
+    # 4. Replaced native session still fences malformed 409 outcomes with single upstream POST.
+    for path, args, detail, bad_data in (
+        (
+            "/api/v1/operations/tracker.updateTaskPriority/call",
+            {
+                "project_id": 1,
+                "task_key": "task-a",
+                "expected_status": "not-started",
+                "expected_updated_at": "2026-12-01T00:00:00",
+                "idempotency_key": "fenced-prio",
+                "priority_key": "p1",
+                "response_mode": "raw",
+            },
+            "task changed; refresh before saving again",
+            {"current_status": []},
+        ),
+        (start_path, start_args, start_detail, {"board_column": {}}),
+        (abort_path, abort_args, abort_detail, {"status": []}),
+    ):
+        save("a")
+        state["data_replace"] = True
+        fenced = post_conflict(path, args, detail, bad_data)
+        state.pop("data_replace")
+        assert fenced.status_code == 401
+        assert native.load().user_id == "b"
