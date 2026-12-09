@@ -165,13 +165,41 @@ STACKOS_TEST_POSTGRES_ENV_FILE=/private/tmp/stackos-dev-a/server.env \
 The real-Postgres cases report an explicit skip when that fixture is not
 selected; SQLite regression coverage does not establish Postgres readiness.
 These cases also verify Data API denial with a real synthetic Auth session.
+
+The gated live Node G end-to-end suite uses the same `STACKOS_TEST_POSTGRES_ENV_FILE`
+opt-in against a running disposable local Supabase workdir (skipping cleanly when
+unset so default `pytest` and sandboxed runs require no Docker, Supabase, or network):
+
+```bash
+STACKOS_TEST_POSTGRES_ENV_FILE=/private/tmp/stackos-dev-a/server.env \
+  .venv/bin/python -m pytest tests/integration/test_node_g_live_flow.py -q -n0
+```
+
+That live suite isolates itself without touching host configs or standalone state:
+it writes `STACKOS_NATIVE_MCP_CONFIG_REF` inside a disposable `0600` `runtime.env`
+(never mixed as a process environment override alongside `STACKOS_ENV_FILE`),
+initializes a temporary `CODEX_HOME/config.toml` with a base `[mcp_servers.stackos]`
+entry plus a clean `mcp_config_ref` TOML overriding only `args`/`cwd` (copying only
+read-only auth credentials and verifying `~/.codex` and `~/.gemini` remain untouched),
+and starts/claims a separate single-step `run_plan` granting `["artifact.upload"]`
+(keeping `run_plan_id` detached from the ordinary task `tracker.startDelivery` and
+passing top-level `run_id` on `toolbox.call`). It covers real Supabase Auth + PG17,
+`stackos connect`, real Codex delivery and independent Codex review, connected
+`mcp-bridge` `artifact.upload`, Desktop Catalogue SHA-256 download,
+reconnect/reconcile without replay, foreign-user zero-mutation denials,
+session-switch cleanup, and clean teardown.
+
 Auth and runtime startup owners consume the same selected settings.
 Selecting a server/runtime role refuses the standalone SQLite path. Existing
 standalone settings remain available for the current installation and isolated
 source test fixtures.
 No install, launchd, host registration or installed-app change is part of this
-preparation. Source consolidation is complete; installed-product proof remains
-separate. See the [current server feature map](server-placement.md).
+preparation. Isolated unsigned `desktop/dist/mac-arm64/StackOS.app` payload
+verification (launching the unsigned development bundle against a disposable
+`STACKOS_ENV_FILE` fixture) is distinct from replacing `/Applications/StackOS.app`
+or performing a signed/notarized installed upgrade; the `server` branch remains
+separate from `main`, and hosted deployment (`workflow-798`) has not been executed.
+See the [current server feature map](server-placement.md).
 
 ### Browser and desktop server sign-in
 
@@ -286,10 +314,14 @@ the board on uncertain timeout/5xx rather than auto-retrying with a new key),
 and workflow run abort. Selecting a task by pointer or keyboard opens the
 existing detail dialog (never Graph navigation) through a focused full read to
 view and edit Description/additional input, inspect ticket receipts, history,
-and results with CSRF-authenticated Blob artifact previews/downloads, choose an
-authorized computer explicitly (never auto-selected) to start connected
-delivery, or explicitly reconcile an uncertain outcome (`confirmed_stopped:
-true`, explicit nullable `invocation_id`, and non-empty `outcome_note`). Refresh
+and results with CSRF-authenticated Blob artifact previews/downloads
+(`ArtifactRenderer` defers Blob URL revocation so Electron/Chromium completes
+managed downloads before cleanup), choose an authorized computer explicitly
+(never auto-selected) to start connected delivery (including optional inline
+Codex `delivery_agent` and `review_agent` name/instructions entry on fresh
+ordinary tasks without `source_ref`, preserving reviewed 422 diagnostics), or
+explicitly reconcile an uncertain outcome (`confirmed_stopped: true`, explicit
+nullable `invocation_id`, and non-empty `outcome_note`). Refresh
 fetches the current task; Close or Escape returns to the board, and missing
 metrics remain unavailable. A server outage labels retained work stale and
 provides Refresh, while auth/permission/missing-target failure (401/403/404)
@@ -309,9 +341,12 @@ native CLI session after server confirmation. An unavailable server retains the
 native session on unconfirmed logout. Browser login on the server remains
 separate.
 
-These are source startup contracts. Main owns later packaged
-install/repair and installed-app restart proof; this source delivery does not
-replace or restart the current installation.
+These are source startup contracts. Isolated unsigned
+`desktop/dist/mac-arm64/StackOS.app` payload verification against a disposable
+`STACKOS_ENV_FILE` fixture checks only the isolated development bundle and never
+replaces `/Applications/StackOS.app`, mutates launchd/host registrations, merges
+the `server` branch into `main`, or runs hosted deployment (`workflow-798`). Main
+owns later signed packaged install/repair and installed-app replacement proof.
 
 ### CLI and stdio MCP server routing
 
@@ -367,8 +402,15 @@ local runtime or start a standalone data daemon. Sign in or repair explicitly.
    Use the connected-service startup and host registration instructions above.
    Native hosts, subscriptions, tools and Git remain on this computer.
 4. Check **Local computer** readiness, then use the existing delivery controller
-   for an authorized task. Confirm accepted native delivery, independent review,
-   result download and the recorded result/usage in Work. Browsing needs no executor.
+   for an authorized task (supplying inline Codex delivery and independent review
+   agent names/instructions in Desktop Work when starting on a fresh project
+   without project defaults). For local-to-server artifact publication from a
+   connected Codex run, start and claim a separate single-step `run_plan` granting
+   `["artifact.upload"]` and pass its `run_id` at the top level of
+   `toolbox.call(tool_name="artifact.upload", run_id=<run_id>, arguments={"source_path": ..., "provenance_json": {"task_key": ...}, ...})`.
+   Confirm accepted native delivery, independent review, Desktop Catalogue SHA-256
+   artifact download, and the recorded result/usage in Work. Browsing needs no
+   executor.
 
 If work is disconnected or marked **Needs attention**, stop new admission.
 Inspect the recorded invocation and the actual local host/process; determine
@@ -384,10 +426,12 @@ restart alone cannot reconstruct or confirm an invocation's outcome.
 This flow starts fresh; it performs no historical import, live data/key export
 or automatic rollback. Legacy backup/export/restore is unavailable for the
 online server and runtime; see [backup limits](backups.md#availability).
-Preserve the original installation and archives. Source consolidation is complete;
-installed-app proof remains main-owned later work. Production Compose StackOS with
-hosted Supabase remains the separate deployment workflow 798, whose planning must
-include the [current feature placement and gaps](server-placement.md).
+Preserve the original installation and archives. Isolated unsigned
+`desktop/dist/mac-arm64/StackOS.app` payload verification against a disposable
+fixture remains distinct from replacing `/Applications/StackOS.app`, and the
+`server` branch is not merged into `main`. Production Compose StackOS with
+hosted Supabase remains the separate deployment workflow 798 (not executed),
+whose planning must include the [current feature placement and gaps](server-placement.md).
 
 ## Package Or Operator Setup
 
