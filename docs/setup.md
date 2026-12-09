@@ -275,18 +275,39 @@ the runtime. A computer connection is not required for sign-in and listing;
 existing foreign/stale execution bindings still refuse startup.
 
 This bounded desktop surface lists the current user's server projects with
-refresh and pagination. Explicit selection opens the existing read-only Work
-board; return to projects to switch. Select a task by pointer or keyboard to read
-its Goal, Description and static ticket statuses in the existing dialog. Refresh
-fetches the current task; Close or Escape returns to the board. Entry and sign-in never select a project
-automatically. Work is a manual-refresh snapshot with ephemeral display filters;
-missing metrics remain unavailable. A server outage labels retained work stale
-and provides Refresh, while identity failure clears it. Home, project management,
-notifications, Accounts, graph/ticket drilldown, history/results/context/files and execution controls remain outside
-this mode. Login, session status, renewal and logout reuse `ServerSession`;
-desktop sign-out also retires that environment's native CLI session after server
-confirmation. An unavailable server retains the native session on unconfirmed
-logout. Browser login on the server remains separate.
+refresh and pagination. Explicit selection opens the project's **Work**
+(`catalogueMode`) or **Automations** view; return to projects to switch. Entry
+and sign-in never select a project automatically. Work in interactive
+`catalogueMode` is a manual-refresh board snapshot with ephemeral display
+filters (routes admit only `{}`, `?detail=<taskKey>`, or
+`?detail=<taskKey>&ticket=<ticketKey>` without `#hash`), bounded Board edits
+(priority, reorder, Backlog/Todo placement), manual task creation (refreshing
+the board on uncertain timeout/5xx rather than auto-retrying with a new key),
+and workflow run abort. Selecting a task by pointer or keyboard opens the
+existing detail dialog (never Graph navigation) through a focused full read to
+view and edit Description/additional input, inspect ticket receipts, history,
+and results with CSRF-authenticated Blob artifact previews/downloads, choose an
+authorized computer explicitly (never auto-selected) to start connected
+delivery, or explicitly reconcile an uncertain outcome (`confirmed_stopped:
+true`, explicit nullable `invocation_id`, and non-empty `outcome_note`). Refresh
+fetches the current task; Close or Escape returns to the board, and missing
+metrics remain unavailable. A server outage labels retained work stale and
+provides Refresh, while auth/permission/missing-target failure (401/403/404)
+clears private content. Home, project management, notifications, Accounts, Graph
+mode (`include_graph=true`), SSE/usage streams, shared usage-cache merges,
+delivery-capacity controls, Task context (`executionContext.*`),
+`/api/v1/resources` schema lookups, and persisted
+`localStorage`/`sessionStorage` board filters remain outside this mode;
+server-only Create Task and Connected Delivery/Reconcile controls stay disabled
+in standalone mode, and `TaskTrackerView.readOnlyBoard` remains a retained
+non-mutating compatibility mode (static Goal, Description, and ticket statuses
+without editing or ticket drilldown). See the
+[canonical server capability map and HCv1 contract](server-placement.md#current-feature-coverage)
+for full operation and transport detail. Login, session status, renewal and
+logout reuse `ServerSession`; desktop sign-out also retires that environment's
+native CLI session after server confirmation. An unavailable server retains the
+native session on unconfirmed logout. Browser login on the server remains
+separate.
 
 These are source startup contracts. Main owns later packaged
 install/repair and installed-app restart proof; this source delivery does not

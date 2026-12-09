@@ -493,19 +493,46 @@ test for cross-feature wiring, loading, and error-state truthfulness.
 
 ### Current decomposition map
 
-Desktop catalogue mode reuses `useProjectNavigation` for explicit Work selection
-without plugin navigation. `CatalogueRoot` admits only current catalogue members,
-retires views on auth changes and offers return/switch through the list.
-`TaskTrackerView.readOnlyBoard` keeps the existing board and bounded metric demand,
-uses ephemeral filters, and bypasses shared usage-cache merges, streams, capacity
-and graph/context/history/results/file readers. An exact `?detail=<taskKey>` route
-opens the existing dialog through a fresh, membership-checked focused UI read;
-Refresh refetches, and close/scope changes retire pending results.
-`TrackerBoardPanel.readOnly` removes action children, menus and drag handles while
-keeping task titles as keyboard-accessible inspection buttons.
-`TrackerTaskDetailDialog.readOnly` shows Goal, Description and static ticket
-statuses with Refresh/Close, omitting editing and deeper inspection. Standalone defaults retain
-their existing controls, persisted preferences and live updates.
+Desktop catalogue mode reuses `useProjectNavigation` for explicit Work and
+Automations selection without plugin navigation. `CatalogueRoot` admits only
+current catalogue members, retires views and resets shared `useRunAbort` state
+on auth changes, mounts routed Work with `catalogue-mode`, and offers
+return/switch through the list. See
+[`server-placement.md`](server-placement.md#current-feature-coverage) for the
+canonical capability map and HCv1 transport contract. `TaskTrackerView` in
+interactive `catalogueMode` shares the strict `catalogueQuery.ts` validator
+(admitting only `{}`, `{detail}`, or `{detail, ticket}` without `#hash`), keeps
+a manual-refresh task-index snapshot (`metric_demand.ticket_keys: []`) with
+ephemeral filters (zero `localStorage`/`sessionStorage`), and wires
+`useTaskBoardEdits`, `useServerWorkControls` + `TrackerCreateTaskDialog` (manual
+task creation refreshing the board on uncertain timeout/5xx rather than
+auto-retrying with a new key), and `useRunAbort` (omitting `actor` and
+local-console wording in server mode). `TrackerBoardPanel` separates editability
+from graph navigation via `graphDisabled` so card clicks emit `openTask` (never
+Graph navigation) in `catalogueMode`. Opening a task loads a focused full
+`tracker.get` snapshot into `TrackerTaskDetailDialog` with H2 content editing
+(`useTrackerTaskContent`), ticket receipt drilldown, `TrackerTaskHistory`,
+`TrackerTaskResults` + CSRF-authenticated Blob `ArtifactRenderer`, and
+`TrackerConnectedDeliverySection` (explicit `localRuntime.list` computer
+selection with zero default pick, `tracker.startDelivery` requiring an eligible
+non-blocked running workflow step, and explicit `localRuntime.reconcile`);
+Refresh refetches, and close/scope/auth changes retire pending reads and
+mutations. In `catalogueMode`, standalone-only plumbing stays disabled: Graph
+mode (`include_graph: true`), SSE streams, shared usage-cache merges,
+`DeliveryCapacityControl`, `useTrackerExecutionContexts` / Task context
+(`executionContext.*`), `/api/v1/resources` schema refreshes, and persisted
+board filters; server-only Create Task and Connected Delivery/Reconcile controls
+stay strictly gated out of standalone mode. The retained
+`TaskTrackerView.readOnlyBoard`, `TrackerBoardPanel.readOnly`, and
+`TrackerTaskDetailDialog.readOnly` compatibility props preserve non-mutating
+inspection: `readOnlyBoard` admits only `{}` or `{detail}` via a focused UI
+read, `TrackerBoardPanel.readOnly` removes action menus, drag handles, and abort
+actions while keeping task titles as keyboard-accessible `openTask` buttons, and
+`TrackerTaskDetailDialog.readOnly` shows Goal, Description, and static ticket
+statuses with Refresh/Close while omitting editing and deeper inspection.
+Standalone defaults retain their existing controls, persisted preferences, and
+live updates. Source component support remains separate from installed-app
+activation and live browser/PostgreSQL verification.
 
 | File | Current ownership decision | Next safe seam |
 |---|---|---|

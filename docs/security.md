@@ -135,28 +135,61 @@ identity. Unadapted consumers return `owner_boundary_required`. Native runtime
 admission and installed-product proof are separate work. The selected desktop
 renders a bounded local sign-in/project catalogue, without local maintenance or
 backup IPC. The local adapter admits only auth bootstrap/session/login/refresh/
-logout, GET projects, two finite `tracker.get` UI read shapes, and the sole
-`tracker.updateTaskContent` human write described below. All other operation
-writes remain unavailable through this adapter. The task-index read
-requires a positive safe project ID, no graph, and at most 200 unique nonempty
-task metric keys with no ticket demand. The focused read requires one nonempty
-scalar `task_key`, `task_index_only=false`, no graph and empty task/ticket metric
-demand. Both use `projection=ui`; unknown arguments and oversized bodies
-are refused before credentials. It checks the exact selected local Host, port and Origin,
-refuses caller credentials and forwarding headers, and constructs fixed upstream
-requests without redirects. Project/Work reads, the content write and session
-writes require the current native CSRF token before upstream credential attachment. Native session identity
-is rechecked after upstream work; delayed replaced-session results are refused.
-The renderer fences pending reads on logout, expiry and account changes, never
-automatically selects a project and never mounts the full shell in catalogue mode.
-Explicit selection admits the owned project's read-only Work snapshot and its
-existing task dialog with Goal, Description and static ticket statuses. Refresh
-refetches the selected task; permission/missing-target refusal clears its content,
-while transport failure labels retained content stale. Both the tracker and all
-returned task/ticket memberships must match the current project/task before display.
-Standalone preferences, usage streams, graph/ticket drilldown, context/history/results/
-file readers and mutation controls are excluded. Upstream
-failure does not activate a local console token or application-data fallback.
+logout, `GET /api/v1/projects`, three finite `tracker.get` shapes,
+`tracker.updateTaskContent`, the seven finite Automations POSTs
+(`schedule.list/set/toggle/remove/runs`, `workflowTemplate.list`,
+`localRuntime.list`), the nine bounded interactive Work POSTs
+(`tracker.updateTaskPriority`, `tracker.reorderTask`, `tracker.placeTask`,
+`tracker.createTask`, `tracker.taskActivity`, `tracker.taskResults`,
+`tracker.startDelivery`, `runPlan.abort` with no caller `actor`, and
+`localRuntime.reconcile`), and canonical
+`GET /api/v1/projects/{project_id}/files/artifact/{artifact_id}` artifact
+downloads (50 MiB stream cap, safe MIME/disposition sanitization downgrading
+active HTML/SVG/JS/XML to `application/octet-stream`, `nosniff`, `no-store`);
+see [server placement](server-placement.md#desktopserver-module-contract-hcv1)
+for the canonical capability and HCv1 transport contract. All other operation
+routes and writes remain unavailable through this adapter. The `tracker.get`
+task-index read uses `projection=ui`, a positive safe project ID, no graph, and
+at most 200 unique nonempty task metric keys with empty `ticket_keys`; the UI
+focused read uses `projection=ui`, one nonempty scalar `task_key`,
+`task_index_only=false`, no graph, and empty task/ticket metric demand; and the
+focused full read uses `projection=full`, one nonempty scalar `task_key`,
+`task_index_only=false`, and `include_graph=false`. Unknown arguments, duplicate
+JSON keys, unsupported fields (`source_ref`, server-selected folders, caller MCP
+configuration, caller `actor` on abort), and oversized bodies are refused before
+credentials are attached. The adapter checks the exact selected local Host, port
+and Origin, refuses caller credentials and forwarding headers, and constructs
+fixed upstream requests without redirects and without automatic mutation retries
+(uncertain `tracker.createTask` timeouts/5xx refresh the board instead of
+replaying with a new key, and uncertain invocations require explicit verified
+owner confirmation via `localRuntime.reconcile`). Projects, Work, Automations,
+artifact downloads, and session refresh/logout all require a single current
+native `X-CSRF-Token` before upstream credential attachment. Native session
+identity is rechecked after upstream work; delayed replaced-session results are
+refused. The renderer fences pending reads and mutations on logout, expiry,
+project/task changes, and account changes (including resetting shared
+`useRunAbort` state), never automatically selects a project or connected
+computer, and never mounts the full standalone shell in catalogue mode.
+Explicit project selection opens interactive `catalogueMode` Work (bounded board
+edits, manual task creation, H2 content editing, focused full task/ticket
+receipt/history/results inspection with CSRF-authenticated Blob previews in
+`ArtifactRenderer`, workflow abort, explicit computer selection for connected
+delivery, and uncertain-outcome reconciliation), while retaining
+`readOnlyBoard` as an explicit non-mutating compatibility mode (Goal,
+Description, and static ticket statuses without editing or ticket drilldown).
+Refresh refetches the selected task; permission/missing-target refusal
+(401/403/404) clears private content, while transient transport failure labels
+retained content stale. Both the tracker and all returned task/ticket
+memberships must match the current project/task before display. Standalone-only
+plumbing—Graph mode (`include_graph=true`), SSE/usage streams, shared
+usage-cache merges, `DeliveryCapacityControl`, `useTrackerExecutionContexts` /
+Task context (`executionContext.*`), `/api/v1/resources` schema lookups, and
+`localStorage`/`sessionStorage` board-filter persistence (filters stay
+ephemeral)—remains excluded in catalogue mode, and server-only Create Task and
+Connected Delivery/Reconcile controls stay strictly gated out of standalone
+mode. Upstream failure never activates a local console token or application-data
+fallback, and source-level enforcement remains separate from installed-app
+activation and live hosted verification.
 
 Native CLI/MCP clients sign in through the same StackOS endpoints. Their opaque
 StackOS session cookie and CSRF value stay in a private local `0600` file, bound
