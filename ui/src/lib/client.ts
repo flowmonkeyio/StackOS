@@ -11,6 +11,7 @@
 import type { AuthStoreLike } from '@/stores/auth-store-shape'
 
 export type ApiInit = RequestInit & { token?: string }
+export type ApiBlobInit = Omit<ApiInit, 'method' | 'body'>
 
 export interface ApiErrorEnvelope {
   detail: string
@@ -149,6 +150,48 @@ export async function apiStream(path: string, init: ApiInit = {}, renewed = fals
     throw error
   }
   return res
+}
+
+export async function apiBlob(path: string, init: ApiBlobInit = {}, renewed = false): Promise<Blob> {
+  const rawInit = init as ApiInit
+  if (rawInit.method !== undefined && rawInit.method.toUpperCase() !== 'GET') {
+    throw new Error('apiBlob only supports GET requests.')
+  }
+  if (rawInit.body !== undefined && rawInit.body !== null) {
+    throw new Error('apiBlob does not support request bodies.')
+  }
+  const rest = requestInitWithoutAuthOverrides(rawInit)
+  delete rest.method
+  delete rest.body
+  const requestInit: ApiInit = { ...rawInit, method: 'GET' }
+  const finalHeaders = buildHeaders(requestInit, '*/*')
+  const res = await fetch(buildUrl(path), {
+    ...rest,
+    method: 'GET',
+    headers: finalHeaders,
+    credentials: 'same-origin',
+    redirect: 'error',
+  })
+  if (!res.ok) {
+    const contentType = res.headers.get('content-type') ?? ''
+    const isJson = contentType.includes('application/json')
+    const body = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '')
+    const error = new ApiError(
+      `Request to ${path} failed with ${res.status}`,
+      res.status,
+      body,
+      res.headers.get('x-request-id'),
+    )
+    if (res.status === 401 && !isSessionEndpoint(path)) {
+      const refreshed = await _authStore?.onUnauthorized?.(error, renewed)
+      if (init.signal?.aborted) {
+        throw init.signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+      }
+      if (!renewed && refreshed) return apiBlob(path, init, true)
+    }
+    throw error
+  }
+  return res.blob()
 }
 
 function requestInitWithoutAuthOverrides(init: ApiInit): RequestInit {

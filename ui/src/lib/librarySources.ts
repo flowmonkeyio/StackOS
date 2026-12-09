@@ -90,9 +90,58 @@ export function sourceFactGroups(source: LibrarySource, resource?: SchemaResourc
   return [factGroup('Saved content', data, keys[source.source_kind])]
 }
 
-export function artifactReference(artifact: SchemaArtifactOut): { href: string | null; preview: boolean; reason: string; display_uri: string } {
-  if (artifact.plugin_slug === 'finance') return { href: null, preview: false, reason: 'Finance files remain available through Finance.', display_uri: '[private reference]' }
-  const uri = artifact.uri
+export interface ArtifactReference {
+  href: string | null
+  preview: boolean
+  managed: boolean
+  reason: string
+  display_uri: string
+}
+
+export const SAFE_RASTER_PREVIEW_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+])
+
+const MANAGED_ASSET_PREFIX = '/generated-assets/'
+const PRIVATE_STAGING_ROOTS = new Set(['imap-transfers', 'stripe-invoice-transfers'])
+
+function isSafePositiveInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isSafeRasterPreviewMime(mimeType: string | null | undefined): boolean {
+  if (typeof mimeType !== 'string') return false
+  return SAFE_RASTER_PREVIEW_MIMES.has(mimeType.trim().toLowerCase())
+}
+
+function stripControlChars(value: string): string {
+  return [...value].filter((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127).join('')
+}
+
+function isValidManagedAssetUri(uri: string): boolean {
+  if (!uri.startsWith(MANAGED_ASSET_PREFIX)) return false
+  if ([...uri].some((char) => char.charCodeAt(0) < 33 || char.charCodeAt(0) === 127) || /\s/.test(uri)) return false
+  const relative = uri.slice(MANAGED_ASSET_PREFIX.length)
+  if (!relative || /[%\\?#]/.test(relative)) return false
+  const parts = relative.split('/')
+  return !parts.some((part) => part === '' || part === '.' || part === '..' || PRIVATE_STAGING_ROOTS.has(part.toLowerCase()))
+}
+
+export function artifactReference(artifact: SchemaArtifactOut): ArtifactReference {
+  if (artifact.plugin_slug === 'finance') {
+    return {
+      href: null,
+      preview: false,
+      managed: false,
+      reason: 'Finance files remain available through Finance.',
+      display_uri: '[private reference]',
+    }
+  }
+  const uri = typeof artifact.uri === 'string' ? artifact.uri : ''
   const sanitized = String(sanitizeForDisplay(uri))
   let url: URL | null = null
   try { url = new URL(uri) } catch { /* Unparseable references have no action capability. */ }
@@ -104,12 +153,34 @@ export function artifactReference(artifact: SchemaArtifactOut): { href: string |
   const authority = uri.trim().replace(/[\t\r\n]/g, '')
   const hasUserinfo = /^(?:[a-z][a-z\d+.-]*:)?[/\\]{2,}[^/\\?#]*@/i.test(authority) || Boolean(url?.username || url?.password)
   const sensitive = sanitized !== uri || hasUserinfo || hasCredentialQuery
-  const unavailable = {
-    href: null, preview: false, reason: 'Reference unavailable for opening or preview.',
-    display_uri: sensitive ? '[redacted reference]' : sanitized,
+  const displayUri = sensitive ? '[redacted reference]' : stripControlChars(sanitized)
+  const unavailable: ArtifactReference = {
+    href: null,
+    preview: false,
+    managed: false,
+    reason: 'Reference unavailable for opening or preview.',
+    display_uri: displayUri,
   }
   if (sensitive) return unavailable
+  if (uri.startsWith(MANAGED_ASSET_PREFIX)) {
+    if (!isSafePositiveInt(artifact.project_id) || !isSafePositiveInt(artifact.id) || !isValidManagedAssetUri(uri)) {
+      return unavailable
+    }
+    return {
+      href: `/api/v1/projects/${artifact.project_id}/files/artifact/${artifact.id}`,
+      preview: isSafeRasterPreviewMime(artifact.mime_type),
+      managed: true,
+      reason: 'Managed artifact stored by StackOS.',
+      display_uri: displayUri,
+    }
+  }
   if (!url || !uri || [...uri].some((char) => char.charCodeAt(0) < 33) || /\s/.test(uri)) return unavailable
   if (!['https:', 'http:'].includes(url.protocol)) return unavailable
-  return { href: url.href, preview: ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'].includes(artifact.mime_type ?? ''), reason: 'External reference; availability has not been checked.', display_uri: sanitized }
+  return {
+    href: url.href,
+    preview: isSafeRasterPreviewMime(artifact.mime_type),
+    managed: false,
+    reason: 'External reference; availability has not been checked.',
+    display_uri: displayUri,
+  }
 }

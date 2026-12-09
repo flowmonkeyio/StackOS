@@ -7,7 +7,7 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from stackos.cli.server_session import (
     CONTENT_PATH,
@@ -19,6 +19,7 @@ from stackos.cli.server_session import (
     catalogue_schedule_arguments,
     catalogue_work_arguments,
     catalogue_work_operation_arguments,
+    parse_catalogue_artifact_file_path,
 )
 from stackos.config import Settings
 
@@ -83,8 +84,13 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         ):
             return denied(403, "local_origin_required")
         if request.url.path.startswith(("/api/", "/mcp")):
+            expected_method = (
+                "GET"
+                if parse_catalogue_artifact_file_path(request.url.path) is not None
+                else methods.get(request.url.path)
+            )
             if (
-                methods.get(request.url.path) != request.method
+                expected_method != request.method
                 or request.scope.get("raw_path", b"").decode("ascii", errors="replace")
                 != request.url.path
             ):
@@ -297,6 +303,41 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
     def logout(request: Request):
         _require_single_csrf(request)
         return invoke("logout", request)
+
+    def invoke_file(request: Request) -> Response:
+        try:
+            csrf = request.headers.get("x-csrf-token")
+            downloaded = selected.file_request(request.url.path, csrf=csrf)
+            return Response(
+                content=downloaded.content,
+                status_code=200,
+                media_type=downloaded.media_type,
+                headers=downloaded.headers,
+            )
+        except SessionFailure as exc:
+            if exc.body is not None:
+                return JSONResponse(
+                    exc.body,
+                    status_code=exc.status,
+                    headers={"x-request-id": exc.request_id} if exc.request_id else {},
+                )
+            raise HTTPException(exc.status, {"code": exc.code}) from None
+        except (ValueError, OSError):
+            raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from None
+        except httpx.HTTPError:
+            raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
+
+    @app.get("/api/v1/projects/{project_id}/files/artifact/{artifact_id}")
+    async def artifact_file(request: Request, project_id: str, artifact_id: str):
+        parsed = parse_catalogue_artifact_file_path(request.url.path)
+        if parsed is None or (str(parsed[0]), str(parsed[1])) != (project_id, artifact_id):
+            raise HTTPException(404, {"code": "route_not_available"})
+        if await request.body():
+            raise HTTPException(400, {"code": "body_not_available"})
+        _require_single_csrf(request)
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(invoke_file, request)
 
     @app.get("/api/v1/projects")
     async def projects(request: Request):

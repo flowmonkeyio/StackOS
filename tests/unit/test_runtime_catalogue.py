@@ -11,9 +11,11 @@ from stackos.auth import session_cookie_name
 from stackos.cli.server_session import (
     ABORT_REQUEST_TIMEOUT,
     DATA_REQUEST_TIMEOUT,
+    FILE_REQUEST_TIMEOUT,
     SCHEDULE_PATHS,
     WORK_OPERATION_PATHS,
     ServerSession,
+    parse_catalogue_artifact_file_path,
 )
 from stackos.local_runtime.catalogue import mount_catalogue
 
@@ -31,7 +33,14 @@ def catalogue(settings, monkeypatch):
     )
     native = ServerSession(selected)
     original = httpx.Client
-    state = {"calls": [], "timeouts": [], "user": "a", "failure": None, "replace": False}
+    state = {
+        "calls": [],
+        "timeouts": [],
+        "client_kwargs": [],
+        "user": "a",
+        "failure": None,
+        "replace": False,
+    }
 
     def save(user):
         with original() as client:
@@ -74,6 +83,24 @@ def catalogue(settings, monkeypatch):
         assert request.headers["cookie"] == "".join(
             [session_cookie_name(selected), "=opaque-", user]
         )
+        if parse_catalogue_artifact_file_path(request.url.path) is not None:
+            if state.get("file_replace"):
+                save("b")
+            if state.get("file_network"):
+                raise httpx.ReadTimeout(
+                    "private /Users/alice/secret.png opaque-a csrf-a", request=request
+                )
+            if "file_response" in state:
+                responder = state["file_response"]
+                return responder(request) if callable(responder) else responder
+            return httpx.Response(
+                200,
+                content=b"\x89PNG\r\n\x1a\npng-bytes",
+                headers={
+                    "content-type": "image/png",
+                    "content-disposition": 'attachment; filename="image.png"',
+                },
+            )
         if request.url.path in {
             "/api/v1/projects",
             "/api/v1/operations/tracker.get/call",
@@ -114,6 +141,7 @@ def catalogue(settings, monkeypatch):
 
     def make_client(**kw):
         state["timeouts"].append(kw.get("timeout"))
+        state["client_kwargs"].append(kw)
         return original(transport=httpx.MockTransport(upstream), **kw)
 
     monkeypatch.setattr(httpx, "Client", make_client)
@@ -2637,3 +2665,559 @@ def test_malformed_optional_conflict_diagnostics_preserve_controlled_409_and_fen
         state.pop("data_replace")
         assert fenced.status_code == 401
         assert native.load().user_id == "b"
+
+
+def _artifact_headers(client, **extra):
+    return {
+        "Origin": str(client.base_url).rstrip("/"),
+        "X-CSRF-Token": "csrf-a",
+        **extra,
+    }
+
+
+def test_artifact_file_download_happy_path_and_transport_policy(catalogue):
+    client, _native, state, save = catalogue
+    save("a")
+    response = client.get(
+        "/api/v1/projects/7/files/artifact/42",
+        headers=_artifact_headers(client),
+    )
+    assert response.status_code == 200
+    assert response.content == b"\x89PNG\r\n\x1a\npng-bytes"
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["content-disposition"] == 'attachment; filename="image.png"'
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert [call.url.path for call in state["calls"]] == [
+        "/api/v1/auth/session",
+        "/api/v1/projects/7/files/artifact/42",
+    ]
+    assert state["calls"][-1].headers["x-csrf-token"] == "csrf-a"
+    assert state["client_kwargs"][-1]["follow_redirects"] is False
+    assert state["client_kwargs"][-1]["trust_env"] is False
+    assert state["timeouts"][-1] == FILE_REQUEST_TIMEOUT
+
+    # Empty 0-byte artifact files are also valid downloads.
+    state["file_response"] = httpx.Response(
+        200,
+        content=b"",
+        headers={
+            "content-type": "text/plain",
+            "content-disposition": 'attachment; filename="empty.txt"',
+        },
+    )
+    empty = client.get(
+        "/api/v1/projects/7/files/artifact/43",
+        headers=_artifact_headers(client),
+    )
+    assert empty.status_code == 200
+    assert empty.content == b""
+    assert empty.headers["content-type"].startswith("text/plain")
+    assert empty.headers["content-disposition"] == 'attachment; filename="empty.txt"'
+
+
+def test_artifact_file_csrf_required_before_upstream(catalogue, monkeypatch):
+    client, _native, state, save = catalogue
+    save("a")
+    # Wrong / empty CSRF rejects after constant-time check with zero upstream calls.
+    for bad_csrf in ("wrong", ""):
+        res = client.get(
+            "/api/v1/projects/1/files/artifact/2",
+            headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": bad_csrf},
+        )
+        assert res.status_code == 401
+        assert res.json() == {"detail": {"code": "session_invalid_sign_in_required"}}
+    assert state["calls"] == []
+
+    # Missing or duplicate X-CSRF-Token rejects before ServerSession.load().
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("missing/duplicate csrf opened session")
+    )
+    missing = client.get(
+        "/api/v1/projects/1/files/artifact/2",
+        headers={"Origin": str(client.base_url).rstrip("/")},
+    )
+    assert missing.status_code == 401
+    duplicate = client.get(
+        "/api/v1/projects/1/files/artifact/2",
+        headers=[
+            ("origin", str(client.base_url).rstrip("/")),
+            ("x-csrf-token", "csrf-a"),
+            ("x-csrf-token", "csrf-a"),
+        ],
+    )
+    assert duplicate.status_code == 401
+    assert state["calls"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/projects/0/files/artifact/1",
+        "/api/v1/projects/1/files/artifact/0",
+        "/api/v1/projects/01/files/artifact/2",
+        "/api/v1/projects/1/files/artifact/02",
+        "/api/v1/projects/-1/files/artifact/2",
+        "/api/v1/projects/abc/files/artifact/2",
+        "/api/v1/projects/1/files/artifact/xyz",
+        f"/api/v1/projects/{2**53}/files/artifact/1",
+        f"/api/v1/projects/1/files/artifact/{2**53}",
+        "/api/v1/projects/1/files/artifact/2/",
+        "/api/v1/projects/1/files/action-output/2",
+        "/api/v1/projects/1/files/upload",
+        "/api/v1/projects/1/files/%61rtifact/2",
+        "/api/v1/projects/%31/files/artifact/2",
+        "/api/v1/projects/1/files/artifact/%2e%2e/artifact/2",
+        "/api/v1/projects/1//files/artifact/2",
+    ],
+)
+def test_artifact_file_rejects_raw_path_and_invalid_ids_before_session(
+    catalogue, monkeypatch, path
+):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid artifact path opened session")
+    )
+    res = client.get(path, headers=_artifact_headers(client))
+    assert res.status_code == 404
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["referrer-policy"] == "no-referrer"
+    assert state["calls"] == []
+
+
+def test_artifact_file_rejects_asgi_raw_path_dot_traversal_before_session(settings, monkeypatch):
+    import asyncio
+
+    selected = settings.model_copy(
+        update={
+            "process_role": "runtime",
+            "environment_id": "catalogue-test",
+            "server_url": "http://127.0.0.1:19510",
+            "host": "127.0.0.1",
+            "port": 19511,
+        }
+    )
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("raw_path mismatch opened session")
+    )
+    app = FastAPI()
+    mount_catalogue(app, selected)
+
+    async def invoke_raw_scope(raw_path: bytes) -> tuple[int, bytes]:
+        status = 0
+        body = bytearray()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/v1/projects/1/files/artifact/2",
+            "raw_path": raw_path,
+            "query_string": b"",
+            "headers": [
+                (b"host", b"127.0.0.1:19511"),
+                (b"origin", b"http://127.0.0.1:19511"),
+                (b"x-csrf-token", b"csrf-a"),
+            ],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+
+        await app(scope, receive, send)
+        return status, bytes(body)
+
+    for raw in (
+        b"/api/v1/projects/1/files/artifact/../artifact/2",
+        b"/api/v1/projects/1/files/%61rtifact/2",
+        b"/api/v1/projects/1//files/artifact/2",
+    ):
+        status, body = asyncio.run(invoke_raw_scope(raw))
+        assert status == 404
+        assert json.loads(body)["detail"]["code"] == "route_not_available"
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "HEAD"])
+def test_artifact_file_rejects_non_get_methods_before_session(catalogue, monkeypatch, method):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("non-GET method opened session")
+    )
+    res = client.request(
+        method,
+        "/api/v1/projects/1/files/artifact/2",
+        headers=_artifact_headers(client),
+    )
+    assert res.status_code == 404
+    assert state["calls"] == []
+
+
+def test_artifact_file_rejects_query_body_caller_credentials_and_bad_target(catalogue, monkeypatch):
+    client, _native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("rejected request opened session")
+    )
+    assert (
+        client.get(
+            "/api/v1/projects/1/files/artifact/2?download=1",
+            headers=_artifact_headers(client),
+        ).status_code
+        == 400
+    )
+    assert (
+        client.request(
+            "GET",
+            "/api/v1/projects/1/files/artifact/2",
+            headers=_artifact_headers(client),
+            content=b"unexpected-body",
+        ).status_code
+        == 400
+    )
+    for header in (
+        "authorization",
+        "cookie",
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    ):
+        assert (
+            client.get(
+                "/api/v1/projects/1/files/artifact/2",
+                headers=_artifact_headers(client, **{header: "denied"}),
+            ).status_code
+            == 403
+        )
+    assert (
+        client.get(
+            "/api/v1/projects/1/files/artifact/2",
+            headers=_artifact_headers(client, Host="foreign.test"),
+        ).status_code
+        == 421
+    )
+    assert (
+        client.get(
+            "/api/v1/projects/1/files/artifact/2",
+            headers=_artifact_headers(client, Origin="http://foreign.test"),
+        ).status_code
+        == 403
+    )
+    assert state["calls"] == []
+
+
+def test_artifact_file_mid_download_session_replacement_fencing(catalogue):
+    client, native, state, save = catalogue
+
+    class ReplaceMidStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"secret-chunk-1-"
+            save("b")
+            yield b"secret-chunk-2"
+
+    save("a")
+    state["file_response"] = lambda _req: httpx.Response(
+        200,
+        stream=ReplaceMidStream(),
+        headers={
+            "content-type": "image/png",
+            "content-disposition": 'attachment; filename="secret.png"',
+        },
+    )
+    fenced = client.get(
+        "/api/v1/projects/1/files/artifact/5",
+        headers=_artifact_headers(client),
+    )
+    assert fenced.status_code == 401
+    assert fenced.json() == {"detail": {"code": "session_invalid_sign_in_required"}}
+    assert b"secret-chunk-1" not in fenced.content
+    assert b"secret-chunk-2" not in fenced.content
+    assert native.load().user_id == "b"
+
+    # Session replacement during upstream 404 or transport failure also fences as 401.
+    for mode in ("error", "network"):
+        save("a")
+        state["file_replace"] = True
+        state.pop("file_network", None)
+        if mode == "error":
+            state["file_response"] = httpx.Response(404, json={"detail": "retired /Users/alice"})
+        else:
+            state["file_network"] = True
+        res = client.get(
+            "/api/v1/projects/1/files/artifact/5",
+            headers=_artifact_headers(client),
+        )
+        assert res.status_code == 401
+        assert native.load().user_id == "b"
+        assert "alice" not in res.text
+    state.pop("file_replace", None)
+    state.pop("file_network", None)
+
+
+def test_artifact_file_max_bytes_cap(catalogue, monkeypatch):
+    import stackos.cli.server_session as ss
+
+    client, _native, state, save = catalogue
+    save("a")
+    monkeypatch.setattr(ss, "MAX_ARTIFACT_FILE_BYTES", 16)
+
+    # 1. Upfront Content-Length > cap rejects without reading body stream.
+    consumed = []
+
+    class TrackingStream(httpx.SyncByteStream):
+        def __iter__(self):
+            consumed.append(True)
+            yield b"x" * 17
+
+    state["file_response"] = lambda _req: httpx.Response(
+        200,
+        stream=TrackingStream(),
+        headers={"content-type": "application/octet-stream", "content-length": "17"},
+    )
+    too_big_cl = client.get(
+        "/api/v1/projects/1/files/artifact/9",
+        headers=_artifact_headers(client),
+    )
+    assert too_big_cl.status_code == 413
+    assert too_big_cl.json() == {"detail": {"code": "payload_too_large"}}
+    assert consumed == []
+
+    # 2. Chunked stream without Content-Length exceeding cap aborts cleanly without leaking bytes.
+    class OversizedChunkStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"secret-ten"
+            yield b"-plus-7"
+
+    state["file_response"] = lambda _req: httpx.Response(
+        200,
+        stream=OversizedChunkStream(),
+        headers={"content-type": "image/png"},
+    )
+    too_big_stream = client.get(
+        "/api/v1/projects/1/files/artifact/9",
+        headers=_artifact_headers(client),
+    )
+    assert too_big_stream.status_code == 413
+    assert b"secret-ten" not in too_big_stream.content
+
+    # 3. Lying small Content-Length header still enforces actual streamed bytes.
+    state["file_response"] = lambda _req: httpx.Response(
+        200,
+        stream=OversizedChunkStream(),
+        headers={"content-type": "image/png", "content-length": "5"},
+    )
+    lying_cl = client.get(
+        "/api/v1/projects/1/files/artifact/9",
+        headers=_artifact_headers(client),
+    )
+    assert lying_cl.status_code == 413
+
+    # 4. Exact boundary (16 bytes) succeeds.
+    state["file_response"] = httpx.Response(
+        200,
+        content=b"0123456789abcdef",
+        headers={"content-type": "image/png"},
+    )
+    exact = client.get(
+        "/api/v1/projects/1/files/artifact/9",
+        headers=_artifact_headers(client),
+    )
+    assert exact.status_code == 200
+    assert exact.content == b"0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "upstream_ct,expected_ct",
+    [
+        (["image/png; extra=evil"], "image/png"),
+        (["image/jpeg"], "image/jpeg"),
+        (["image/svg+xml"], "application/octet-stream"),
+        (["text/html; charset=utf-8"], "application/octet-stream"),
+        (["application/xhtml+xml"], "application/octet-stream"),
+        (["application/javascript"], "application/octet-stream"),
+        (["text/xml"], "application/octet-stream"),
+        (["not-a-mime-type"], "application/octet-stream"),
+        (["image/png", "text/html"], "application/octet-stream"),
+        ([], "application/octet-stream"),
+    ],
+)
+@pytest.mark.parametrize(
+    "upstream_cd,expected_cd",
+    [
+        (['inline; filename="safe.png"'], 'attachment; filename="safe.png"'),
+        (['attachment; filename="Q4 Report_1.pdf"'], 'attachment; filename="Q4 Report_1.pdf"'),
+        (['attachment; filename="../../etc/passwd"'], "attachment"),
+        (['attachment; filename="csrf-a.png"'], "attachment"),
+        (['attachment; filename="opaque-a.png"'], "attachment"),
+        (["attachment; filename*=utf-8''..%2Fsecret.txt"], "attachment"),
+        (['attachment; filename="a.png"', 'attachment; filename="b.png"'], "attachment"),
+        ([], "attachment"),
+    ],
+)
+def test_artifact_file_sanitizes_headers_and_strips_raw_upstream_headers(
+    catalogue, upstream_ct, expected_ct, upstream_cd, expected_cd
+):
+    client, _native, state, save = catalogue
+    save("a")
+    raw_headers = [
+        ("set-cookie", "hijack=1; Path=/"),
+        ("x-upstream-secret", "never-forward"),
+        ("etag", '"upstream-etag"'),
+        ("location", "http://evil.test/steal"),
+    ]
+    raw_headers.extend(("content-type", value) for value in upstream_ct)
+    raw_headers.extend(("content-disposition", value) for value in upstream_cd)
+    state["file_response"] = httpx.Response(200, content=b"payload", headers=raw_headers)
+    res = client.get(
+        "/api/v1/projects/1/files/artifact/11",
+        headers=_artifact_headers(client),
+    )
+    assert res.status_code == 200
+    assert res.content == b"payload"
+    assert res.headers["content-type"] == expected_ct
+    assert res.headers["content-disposition"] == expected_cd
+    assert res.headers["x-content-type-options"] == "nosniff"
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["referrer-policy"] == "no-referrer"
+    for forbidden in ("set-cookie", "x-upstream-secret", "etag", "location"):
+        assert forbidden not in res.headers
+
+
+@pytest.mark.parametrize(
+    "upstream_status,upstream_body,upstream_headers,expected_status,expected_code",
+    [
+        (
+            401,
+            json.dumps(
+                {"detail": {"code": "authentication_failed", "path": "/Users/alice"}}
+            ).encode(),
+            {"content-type": "application/json"},
+            401,
+            "authentication_failed",
+        ),
+        (
+            401,
+            json.dumps({"detail": {"code": "session_expired_or_invalid"}}).encode(),
+            {"content-type": "application/json"},
+            401,
+            "session_expired_or_invalid",
+        ),
+        (
+            401,
+            b"unauthorized /Users/alice opaque-a csrf-a",
+            {"content-type": "text/plain"},
+            401,
+            "session_expired_or_invalid",
+        ),
+        (
+            403,
+            json.dumps({"detail": {"code": "password_reset_required"}}).encode(),
+            {"content-type": "application/json"},
+            403,
+            "password_reset_required",
+        ),
+        (
+            403,
+            json.dumps({"detail": "denied /Users/alice opaque-a csrf-a"}).encode(),
+            {"content-type": "application/json"},
+            403,
+            "artifact_access_denied",
+        ),
+        (
+            404,
+            json.dumps(
+                {"detail": "missing /Users/alice/secret.png opaque-a", "code": -32004}
+            ).encode(),
+            {"content-type": "application/json"},
+            404,
+            "artifact_not_found",
+        ),
+        (
+            302,
+            b"redirecting",
+            {"location": "http://evil.test/steal"},
+            503,
+            "server_unavailable",
+        ),
+        (
+            422,
+            json.dumps({"detail": "path /Users/alice escaped", "code": -32602}).encode(),
+            {"content-type": "application/json"},
+            503,
+            "server_unavailable",
+        ),
+        (
+            500,
+            b"<html>Traceback /Users/alice opaque-a csrf-a</html>",
+            {"content-type": "text/html"},
+            503,
+            "server_unavailable",
+        ),
+    ],
+)
+def test_artifact_file_error_mapping_never_leaks_cookies_or_paths(
+    catalogue,
+    upstream_status,
+    upstream_body,
+    upstream_headers,
+    expected_status,
+    expected_code,
+):
+    client, _native, state, save = catalogue
+    save("a")
+    state["file_response"] = httpx.Response(
+        upstream_status,
+        content=upstream_body,
+        headers=upstream_headers,
+    )
+    res = client.get(
+        "/api/v1/projects/1/files/artifact/12",
+        headers=_artifact_headers(client),
+    )
+    assert res.status_code == expected_status
+    assert res.json() == {"detail": {"code": expected_code}}
+    assert res.headers["cache-control"] == "no-store"
+    assert res.headers["referrer-policy"] == "no-referrer"
+    for secret in ("/Users/alice", "opaque-a", "csrf-a", "evil.test", "Traceback"):
+        assert secret not in res.text
+    assert "location" not in res.headers
+    assert len(state["calls"]) == 2
+
+
+def test_artifact_file_network_error_maps_to_retryable_503_without_leaks(catalogue):
+    client, native, state, save = catalogue
+    save("a")
+    state["file_network"] = True
+    res = client.get(
+        "/api/v1/projects/1/files/artifact/13",
+        headers=_artifact_headers(client),
+    )
+    assert res.status_code == 503
+    assert res.json() == {"detail": {"code": "server_unavailable", "retryable": True}}
+    for secret in ("/Users/alice", "opaque-a", "csrf-a"):
+        assert secret not in res.text
+    assert native.load().user_id == "a"
+
+
+def test_server_session_file_request_rejects_invalid_route_before_load(catalogue, monkeypatch):
+    _client, native, state, _save = catalogue
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid route opened session")
+    )
+    for bad in (
+        "/api/v1/projects/0/files/artifact/1",
+        "/api/v1/projects/1/files/action-output/1",
+        "/api/v1/projects/1/files/artifact/1?x=1",
+        "/api/v1/projects/1/files/%61rtifact/1",
+    ):
+        with pytest.raises(ValueError, match="unsupported file route"):
+            native.file_request(bad, csrf="csrf-a")
+    assert state["calls"] == []

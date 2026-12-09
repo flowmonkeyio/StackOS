@@ -1,7 +1,24 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { SchemaArtifactOut } from '@/api'
+import { ApiError } from '@/lib/client'
 import ArtifactRenderer from './ArtifactRenderer.vue'
+
+const clientMocks = vi.hoisted(() => ({ apiBlob: vi.fn() }))
+vi.mock('@/lib/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/client')>(),
+  apiBlob: clientMocks.apiBlob,
+}))
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
 
 const artifact = (uri: string, overrides: Partial<SchemaArtifactOut> = {}): SchemaArtifactOut => ({
   id: 1, project_id: 1, plugin_id: null, plugin_slug: null, kind: 'image',
@@ -94,5 +111,231 @@ describe('ArtifactRenderer reference capabilities', () => {
     const w = mount(ArtifactRenderer, { props: { artifact: artifact(uri) } })
     expect(w.find('a').exists()).toBe(false)
     expect(w.get('details').text()).toContain(uri)
+  })
+})
+
+describe('ArtifactRenderer managed CSRF Blob downloads and previews', () => {
+  let nextObjectId = 0
+  const originalCreateObjectURL = URL.createObjectURL
+  const originalRevokeObjectURL = URL.revokeObjectURL
+  const createObjectURL = vi.fn<(obj: Blob | MediaSource) => string>()
+  const revokeObjectURL = vi.fn<(url: string) => void>()
+
+  beforeEach(() => {
+    nextObjectId = 0
+    clientMocks.apiBlob.mockReset()
+    createObjectURL.mockReset().mockImplementation(() => `blob:stackos-test/${++nextObjectId}`)
+    revokeObjectURL.mockReset()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true, writable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(URL, 'createObjectURL', { value: originalCreateObjectURL, configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: originalRevokeObjectURL, configurable: true, writable: true })
+    vi.restoreAllMocks()
+  })
+
+  it('renders a button download (never plain <a href>) and blocks preview for SVG/HTML/non-raster artifacts', async () => {
+    for (const mimeType of ['image/svg+xml', 'text/html', 'application/pdf']) {
+      const w = mount(ArtifactRenderer, {
+        props: {
+          artifact: artifact('/generated-assets/projects/1/uploads/doc.svg', {
+            id: 7,
+            project_id: 1,
+            mime_type: mimeType,
+            name: 'vector.svg',
+          }),
+        },
+      })
+      expect(w.find('a').exists()).toBe(false)
+      expect(w.find('[data-download-artifact]').element.tagName).toBe('BUTTON')
+      expect(w.find('[data-preview-artifact]').exists()).toBe(false)
+      expect(w.find('img').exists()).toBe(false)
+      expect(clientMocks.apiBlob).not.toHaveBeenCalled()
+      w.unmount()
+    }
+  })
+
+  it('downloads managed artifacts via apiBlob, triggers an attachment click, and revokes the Blob URL', async () => {
+    const payload = new Blob(['pdf-bytes'], { type: 'application/pdf' })
+    clientMocks.apiBlob.mockResolvedValueOnce(payload)
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/3/uploads/abc.pdf', {
+          id: 19,
+          project_id: 3,
+          mime_type: 'application/pdf',
+          name: 'Q4 Report.pdf',
+        }),
+      },
+    })
+    expect(w.find('a').exists()).toBe(false)
+    await w.get('[data-download-artifact]').trigger('click')
+    await flushPromises()
+
+    expect(clientMocks.apiBlob).toHaveBeenCalledTimes(1)
+    expect(clientMocks.apiBlob).toHaveBeenCalledWith(
+      '/api/v1/projects/3/files/artifact/19',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(createObjectURL).toHaveBeenCalledWith(payload)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('reports download failure cleanly without crashing and allows retry', async () => {
+    clientMocks.apiBlob.mockRejectedValueOnce(new ApiError('Not found', 404, { detail: { code: 'artifact_not_found' } }))
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/1/uploads/missing.bin', {
+          id: 5,
+          project_id: 1,
+          mime_type: 'application/octet-stream',
+        }),
+      },
+    })
+    await w.get('[data-download-artifact]').trigger('click')
+    await flushPromises()
+    expect(w.get('[role="alert"]').text()).toContain('File unavailable')
+    expect(createObjectURL).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('previews managed raster images opt-in via apiBlob and revokes Blob URL when hidden', async () => {
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+    clientMocks.apiBlob.mockResolvedValueOnce(pngBlob)
+
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/2/uploads/shot.png', {
+          id: 8,
+          project_id: 2,
+          mime_type: 'image/png',
+        }),
+      },
+    })
+    expect(w.find('a').exists()).toBe(false)
+    expect(w.find('img').exists()).toBe(false)
+    expect(clientMocks.apiBlob).not.toHaveBeenCalled()
+
+    await w.get('[data-preview-artifact]').trigger('click')
+    await flushPromises()
+
+    expect(clientMocks.apiBlob).toHaveBeenCalledWith(
+      '/api/v1/projects/2/files/artifact/8',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    const img = w.get('img')
+    expect(img.attributes('src')).toBe('blob:stackos-test/1')
+    expect(img.attributes('referrerpolicy')).toBe('no-referrer')
+
+    await w.get('[data-preview-artifact]').trigger('click')
+    expect(w.find('img').exists()).toBe(false)
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+    w.unmount()
+  })
+
+  it.each(['image/svg+xml', 'text/html', 'application/octet-stream'])('refuses inline preview when returned Blob MIME is unsafe: %s', async (returnedType) => {
+    clientMocks.apiBlob.mockResolvedValueOnce(new Blob(['<svg></svg>'], { type: returnedType }))
+    const w = mount(ArtifactRenderer, {
+      props: {
+        artifact: artifact('/generated-assets/projects/2/uploads/spoofed.png', {
+          id: 9,
+          project_id: 2,
+          mime_type: 'image/png',
+        }),
+      },
+    })
+    await w.get('[data-preview-artifact]').trigger('click')
+    await flushPromises()
+
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.text()).toContain('Preview unavailable')
+    w.unmount()
+  })
+
+  it('aborts in-flight preview and download and ignores stale responses on referenceIdentity change', async () => {
+    const previewDeferred = deferred<Blob>()
+    const downloadDeferred = deferred<Blob>()
+    const signals: AbortSignal[] = []
+    clientMocks.apiBlob
+      .mockImplementationOnce((_path: string, init?: { signal?: AbortSignal }) => {
+        if (init?.signal) signals.push(init.signal)
+        return previewDeferred.promise
+      })
+      .mockImplementationOnce((_path: string, init?: { signal?: AbortSignal }) => {
+        if (init?.signal) signals.push(init.signal)
+        return downloadDeferred.promise
+      })
+
+    const original = artifact('/generated-assets/projects/1/uploads/a.png', { id: 1, project_id: 1, mime_type: 'image/png' })
+    const w = mount(ArtifactRenderer, { props: { artifact: original } })
+    await w.get('[data-preview-artifact]').trigger('click')
+    await w.get('[data-download-artifact]').trigger('click')
+    expect(signals).toHaveLength(2)
+    expect(signals.every((signal) => !signal.aborted)).toBe(true)
+
+    // Changing artifact identity triggers onBeforeUpdate cleanup and aborts both requests.
+    await w.setProps({
+      artifact: artifact('/generated-assets/projects/1/uploads/b.png', { id: 2, project_id: 1, mime_type: 'image/png' }),
+    })
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+
+    // Late resolutions from the previous artifact must be ignored completely.
+    previewDeferred.resolve(new Blob(['stale-preview'], { type: 'image/png' }))
+    downloadDeferred.resolve(new Blob(['stale-download'], { type: 'image/png' }))
+    await flushPromises()
+
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('aborts in-flight requests and revokes active Blob URL on unmount', async () => {
+    // 1. Active Blob URL is revoked on unmount.
+    clientMocks.apiBlob.mockResolvedValueOnce(new Blob(['png'], { type: 'image/png' }))
+    const loaded = mount(ArtifactRenderer, {
+      props: { artifact: artifact('/generated-assets/projects/1/uploads/live.png', { id: 10, project_id: 1 }) },
+    })
+    await loaded.get('[data-preview-artifact]').trigger('click')
+    await flushPromises()
+    expect(loaded.get('img').attributes('src')).toBe('blob:stackos-test/1')
+    loaded.unmount()
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:stackos-test/1')
+
+    // 2. In-flight preview is aborted and ignored when unmounted before completion.
+    const pending = deferred<Blob>()
+    let capturedSignal: AbortSignal | undefined
+    clientMocks.apiBlob.mockImplementationOnce((_path: string, init?: { signal?: AbortSignal }) => {
+      capturedSignal = init?.signal
+      return pending.promise
+    })
+    const inflight = mount(ArtifactRenderer, {
+      props: { artifact: artifact('/generated-assets/projects/1/uploads/pending.png', { id: 11, project_id: 1 }) },
+    })
+    await inflight.get('[data-preview-artifact]').trigger('click')
+    expect(capturedSignal?.aborted).toBe(false)
+    inflight.unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    pending.resolve(new Blob(['late'], { type: 'image/png' }))
+    await flushPromises()
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses apiBlob without useAuthStore, raw fetch, or Vue watchers', () => {
+    const sourcePath = join(dirname(fileURLToPath(import.meta.url)), 'ArtifactRenderer.vue')
+    const source = readFileSync(sourcePath, 'utf8')
+    expect(source).toContain('apiBlob')
+    expect(source).not.toContain('useAuthStore')
+    expect(source).not.toMatch(/\bfetch\s*\(/)
+    expect(source).not.toMatch(/\b(?:watch|watchEffect|watchPostEffect|watchSyncEffect)\s*\(/)
   })
 })

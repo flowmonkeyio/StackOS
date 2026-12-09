@@ -6,12 +6,15 @@ import fcntl
 import json
 import math
 import os
+import re
 import stat
 import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from secrets import compare_digest
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NoReturn, get_args
+from urllib.parse import unquote
 
 import httpx
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -32,6 +35,33 @@ RUN_PLAN_ABORT_PATH: Literal["/api/v1/operations/runPlan.abort/call"] = (
 )
 DATA_REQUEST_TIMEOUT = 15.0
 ABORT_REQUEST_TIMEOUT = 30.0
+FILE_REQUEST_TIMEOUT = 30.0
+MAX_ARTIFACT_FILE_BYTES = 50 * 1024 * 1024
+_MAX_FILE_ERROR_BODY_BYTES = 64 * 1024
+
+ARTIFACT_FILE_PATH_RE = re.compile(
+    r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)/files/artifact/(?P<artifact_id>[1-9][0-9]*)",
+    re.ASCII,
+)
+_SAFE_ARTIFACT_MIME_RE = re.compile(
+    r"[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,95}",
+    re.ASCII,
+)
+_UNSAFE_ARTIFACT_CONTENT_TYPES = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "text/xml",
+        "application/xml",
+    }
+)
+_SAFE_DISPOSITION_FILENAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,127}", re.ASCII)
 
 SCHEDULE_PATHS = {
     f"/api/v1/operations/{name}/call": name
@@ -88,6 +118,123 @@ def _is_nonempty_str(value: object, *, max_length: int | None = None) -> bool:
         and bool(value.strip())
         and (max_length is None or len(value) <= max_length)
     )
+
+
+def parse_catalogue_artifact_file_path(path: str) -> tuple[int, int] | None:
+    """Admit only exact canonical positive-integer artifact file routes."""
+    if not isinstance(path, str) or not path.isascii():
+        return None
+    match = ARTIFACT_FILE_PATH_RE.fullmatch(path)
+    if match is None:
+        return None
+    raw_project_id = match.group("project_id")
+    raw_artifact_id = match.group("artifact_id")
+    if len(raw_project_id) > 16 or len(raw_artifact_id) > 16:
+        return None
+    project_id = int(raw_project_id)
+    artifact_id = int(raw_artifact_id)
+    if not (_is_safe_positive_int(project_id) and _is_safe_positive_int(artifact_id)):
+        return None
+    return project_id, artifact_id
+
+
+def _sanitize_artifact_content_type(values: list[str]) -> str:
+    if len(values) != 1:
+        return "application/octet-stream"
+    raw = values[0]
+    if not raw or not raw.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return "application/octet-stream"
+    media_type = raw.split(";", 1)[0].strip().lower()
+    if (
+        not media_type
+        or len(media_type) > 160
+        or _SAFE_ARTIFACT_MIME_RE.fullmatch(media_type) is None
+        or media_type in _UNSAFE_ARTIFACT_CONTENT_TYPES
+    ):
+        return "application/octet-stream"
+    return media_type
+
+
+def _sanitize_artifact_disposition(values: list[str], *, secrets: tuple[str, ...]) -> str:
+    if len(values) != 1:
+        return "attachment"
+    raw = values[0]
+    if not raw or len(raw) > 1024 or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return "attachment"
+    from python_multipart.multipart import parse_options_header
+
+    _, options = parse_options_header(raw.encode("latin-1", errors="ignore"))
+    candidate: str | None = None
+    if b"filename" in options:
+        raw_name = options[b"filename"]
+        candidate = raw_name.decode("ascii") if raw_name.isascii() else None
+    elif b"filename*" in options:
+        encoded = options[b"filename*"].decode("latin-1", errors="ignore")
+        if "''" in encoded:
+            _, _, payload = encoded.partition("''")
+            decoded = unquote(payload, encoding="utf-8", errors="ignore")
+            candidate = decoded if decoded.isascii() else None
+    if (
+        not candidate
+        or ".." in candidate
+        or any(bad in candidate for bad in ("/", "\\", "%", '"', ";", "'"))
+        or candidate.endswith((" ", "."))
+        or _SAFE_DISPOSITION_FILENAME_RE.fullmatch(candidate) is None
+        or any(secret and secret in candidate for secret in secrets)
+    ):
+        return "attachment"
+    return f'attachment; filename="{candidate}"'
+
+
+def _read_bounded_error(response: httpx.Response) -> bytes:
+    buf = bytearray()
+    for chunk in response.iter_bytes():
+        remaining = _MAX_FILE_ERROR_BODY_BYTES - len(buf)
+        if remaining <= 0:
+            break
+        buf.extend(chunk[:remaining])
+    return bytes(buf)
+
+
+def _raise_file_error(status_code: int, raw_body: bytes) -> NoReturn:
+    code: str | None = None
+    try:
+        parsed = json.loads(raw_body)
+        if isinstance(parsed, dict) and isinstance(parsed.get("detail"), dict):
+            candidate = parsed["detail"].get("code")
+            if isinstance(candidate, str):
+                code = candidate
+    except (ValueError, UnicodeError):
+        code = None
+    if status_code == 401:
+        safe_auth = {
+            "session_expired_or_invalid",
+            "session_invalid",
+            "session_invalid_sign_in_required",
+            "authentication_failed",
+        }
+        raise SessionFailure(401, code if code in safe_auth else "session_expired_or_invalid")
+    if status_code == 403:
+        raise SessionFailure(
+            403,
+            "password_reset_required"
+            if code == "password_reset_required"
+            else "artifact_access_denied",
+        )
+    if status_code == 404:
+        raise SessionFailure(404, "artifact_not_found")
+    if status_code == 429 and code == "retry_later":
+        raise SessionFailure(429, "retry_later")
+    raise SessionFailure(503, "server_unavailable")
+
+
+@dataclass(frozen=True)
+class DownloadedFile:
+    """Sanitized, size-bounded artifact payload returned by ServerSession.file_request."""
+
+    content: bytes
+    media_type: str
+    headers: dict[str, str]
 
 
 def catalogue_schedule_spec(path: str):
@@ -660,6 +807,78 @@ class ServerSession:
                 return self._data_response(response, saved, path, params=params)
             finally:
                 # Fence exceptions too, including a lost response or retired canonical error.
+                self.require_current(saved)
+
+    def file_request(
+        self,
+        path: str,
+        *,
+        csrf: str | None,
+        max_bytes: int | None = None,
+    ) -> DownloadedFile:
+        """Stream one admitted artifact file with strict size, header and session fencing."""
+        parsed = parse_catalogue_artifact_file_path(path)
+        if parsed is None:
+            raise ValueError("unsupported file route")
+        project_id, artifact_id = parsed
+        canonical_path = f"/api/v1/projects/{project_id}/files/artifact/{artifact_id}"
+        limit = MAX_ARTIFACT_FILE_BYTES if max_bytes is None else max_bytes
+        if type(limit) is not int or limit <= 0 or limit > MAX_ARTIFACT_FILE_BYTES:
+            raise ValueError("invalid max_bytes limit")
+        saved = self.load()
+        if not compare_digest((csrf or "").encode(), saved.csrf_token.get_secret_value().encode()):
+            raise SessionFailure(401, "session_invalid_sign_in_required")
+        cookie = saved.cookie.get_secret_value()
+        secrets = (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
+        with httpx.Client(
+            timeout=FILE_REQUEST_TIMEOUT, follow_redirects=False, trust_env=False
+        ) as client:
+            try:
+                headers = self._headers(saved)
+                identity = client.get(self.origin + "/api/v1/auth/session", headers=headers)
+                self.require_current(saved)
+                self._identity(self._response(identity), saved)
+                with client.stream(
+                    "GET", self.origin + canonical_path, headers=headers
+                ) as response:
+                    if response.status_code != 200:
+                        raw_error = _read_bounded_error(response)
+                        self.require_current(saved)
+                        _raise_file_error(response.status_code, raw_error)
+                    for raw_cl in response.headers.get_list("content-length"):
+                        cl_str = raw_cl.strip()
+                        if (
+                            cl_str.isascii()
+                            and cl_str.isdigit()
+                            and len(cl_str) <= 32
+                            and int(cl_str) > limit
+                        ):
+                            raise SessionFailure(413, "payload_too_large")
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        if len(data) + len(chunk) > limit:
+                            raise SessionFailure(413, "payload_too_large")
+                        data.extend(chunk)
+                    media_type = _sanitize_artifact_content_type(
+                        response.headers.get_list("content-type")
+                    )
+                    disposition = _sanitize_artifact_disposition(
+                        response.headers.get_list("content-disposition"),
+                        secrets=secrets,
+                    )
+                self.require_current(saved)
+                return DownloadedFile(
+                    content=bytes(data),
+                    media_type=media_type,
+                    headers={
+                        "Content-Disposition": disposition,
+                        "X-Content-Type-Options": "nosniff",
+                        "Cache-Control": "no-store",
+                        "Referrer-Policy": "no-referrer",
+                    },
+                )
+            finally:
+                # Fence exceptions too, including mid-download session replacement.
                 self.require_current(saved)
 
     def _data_response(
