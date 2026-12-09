@@ -66,7 +66,7 @@ describe('desktop screen composition contract', () => {
     expect(board).toContain('type="button"')
     expect(board).toContain('class="tracker-board__open focus-ring"')
     expect(board).toContain('`Inspect task #${row.id}: ${row.task.title}`')
-    expect(board).toContain("@click=\"readOnly ? $emit('openTask', row.key) : $emit('openGraph', row.key)\"")
+    expect(board).toContain("@click=\"readOnly || graphDisabled ? $emit('openTask', row.key) : $emit('openGraph', row.key)\"")
     expect(board).toContain(':disabled="readOnly || columnPending(column.status)"')
     expect(board).not.toContain("@click=\"$emit('openGraph', row.key)\"")
     expect(view).toContain('@open-graph="viewDependencies"')

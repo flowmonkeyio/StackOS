@@ -8,8 +8,9 @@ import { clearAuthStore } from '@/lib/client'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import TaskTrackerView from '@/views/TaskTrackerView.vue'
 import SchedulesTab from '@/views/project-detail/SchedulesTab.vue'
+import { useRunAbort } from '@/composables/useRunAbort'
 
-afterEach(() => { vi.unstubAllGlobals(); clearAuthStore(); document.body.innerHTML = '' })
+afterEach(() => { useRunAbort().reset(); vi.unstubAllGlobals(); clearAuthStore(); document.body.innerHTML = '' })
 function json(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) }
 const row = (id: number, name: string) => ({ id, name, is_active: true, order_index: id })
 async function setup() {
@@ -130,17 +131,40 @@ it('does not infer catalogue presentation from network failure', async () => {
   expect(auth.ready).toBe(false)
 })
 
-it.each(['success', 'error'])('selects the real read-only Work composition and fences retired project %s', async outcome => {
+it.each(['success', 'error'])('selects interactive catalogue Work, enforces query/reader boundaries, and fences retired project %s', async outcome => {
   const calls: { path: string; args?: Record<string, unknown> }[] = []
   let pending: ((value: Response) => void) | undefined
   let delay = false
-  const snapshot = (projectId: number, title: string) => ({
+  const taskRecord = (projectId: number, title: string) => ({
+    id: projectId, project_id: projectId, tracker_id: projectId, key: 'same-key', title,
+    goal: 'Owned work', description: 'Server task description', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
+    lane_key: 'implementation', owner: null, task_type: 'task', order_index: 0,
+    source_kind: 'manual', source_json: null, definition_of_done_json: [], constraints_json: [], expected_outcomes_json: [],
+    completion_evidence_json: null, context_json: null, metadata_json: null,
+    created_by: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', started_at: null, completed_at: null,
+    active_execution: null, agent_stats: null,
+    ticket_summary: { total_count: 2, terminal_count: 1, blocked_count: 0, status_counts: { complete: 1, 'in-progress': 1 }, assignees: [], search_text: '' },
+  })
+  const ticketRecord = (projectId: number) => ({
+    id: 101, project_id: projectId, tracker_id: projectId, task_id: projectId, task_key: 'same-key',
+    parent_ticket_id: null, parent_ticket_key: null, run_plan_id: null, run_plan_step_id: null, run_id: null, agent_request_id: null,
+    key: 'ticket-1', title: 'Inspectable ticket', goal: 'Ticket receipt goal', status: 'in-progress', kind: 'ticket',
+    assignee: null, priority_key: 'p1', lane_key: 'implementation', order_index: 0,
+    blocker_reason: null, outcome: null, effort: null, source_kind: 'manual', source_json: null,
+    definition_of_done_json: [], constraints_json: [], expected_changes_json: [], allowed_paths_json: [],
+    completion_evidence_json: null, context_json: null, metadata_json: null, created_by: null,
+    claimed_at: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', started_at: null, completed_at: null,
+    dependency_keys: [], blocked_by: [], reference_count: 0, link_count: 0,
+  })
+  const indexSnapshot = (projectId: number, title: string) => ({
     tracker: { id: projectId, project_id: projectId, rev: 1 }, projection: 'ui',
-    tasks: [{ id: projectId, project_id: projectId, tracker_id: projectId, key: 'same-key', title,
-      goal: 'Owned work', description: 'Server task description', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
-      order_index: 0, source_kind: 'manual', metadata_json: null, active_execution: null,
-      agent_stats: null, ticket_summary: { total_count: 2, terminal_count: 1, blocked_count: 0, status_counts: { complete: 1, 'in-progress': 1 }, assignees: [], search_text: '' } }],
+    tasks: [taskRecord(projectId, title)],
     tickets: [], dependencies: [], lanes: [], priorities: [], links: [], graph: null,
+  })
+  const fullSnapshot = (projectId: number, title: string) => ({
+    tracker: { id: projectId, project_id: projectId, rev: 1 }, projection: 'full',
+    tasks: [taskRecord(projectId, title)],
+    tickets: [ticketRecord(projectId)], dependencies: [], lanes: [], priorities: [], links: [], graph: null,
   })
   vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
     if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
@@ -150,56 +174,174 @@ it.each(['success', 'error'])('selects the real read-only Work composition and f
     if (path.startsWith('/api/v1/projects?')) return json({ items: [row(1, 'First'), row(2, 'Second')], next_cursor: null, total_estimate: 2 })
     if (path.endsWith('tracker.get/call')) {
       if (delay && args.project_id === 1) return new Promise<Response>(resolve => { pending = resolve })
-      return json(snapshot(args.project_id, args.project_id === 1 ? 'Alpha task' : 'Beta task'))
+      const title = args.project_id === 1 ? 'Alpha task' : 'Beta task'
+      return json(args.task_key ? fullSnapshot(args.project_id, title) : indexSnapshot(args.project_id, title))
     }
+    if (path.endsWith('tracker.taskActivity/call') || path.endsWith('tracker.taskResults/call')) {
+      return json({ project_id: args.project_id, task_key: args.task_key, items: [], next_cursor: null, warnings: [], coverage: 'Recorded sources' })
+    }
+    if (path.endsWith('localRuntime.list/call')) return json({ items: [] })
     throw new Error(`Unexpected reader ${path}`)
   }))
   localStorage.setItem('stackos:work-board-filters:1', 'standalone sentinel')
   sessionStorage.setItem('stackos:work-map-task:1', 'private standalone task')
   const { wrapper, click, router } = await setup()
-  expect(calls.filter(call => call.args)).toHaveLength(0)
-  await click('First')
-  expect(router.currentRoute.value.path).toBe('/projects/1/tasks')
-  expect(wrapper.text()).toContain('Alpha task')
-  expect(wrapper.text()).toContain('1/2')
-  expect(wrapper.text()).toContain('Read-only snapshot')
-  expect(wrapper.findAll('[data-reorder-handle], [aria-label^="Change priority"], [aria-label^="Open graph"]')).toHaveLength(0)
-  expect(wrapper.text()).not.toContain('Task details')
-  await wrapper.get('[aria-label="Inspect task #1: Alpha task"]').trigger('click')
+  try {
+    expect(calls.filter(call => call.args)).toHaveLength(0)
+    await click('First')
+    expect(router.currentRoute.value.path).toBe('/projects/1/tasks')
+    expect(wrapper.text()).toContain('Alpha task')
+    expect(wrapper.text()).toContain('1/2')
+    expect(wrapper.text()).toContain('New task')
+    expect(wrapper.findAll('[data-reorder-handle]')).toHaveLength(1)
+    expect(wrapper.findAll('[aria-label^="Change priority"]')).toHaveLength(1)
+    expect(wrapper.findAll('[aria-label^="Open graph"]')).toHaveLength(0)
+    await wrapper.get('[aria-label="Inspect task #1: Alpha task"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ detail: 'same-key' })
+    const dialog = () => document.querySelector('[role="dialog"]')!
+    expect(dialog().textContent).toContain('Server task description')
+    expect(dialog().querySelector('[data-edit-content]')).not.toBeNull()
+    expect(dialog().textContent).toContain('More details')
+    expect(dialog().textContent).not.toContain('Task context')
+    expect(dialog().textContent).not.toContain('View graph')
+    expect(dialog().textContent).toContain('Connected delivery')
+    await (dialog().querySelector('[aria-label="Task tickets"] button') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ detail: 'same-key', ticket: 'ticket-1' })
+    expect(dialog().textContent).toContain('Ticket receipt goal')
+    await router.push('/projects/1/tasks?ticket=ticket-1'); await flushPromises()
+    expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
+    await router.push('/projects/1/tasks'); await flushPromises()
+    delay = true
+    await click('Refresh')
+    await click('Return to projects')
+    await click('Second')
+    expect(wrapper.text()).toContain('Beta task')
+    pending!(outcome === 'success' ? json(indexSnapshot(1, 'Retired Alpha secret')) : json({ detail: 'Retired Alpha error' }, 503))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Retired Alpha secret')
+    expect(wrapper.text()).not.toContain('Work is unavailable')
+    expect(wrapper.text()).toContain('Beta task')
+    const allowedPaths = new Set([
+      '/api/v1/operations/tracker.get/call',
+      '/api/v1/operations/tracker.taskActivity/call',
+      '/api/v1/operations/tracker.taskResults/call',
+      '/api/v1/operations/localRuntime.list/call',
+    ])
+    expect(calls.every(call => call.path.startsWith('/api/v1/projects?') || allowedPaths.has(call.path))).toBe(true)
+    for (const call of calls.filter(call => call.path === '/api/v1/operations/tracker.get/call')) {
+      expect(call.args).toEqual(call.args?.task_key ? {
+        response_mode: 'raw', project_id: 1, task_key: 'same-key', task_index_only: false, include_graph: false,
+        projection: 'full',
+      } : {
+        response_mode: 'raw', project_id: expect.any(Number), task_index_only: true, include_graph: false,
+        projection: 'ui', metric_demand: { task_keys: expect.any(Array), ticket_keys: [] },
+      })
+    }
+    expect(localStorage.getItem('stackos:work-board-filters:1')).toBe('standalone sentinel')
+    expect(sessionStorage.getItem('stackos:work-map-task:1')).toBe('private standalone task')
+    const auth = useAuthStore()
+    auth.userId = 'b'
+    auth.csrfToken = 'csrf-b'
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Beta task')
+    expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    localStorage.clear(); sessionStorage.clear()
+  }
+})
+
+it('resets shared run abort state and discards retired runPlan.abort outcomes across account switch', async () => {
+  let resolveAbort!: (value: Response) => void
+  const abortPayloads: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
+    if (path.endsWith('session')) return json({ status: 'authenticated', user_id: 'a', environment_id: 'test', csrf_token: 'csrf-a' })
+    if (path.endsWith('runPlan.abort/call')) {
+      abortPayloads.push(JSON.parse(String(init.body)).arguments)
+      return new Promise<Response>(done => { resolveAbort = done })
+    }
+    return json({ items: [row(1, 'First')], next_cursor: null, total_estimate: 1 })
+  }))
+  const { auth, wrapper } = await setup()
+  const runAbort = useRunAbort()
+  const refresh = vi.fn()
+  runAbort.show({ projectId: 1, runPlanId: 55, title: 'Workflow run', status: 'in-progress', automated: true }, refresh)
+  const pendingAbort = runAbort.abort()
   await flushPromises()
-  expect(router.currentRoute.value.query).toEqual({ detail: 'same-key' })
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Owned work')
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Server task description')
-  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('More details')
-  await router.push('/projects/1/tasks'); await flushPromises()
-  delay = true
-  await click('Refresh')
-  await click('Return to projects')
-  await click('Second')
-  expect(wrapper.text()).toContain('Beta task')
-  pending!(outcome === 'success' ? json(snapshot(1, 'Retired Alpha secret')) : json({ detail: 'Retired Alpha error' }, 503))
-  await flushPromises()
-  expect(wrapper.text()).not.toContain('Retired Alpha secret')
-  expect(wrapper.text()).not.toContain('Work is unavailable')
-  expect(wrapper.text()).toContain('Beta task')
-  expect(calls.every(call => call.path.startsWith('/api/v1/projects?') || call.path === '/api/v1/operations/tracker.get/call')).toBe(true)
-  for (const call of calls.filter(call => call.args)) expect(call.args).toEqual(call.args?.task_key ? {
-    response_mode: 'raw', project_id: 1, task_key: 'same-key', task_index_only: false, include_graph: false,
-    projection: 'ui', metric_demand: { task_keys: [], ticket_keys: [] },
-  } : {
-    response_mode: 'raw', project_id: expect.any(Number), task_index_only: true, include_graph: false,
-    projection: 'ui', metric_demand: { task_keys: expect.any(Array), ticket_keys: [] },
-  })
-  expect(localStorage.getItem('stackos:work-board-filters:1')).toBe('standalone sentinel')
-  expect(sessionStorage.getItem('stackos:work-map-task:1')).toBe('private standalone task')
-  const auth = useAuthStore()
+  expect(abortPayloads).toEqual([{
+    response_mode: 'raw',
+    project_id: 1,
+    run_plan_id: 55,
+    reason: 'Aborted by operator.',
+  }])
+  expect(runAbort.open.value).toBe(true)
+  expect(runAbort.pending.value).toBe(true)
+  // Switching accounts invokes CatalogueRoot's auth.$subscribe -> runAbort.reset().
   auth.userId = 'b'
   auth.csrfToken = 'csrf-b'
   await flushPromises()
-  expect(wrapper.text()).not.toContain('Beta task')
-  expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
+  expect(runAbort.open.value).toBe(false)
+  expect(runAbort.selected.value).toBeNull()
+  expect(runAbort.pending.value).toBe(false)
+  resolveAbort(json({ data: { cancellation: { status: 'managed_stopped' } }, project_id: 1, run_id: null }))
+  expect(await pendingAbort).toBe(false)
+  expect(runAbort.outcome.value).toBeNull()
+  expect(runAbort.error.value).toBeNull()
+  expect(refresh).not.toHaveBeenCalled()
   wrapper.unmount()
-  localStorage.clear(); sessionStorage.clear()
+})
+
+it('retires an open dirty task draft on account switch without blocking navigation', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const taskRecord = {
+    id: 1, project_id: 1, tracker_id: 1, key: 'draft-task', title: 'Draft task',
+    goal: 'Goal', description: 'Original', priority_key: 'p1', status: 'in-progress', board_column: 'in-progress',
+    lane_key: 'implementation', owner: null, task_type: 'task', order_index: 0,
+    source_kind: 'manual', source_json: null, definition_of_done_json: [], constraints_json: [], expected_outcomes_json: [],
+    completion_evidence_json: null, context_json: null, metadata_json: null,
+    created_by: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', started_at: null, completed_at: null,
+    active_execution: null, agent_stats: null,
+    ticket_summary: { total_count: 0, terminal_count: 0, blocked_count: 0, status_counts: {}, assignees: [], search_text: '' },
+  }
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
+    if (path.endsWith('session')) return json({ status: 'authenticated', user_id: 'a', environment_id: 'test', csrf_token: 'csrf-a' })
+    const args = init.body ? JSON.parse(String(init.body)).arguments : undefined
+    if (path.startsWith('/api/v1/projects?')) return json({ items: [row(1, 'First')], next_cursor: null, total_estimate: 1 })
+    if (path.endsWith('tracker.get/call')) {
+      return json({
+        tracker: { id: 1, project_id: 1, rev: 1 }, projection: args.task_key ? 'full' : 'ui',
+        tasks: [taskRecord], tickets: [], dependencies: [], lanes: [], priorities: [], links: [], graph: null,
+      })
+    }
+    if (path.endsWith('tracker.taskActivity/call') || path.endsWith('tracker.taskResults/call')) {
+      return json({ project_id: 1, task_key: 'draft-task', items: [], next_cursor: null, warnings: [], coverage: 'Recorded' })
+    }
+    if (path.endsWith('localRuntime.list/call')) return json({ items: [] })
+    throw new Error(`Unexpected ${path}`)
+  }))
+  const { auth, router, wrapper, click } = await setup()
+  await click('First')
+  await wrapper.get('[aria-label="Inspect task #1: Draft task"]').trigger('click')
+  await flushPromises()
+  const editButton = document.querySelector('[data-edit-content]') as HTMLButtonElement
+  editButton.click()
+  await flushPromises()
+  const editor = document.querySelector('[data-description-editor]') as HTMLTextAreaElement
+  editor.value = 'Unsaved private draft'
+  editor.dispatchEvent(new Event('input'))
+  await flushPromises()
+  auth.userId = 'b'
+  auth.csrfToken = 'csrf-b'
+  await flushPromises()
+  expect(confirm).not.toHaveBeenCalled()
+  expect(router.currentRoute.value.path).toBe('/')
+  expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
+  confirm.mockRestore()
+  wrapper.unmount()
 })
 
 it.each(['account-success', 'account-error', 'logout-success', 'logout-error'])('retires pending Work across %s', async scenario => {

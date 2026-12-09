@@ -2,7 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useProjectNavigation } from '@/composables/useProjectNavigation'
+import { useRunAbort } from '@/composables/useRunAbort'
 import { UiButton, UiFormField, UiInput } from '@/components/ui'
+import { parseCatalogueWorkQuery } from '@/lib/task-tracker/catalogueQuery'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
 import { useSchedulesStore } from '@/stores/schedules'
@@ -13,12 +15,14 @@ const route = useRoute()
 const router = useRouter()
 const navigation = useProjectNavigation()
 const schedules = useSchedulesStore()
+const runAbort = useRunAbort()
 const selectedProject = computed(() => {
   const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(route.path)
   return auth.ready && !busy.value && projects.catalogueLoaded && !projects.error
-    && (Object.keys(route.query).length === 0 || (Object.keys(route.query).length === 1
-      && match?.[2] === 'tasks' && typeof route.query.detail === 'string' && !!route.query.detail.trim()))
-    && !route.hash && match
+    && match && Number.isSafeInteger(Number(match[1]))
+    && (match[2] === 'tasks'
+      ? parseCatalogueWorkQuery(route.query, route.hash) !== null
+      : Object.keys(route.query).length === 0 && !route.hash)
     ? projects.getById(Number(match[1])) : null
 })
 const email = ref('')
@@ -32,9 +36,10 @@ const retireIdentity = auth.$subscribe(() => {
   catalogueIdentity = current
   projects.clearCatalogue()
   schedules.reset()
+  runAbort.reset()
   void router.replace('/')
 }, { flush: 'sync' })
-onBeforeUnmount(() => { retireIdentity(); schedules.reset() })
+onBeforeUnmount(() => { retireIdentity(); schedules.reset(); runAbort.reset() })
 
 async function reconnect(): Promise<void> {
   await router.replace('/')
@@ -179,7 +184,7 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
         <component
           :is="Component"
           :key="`${auth.environmentId}:${auth.userId}:${selectedProject.id}`"
-          read-only-board
+          catalogue-mode
         />
       </RouterView>
     </section>

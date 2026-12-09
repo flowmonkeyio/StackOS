@@ -14,6 +14,7 @@ import router from './router'
 import './design/colors_and_type.css'
 import './style.css'
 import { ApiError } from '@/lib/client'
+import { parseCatalogueWorkQuery } from '@/lib/task-tracker/catalogueQuery'
 import { authDestination, registerAuthStoreWithClient, useAuthStore } from '@/stores/auth'
 import { useToastsStore } from '@/stores/toasts'
 import { useProjectsStore } from '@/stores/projects'
@@ -36,9 +37,10 @@ async function start(): Promise<void> {
       const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(to.path)
       return auth.ready && match && Number.isSafeInteger(Number(match[1]))
         && projects.catalogueLoaded && projects.getById(Number(match[1]))
-        && (Object.keys(to.query).length === 0 || (Object.keys(to.query).length === 1
-          && match[2] === 'tasks' && typeof to.query.detail === 'string' && !!to.query.detail.trim()))
-        && !to.hash ? true : '/'
+        && (match[2] === 'tasks'
+          ? parseCatalogueWorkQuery(to.query, to.hash) !== null
+          : Object.keys(to.query).length === 0 && !to.hash)
+        ? true : '/'
     })
     const app = createApp(CatalogueRoot).use(pinia).use(router)
     await router.replace('/')

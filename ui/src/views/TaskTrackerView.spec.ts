@@ -14,6 +14,7 @@ import { usageFeedKey } from '@/composables/useUsageFeed'
 import { subscribeUsageUpdates } from '@/lib/usageUpdates'
 import { useAuthStore } from '@/stores/auth'
 import { useStackOsResourcesStore } from '@/stores/stackosResources'
+import { useRunAbort } from '@/composables/useRunAbort'
 
 const FeedProbe = defineComponent({ setup() { return { feed: inject(usageFeedKey) } }, template: '<span data-feed>{{ feed?.status }}</span>' })
 
@@ -33,6 +34,7 @@ function dataMock(tasks = [taskA, taskB], tickets = [ticketA, ticketB], graphNod
     if (operation === 'tracker.taskActivity' || operation === 'tracker.taskResults') return {
       project_id: args.project_id, task_key: args.task_key, items: [], next_cursor: null, warnings: [], coverage: 'Recorded sources',
     }
+    if (operation === 'localRuntime.list') return { items: [] }
     if (operation === 'executionContext.list') return { items: [], total_estimate: 0, next_cursor: null }
     if (operation !== 'tracker.get') throw new Error(`Unexpected operation ${operation}`)
     if (args.task_key) {
@@ -73,15 +75,15 @@ function scoped(snapshot: TrackerSnapshot, projectId: number): TrackerSnapshot {
     tickets: snapshot.tickets.map(ticket => ({ ...ticket, project_id: projectId })) }
 }
 
-async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false, readOnlyBoard = false) {
+async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false, readOnlyBoard = false, catalogueMode = false) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/projects/:id/tasks', component: TaskTrackerView, props: { readOnlyBoard } },
+    { path: '/projects/:id/tasks', component: TaskTrackerView, props: { readOnlyBoard, catalogueMode } },
     { path: '/other', component: { template: '<div>Other page</div>' } },
   ] })
   await router.push(url)
   await router.isReady()
   const pinia = createPinia()
-  if (readOnlyBoard) {
+  if (readOnlyBoard || catalogueMode) {
     const auth = useAuthStore(pinia)
     auth.mode = 'server'; auth.clientMode = 'desktop-catalogue'; auth.csrfToken = 'csrf-a'; auth.state = { kind: 'ready' }
   }
@@ -2013,6 +2015,319 @@ describe('Work board navigation', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.detail).toBeUndefined()
     wrapper.unmount()
+  })
+
+  it('supports interactive catalogueMode Work with full task/ticket/results/history/H2 edits while keeping standalone plumbing disabled', async () => {
+    const normal = mocks.callOperation.getMockImplementation()!
+    const artifactResult = {
+      source_kind: 'artifact',
+      source_id: 44,
+      data: {
+        id: 44,
+        project_id: 7,
+        name: 'Build report',
+        kind: 'document',
+        status: 'active',
+        uri: 'stackos://artifact/44',
+        created_at: '2026-12-01T00:00:00Z',
+      },
+    }
+    const resourceResult = {
+      source_kind: 'resource_record',
+      source_id: 45,
+      occurred_at: '2026-12-01T00:00:00Z',
+      associations: [],
+      data: {
+        id: 45,
+        project_id: 7,
+        resource_id: 8,
+        resource_key: 'evidence',
+        plugin_slug: 'engineering',
+        title: 'Recorded note',
+        data_json: { summary: 'Saved server evidence' },
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-01T00:00:00Z',
+        external_id: null,
+        provenance_json: null,
+      },
+    }
+    const taskWithDesc = trackerTask({
+      key: 'task-a',
+      title: 'Alpha task',
+      description: 'Initial server description',
+      priority_key: 'p2',
+      status: 'not-started',
+      board_column: 'todo',
+    })
+    dataMock([taskWithDesc, taskB], [ticketA, ticketB])
+    const baseImpl = mocks.callOperation.getMockImplementation()!
+    mocks.callOperation.mockImplementation(async (name, args, options) => {
+      if (name === 'tracker.taskResults') {
+        return {
+          project_id: 7,
+          task_key: args.task_key,
+          items: [artifactResult, resourceResult],
+          next_cursor: null,
+          warnings: [],
+          coverage: 'Explicit links only',
+        }
+      }
+      if (name === 'tracker.updateTaskPriority') {
+        return { data: { rev: 2, task: { ...taskWithDesc, priority_key: args.priority_key }, changed: true, replayed: false, idempotency_key: args.idempotency_key, request_sha256: 'hash' }, project_id: 7, run_id: null }
+      }
+      if (name === 'tracker.updateTaskContent') {
+        taskWithDesc.description = args.description ?? taskWithDesc.description
+        taskWithDesc.updated_at = '2026-12-02T00:00:00Z'
+        return { data: { task: taskWithDesc, rev: 2, input: null, idempotency_key: args.idempotency_key, request_sha256: 'hash', replayed: false }, project_id: 7, run_id: null }
+      }
+      return baseImpl(name, args, options)
+    })
+    localStorage.setItem('stackos:work-board-filters:7', 'keep-standalone-filters')
+    sessionStorage.setItem('stackos:work-map-task:7', 'keep-standalone-map')
+    const { wrapper, router, board } = await render('/projects/7/tasks', true, true, true, true, false, true)
+    const refreshSchemas = vi.spyOn(useStackOsResourcesStore(), 'refreshSchemas').mockResolvedValue(undefined)
+    try {
+      expect(mocks.stream).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-test="queue-control"]').exists()).toBe(false)
+      expect(wrapper.findComponent({ name: 'UiSegmentedControl' }).exists()).toBe(false)
+      expect(wrapper.find('[aria-label^="Open graph"]').exists()).toBe(false)
+      expect(board().find('[data-reorder-handle]').exists()).toBe(true)
+
+      // Priority edit via useTaskBoardEdits
+      await board().get('[data-task-key="task-a"] .tracker-board__priority').trigger('click')
+      await board().findAll('[role="menuitem"]').find(item => item.text() === 'P0')!.trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.updateTaskPriority',
+        expect.objectContaining({ project_id: 7, task_key: 'task-a', priority_key: 'p0' }),
+        expect.anything(),
+      )
+
+      // Card click emits openTask (not openGraph) and loads full focused task
+      await board().get('[aria-label="Inspect task #1: Alpha task"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ detail: 'task-a' })
+      expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', {
+        project_id: 7,
+        task_key: 'task-a',
+        projection: 'full',
+        task_index_only: false,
+        include_graph: false,
+      })
+      expect(popup().text()).toContain('Initial server description')
+      expect(popup().text()).not.toContain('View graph')
+      expect(popup().text()).not.toContain('Task context')
+
+      // Opening resource_record result does NOT call resultResources.refreshSchemas (GET /api/v1/resources)
+      await popup().get('[data-result-source="resource_record:45"]').trigger('click')
+      await flushPromises()
+      expect(refreshSchemas).not.toHaveBeenCalled()
+      expect(popup().text()).toContain('Saved server evidence')
+      await popup().findAll('button').find(button => button.text() === 'Back to task')!.trigger('click')
+      await flushPromises()
+
+      // Opening artifact result renders ArtifactRenderer
+      await popup().get('[data-result-source="artifact:44"]').trigger('click')
+      await flushPromises()
+      expect(popup().text()).toContain('Build report')
+      await popup().findAll('button').find(button => button.text() === 'Back to task')!.trigger('click')
+      await flushPromises()
+
+      // H2 description edit
+      await popup().get('[data-edit-content]').trigger('click')
+      await popup().get('[data-description-editor]').setValue('Updated server description')
+      await popup().findAll('.ui-dialog__footer button').find(button => button.text() === 'Save description')!.trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.updateTaskContent',
+        expect.objectContaining({ project_id: 7, task_key: 'task-a', description: 'Updated server description' }),
+      )
+
+      // Ticket drilldown (?detail=task-a&ticket=ticket-a) and index refresh still keeps ticket_keys: []
+      await popup().get('[aria-label="Task tickets"] button').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ detail: 'task-a', ticket: 'ticket-a' })
+      expect(popup().text()).toContain('Ticket')
+      await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+
+      const indexCalls = mocks.callOperation.mock.calls.filter(([name, args]) => name === 'tracker.get' && args.task_index_only)
+      expect(indexCalls.length).toBeGreaterThan(0)
+      for (const [, args] of indexCalls) {
+        expect(args.metric_demand.ticket_keys).toEqual([])
+        expect(args.include_graph).toBe(false)
+      }
+      expect(mocks.callOperation.mock.calls.some(([name]) => name === 'executionContext.list')).toBe(false)
+      expect(localStorage.getItem('stackos:work-board-filters:7')).toBe('keep-standalone-filters')
+      expect(sessionStorage.getItem('stackos:work-map-task:7')).toBe('keep-standalone-map')
+      expect(normal).toBeTypeOf('function')
+    } finally {
+      refreshSchemas.mockRestore()
+      wrapper.unmount()
+      localStorage.clear()
+      sessionStorage.clear()
+    }
+  })
+
+  it('wires explicit computer picker, Start Delivery, Reconcile Uncertain Outcome, and Manual Create Task in server/catalogue mode while hiding them in standalone', async () => {
+    const connId = '22222222-2222-4222-8222-222222222222'
+    const todoTask = trackerTask({
+      key: 'todo-task',
+      title: 'Ready task',
+      status: 'not-started',
+      board_column: 'todo',
+      priority_key: 'p1',
+    })
+    const uncertainTask = trackerTask({
+      id: 2,
+      key: 'uncertain-task',
+      title: 'Uncertain delivery task',
+      status: 'in-progress',
+      board_column: 'stopped',
+      priority_key: 'p0',
+      delivery: {
+        status: TaskDeliveryStateOutStatus.stopped,
+        ticketKey: null,
+        reason: 'Server restarted',
+        stop_context: null,
+        needs_attention: true,
+        stop_unconfirmed: false,
+      },
+    })
+    dataMock([todoTask, uncertainTask], [])
+    const baseImpl = mocks.callOperation.getMockImplementation()!
+    let unresolved = [{ task_key: 'uncertain-task', handoff_id: 'hoff-7', invocation_id: null as string | null }]
+    mocks.callOperation.mockImplementation(async (name, args, options) => {
+      if (name === 'localRuntime.list') {
+        return {
+          items: [{
+            project_id: 7,
+            connection_id: connId,
+            status: 'authorized',
+            connection_state: unresolved.length ? 'needs_attention' : 'connected',
+            needs_attention: unresolved.length > 0,
+            needed_action: unresolved.length ? 'Confirm stopped and reconcile.' : null,
+            unresolved_tasks: unresolved,
+          }],
+        }
+      }
+      if (name === 'tracker.startDelivery') {
+        return { data: { task_key: args.task_key, status: 'queued', job_ref: 'job-1', message: 'Queued on computer.' }, project_id: 7, run_id: null }
+      }
+      if (name === 'localRuntime.reconcile') {
+        unresolved = []
+        uncertainTask.delivery = { ...uncertainTask.delivery!, needs_attention: false }
+        return { task_key: args.task_key, connection_id: args.connection_id, reconciled: true }
+      }
+      if (name === 'tracker.createTask') {
+        throw new ApiError('Upstream timeout', 504, {})
+      }
+      return baseImpl(name, args, options)
+    })
+
+    // Standalone hides server-only controls completely.
+    const standalone = await render('/projects/7/tasks?detail=todo-task', true, true, true, false, false, false)
+    expect(standalone.wrapper.findAll('button').some(b => b.text() === 'New task')).toBe(false)
+    expect(popup().find('[aria-label="Connected delivery"]').exists()).toBe(false)
+    expect(mocks.callOperation.mock.calls.some(([name]) => ['localRuntime.list', 'tracker.createTask', 'tracker.startDelivery', 'localRuntime.reconcile'].includes(name))).toBe(false)
+    standalone.wrapper.unmount()
+    mocks.callOperation.mockClear()
+
+    // Catalogue mode exposes explicit computer selection, Start Delivery, Reconcile, and manual Create Task.
+    const { wrapper } = await render('/projects/7/tasks?detail=todo-task', true, true, true, false, false, true)
+    try {
+      // Zero silent default computer: Start delivery starts disabled.
+      expect(popup().get('[data-start-delivery]').attributes('disabled')).toBeDefined()
+      // Explicitly select the computer via UiSelect trigger + option.
+      await popup().get('[aria-label="Connected delivery"] button[aria-haspopup="listbox"]').trigger('click')
+      await flushPromises()
+      await popup().findAll('[role="option"]').find(option => option.text().includes(connId))!.trigger('click')
+      await flushPromises()
+      expect(popup().get('[data-start-delivery]').attributes('disabled')).toBeUndefined()
+      await popup().get('[data-start-delivery]').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.startDelivery',
+        { project_id: 7, task_key: 'todo-task', connection_id: connId },
+        expect.anything(),
+      )
+
+      // Open uncertain task and test Reconcile Uncertain Outcome with explicit null invocation_id.
+      await popup().findAll('.ui-dialog__footer button').find(b => b.text() === 'Close')!.trigger('click')
+      await flushPromises()
+      await wrapper.get('[aria-label="Inspect task #2: Uncertain delivery task"]').trigger('click')
+      await flushPromises()
+      expect(popup().find('[data-reconcile-section]').exists()).toBe(true)
+      expect(popup().get('[data-reconcile-submit]').attributes('disabled')).toBeDefined()
+      await popup().get('[data-reconcile-section] input[type="checkbox"]').setValue(true)
+      await popup().get('[data-reconcile-note]').setValue('Verified native run is stopped.')
+      await flushPromises()
+      expect(popup().get('[data-reconcile-submit]').attributes('disabled')).toBeUndefined()
+      await popup().get('[data-reconcile-submit]').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'localRuntime.reconcile',
+        {
+          project_id: 7,
+          connection_id: connId,
+          task_key: 'uncertain-task',
+          handoff_id: 'hoff-7',
+          invocation_id: null,
+          confirmed_stopped: true,
+          outcome_note: 'Verified native run is stopped.',
+        },
+        expect.anything(),
+      )
+
+      // Manual Create Task refreshes board on uncertain 504 without auto-retrying createTask.
+      await popup().findAll('.ui-dialog__footer button').find(b => b.text() === 'Close')!.trigger('click')
+      await flushPromises()
+      const indexBefore = mocks.callOperation.mock.calls.filter(([name, args]) => name === 'tracker.get' && args.task_index_only).length
+      await wrapper.findAll('button').find(b => b.text() === 'New task')!.trigger('click')
+      await flushPromises()
+      await popup().get('#create-task-title').setValue('Server task')
+      await popup().get('#create-task-key').setValue('server-task-1')
+      await popup().get('#tracker-create-task-form').trigger('submit')
+      await flushPromises()
+      expect(mocks.callOperation.mock.calls.filter(([name]) => name === 'tracker.createTask')).toHaveLength(1)
+      const indexAfter = mocks.callOperation.mock.calls.filter(([name, args]) => name === 'tracker.get' && args.task_index_only).length
+      expect(indexAfter).toBeGreaterThan(indexBefore)
+      expect(popup().text()).toContain('not found')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('discards retired runPlan.abort outcomes when auth identity changes mid-flight even without reset()', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.environmentId = 'env-1'
+    auth.userId = 'user-a'
+    auth.csrfToken = 'csrf-a'
+    auth.state = { kind: 'ready' }
+    let resolveAbort!: (value: unknown) => void
+    mocks.callOperation.mockImplementationOnce(() => new Promise(done => { resolveAbort = done }))
+    const refresh = vi.fn()
+    const runAbort = useRunAbort()
+    runAbort.reset()
+    runAbort.show({ projectId: 7, runPlanId: 88, title: 'Server run', status: 'in-progress', automated: true }, refresh)
+    const promise = runAbort.abort()
+    await flushPromises()
+    expect(mocks.callOperation).toHaveBeenCalledWith('runPlan.abort', {
+      project_id: 7,
+      run_plan_id: 88,
+      reason: 'Aborted by operator.',
+    })
+    auth.userId = 'user-b'
+    auth.csrfToken = 'csrf-b'
+    resolveAbort({ data: { cancellation: { status: 'managed_stopped' } } })
+    expect(await promise).toBe(false)
+    expect(runAbort.outcome.value).toBeNull()
+    expect(runAbort.error.value).toBeNull()
+    expect(refresh).not.toHaveBeenCalled()
+    runAbort.reset()
   })
 })
 

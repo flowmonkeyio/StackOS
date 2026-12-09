@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
   metricsActive?: boolean
   metricDemandEnabled?: boolean
   readOnly?: boolean
+  graphDisabled?: boolean
 }>(), { metricsActive: true, selectedTaskKey: undefined, editPendingColumns: undefined, editError: null, interactionKey: undefined })
 const emit = defineEmits<{
   (e: 'openTask', key: string): void; (e: 'refresh'): void
@@ -204,8 +205,8 @@ function priorityItems(row: TaskProgressRow) {
                 :is="'button'"
                 type="button"
                 class="tracker-board__open focus-ring"
-                :aria-label="readOnly ? `Inspect task #${row.id}: ${row.task.title}` : `Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
-                @click="readOnly ? $emit('openTask', row.key) : $emit('openGraph', row.key)"
+                :aria-label="readOnly || graphDisabled ? `Inspect task #${row.id}: ${row.task.title}` : `Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; ${state(row).label}: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
+                @click="readOnly || graphDisabled ? $emit('openTask', row.key) : $emit('openGraph', row.key)"
               >
                 <span
                   class="tracker-board__title"

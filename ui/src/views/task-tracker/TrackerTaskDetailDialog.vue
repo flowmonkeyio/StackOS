@@ -29,6 +29,7 @@ import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/d
 import { isGraphBlockedTicket } from './viewModel'
 import { useTrackerTaskContent } from './useTrackerTaskContent'
 import TrackerTicketDetailContent from './TrackerTicketDetailContent.vue'
+import TrackerConnectedDeliverySection from './TrackerConnectedDeliverySection.vue'
 import TrackerTaskResults from './TrackerTaskResults.vue'
 import TrackerTaskHistory from './TrackerTaskHistory.vue'
 import SourceDetailRenderer from '@/components/renderers/SourceDetailRenderer.vue'
@@ -36,6 +37,7 @@ import ArtifactRenderer from '@/components/renderers/ArtifactRenderer.vue'
 import type { SchemaResourceOut, SchemaTaskActivityItem, SchemaTaskResultItem } from '@/api'
 import type { LibrarySource } from '@/lib/librarySources'
 import type { TaskInspectionPageState } from './useTaskInspectionPage'
+import type { ConnectedComputer, UnresolvedDeliveryTarget } from './useServerWorkControls'
 
 import type {
   TaskExecutionContext,
@@ -48,6 +50,8 @@ const props = withDefaults(
   defineProps<{
     modelValue: boolean
     readOnly?: boolean
+    catalogueMode?: boolean
+    serverDeliveryEnabled?: boolean
     task: TrackerTask | null
     tickets?: TrackerTicket[]
     loading?: boolean
@@ -69,10 +73,24 @@ const props = withDefaults(
     resultResources?: SchemaResourceOut[]
     resultSchemaLoading?: boolean
     resultSchemaError?: string | null
+    computers?: ConnectedComputer[]
+    computerOptions?: Array<{ value: string; label: string; disabled?: boolean }>
+    selectedConnectionId?: string
+    computersLoading?: boolean
+    computersError?: string | null
+    startingDelivery?: boolean
+    deliveryError?: string | null
+    deliveryNotice?: string | null
+    unresolvedTargets?: UnresolvedDeliveryTarget[]
+    reconciling?: boolean
+    reconcileError?: string | null
+    reconcileNotice?: string | null
   }>(),
   {
     contexts: () => [],
     readOnly: false,
+    catalogueMode: false,
+    serverDeliveryEnabled: false,
     tickets: () => [],
     loading: false,
     error: null,
@@ -92,6 +110,18 @@ const props = withDefaults(
     resultResources: () => [],
     resultSchemaError: null,
     resultSchemaLoading: false,
+    computers: () => [],
+    computerOptions: () => [],
+    selectedConnectionId: '',
+    computersLoading: false,
+    computersError: null,
+    startingDelivery: false,
+    deliveryError: null,
+    deliveryNotice: null,
+    unresolvedTargets: () => [],
+    reconciling: false,
+    reconcileError: null,
+    reconcileNotice: null,
   },
 )
 
@@ -107,6 +137,10 @@ defineEmits<{
   (e: 'moreHistory'): void
   (e: 'retryHistory'): void
   (e: 'inspectResult', source: LibrarySource): void
+  (e: 'update:selectedConnectionId', value: string): void
+  (e: 'refreshComputers'): void
+  (e: 'startDelivery'): void
+  (e: 'reconcileOutcome', payload: { target: UnresolvedDeliveryTarget; confirmedStopped: boolean; outcomeNote: string }): void
 }>()
 
 const content = reactive(useTrackerTaskContent({
@@ -507,7 +541,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
               Tickets <span class="ml-2 text-xs font-normal text-fg-muted">{{ completedCount }} of {{ tickets.length }} complete</span>
             </h3>
             <UiButton
-              v-if="!readOnly"
+              v-if="!readOnly && !catalogueMode"
               variant="secondary"
               size="sm"
               icon-left="git-branch"
@@ -644,10 +678,31 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             </li>
           </ol>
         </section>
+        <TrackerConnectedDeliverySection
+          v-if="!readOnly && serverDeliveryEnabled"
+          :task="task"
+          :tickets="tickets"
+          :computers="computers"
+          :computer-options="computerOptions"
+          :selected-connection-id="selectedConnectionId"
+          :computers-loading="computersLoading"
+          :computers-error="computersError"
+          :starting-delivery="startingDelivery"
+          :delivery-error="deliveryError"
+          :delivery-notice="deliveryNotice"
+          :unresolved-targets="unresolvedTargets"
+          :reconciling="reconciling"
+          :reconcile-error="reconcileError"
+          :reconcile-notice="reconcileNotice"
+          @update:selected-connection-id="$emit('update:selectedConnectionId', $event)"
+          @refresh-computers="$emit('refreshComputers')"
+          @start-delivery="$emit('startDelivery')"
+          @reconcile="$emit('reconcileOutcome', $event)"
+        />
         <details
           v-if="!readOnly"
           class="border-t border-subtle pt-4"
-          @toggle="$emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
+          @toggle="!catalogueMode && $emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
         >
           <summary class="focus-ring cursor-pointer rounded-xs text-sm font-medium text-fg-muted">
             More details
@@ -763,7 +818,10 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
               </div>
             </section>
 
-            <section class="space-y-3 border-t border-subtle pt-4">
+            <section
+              v-if="!catalogueMode"
+              class="space-y-3 border-t border-subtle pt-4"
+            >
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 class="t-h3 text-fg-strong">
@@ -1091,10 +1149,10 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         @refresh="$emit('retry')"
       />
       <UiButton
-        v-if="readOnly"
+        v-if="readOnly || (catalogueMode && !ticketKey && !selectedResult)"
         variant="secondary"
         size="sm"
-        :disabled="loading"
+        :disabled="loading || content.saving"
         @click="$emit('retry')"
       >
         {{ loading ? 'Refreshing…' : 'Refresh' }}

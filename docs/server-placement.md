@@ -56,10 +56,10 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 
 | Area | Current behavior and remaining gap | Source owners |
 | --- | --- | --- |
-| Sign-in and private projects | Desktop uses a local packaged sign-in/catalogue with shared native session custody and explicit owned-project selection into read-only Work. Entry never auto-selects or mounts the full shell. Server-browser project creation/list/read remain supported; its rename/delete controls still call denied `project.update/delete`. Adapt owner-aware updates and cleanup before admitting them. Projects start fresh; signup does not adopt local projects. Hosted identity/origin configuration and installed onboarding remain unverified. | [Auth](../stackos/auth.py), [local adapter](../stackos/local_runtime/catalogue.py), [project access](../stackos/repositories/project_access.py), [project UI](../ui/src/stores/projects.ts), [setup](setup.md#browser-and-desktop-server-sign-in) |
+| Sign-in and private projects | Desktop uses a local packaged sign-in/catalogue with shared native session custody and explicit owned-project selection into Desktop Work and Automations. Entry never auto-selects or mounts the full shell. Server-browser project creation/list/read remain supported; its rename/delete controls still call denied `project.update/delete`. Adapt owner-aware updates and cleanup before admitting them. Projects start fresh; signup does not adopt local projects. Hosted identity/origin configuration and installed onboarding remain unverified. | [Auth](../stackos/auth.py), [local adapter](../stackos/local_runtime/catalogue.py), [project access](../stackos/repositories/project_access.py), [project UI](../ui/src/stores/projects.ts), [setup](setup.md#browser-and-desktop-server-sign-in) |
 | Database and durable state | Private PostgreSQL schema, migrations, typed JSON readers and current statistics queries are integrated. Runtime processes have no application database. Standalone SQLite remains separate. | [Database](../stackos/db/connection.py), [merge migration](../stackos/db/migrations/versions/0054_online_current_merge.py), [JSON expressions](../stackos/db/json_expressions.py) |
 | Overview and Project Home | Owned project summaries and project statistics are implemented. Server Overview hides global charts and machine diagnostics. Current screens still request denied `tracker.activeTasks*`, delivery-capacity and `projectSetup.get` operations. Cards, reads and permissions need coherent server behavior. | [Home](../ui/src/views/HomeView.vue), [Project Home](../ui/src/views/HomeConsoleView.vue), [active tasks](../ui/src/composables/useActiveTasks.ts), [operation admission](../stackos/repositories/project_access.py) |
-| Work, delivery and independent review | Desktop catalogue selection renders the existing board as a manual-refresh UI task-index snapshot, including status/count/blocker and available metric facts. Pointer or keyboard task selection opens the existing read-only dialog with Goal, Description and static ticket statuses; Refresh obtains a fresh focused UI read and Close/Escape returns to the board. Its finite adapter admits only the explicit verified-owner `tracker.updateTaskContent` write described below; it excludes other writes, graph/ticket drilldown, context/history/results/files, capacity, streams and shared usage-cache merges. The inspector exposes no editor/save/input-history controls; preferences stay ephemeral. Late reads are retired on task/project/session changes. The existing controller separately dispatches connected delivery/review and retains receipts, measured usage and ordinary retry history. Context-edit/capacity controls are not admitted remotely. Unknown outcomes require explicit reconciliation, never automatic replay. | [Delivery](../stackos/task_delivery.py), [exchange](../stackos/local_runtime/exchange.py), [host service](../stackos/host_mcp/service.py), [tracker operations](../stackos/operations/tracker/specs.py) |
+| Work, delivery and independent review | Desktop catalogue selection renders the existing Work board in interactive `catalogueMode` as a manual-refresh UI task-index snapshot (`metric_demand.ticket_keys: []`), with bounded Board mutations (`tracker.updateTaskPriority`, `tracker.reorderTask`, `tracker.placeTask`), manual task creation (`tracker.createTask`, refreshing the board on uncertain timeout/5xx rather than auto-retrying with a new key), and workflow run abort (`runPlan.abort`, omitting `actor` and local-console wording in server mode and resetting shared abort state on auth change). Pointer or keyboard card selection emits `openTask` (never Graph navigation) and opens the existing detail dialog via a focused full `tracker.get` read (`projection: 'full'`, `task_index_only: false`, `include_graph: false`) with H2 description/additional-input editing (`tracker.updateTaskContent`), ticket receipt drilldown (`?detail=...&ticket=...`), task results (`tracker.taskResults`) with CSRF-authenticated Blob artifact download/preview (`ArtifactRenderer`), task history (`tracker.taskActivity`), explicit computer selection from `localRuntime.list` (zero silent default computer), connected delivery start (`tracker.startDelivery`), and explicit uncertain-outcome reconciliation (`localRuntime.reconcile` passing explicit `invocation_id`, `confirmed_stopped: true`, and non-empty `outcome_note`). Desktop catalogue keeps Graph mode (`include_graph: true`), SSE streams, shared usage-cache merges, `DeliveryCapacityControl`, `useTrackerExecutionContexts` / Task context (`executionContext.*`), `/api/v1/resources` schema lookups, and `localStorage`/`sessionStorage` board-filter persistence disabled (filters stay ephemeral); routes admit only `{}`, `{detail}`, or `{detail, ticket}` without `#hash`. Server-only Create Task and Connected Delivery/Reconcile controls stay strictly gated out of standalone mode. Late reads and mutations retire on task/project/session changes; 401/403/404 clears private state while transient outages mark retained snapshots stale. The existing controller separately dispatches connected delivery/review and retains receipts, measured usage and ordinary retry history. Context-edit/capacity controls are not admitted remotely. Unknown outcomes require explicit reconciliation, never automatic replay. | [Delivery](../stackos/task_delivery.py), [exchange](../stackos/local_runtime/exchange.py), [host service](../stackos/host_mcp/service.py), [tracker operations](../stackos/operations/tracker/specs.py), [Work UI](../ui/src/views/TaskTrackerView.vue) |
 | Recovery and maintenance continuation | Connected ordinary Git retry is covered. Archive candidates and archive candidate reconciliation refuse connected use before server archive/Git access. A returned unsupported archive result retains its failed receipt and stops without accepting a candidate or consuming another repair. Local archive validation and retained review recovery remain supported. Evidence-only candidate recovery, reviewer replacement and reporting-only continuation also explicitly refuse unsupported connected use. Server/runtime upgrade and account-switch continuation parity require work at existing owners. | [Delivery](../stackos/task_delivery.py), [runtime lifecycle](../stackos/cli/local_commands.py), [upgrade contract](upgrade.md) |
 | Project Setup/Update | Use the same tracked setup workflow on the server, with adaptation, native proof and file writes on the computer. Current `projectSetup.*` operations and launch UI are not adapted to this route. Do not introduce a background setup controller. | [Setup repository](../stackos/repositories/project_setup.py), [setup operations](../stackos/operations/project_setup.py), [setup UI](../ui/src/views/project-setup/useProjectSetup.ts) |
 | Agent settings and guidance | Durable selections belong with the project; exact host files and native capabilities belong with its computer. `tracker.configureDelivery` and `projectAgent.*` still depend on local administration/filesystem context. Server role selection does not complete this flow. | [Project agents](../stackos/operations/project_agents.py), [project guidance](agent-operating-model.md#canonical-project-guidance-consumption), [agent presets](agent-presets.md) |
@@ -75,7 +75,7 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 | Notifications | Task facts belong with the server; presentation belongs with clients. Server desktop mode skips the local notification controller/IPC. Adapt the existing cursor/deduplication owner rather than adding another queue. | [Desktop main](../desktop/src/main.js), [notifications](../desktop/src/notifications.js), [tracker changes](../stackos/repositories/tracker/notification_changes.py) |
 | Patterns | Bundled recommendations are shared package content. Customizations/deletions currently belong to the installation; choose server ownership before admitting `pattern.*`. Recommended direction: private user customizations over bundled guidance, retaining explicit project application. This is proposed, not implemented scope. | [Product contract](product-direction.md#product-layers), [operation admission](../stackos/repositories/project_access.py), [registry](../stackos/operations/registry.py) |
 | Browser automation | Connected execution keeps the real browser/profile on its computer; server operations retain project authorization and metadata. The server itself does not launch a desktop browser. | [Runtime browser](../stackos/local_runtime/browser.py), [browser repository](../stackos/repositories/browser.py), [browser contract](browser-automation.md) |
-| Files and transfers | Managed private server files, authorized checksummed downloads (`artifact.download`, `actionCall.download`) to explicit new local destinations, and Node F authorized local-to-server file upload/publication (`POST /api/v1/projects/{project_id}/files/upload` plus step-granted native MCP bridge `artifact.upload` with host-side single-fd `source_path` streaming, `O_NOFOLLOW | O_NONBLOCK`, pre/mid/post `fstat` TOCTOU guards, no-redirect/no-auto-retry transport, private `managed_file_json` custody, atomic intent-bound idempotency, and `project.delete` cleanup) are implemented in source with automated unit/integration proof. A local path is still not a server file; Finance receipt intake and domain local-file actions still need consumer adaptation to consume uploaded artifact refs, and live PostgreSQL, hosted deployment, and installed signoff remain separate. | [File boundary](../stackos/artifacts/files.py), [operations](../stackos/operations/files.py), [MCP downloads](../stackos/mcp/bridge/downloads.py), [MCP uploads](../stackos/mcp/bridge/uploads.py), [artifacts](resources-and-artifacts.md) |
+| Files and transfers | Managed private server files, authorized checksummed downloads (`artifact.download`, `actionCall.download`) to explicit new local destinations, authenticated Desktop Catalogue artifact file download/preview (`GET /api/v1/projects/{project_id}/files/artifact/{artifact_id}` through `ServerSession.file_request` with CSRF, 50 MiB limit, safe MIME/disposition sanitization, `nosniff`, and post-response session fencing consumed by `ArtifactRenderer` via Blob URLs), and Node F authorized local-to-server file upload/publication (`POST /api/v1/projects/{project_id}/files/upload` plus step-granted native MCP bridge `artifact.upload` with host-side single-fd `source_path` streaming, `O_NOFOLLOW | O_NONBLOCK`, pre/mid/post `fstat` TOCTOU guards, no-redirect/no-auto-retry transport, private `managed_file_json` custody, atomic intent-bound idempotency, and `project.delete` cleanup) are implemented in source with automated unit/integration proof. A local path is still not a server file; Finance receipt intake and domain local-file actions still need consumer adaptation to consume uploaded artifact refs, and live PostgreSQL, hosted deployment, and installed signoff remain separate. | [File boundary](../stackos/artifacts/files.py), [operations](../stackos/operations/files.py), [MCP downloads](../stackos/mcp/bridge/downloads.py), [MCP uploads](../stackos/mcp/bridge/uploads.py), [Artifact renderer](../ui/src/components/renderers/ArtifactRenderer.vue), [artifacts](resources-and-artifacts.md) |
 | Backups, restore and cutover | Existing backups are standalone-only. Server custody needs coordinated database, encryption-seed and managed-file backup/restore. Startup still schedules the standalone backup runner, which rejects this role; correct that bounded registration gap. No historical import or automatic rollback exists. | [Backup service](../stackos/backups/service.py), [startup](../stackos/server.py), [availability](backups.md#availability), [setup limits](setup.md#first-connected-flow-and-manual-attention) |
 | Install, repair, upgrades and release | Runtime startup/install/repair use existing CLI, launchd and host-registration owners. Public deployment and server/runtime upgrade coordination remain separate work. Installed app handoff/lifecycle proof are still required. | [Lifecycle](../stackos/cli/local_commands.py), [desktop service](../desktop/src/service.js), [distribution](desktop-distribution.md), [release signoff](release-signoff.md) |
 
@@ -86,9 +86,13 @@ This section adopts the accepted project 1 `engineering-decision` record 26
 SHA256 `7b54a40aab825f844290b324f4f26fb87852ec88855f51ed8818eceae068c5cc`).
 The record is decision history; this document owns the maintained contract and
 the capability map above. H1 implements shared Projects and Work read transport.
-H2 adds exactly `tracker.updateTaskContent` as the first verified-owner semantic
-write. Its source implementation is separate from installed activation or hosting;
-the selected-server inspector remains read-only.
+H2 adds `tracker.updateTaskContent` as the first verified-owner semantic write.
+Desktop Work (Nodes C/D/E -> G) extends that finite desktop adapter and
+`TaskTrackerView` (`catalogueMode`) with interactive Board mutations, focused
+full task/ticket/activity/results inspection, authenticated artifact file
+downloads, manual task creation, explicit connected-computer delivery handoff,
+workflow run abort, and uncertain-outcome reconciliation. Its source
+implementation remains separate from installed activation or hosting.
 
 ### Placement and finite transport
 
@@ -123,16 +127,31 @@ URLs, paths, methods and credentials are never accepted.
 
 `ServerSession.data_request` shares selected target, native cookie/CSRF,
 identity validation, timeout/no-redirect/no-environment-proxy policy, response
-decoding and post-response fencing for Projects GET, the two admitted
-`tracker.get` POST shapes, the exact `tracker.updateTaskContent` POST, and seven
-fixed automation POSTs: `schedule.list/set/toggle/remove/runs`,
-`workflowTemplate.list` and `localRuntime.list`. Automation requests use raw
-canonical arguments, positive exact IDs, bounded Runs pagination and a 512 KiB
-body limit. Workflow and computer reads admit only project scope; connected
-execution settings exclude server-selected folders and MCP configuration.
-Content requires the canonical raw arguments envelope, rejects duplicate JSON
-keys and uses a 512 KiB body cap for both 20,000-character fields, including
-escaped Unicode. The read and login limits remain separate.
+decoding and post-response fencing for Projects GET, the three admitted
+`tracker.get` POST shapes (UI index with empty `metric_demand.ticket_keys`, UI
+focused, and focused full `projection: 'full'`), the exact
+`tracker.updateTaskContent` POST, seven fixed automation POSTs
+(`schedule.list/set/toggle/remove/runs`, `workflowTemplate.list` and
+`localRuntime.list`), and nine bounded interactive Work POSTs
+(`tracker.updateTaskPriority`, `tracker.reorderTask`, `tracker.placeTask`,
+`tracker.createTask`, `tracker.taskActivity`, `tracker.taskResults`,
+`tracker.startDelivery`, `runPlan.abort` with a 30s timeout and no caller
+`actor`, and `localRuntime.reconcile` requiring exact `connection_id`,
+`task_key`, `handoff_id`, nullable `invocation_id`, `confirmed_stopped: true`,
+and non-empty `outcome_note`). `ServerSession.file_request` admits only exact
+canonical `GET /api/v1/projects/{project_id}/files/artifact/{artifact_id}`
+downloads with single `X-CSRF-Token`, a 50 MiB stream cap, safe MIME/disposition
+sanitization (downgrading active HTML/SVG/JS/XML to `application/octet-stream`),
+`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and post-response
+session fencing; `ArtifactRenderer` fetches managed artifacts via CSRF Blob URLs
+rather than direct anchor navigation. Automation and Work operation requests use
+raw canonical arguments, positive exact IDs, duplicate-key rejection, and a
+512 KiB body limit. Workflow and computer reads admit only project scope;
+connected execution settings exclude server-selected folders, `source_ref`
+overrides, and MCP configuration. Content requires the canonical raw arguments
+envelope, rejects duplicate JSON keys and uses a 512 KiB body cap for both
+20,000-character fields, including escaped Unicode. The read and login limits
+remain separate.
 Auth/session/refresh/logout retain their separate
 decoder and CLI logout caller. Native availability, maintenance and filesystem
 authority stay outside the data path. CLI `_api_request` retains its separate
@@ -164,17 +183,21 @@ other prose becomes a fixed class message and unsupported hints become null.
 Boolean `retryable` and null/nonnegative integer `retry_after` are descriptive,
 never replay authorization.
 
-Data projection is deliberately small: the matching Work `tracker.get`
-operation name; structural validation `loc/type/msg` with known schema/wrapper
-locations, recognized Pydantic error types and controlled messages; and paired
-`expected_etag/current_etag` tokens matching
-`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. Unknown fields, submitted input/context,
-private prose and unsupported token pairs are omitted. Apply existing exact
-native cookie/value/CSRF and generic redactors after projection. Intentional
-auth CSRF output stays separate. Only one bounded, noncredential upstream
-`x-request-id` may accompany a canonical error; invalid/multiple IDs are omitted,
-never replaced to imply upstream correlation. New diagnostics require deliberate
-admission with their actual producer and consumer, not guessed universal support.
+Data projection is deliberately small: the matching Work `tracker.get` or
+admitted Work-operation name; reviewed literal operation error details and
+bounded diagnostics (`task_key`, `anchor_task_key`, `current_status`,
+`current_updated_at`, `board_column`, `code`, `run_plan_id`, `status`,
+`cancellation`, `next_operations`); structural validation `loc/type/msg` with
+known schema/wrapper locations, recognized Pydantic error types and controlled
+messages; and paired `expected_etag/current_etag` tokens matching
+`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}` on non-Work/non-content routes. Unknown
+fields, submitted input/context, private prose and unsupported token pairs are
+omitted. Apply existing exact native cookie/value/CSRF and generic redactors
+after projection. Intentional auth CSRF output stays separate. Only one bounded,
+noncredential upstream `x-request-id` may accompany a canonical error;
+invalid/multiple IDs are omitted, never replaced to imply upstream correlation.
+New diagnostics require deliberate admission with their actual producer and
+consumer, not guessed universal support.
 
 Every pending request belongs to environment/user/session/project and, where
 applicable, entity/generation. Native identity is checked after success and

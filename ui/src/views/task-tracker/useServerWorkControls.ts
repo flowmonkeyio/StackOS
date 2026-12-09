@@ -1,0 +1,561 @@
+import { computed, onScopeDispose, ref, type Ref } from 'vue'
+import { ApiError, formatApiError } from '@/lib/client'
+import { callOperation } from '@/lib/operations'
+import { taskDeliveryState } from '@/lib/task-tracker/delivery'
+import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
+import type { TaskPriority } from './taskPriority'
+
+export interface UnresolvedDeliveryTask {
+  task_key: string
+  handoff_id: string | null
+  invocation_id: string | null
+}
+
+export interface ConnectedComputer {
+  project_id?: number
+  connection_id: string
+  status: 'authorized' | 'revoked' | 'expired'
+  connection_state: 'connected' | 'disconnected' | 'needs_attention'
+  needs_attention?: boolean
+  last_seen_at?: number | null
+  invocation_id?: string | null
+  last_known_state?: string | null
+  needed_action?: string | null
+  unresolved_tasks?: UnresolvedDeliveryTask[]
+}
+
+export interface UnresolvedDeliveryTarget {
+  connection_id: string
+  task_key: string
+  handoff_id: string | null
+  invocation_id: string | null
+  needed_action: string | null
+}
+
+export interface CreateManualTaskDraft {
+  key: string
+  title: string
+  goal: string
+  description: string
+  priority_key: TaskPriority
+  create_default_ticket: boolean
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function nonEmptyText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function resolveWorkflowDeliveryScope(
+  task: TrackerTask,
+  tickets: TrackerTicket[],
+): { run_plan_id: number; step_id: string } | null {
+  const delivery = isRecord(task.metadata_json?.delivery) ? task.metadata_json?.delivery : null
+  if (delivery && isPositiveSafeInt(delivery.run_plan_id)) {
+    const stepId = nonEmptyText(delivery.step_id)
+    if (stepId) return { run_plan_id: delivery.run_plan_id, step_id: stepId }
+  }
+  const sourcePlanId = task.source_json?.run_plan_id
+  if (!isPositiveSafeInt(sourcePlanId)) return null
+  for (const ticket of tickets) {
+    if (ticket.task_key !== task.key || ticket.run_plan_id !== sourcePlanId) continue
+    const stepId = nonEmptyText(ticket.source_json?.step_id)
+    if (stepId) return { run_plan_id: sourcePlanId, step_id: stepId }
+  }
+  return null
+}
+
+function isClientRejection(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408
+}
+
+export function computerStatusLabel(item: ConnectedComputer): string {
+  if (item.status !== 'authorized') return item.status
+  if (item.connection_state === 'connected') return 'Connected'
+  if (item.connection_state === 'needs_attention') return 'Needs attention'
+  return 'Offline'
+}
+
+export function useServerWorkControls(options: {
+  projectId: Readonly<Ref<number>>
+  enabled: () => boolean
+  currentScope: () => boolean
+  refreshBoard: () => Promise<boolean>
+  refreshTaskDetail: (taskKey: string) => Promise<void>
+  hasTaskKey: (taskKey: string) => boolean
+}) {
+  const computers = ref<ConnectedComputer[]>([])
+  const computersLoading = ref(false)
+  const computersLoaded = ref(false)
+  const computersError = ref<string | null>(null)
+  const selectedConnectionId = ref('')
+
+  const creating = ref(false)
+  const createError = ref<string | null>(null)
+  const createUncertain = ref(false)
+
+  const startingDelivery = ref(false)
+  const deliveryError = ref<string | null>(null)
+  const deliveryNotice = ref<string | null>(null)
+
+  const reconciling = ref(false)
+  const reconcileError = ref<string | null>(null)
+  const reconcileNotice = ref<string | null>(null)
+
+  let scopeGeneration = 0
+  let computerGeneration = 0
+  let taskActionGeneration = 0
+  let activeTaskKey = ''
+  let createController: AbortController | null = null
+  let deliveryController: AbortController | null = null
+  let reconcileController: AbortController | null = null
+
+  const computerOptions = computed(() => {
+    const list = computers.value.map((item) => ({
+      value: item.connection_id,
+      label: `${item.connection_id} · ${computerStatusLabel(item)}`,
+      disabled: item.status !== 'authorized',
+    }))
+    if (
+      selectedConnectionId.value &&
+      !list.some((item) => item.value === selectedConnectionId.value)
+    ) {
+      list.push({
+        value: selectedConnectionId.value,
+        label: `${selectedConnectionId.value} · Unavailable`,
+        disabled: true,
+      })
+    }
+    return [{ value: '', label: 'Choose a computer', disabled: false }, ...list]
+  })
+
+  function stillInScope(gen: number, projectId: number): boolean {
+    return gen === scopeGeneration && options.enabled() && options.currentScope() && options.projectId.value === projectId
+  }
+
+  function clearCreateFeedback(): void {
+    createError.value = null
+    createUncertain.value = false
+  }
+
+  function syncTask(taskKey: string): void {
+    if (taskKey === activeTaskKey) return
+    activeTaskKey = taskKey
+    taskActionGeneration += 1
+    deliveryController?.abort()
+    deliveryController = null
+    reconcileController?.abort()
+    reconcileController = null
+    selectedConnectionId.value = ''
+    startingDelivery.value = false
+    deliveryError.value = null
+    deliveryNotice.value = null
+    reconciling.value = false
+    reconcileError.value = null
+    reconcileNotice.value = null
+  }
+
+  function reset(): void {
+    scopeGeneration += 1
+    computerGeneration += 1
+    taskActionGeneration += 1
+    activeTaskKey = ''
+    createController?.abort()
+    createController = null
+    deliveryController?.abort()
+    deliveryController = null
+    reconcileController?.abort()
+    reconcileController = null
+    computers.value = []
+    computersLoading.value = false
+    computersLoaded.value = false
+    computersError.value = null
+    selectedConnectionId.value = ''
+    creating.value = false
+    createError.value = null
+    createUncertain.value = false
+    startingDelivery.value = false
+    deliveryError.value = null
+    deliveryNotice.value = null
+    reconciling.value = false
+    reconcileError.value = null
+    reconcileNotice.value = null
+  }
+
+  async function refreshComputers(): Promise<void> {
+    if (!options.enabled() || !options.currentScope()) return
+    const projectId = options.projectId.value
+    if (!isPositiveSafeInt(projectId)) return
+    const gen = scopeGeneration
+    const request = ++computerGeneration
+    computersLoading.value = true
+    computersError.value = null
+    try {
+      const result = await callOperation<{ items: ConnectedComputer[] }>('localRuntime.list', {
+        project_id: projectId,
+      })
+      if (!stillInScope(gen, projectId) || request !== computerGeneration) return
+      const items = Array.isArray(result.items) ? result.items : []
+      if (items.some((item) => item.project_id !== undefined && item.project_id !== projectId)) {
+        throw new Error('Computer list scope did not match the requested project.')
+      }
+      computers.value = items
+      computersLoaded.value = true
+    } catch (cause) {
+      if (!stillInScope(gen, projectId) || request !== computerGeneration) return
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+        computers.value = []
+        computersLoaded.value = false
+        selectedConnectionId.value = ''
+      }
+      computersError.value = formatApiError(cause, 'Could not load connected computers.')
+    } finally {
+      if (stillInScope(gen, projectId) && request === computerGeneration) {
+        computersLoading.value = false
+      }
+    }
+  }
+
+  function unresolvedForTask(task: TrackerTask | null): UnresolvedDeliveryTarget[] {
+    if (!task) return []
+    const matches: UnresolvedDeliveryTarget[] = []
+    const seenConnections = new Set<string>()
+    for (const computer of computers.value) {
+      seenConnections.add(computer.connection_id)
+      for (const entry of computer.unresolved_tasks ?? []) {
+        if (entry.task_key !== task.key) continue
+        matches.push({
+          connection_id: computer.connection_id,
+          task_key: entry.task_key,
+          handoff_id: entry.handoff_id ?? null,
+          invocation_id: entry.invocation_id ?? null,
+          needed_action: computer.needed_action ?? null,
+        })
+      }
+    }
+    if (matches.length > 0) return matches
+    const delivery = isRecord(task.metadata_json?.delivery) ? task.metadata_json?.delivery : null
+    if (!delivery || delivery.status !== 'stopped') return []
+    const connectionId = nonEmptyText(delivery.connection_id)
+    const handoffId = nonEmptyText(delivery.handoff_id)
+    const uncertainInvocation = nonEmptyText(delivery.uncertain_invocation)
+    if (
+      !connectionId ||
+      connectionId.length !== 36 ||
+      !handoffId ||
+      (computersLoaded.value && seenConnections.has(connectionId)) ||
+      (delivery.needs_attention !== true && !uncertainInvocation)
+    ) {
+      return []
+    }
+    return [
+      {
+        connection_id: connectionId,
+        task_key: task.key,
+        handoff_id: handoffId,
+        invocation_id: uncertainInvocation,
+        needed_action:
+          'Confirm the native outcome and that owned work has stopped; reconcile explicitly.',
+      },
+    ]
+  }
+
+  async function createTask(draft: CreateManualTaskDraft): Promise<boolean> {
+    if (!options.enabled() || !options.currentScope() || creating.value || createUncertain.value) {
+      return false
+    }
+    const projectId = options.projectId.value
+    if (!isPositiveSafeInt(projectId)) return false
+    const key = draft.key.trim()
+    const title = draft.title.trim()
+    const goal = draft.goal.trim()
+    const description = draft.description.trim()
+    if (!key || key.length > 180) {
+      createError.value = 'Enter a task key (1–180 characters).'
+      return false
+    }
+    if (!title || title.length > 500) {
+      createError.value = 'Enter a task title (1–500 characters).'
+      return false
+    }
+    const gen = scopeGeneration
+    const controller = new AbortController()
+    createController = controller
+    const timeout = window.setTimeout(
+      () => controller.abort(new DOMException('Create task timed out', 'TimeoutError')),
+      15000,
+    )
+    creating.value = true
+    createError.value = null
+    createUncertain.value = false
+    try {
+      await callOperation(
+        'tracker.createTask',
+        {
+          project_id: projectId,
+          key,
+          title,
+          ...(goal ? { goal } : {}),
+          ...(description ? { description } : {}),
+          priority_key: draft.priority_key,
+          source_kind: 'manual',
+          create_default_ticket: draft.create_default_ticket,
+        },
+        { signal: controller.signal },
+      )
+      if (!stillInScope(gen, projectId)) return false
+      const refreshed = await options.refreshBoard()
+      if (!stillInScope(gen, projectId)) return false
+      if (!refreshed) {
+        createError.value =
+          'Task was created, but the board could not refresh. Use Refresh to load the new task.'
+        return false
+      }
+      return true
+    } catch (cause) {
+      if (!stillInScope(gen, projectId)) return false
+      if (isClientRejection(cause)) {
+        createError.value = formatApiError(cause, 'Could not create task.')
+        return false
+      }
+      // Uncertain timeout/5xx/network failure: refresh the board instead of auto-retrying with a new key.
+      createUncertain.value = true
+      createError.value =
+        'Task creation could not be confirmed. Refreshing the board to check whether it was created; the request has not been repeated.'
+      const refreshed = await options.refreshBoard()
+      if (!stillInScope(gen, projectId)) return false
+      if (refreshed) {
+        if (options.hasTaskKey(key)) {
+          createUncertain.value = false
+          createError.value = null
+          return true
+        }
+        createUncertain.value = false
+        createError.value =
+          'The board was refreshed and this task key was not found. Review the form and try again if you still want to create it.'
+        return false
+      }
+      createError.value =
+        'Task creation could not be confirmed and the board could not refresh. Refresh the board before trying again; the request has not been repeated.'
+      return false
+    } finally {
+      window.clearTimeout(timeout)
+      if (createController === controller) createController = null
+      if (stillInScope(gen, projectId)) creating.value = false
+    }
+  }
+
+  async function refreshUncertainCreate(taskKey: string): Promise<boolean> {
+    if (!options.enabled() || !options.currentScope() || creating.value) return false
+    const projectId = options.projectId.value
+    const gen = scopeGeneration
+    const key = taskKey.trim()
+    const refreshed = await options.refreshBoard()
+    if (!stillInScope(gen, projectId)) return false
+    if (!refreshed) {
+      createError.value =
+        'The board still could not refresh. Refresh the board before submitting again; the request has not been repeated.'
+      return false
+    }
+    if (key && options.hasTaskKey(key)) {
+      createUncertain.value = false
+      createError.value = null
+      return true
+    }
+    createUncertain.value = false
+    createError.value =
+      'The board was refreshed and this task key was not found. Review the form and try again if you still want to create it.'
+    return false
+  }
+
+  async function startDelivery(task: TrackerTask, tickets: TrackerTicket[]): Promise<boolean> {
+    if (!options.enabled() || !options.currentScope() || startingDelivery.value || reconciling.value) {
+      return false
+    }
+    const projectId = options.projectId.value
+    if (!isPositiveSafeInt(projectId) || task.project_id !== projectId) return false
+    const selected = computers.value.find(
+      (item) => item.connection_id === selectedConnectionId.value && item.status === 'authorized',
+    )
+    if (!selected) {
+      deliveryError.value = 'Choose an authorized computer before starting delivery.'
+      return false
+    }
+    if (unresolvedForTask(task).length > 0 || taskDeliveryState(task)?.needsAttention) {
+      deliveryError.value = 'Reconcile the uncertain outcome before starting delivery again.'
+      return false
+    }
+    const gen = scopeGeneration
+    const taskGen = taskActionGeneration
+    const taskKey = task.key
+    const sameTask = () => stillInScope(gen, projectId) && taskGen === taskActionGeneration && activeTaskKey === taskKey
+    const args: Record<string, unknown> = {
+      project_id: projectId,
+      task_key: taskKey,
+      connection_id: selected.connection_id,
+    }
+    if (task.source_kind === 'workflow') {
+      const workflowScope = resolveWorkflowDeliveryScope(task, tickets)
+      if (workflowScope) {
+        args.run_plan_id = workflowScope.run_plan_id
+        args.step_id = workflowScope.step_id
+      }
+    }
+    const controller = new AbortController()
+    deliveryController = controller
+    const timeout = window.setTimeout(
+      () => controller.abort(new DOMException('Start delivery timed out', 'TimeoutError')),
+      15000,
+    )
+    startingDelivery.value = true
+    deliveryError.value = null
+    deliveryNotice.value = null
+    try {
+      const response = await callOperation<{ data: { message?: string; status?: string } }>(
+        'tracker.startDelivery',
+        args,
+        { signal: controller.signal },
+      )
+      if (!sameTask()) return false
+      deliveryNotice.value = response.data?.message || 'Connected delivery started.'
+      await Promise.all([
+        options.refreshBoard(),
+        options.refreshTaskDetail(taskKey),
+        refreshComputers(),
+      ])
+      return sameTask()
+    } catch (cause) {
+      if (!sameTask()) return false
+      deliveryError.value = formatApiError(cause, 'Could not start connected delivery.')
+      if (!isClientRejection(cause)) {
+        await Promise.all([
+          options.refreshBoard(),
+          options.refreshTaskDetail(taskKey),
+          refreshComputers(),
+        ])
+      }
+      return false
+    } finally {
+      window.clearTimeout(timeout)
+      if (deliveryController === controller) deliveryController = null
+      if (sameTask()) startingDelivery.value = false
+    }
+  }
+
+  async function reconcileOutcome(
+    task: TrackerTask,
+    target: UnresolvedDeliveryTarget,
+    confirmedStopped: boolean,
+    outcomeNote: string,
+  ): Promise<boolean> {
+    if (!options.enabled() || !options.currentScope() || reconciling.value || startingDelivery.value) {
+      return false
+    }
+    const projectId = options.projectId.value
+    if (!isPositiveSafeInt(projectId) || task.project_id !== projectId) return false
+    if (!confirmedStopped) {
+      reconcileError.value = 'Confirm that native work has stopped on this computer before reconciling.'
+      return false
+    }
+    const note = outcomeNote.trim()
+    if (!note || note.length > 2000) {
+      reconcileError.value = 'Enter an outcome note (1–2000 characters) describing what you inspected.'
+      return false
+    }
+    const handoffId = nonEmptyText(target.handoff_id)
+    if (!handoffId || target.connection_id.length !== 36) {
+      reconcileError.value = 'Uncertain outcome is missing its handoff or computer identity. Refresh computers and try again.'
+      return false
+    }
+    const invocationId = nonEmptyText(target.invocation_id)
+    const gen = scopeGeneration
+    const taskGen = taskActionGeneration
+    const taskKey = task.key
+    const sameTask = () => stillInScope(gen, projectId) && taskGen === taskActionGeneration && activeTaskKey === taskKey
+    const controller = new AbortController()
+    reconcileController = controller
+    const timeout = window.setTimeout(
+      () => controller.abort(new DOMException('Reconcile timed out', 'TimeoutError')),
+      15000,
+    )
+    reconciling.value = true
+    reconcileError.value = null
+    reconcileNotice.value = null
+    try {
+      await callOperation<{ task_key: string; connection_id: string; reconciled: boolean }>(
+        'localRuntime.reconcile',
+        {
+          project_id: projectId,
+          connection_id: target.connection_id,
+          task_key: taskKey,
+          handoff_id: handoffId,
+          invocation_id: invocationId,
+          confirmed_stopped: true,
+          outcome_note: note,
+        },
+        { signal: controller.signal },
+      )
+      if (!sameTask()) return false
+      reconcileNotice.value = 'Uncertain outcome reconciled. Review the task before starting new work.'
+      await Promise.all([
+        options.refreshBoard(),
+        options.refreshTaskDetail(taskKey),
+        refreshComputers(),
+      ])
+      return sameTask()
+    } catch (cause) {
+      if (!sameTask()) return false
+      reconcileError.value = formatApiError(cause, 'Could not reconcile uncertain outcome.')
+      if (!isClientRejection(cause)) {
+        await Promise.all([
+          options.refreshBoard(),
+          options.refreshTaskDetail(taskKey),
+          refreshComputers(),
+        ])
+      }
+      return false
+    } finally {
+      window.clearTimeout(timeout)
+      if (reconcileController === controller) reconcileController = null
+      if (sameTask()) reconciling.value = false
+    }
+  }
+
+  onScopeDispose(reset)
+
+  return {
+    computers,
+    computersLoading,
+    computersLoaded,
+    computersError,
+    computerOptions,
+    selectedConnectionId,
+    creating,
+    createError,
+    createUncertain,
+    startingDelivery,
+    deliveryError,
+    deliveryNotice,
+    reconciling,
+    reconcileError,
+    reconcileNotice,
+    refreshComputers,
+    unresolvedForTask,
+    createTask,
+    refreshUncertainCreate,
+    clearCreateFeedback,
+    startDelivery,
+    reconcileOutcome,
+    syncTask,
+    reset,
+  }
+}
+
+export type ServerWorkControls = ReturnType<typeof useServerWorkControls>

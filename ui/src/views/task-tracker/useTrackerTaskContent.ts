@@ -104,7 +104,7 @@ export function useTrackerTaskContent(options: {
       reset(current)
       notice.value = 'Changes saved.'
     } catch (cause) {
-      if (!saved && cause instanceof ApiError && cause.status === 409) {
+      if (!saved && cause instanceof ApiError && (cause.status === 409 || cause.status === 412)) {
         pendingIntent.value = null
         conflict.value = true
         error.value = 'This task changed since you started. Load the latest content, review your draft, then save again.'

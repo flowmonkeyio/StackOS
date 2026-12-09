@@ -1,6 +1,6 @@
 import { onScopeDispose, ref, shallowRef, type Ref } from 'vue'
 import { callOperation } from '@/lib/operations'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 
 export interface TaskInspectionScope {
   projectId: Readonly<Ref<number>>
@@ -95,7 +95,13 @@ export function useTaskInspectionPage<T extends SourceIdentity>(scope: TaskInspe
       nextCursor.value = cursor
       loaded.value = true
     } catch (cause) {
-      if (current()) error.value = formatApiError(cause, 'Could not read task inspection')
+      if (current()) {
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+          items.value = []
+          nextCursor.value = null
+        }
+        error.value = formatApiError(cause, 'Could not read task inspection')
+      }
     } finally {
       if (current()) loading.value = false
     }

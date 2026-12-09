@@ -12,6 +12,7 @@ const AUTH_SETUP_STORE = join(ROOT, 'stores', 'plugins.ts')
 const USER_AUTH_STORE = join(ROOT, 'stores', 'auth.ts')
 const OPERATIONS_CLIENT = join(ROOT, 'lib', 'operations.ts')
 const TASK_CONTENT_CONTROLLER = join(ROOT, 'views', 'task-tracker', 'useTrackerTaskContent.ts')
+const SERVER_WORK_CONTROLS = join(ROOT, 'views', 'task-tracker', 'useServerWorkControls.ts')
 const PROJECTS_STORE = join(ROOT, 'stores', 'projects.ts')
 const ALLOWED_WRITE_FILES = new Set([AUTH_SETUP_STORE, USER_AUTH_STORE, OPERATIONS_CLIENT])
 const TASK_BOARD_CLIENT = join(ROOT, 'lib', 'stackos', 'taskBoard.ts')
@@ -150,6 +151,7 @@ describe('restricted UI write contract', () => {
   it('keeps tracker calls limited to the bounded task content, Board and capacity owners', () => {
     const allowedOperations = new Map([
       [TASK_CONTENT_CONTROLLER, ['tracker.updateTaskContent']],
+      [SERVER_WORK_CONTROLS, ['tracker.createTask', 'tracker.startDelivery']],
       [TASK_BOARD_CLIENT, ['tracker.updateTaskPriority', 'tracker.reorderTask', 'tracker.placeTask']],
       [CAPACITY_CONTROL, ['tracker.deliveryCapacity', 'tracker.setDeliveryCapacity']],
       [join(ROOT, 'views', 'agents', 'useRoleSettings.ts'), ['tracker.configureDelivery', 'tracker.configureDelivery']],

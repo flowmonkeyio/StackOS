@@ -383,6 +383,20 @@ describe('Board card controls', () => {
     expect(wrapper.find('button button').exists()).toBe(false)
     wrapper.unmount()
   })
+  it('separates graphDisabled from readOnly so interactive catalogue cards stay editable while card click emits openTask', async () => {
+    const record = { ...task('not-started'), source_kind: 'workflow', source_json: { run_plan_id: 42 } }
+    const rows = buildTaskProgressRows([record], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
+    const wrapper = mount(TrackerBoardPanel, { props: { rows, readOnly: false, graphDisabled: true } })
+    expect(wrapper.find('[data-reorder-handle]').exists()).toBe(true)
+    expect(wrapper.find('.tracker-board__priority').exists()).toBe(true)
+    expect(wrapper.find('.tracker-board__actions').exists()).toBe(true)
+    const open = wrapper.get('.tracker-board__open')
+    expect(open.attributes('aria-label')).toBe('Inspect task #1: Build task board')
+    await open.trigger('click')
+    expect(wrapper.emitted('openTask')).toEqual([['board-task']])
+    expect(wrapper.emitted('openGraph')).toBeUndefined()
+    wrapper.unmount()
+  })
   it('offers keyboard Move up/down through the same neighbor intent and disables boundary moves', async () => {
     const wrapper = setup()
     await wrapper.get('[data-reorder-handle]').trigger('click')

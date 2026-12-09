@@ -1,8 +1,10 @@
 import { computed, reactive, ref } from 'vue'
+import { getActivePinia } from 'pinia'
 import { callOperation } from '@/lib/operations'
 import { formatApiError } from '@/lib/client'
 import { isAutomaticDeliveryTask } from '@/lib/task-tracker/delivery'
 import type { TrackerTask } from '@/lib/task-tracker/types'
+import { useAuthStore } from '@/stores/auth'
 
 export interface RunAbortTarget {
   projectId: number
@@ -18,12 +20,24 @@ export function taskRunAbortTarget(task?: TrackerTask | null): RunAbortTarget | 
   return { projectId: task.project_id, runPlanId: id, title: task.title, status: task.status, automated: isAutomaticDeliveryTask(task) }
 }
 
+function readAuth() {
+  return getActivePinia() ? useAuthStore() : null
+}
+
+function captureAuthIdentity(): string {
+  const auth = readAuth()
+  if (!auth) return 'standalone'
+  if (auth.mode !== 'server') return `standalone:${auth.mode}`
+  return JSON.stringify([auth.mode, auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+}
+
 const pendingRuns = reactive(new Set<string>())
 const selected = ref<RunAbortTarget | null>(null)
 const open = ref(false)
 const error = ref<string | null>(null)
 const outcome = ref<string | null>(null)
 let refresh: () => void = () => {}
+let generation = 0
 const key = computed(() => selected.value ? `${selected.value.projectId}:${selected.value.runPlanId}` : '')
 const pending = computed(() => pendingRuns.has(key.value))
 export function useRunAbort() {
@@ -36,30 +50,57 @@ export function useRunAbort() {
     open.value = true
   }
   function close() { if (!pending.value) open.value = false }
+  function reset() {
+    generation += 1
+    pendingRuns.clear()
+    selected.value = null
+    open.value = false
+    error.value = null
+    outcome.value = null
+    refresh = () => {}
+  }
   async function abort(): Promise<boolean> {
     const target = selected.value
     if (!target || pending.value) return false
     const requestKey = key.value
+    const requestGeneration = generation
+    const auth = readAuth()
+    const isServer = auth?.mode === 'server'
+    const authIdentity = captureAuthIdentity()
+    const requestRefresh = refresh
+    const stillCurrent = () =>
+      generation === requestGeneration && captureAuthIdentity() === authIdentity
     pendingRuns.add(requestKey)
     error.value = null
     outcome.value = null
     try {
-      const response = await callOperation<{ data: { cancellation: { status: string } } }>('runPlan.abort', {
-        project_id: target.projectId, run_plan_id: target.runPlanId,
-        reason: 'Aborted by operator from the local console.', actor: 'local-console',
-      })
+      const payload = isServer
+        ? {
+            project_id: target.projectId,
+            run_plan_id: target.runPlanId,
+            reason: 'Aborted by operator.',
+          }
+        : {
+            project_id: target.projectId,
+            run_plan_id: target.runPlanId,
+            reason: 'Aborted by operator from the local console.',
+            actor: 'local-console',
+          }
+      const response = await callOperation<{ data: { cancellation: { status: string } } }>('runPlan.abort', payload)
+      if (!stillCurrent()) return false
       outcome.value = response.data.cancellation.status === 'managed_stopped'
         ? 'Run aborted. Its StackOS-owned automated work stopped.'
         : 'Run aborted. No managed invocation was stopped. External agent sessions remain open.'
       return true
     } catch (err) {
+      if (!stillCurrent()) return false
       error.value = formatApiError(err, 'Abort failed. Retry to check this run again.')
       return false
     } finally {
-      pendingRuns.delete(requestKey)
+      if (generation === requestGeneration) pendingRuns.delete(requestKey)
       // Canonical state may already be aborted after an unconfirmed stop.
-      refresh()
+      if (stillCurrent()) requestRefresh()
     }
   }
-  return { selected, open, pending, error, outcome, abort, show, close }
+  return { selected, open, pending, error, outcome, abort, show, close, reset }
 }
