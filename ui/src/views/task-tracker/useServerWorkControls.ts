@@ -87,15 +87,20 @@ function canonicalWorkflowStepMirrors(
   return mirrors
 }
 
+function hasBlockerReason(ticket: TrackerTicket): boolean {
+  return ticket.blocker_reason !== null && ticket.blocker_reason !== undefined
+}
+
 function isRunningWorkflowStepMirror(ticket: TrackerTicket): boolean {
   // stackos/repositories/tracker/mirrors.py maps both RUNNING and BLOCKED steps
-  // to status 'in-progress', setting blocker_reason only when BLOCKED and
-  // clearing blocker_reason to null whenever a step is RUNNING.
-  return ticket.status === 'in-progress' && !nonEmptyText(ticket.blocker_reason)
+  // to status 'in-progress', setting a non-null blocker_reason whenever BLOCKED
+  // (including preserved whitespace-only errors) and clearing blocker_reason to
+  // null whenever a step is RUNNING.
+  return ticket.status === 'in-progress' && !hasBlockerReason(ticket)
 }
 
 function isBlockedWorkflowStepMirror(ticket: TrackerTicket): boolean {
-  return ticket.status === 'in-progress' && nonEmptyText(ticket.blocker_reason) !== null
+  return ticket.status === 'in-progress' && hasBlockerReason(ticket)
 }
 
 function selectRunningWorkflowStepMirror(

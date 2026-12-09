@@ -446,6 +446,46 @@ describe('useServerWorkControls', () => {
     expect(await controls.startDelivery(workflowTask, [blockedSibling])).toBe(false)
     expect(controls.deliveryError.value).toContain('blocked workflow step')
     expect(callOperation).toHaveBeenCalledTimes(callsAfterBlockedSibling)
+
+    // Preserved whitespace-only blocker_reason ('   ') from RunPlanRecordStepInput still counts as blocked.
+    const whitespaceBlocked = makeTicket({
+      id: 23,
+      key: 'workflow-990-whitespace-blocked',
+      status: 'in-progress',
+      blocker_reason: '   ',
+      run_plan_step_id: 203,
+      source_json: { run_plan_id: 990, run_plan_step_id: 203, step_id: 'whitespace-blocked' },
+    })
+    expect(resolveWorkflowDeliveryScope(workflowTask, [whitespaceBlocked])).toMatchObject({
+      ok: false,
+      reason: 'missing',
+    })
+    expect(await controls.startDelivery(workflowTask, [whitespaceBlocked])).toBe(false)
+    expect(controls.deliveryError.value).toContain('blocked workflow step')
+    expect(callOperation).toHaveBeenCalledTimes(callsAfterBlockedSibling)
+
+    // Whitespace-blocked sibling beside a genuinely running mirror does not cause false ambiguity.
+    expect(resolveWorkflowDeliveryScope(workflowTask, [whitespaceBlocked, runningMirror])).toEqual({
+      ok: true,
+      run_plan_id: 990,
+      step_id: 'verify-delivery',
+    })
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Workflow delivery queued.' } })
+      .mockResolvedValueOnce({ items: [authorizedComputer] })
+    expect(await controls.startDelivery(workflowTask, [whitespaceBlocked, runningMirror])).toBe(true)
+    expect(callOperation).toHaveBeenLastCalledWith('localRuntime.list', { project_id: 7 })
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'workflow-990',
+        connection_id: CONN_ID,
+        run_plan_id: 990,
+        step_id: 'verify-delivery',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
     wrapper.unmount()
   })
 
@@ -595,6 +635,23 @@ describe('useServerWorkControls', () => {
       reason: 'invalid_retained',
     })
     expect(await controls.startDelivery(retainedTask, [blockedRetainedMirror, runningVerify])).toBe(false)
+    expect(controls.deliveryError.value).toContain('blocked')
+
+    const whitespaceBlockedRetainedMirror = makeTicket({
+      id: 16,
+      key: 'workflow-990-deliver',
+      status: 'in-progress',
+      blocker_reason: '   ',
+      run_plan_step_id: 102,
+      source_json: { step_id: 'deliver' },
+    })
+    expect(
+      resolveWorkflowDeliveryScope(retainedTask, [whitespaceBlockedRetainedMirror, runningVerify]),
+    ).toMatchObject({
+      ok: false,
+      reason: 'invalid_retained',
+    })
+    expect(await controls.startDelivery(retainedTask, [whitespaceBlockedRetainedMirror, runningVerify])).toBe(false)
     expect(controls.deliveryError.value).toContain('blocked')
 
     const failedRetainedMirror = makeTicket({
