@@ -79,12 +79,15 @@ _STRIPPED_SUBPROCESS_ENV_KEYS: frozenset[str] = _SETTINGS_FIELD_ENV_KEYS | froze
 # false-fail while still hashing every host config, auth, skill, and plugin file.
 _CODEX_LIVE_TELEMETRY_ENTRIES: frozenset[str] = frozenset(
     {
+        ".codex-global-state.json",
         "archived_sessions",
         "history.jsonl",
         "log",
         "logs",
+        "session_index.jsonl",
         "sessions",
         "shell_snapshots",
+        "thread-writer-locks",
         "tmp",
     }
 )
@@ -184,12 +187,74 @@ def _snapshot_host_homes(home: Path | None = None) -> dict[str, Any]:
         "codex": _snapshot_tree_entries(
             resolved_home / ".codex",
             excluded_top_level=_CODEX_LIVE_TELEMETRY_ENTRIES,
-            excluded_prefixes=("state_", "models_cache"),
+            excluded_prefixes=(
+                "logs_",
+                "memories_",
+                "models_cache",
+                "state_",
+                "thread_history_",
+            ),
         ),
         "gemini": _snapshot_tree_entries(
             resolved_home / ".gemini",
             excluded_top_level=_GEMINI_LIVE_TELEMETRY_ENTRIES,
         ),
+    }
+
+
+def _diff_host_home_snapshots(
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Return ``(mutated_roots, changed_paths)`` comparing two host-home snapshots."""
+    mutated_roots: list[str] = []
+    changed_paths: list[str] = []
+    for root_key in sorted(set(before) | set(after)):
+        prev_root = before.get(root_key)
+        curr_root = after.get(root_key)
+        if prev_root == curr_root:
+            continue
+        mutated_roots.append(root_key)
+        prev_exists = isinstance(prev_root, dict) and bool(prev_root.get("exists"))
+        curr_exists = isinstance(curr_root, dict) and bool(curr_root.get("exists"))
+        if prev_exists != curr_exists:
+            changed_paths.append(f"{root_key}:<root exists {prev_exists}->{curr_exists}>")
+        prev_entries = prev_root.get("entries", {}) if isinstance(prev_root, dict) else {}
+        curr_entries = curr_root.get("entries", {}) if isinstance(curr_root, dict) else {}
+        if not isinstance(prev_entries, dict) or not isinstance(curr_entries, dict):
+            changed_paths.append(f"{root_key}:<non-mapping entries>")
+            continue
+        for rel in sorted(set(prev_entries) | set(curr_entries)):
+            if rel not in prev_entries:
+                changed_paths.append(f"{root_key}/{rel} (added)")
+            elif rel not in curr_entries:
+                changed_paths.append(f"{root_key}/{rel} (removed)")
+            elif prev_entries[rel] != curr_entries[rel]:
+                changed_paths.append(f"{root_key}/{rel} (modified)")
+    return mutated_roots, changed_paths
+
+
+def _extract_automatic_delivery_summary(auto_evidence: dict[str, Any]) -> dict[str, Any]:
+    """Extract canonical active/final attempt state from ``automatic_delivery`` evidence.
+
+    ``stackos.task_delivery`` stores the active/final attempt at the top level
+    (``attempt``, ``delivery``, ``review``) while ``attempts`` stores prior archived
+    attempts (``[]`` when Attempt 1 succeeds on the first try).
+    """
+    attempt = int(auto_evidence["attempt"])
+    prior_attempts = auto_evidence.get("attempts") or []
+    assert isinstance(prior_attempts, list)
+    prior_count = len(prior_attempts)
+    assert attempt == prior_count + 1, (
+        f"Expected automatic_delivery attempt ({attempt}) == len(attempts) + 1 ({prior_count + 1})"
+    )
+    delivery = auto_evidence.get("delivery") or {}
+    review = auto_evidence.get("review") or {}
+    return {
+        "attempt": attempt,
+        "prior_attempts": prior_count,
+        "delivery_outcome": delivery.get("validated_outcome"),
+        "review_outcome": review.get("validated_outcome"),
     }
 
 
@@ -1451,12 +1516,15 @@ def _run_live_teardown(
     try:
         home_after = snapshot_host_homes_fn()
         if home_after != home_before:
-            changed_roots = [
-                key
-                for key in sorted(set(home_before) | set(home_after))
-                if home_before.get(key) != home_after.get(key)
-            ]
-            teardown_errors.append(f"Host home integrity violated; mutated roots={changed_roots}")
+            changed_roots, changed_paths = _diff_host_home_snapshots(home_before, home_after)
+            path_detail = ""
+            if changed_paths:
+                shown = changed_paths[:20]
+                extra = f" (+{len(changed_paths) - 20} more)" if len(changed_paths) > 20 else ""
+                path_detail = f"; changed_paths={shown}{extra}"
+            teardown_errors.append(
+                f"Host home integrity violated; mutated roots={changed_roots}{path_detail}"
+            )
     except Exception as exc:
         teardown_errors.append(f"Host home integrity check failed: {type(exc).__name__}: {exc}")
 
@@ -1999,10 +2067,11 @@ def test_node_g_live_end_to_end_flow(
             delivery_thread = sessions["delivery"]["thread_id"]
             review_thread = sessions["review"]["thread_id"]
             assert delivery_thread and review_thread and delivery_thread != review_thread
-            latest_attempt = auto_evidence["attempts"][-1]
-            assert latest_attempt["delivery"]["validated_outcome"] == "success"
-            assert latest_attempt["review"]["validated_outcome"] == "success"
-            completed_attempt_count = len(auto_evidence["attempts"])
+            auto_summary = _extract_automatic_delivery_summary(auto_evidence)
+            assert auto_summary["delivery_outcome"] == "success"
+            assert auto_summary["review_outcome"] == "success"
+            completed_attempt = auto_summary["attempt"]
+            completed_prior_attempts = auto_summary["prior_attempts"]
 
             # Verify disposable git repo stayed clean at base_commit_sha (proof-only work).
             git_status = subprocess.run(
@@ -2087,7 +2156,9 @@ def test_node_g_live_end_to_end_flow(
             after_auto = after_reconnect_snap["tickets"][0]["completion_evidence_json"][
                 "automatic_delivery"
             ]
-            assert len(after_auto["attempts"]) == completed_attempt_count
+            after_summary = _extract_automatic_delivery_summary(after_auto)
+            assert after_summary["attempt"] == completed_attempt
+            assert after_summary["prior_attempts"] == completed_prior_attempts
             assert len(_uploads_files(server_settings, owner_project_id)) == 1
 
             # 11. Trigger deterministic needs_attention -> reconnect stays fenced -> no replay.
@@ -2522,14 +2593,12 @@ def test_node_g_live_end_to_end_flow(
 
             # Confirm completed primary task and failed reconciled task were not replayed.
             final_primary = read_focused_task(task_key, owner_csrf_2)
-            assert (
-                len(
-                    final_primary["tickets"][0]["completion_evidence_json"]["automatic_delivery"][
-                        "attempts"
-                    ]
-                )
-                == completed_attempt_count
-            )
+            final_auto = final_primary["tickets"][0]["completion_evidence_json"][
+                "automatic_delivery"
+            ]
+            final_summary = _extract_automatic_delivery_summary(final_auto)
+            assert final_summary["attempt"] == completed_attempt
+            assert final_summary["prior_attempts"] == completed_prior_attempts
             assert read_focused_task(reconcile_task_key, owner_csrf_2)["tickets"][0]["status"] == (
                 "failed"
             )
@@ -3260,7 +3329,10 @@ def test_delete_supabase_user_verifies_status_and_teardown_accumulates_failures(
     assert "HTTP 500" in message
     assert "Transport error deleting Supabase Auth user user-conn-err" in message
     assert f"Unexpected SQLite database exists at {stray_sqlite}" in message
-    assert "Host home integrity violated; mutated roots=['codex']" in message
+    assert (
+        "Host home integrity violated; mutated roots=['codex']; "
+        "changed_paths=['codex/config.toml (modified)']"
+    ) in message
 
     # Confirm UserSession cleanup still executed despite project cleanup raising earlier.
     verify_engine = make_engine(settings.db_path)
@@ -3399,3 +3471,109 @@ def test_delete_supabase_user_verifies_status_and_teardown_accumulates_failures(
         PermissionError("simulated stop EPERM"),
         "stop",
     )
+
+
+def test_automatic_delivery_schema_and_codex_telemetry_exclusions(tmp_path: Path) -> None:
+    """Verify first-attempt vs repaired automatic_delivery extraction and Codex 0.174 exclusions."""
+    # First-attempt success: top-level delivery/review hold Attempt 1; archived attempts is [].
+    first_try = {
+        "attempt": 1,
+        "attempts": [],
+        "delivery": {"validated_outcome": "success", "thread_id": "t-del-1"},
+        "review": {"validated_outcome": "success", "thread_id": "t-rev-1"},
+    }
+    first_summary = _extract_automatic_delivery_summary(first_try)
+    assert first_summary == {
+        "attempt": 1,
+        "prior_attempts": 0,
+        "delivery_outcome": "success",
+        "review_outcome": "success",
+    }
+
+    # First-attempt success when attempts key is absent before any repair archiving.
+    first_try_no_archive_key = {
+        "attempt": 1,
+        "delivery": {"validated_outcome": "success"},
+        "review": {"validated_outcome": "success"},
+    }
+    assert _extract_automatic_delivery_summary(first_try_no_archive_key) == first_summary
+
+    # Repaired-attempt success: Attempt 1 archived in attempts[0], Attempt 2 at top level.
+    repaired = {
+        "attempt": 2,
+        "attempts": [
+            {
+                "attempt": 1,
+                "delivery": {"validated_outcome": "success"},
+                "review": {"validated_outcome": "repair"},
+            }
+        ],
+        "delivery": {"validated_outcome": "success", "thread_id": "t-del-1"},
+        "review": {"validated_outcome": "success", "thread_id": "t-rev-1"},
+    }
+    assert _extract_automatic_delivery_summary(repaired) == {
+        "attempt": 2,
+        "prior_attempts": 1,
+        "delivery_outcome": "success",
+        "review_outcome": "success",
+    }
+
+    # Inconsistent attempt counter vs archived attempts fails closed.
+    with pytest.raises(AssertionError, match=r"attempt \(3\) == len\(attempts\) \+ 1 \(1\)"):
+        _extract_automatic_delivery_summary(
+            {
+                "attempt": 3,
+                "attempts": [],
+                "delivery": {"validated_outcome": "success"},
+                "review": {"validated_outcome": "success"},
+            }
+        )
+
+    # Codex 0.174 / Codex Desktop live telemetry files must not trigger false-positive home drift,
+    # while any mutation to config, auth, agents, skills, plugins, or ~/.gemini MUST be detected
+    # with exact changed paths.
+    fake_home = tmp_path / "host-home"
+    codex_dir = fake_home / ".codex"
+    gemini_dir = fake_home / ".gemini"
+    (codex_dir / "agents").mkdir(parents=True)
+    (codex_dir / "skills" / "demo").mkdir(parents=True)
+    (codex_dir / "plugins").mkdir(parents=True)
+    gemini_dir.mkdir(parents=True)
+
+    (codex_dir / "config.toml").write_text('model = "gpt-5"\n', encoding="utf-8")
+    (codex_dir / "auth.json").write_text('{"token":"redacted"}\n', encoding="utf-8")
+    (codex_dir / "agents" / "reviewer.toml").write_text('name = "rev"\n', encoding="utf-8")
+    (codex_dir / "skills" / "demo" / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
+    (codex_dir / "plugins" / "manifest.json").write_text("{}\n", encoding="utf-8")
+    (gemini_dir / "settings.json").write_text("{}\n", encoding="utf-8")
+
+    before = _snapshot_host_homes(fake_home)
+
+    # Create and mutate live Codex 0.174 telemetry SQLite/WAL/lock/state entries.
+    (codex_dir / "thread_history_1.sqlite").write_bytes(b"sqlite-history-v1")
+    (codex_dir / "thread_history_1.sqlite-wal").write_bytes(b"wal-bytes")
+    (codex_dir / "logs_1.sqlite").write_bytes(b"logs-sqlite")
+    (codex_dir / "memories_1.sqlite").write_bytes(b"memories-sqlite")
+    (codex_dir / "session_index.jsonl").write_text('{"id":"s1"}\n', encoding="utf-8")
+    (codex_dir / "thread-writer-locks").mkdir()
+    (codex_dir / "thread-writer-locks" / "t1.lock").write_text("1234", encoding="utf-8")
+    (codex_dir / ".codex-global-state.json").write_text('{"open":true}\n', encoding="utf-8")
+    (codex_dir / "state_5.sqlite").write_bytes(b"state-db")
+    (codex_dir / "models_cache.json").write_text("{}\n", encoding="utf-8")
+
+    assert _snapshot_host_homes(fake_home) == before
+
+    # Now mutate real config/skills/gemini files and verify exact changed paths are reported.
+    (codex_dir / "config.toml").write_text('model = "mutated"\n', encoding="utf-8")
+    (codex_dir / "skills" / "demo" / "extra.md").write_text("added\n", encoding="utf-8")
+    (gemini_dir / "settings.json").unlink()
+
+    after = _snapshot_host_homes(fake_home)
+    assert after != before
+    mutated_roots, changed_paths = _diff_host_home_snapshots(before, after)
+    assert mutated_roots == ["codex", "gemini"]
+    assert changed_paths == [
+        "codex/config.toml (modified)",
+        "codex/skills/demo/extra.md (added)",
+        "gemini/settings.json (removed)",
+    ]
