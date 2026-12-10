@@ -90,7 +90,7 @@ def _api_request(
                 or ".." in target.path.split("/")
             ):
                 raise ValueError("CLI data requests require a selected-server API path")
-            with httpx.Client(timeout=30, follow_redirects=False) as client:
+            with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
                 response = client.request(
                     method,
                     session.origin + path,

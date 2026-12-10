@@ -56,7 +56,7 @@ from stackos.repositories.plugins import PluginRepository
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.secrets import PayloadSecretRepository
 
-HEAD_REVISION = "0054_online_current_merge"
+HEAD_REVISION = "0055_project_owner_slug_and_order_scope"
 
 
 @pytest.fixture

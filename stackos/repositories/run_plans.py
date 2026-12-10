@@ -642,9 +642,22 @@ class RunPlanRepository(BaseRepository):
         limit: int | None = None,
         after_id: int | None = None,
     ) -> Page[RunPlanSummaryOut]:
+        from stackos.db.models import Project
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            require_project,
+            user_principal,
+        )
+
         stmt = select(RunPlan)
         if project_id is not None:
+            if user_principal(self._s) is not None:
+                require_project(self._s, project_id)
             stmt = stmt.where(RunPlan.project_id == project_id)
+        elif user_principal(self._s) is not None:
+            stmt = stmt.where(
+                col(RunPlan.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+            )
         if run_id is not None:
             stmt = stmt.where(RunPlan.run_id == run_id)
         if status is not None:
@@ -1171,9 +1184,13 @@ class RunPlanRepository(BaseRepository):
             )
 
     def _fetch_plan(self, run_plan_id: int) -> RunPlan:
+        from stackos.repositories.project_access import require_project, user_principal
+
         row = self._s.get(RunPlan, run_plan_id)
         if row is None:
             raise NotFoundError(f"run plan {run_plan_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
         return row
 
     def _fetch_step(self, run_plan_id: int, step_id: str) -> RunPlanStep:

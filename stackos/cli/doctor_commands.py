@@ -72,6 +72,8 @@ def _check_credentials_decrypt(
         from stackos.repositories.projects import IntegrationCredentialRepository
         from stackos.repositories.secrets import PayloadSecretRepository
 
+        if settings.process_role != "standalone":
+            return True, []
         configure_seed_path(settings.seed_path)
         engine = make_engine(settings.db_path)
         issues: list[dict[str, object]] = []
@@ -576,6 +578,18 @@ def _check_provider_readiness(
         from stackos.db.connection import make_engine
         from stackos.db.models import Credential, Provider
 
+        if settings.process_role != "standalone":
+            return False, {
+                "status": "unsupported_role",
+                "providers_count": 0,
+                "configured_count": 0,
+                "connected_count": 0,
+                "setup_required_count": 0,
+                "connected_provider_keys": [],
+                "missing_provider_keys": [],
+                "connections_url": connections_url,
+                "repair": "provider readiness inspection uses local SQLite only in standalone mode",
+            }
         engine = make_engine(settings.db_path)
         try:
             with Session(engine) as session:
@@ -748,6 +762,56 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
                 f"stackos doctor: {'OK' if code == 0 else 'ISSUES'}; "
                 f"runtime={daemon_up}; connection={state}. "
                 "Connect this computer to an owned project before native work."
+            )
+        )
+        _exit(code)
+        return
+
+    if settings.process_role == "server":
+        daemon_up = daemon_processes._tcp_can_connect(settings.host, settings.port)
+        seed_mode = _file_mode_or_none(settings.seed_path)
+        seed_ok = seed_mode == 0o600
+        token_mode = _file_mode_or_none(settings.token_path)
+        token_ok = token_mode == 0o600
+        database_configured = settings.database_url is not None
+        checks = {
+            "daemon_up": daemon_up,
+            "seed_file_present": seed_mode is not None,
+            "seed_file_mode_0600": seed_ok,
+            "auth_token_present": token_mode is not None,
+            "auth_token_mode_0600": token_ok,
+            "database_url_configured": database_configured,
+        }
+        code = (
+            0
+            if all(checks.values())
+            else (5 if not (seed_ok and token_ok) else (2 if not database_configured else 1))
+        )
+        payload = {
+            "ok": code == 0,
+            "code": code,
+            "checks": checks,
+            "info": {
+                "process_role": "server",
+                "environment_id": settings.environment_id,
+                "server_url": settings.server_url,
+                "database_backend": "postgresql",
+                "seed_mode": oct(seed_mode) if seed_mode is not None else None,
+                "token_mode": oct(token_mode) if token_mode is not None else None,
+                "guidance": (
+                    "Server mode uses PostgreSQL (not local SQLite db_path). "
+                    "Use `stackos migrate` and `stackos serve` with your server env file."
+                ),
+            },
+        }
+        typer.echo(
+            json.dumps(payload)
+            if json_output
+            else (
+                f"stackos doctor: {'OK' if code == 0 else 'ISSUES'}; "
+                f"role=server; environment={settings.environment_id}; "
+                f"daemon_up={daemon_up}; database=postgresql "
+                "(local SQLite db_path checks skipped for server role)."
             )
         )
         _exit(code)

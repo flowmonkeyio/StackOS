@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -432,12 +433,12 @@ def _timeline_stream(
                 )
             return page, usage, projects, frame, scanned
 
-    def authorized(project_ids=()):
+    async def authorized(project_ids: Iterable[int] = ()) -> bool:
         if request.app.state.settings.process_role != "server":
             return True
         with Session(engine) as session:
-            return asyncio.run(
-                authorize_stream_poll(session, request, project_id, project_ids=project_ids)
+            return await authorize_stream_poll(
+                session, request, project_id, project_ids=project_ids
             )
 
     async def event_source():
@@ -446,7 +447,7 @@ def _timeline_stream(
         next_heartbeat = time.monotonic() + heartbeat_ms / 1000
         previous_usage = None
         previous_projects = None
-        if not await run_in_threadpool(authorized):
+        if not await authorized():
             return
         if cursor is None and not replay:
             cursor = await run_in_threadpool(latest_cursor)
@@ -463,7 +464,7 @@ def _timeline_stream(
                 break
             frame_projects = set(projects or ()) | {call["project_id"] for call in usage}
             frame_projects.update(item.project_id for item in page.items)
-            if not await run_in_threadpool(authorized, frame_projects):
+            if not await authorized(frame_projects):
                 return
             scan_anchor = scanned
             if frame is not None:
@@ -475,7 +476,7 @@ def _timeline_stream(
                 for item in page.items:
                     # A consumer can pause between frames. Do not release a
                     # buffered event after logout or an ownership change.
-                    if not await run_in_threadpool(authorized, (item.project_id,)):
+                    if not await authorized((item.project_id,)):
                         return
                     cursor = item.id
                     emitted += 1

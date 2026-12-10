@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, TypeAdapter
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, verb_is_mutating
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy, resolve_server_access_policy
 
 OperationHandler = Callable[[Any, MCPContext, ProgressEmitter], Awaitable[Any]]
 ResponseMode = Literal["compact", "raw", "ack"]
@@ -122,6 +123,7 @@ class OperationSpec:
     category: str | None = None
     response_policy: OperationResponsePolicy | None = None
     idempotency_policy: Literal["dispatcher", "handler"] = "dispatcher"
+    server_access: ServerAccessPolicy | None = None
 
     @property
     def read_only(self) -> bool:
@@ -142,6 +144,12 @@ class OperationSpec:
         if self.response_policy is not None:
             return self.response_policy
         return _default_response_policy(self)
+
+    @property
+    def effective_server_access(self) -> ServerAccessPolicy:
+        if self.server_access is not None:
+            return self.server_access
+        return resolve_server_access_policy(self.name)
 
     def summary_out(self) -> OperationSummaryOut:
         return OperationSummaryOut(

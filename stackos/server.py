@@ -39,6 +39,8 @@ from stackos.artifacts.files import (
     FileSource,
     UploadTooLargeError,
     resolve_file,
+    safe_download_headers,
+    sanitize_download_media_type,
     upload_project_file,
 )
 from stackos.auth import BearerTokenMiddleware, derive_ui_token, ensure_token
@@ -406,24 +408,26 @@ def _build_lifespan(
             jobstore="memory",
             misfire_grace_time=REAPER_MISFIRE_GRACE_SECONDS,
         )
-        scheduler.add_job(
-            run_due_backup,
-            kwargs={"settings": settings},
-            trigger=IntervalTrigger(minutes=5),
-            id=BACKUP_MAINTENANCE_JOB_ID,
-            name="encrypted local backup maintenance",
-            replace_existing=True,
-            jobstore="memory",
-            executor="long",
-            coalesce=True,
-            max_instances=1,
-        )
+        if settings.process_role == "standalone":
+            scheduler.add_job(
+                run_due_backup,
+                kwargs={"settings": settings},
+                trigger=IntervalTrigger(minutes=5),
+                id=BACKUP_MAINTENANCE_JOB_ID,
+                name="encrypted local backup maintenance",
+                replace_existing=True,
+                jobstore="memory",
+                executor="long",
+                coalesce=True,
+                max_instances=1,
+            )
 
         try:
             scheduler.start()
             app.state.scheduler_running = True
 
-            await restore_telegram_accounts(engine, settings, telegram_runtime)
+            if settings.process_role == "standalone":
+                await restore_telegram_accounts(engine, settings, telegram_runtime)
             await delivery.start()
 
             log.info(
@@ -589,9 +593,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return FileResponse(
             stored.path,
-            media_type=stored.content_type,
-            filename=stored.path.name,
-            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            media_type=sanitize_download_media_type(stored.content_type),
+            headers=safe_download_headers(filename=stored.path.name),
             background=BackgroundTask(_log_download_completed),
         )
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_origin
@@ -21,6 +23,7 @@ from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import OperationAccessEvaluator
 from stackos.operations.registry import OperationRegistry
 from stackos.operations.responses import resolve_response_mode, shape_operation_response
 from stackos.repositories.base import (
@@ -31,11 +34,8 @@ from stackos.repositories.base import (
     ValidationError,
 )
 from stackos.repositories.project_access import (
-    PLUGIN_ACTIVATION_OPERATIONS,
     authorize_operation,
     is_system_maintenance,
-    server_environment_id,
-    user_principal,
 )
 from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
@@ -111,26 +111,12 @@ class OperationDispatcher:
             response_surface = client_surface or surface
             response_mode = resolve_response_mode(spec, arguments, surface=response_surface)
             raw_arguments = arguments if isinstance(arguments, dict) else {}
-            if name in PLUGIN_ACTIVATION_OPERATIONS and (
-                (settings is not None and settings.process_role == "server")
-                or db_session.info.get("user_principal") is not None
-                or server_environment_id(session) is not None
-            ):
-                if settings is not None and settings.process_role == "server":
-                    db_session.info["server_environment_id"] = settings.environment_id
-                if user_principal(session) is None:
-                    raise ToolNotGrantedError("server operations require a verified user principal")
-                if db_session.info.get("local_runtime_connection_id") is not None:
-                    raise ToolNotGrantedError("computer credential cannot access this operation")
-                if raw_arguments.get("run_token") is not None:
-                    raise ToolNotGrantedError(
-                        "plugin activation requires direct verified owner authority "
-                        "without a run token"
-                    )
-                if raw_arguments.get("project_id") is None:
-                    raise ToolNotGrantedError("an owned project scope is required")
-                if isinstance(raw_arguments.get("project_id"), bool):
-                    raise ValidationError("invalid project or child identifier")
+            OperationAccessEvaluator(self._registry).preflight_raw_arguments(
+                name,
+                raw_arguments,
+                session_or_ctx=session,
+                settings=settings,
+            )
             try:
                 parsed = spec.input_model.model_validate(arguments or {})
             except PydanticValidationError as exc:
@@ -146,6 +132,7 @@ class OperationDispatcher:
             ctx.extras["client_surface"] = response_surface
             ctx.extras["trusted_local_admin"] = trusted_local_admin
             ctx.extras["auth_scope"] = auth_scope
+            ctx.extras["operation_registry"] = self._registry
             if settings is not None:
                 ctx.extras["settings"] = settings
                 if settings.process_role == "server" and ctx.principal is None:
@@ -160,6 +147,7 @@ class OperationDispatcher:
                         spec.name,
                         parsed.model_dump(),
                         run=ctx.run,
+                        registry=self._registry,
                     )
                     if project_id is not None:
                         if "project_id" not in type(parsed).model_fields:
@@ -232,6 +220,7 @@ class OperationDispatcher:
                         emit_terminal("aborted", error_type="CancelledError")
                         raise
                     except RepositoryError as exc:
+                        ctx.session.rollback()
                         if (
                             spec.idempotency_policy == "dispatcher"
                             and not spec.read_only
@@ -246,6 +235,7 @@ class OperationDispatcher:
                         )
                         raise
                     except Exception as exc:
+                        ctx.session.rollback()
                         if (
                             spec.idempotency_policy == "dispatcher"
                             and not spec.read_only
@@ -322,12 +312,14 @@ class OperationDispatcher:
         repo = IdempotencyKeyRepository(ctx.session)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
+        request_digest = _operation_request_digest(operation_name, parsed)
         try:
             repo.check_or_create(
                 project_id=ctx.project_id,
                 tool_name=operation_name,
                 idempotency_key=ctx.idempotency_key,
                 run_id=ctx.run_id,
+                request_digest=request_digest,
             )
         except IdempotencyReplayError as exc:
             cached = exc.data.get("response_json")
@@ -336,13 +328,7 @@ class OperationDispatcher:
                     from stackos.operations.runs import validate_owner_replay
 
                     return validate_owner_replay(operation_name, parsed, ctx, cached)
-                if operation_name in {
-                    "projectSetup.start",
-                    "projectSetup.report",
-                    "projectSetup.answer",
-                    "projectSetup.continue",
-                    "projectSetup.cancel",
-                }:
+                if operation_name in _PROJECT_SETUP_REPLAY_OPERATIONS:
                     from stackos.operations.project_setup_state import validate_setup_replay
 
                     return validate_setup_replay(operation_name, parsed, ctx, cached)
@@ -382,13 +368,8 @@ class OperationDispatcher:
     ) -> None:
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
-        if operation_name in {
-            "projectSetup.start",
-            "projectSetup.report",
-            "projectSetup.answer",
-            "projectSetup.continue",
-            "projectSetup.cancel",
-        }:
+        request_digest = _operation_request_digest(operation_name, parsed)
+        if operation_name in _PROJECT_SETUP_REPLAY_OPERATIONS:
             from stackos.operations.project_setup_state import (
                 SETUP_REPLAY_DIGEST_FIELD,
                 setup_request_digest,
@@ -400,7 +381,45 @@ class OperationDispatcher:
             tool_name=operation_name,
             idempotency_key=ctx.idempotency_key,
             response_json=payload,
+            request_digest=request_digest,
         )
+
+
+_PROJECT_SETUP_REPLAY_OPERATIONS: frozenset[str] = frozenset(
+    {
+        "projectSetup.start",
+        "projectSetup.report",
+        "projectSetup.answer",
+        "projectSetup.continue",
+        "projectSetup.cancel",
+    }
+)
+
+
+def _operation_request_digest(operation_name: str, parsed: Any) -> str | None:
+    """Compute a deterministic SHA-256 digest of normalized operation arguments."""
+    if (
+        operation_name in RUN_PLAN_OWNER_TOOL_NAMES
+        or operation_name in _PROJECT_SETUP_REPLAY_OPERATIONS
+    ):
+        return None
+    if isinstance(parsed, BaseModel):
+        raw: dict[str, Any] = parsed.model_dump(mode="json")
+    elif isinstance(parsed, dict):
+        raw = dict(parsed)
+    else:
+        return None
+    normalized = {
+        key: value for key, value in raw.items() if key not in {"response_mode", "idempotency_key"}
+    }
+    encoded = json.dumps(
+        {"operation": operation_name, "arguments": normalized},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _result_to_json(result: Any) -> dict[str, Any]:

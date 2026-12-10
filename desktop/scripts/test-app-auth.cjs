@@ -96,8 +96,8 @@ async function checkRuntimeStartup() {
     assert.equal(service.isAppUrl(selected), false);
     const ready = await service.prepareConnectedRuntime();
     assert.equal(ready.ok, true);
-    assert.deepEqual(commands.map((args) => args[0]), ["runtime-config", "install", "start"]);
-    assert.deepEqual(commands[1], ["install", "--mcp-only", "--skip-doctor"]);
+    assert.deepEqual(commands.map((args) => args[0]), ["runtime-config", "start"]);
+    assert.equal(commands.some((args) => args[0] === "install"), false);
     wrongTarget = true;
     assert.equal((await service.checkHealth()).ok, false);
     failConfig = true;

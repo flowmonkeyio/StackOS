@@ -776,6 +776,10 @@ class RunRepository(BaseRepository):
         )
 
     def _owner_row(self, *, project_id: int, canonical_item_id: str) -> WorkItemOwnership:
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         row = self._s.exec(
             select(WorkItemOwnership)
             .where(
@@ -902,9 +906,15 @@ class RunRepository(BaseRepository):
         heartbeat loop doesn't crash if a run was just reaped between
         the load and the call.
         """
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if project_id is not None and user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         row = self._s.get(Run, run_id)
         if row is None:
             return Envelope[RunOut | None](data=None, run_id=None)
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
         self._require_project_match(row, project_id)
         row.heartbeat_at = _utcnow()
         self._s.add(row)
@@ -965,9 +975,21 @@ class RunRepository(BaseRepository):
         after_id: int | None = None,
     ) -> Page[RunOut]:
         """Cursor-paginated list."""
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            require_project,
+            user_principal,
+        )
+
         stmt = select(Run)
         if project_id is not None:
+            if user_principal(self._s) is not None:
+                require_project(self._s, project_id)
             stmt = stmt.where(Run.project_id == project_id)
+        elif user_principal(self._s) is not None:
+            stmt = stmt.where(
+                col(Run.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+            )
         if kind is not None:
             stmt = stmt.where(Run.kind == kind)
         if status is not None:
@@ -996,10 +1018,17 @@ class RunRepository(BaseRepository):
         project_id: int | None = None,
     ) -> list[RunOut]:  # type: ignore[valid-type]
         """Direct children of a parent run."""
+        from stackos.repositories.project_access import project_owner_filter, user_principal
+
         parent = self._fetch(parent_run_id)
         self._require_project_match(parent, project_id)
+        stmt = select(Run).where(Run.parent_run_id == parent_run_id)
+        if user_principal(self._s) is not None:
+            stmt = stmt.where(
+                col(Run.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+            )
         rows = self._s.exec(
-            select(Run).where(Run.parent_run_id == parent_run_id).order_by(Run.id.asc())  # type: ignore[union-attr,attr-defined]
+            stmt.order_by(Run.id.asc())  # type: ignore[union-attr,attr-defined]
         ).all()
         return [RunOut.model_validate(r) for r in rows]
 
@@ -1011,6 +1040,10 @@ class RunRepository(BaseRepository):
         ``runs.metadata_json.cost`` is denormalised for fast UI display
         but we sum from the steps for accuracy.
         """
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         target = month or _utcnow().strftime("%Y-%m")
         # Parse safely — SQLite's strftime is fine but we prefer Python
         # date parsing so a malformed month raises ValidationError, not a
@@ -1106,9 +1139,13 @@ class RunRepository(BaseRepository):
     # -------- Internal --------
 
     def _fetch(self, run_id: int) -> Run:
+        from stackos.repositories.project_access import require_project, user_principal
+
         row = self._s.get(Run, run_id)
         if row is None:
             raise NotFoundError(f"run {run_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
         return row
 
     @staticmethod
@@ -1192,9 +1229,14 @@ class RunStepRepository(BaseRepository):
         integration_calls_json: dict[str, Any] | None = None,
     ) -> Envelope[RunStepOut]:
         """Update a step's status / outputs."""
+        from stackos.repositories.project_access import require_project, user_principal
+
         row = self._s.get(RunStep, step_pk)
         if row is None:
             raise NotFoundError(f"run step {step_pk} not found")
+        if user_principal(self._s) is not None:
+            run = self._s.get(Run, row.run_id)
+            require_project(self._s, run.project_id if run is not None else None)
         now = _utcnow()
         if row.status == RunStepStatus.PENDING and status == RunStepStatus.RUNNING:
             row.started_at = now
@@ -1223,9 +1265,13 @@ class RunStepRepository(BaseRepository):
         return [RunStepOut.model_validate(r) for r in rows]
 
     def _fetch_run(self, run_id: int, *, project_id: int | None = None) -> Run:
+        from stackos.repositories.project_access import require_project, user_principal
+
         row = self._s.get(Run, run_id)
         if row is None:
             raise NotFoundError(f"run {run_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
         RunRepository._require_project_match(row, project_id)
         return row
 
@@ -1287,12 +1333,16 @@ class RunStepCallRepository(BaseRepository):
         *,
         project_id: int | None = None,
     ) -> tuple[RunStep, Run]:
+        from stackos.repositories.project_access import require_project, user_principal
+
         row = self._s.get(RunStep, run_step_id)
         if row is None:
             raise NotFoundError(f"run step {run_step_id} not found")
         run = self._s.get(Run, row.run_id)
         if run is None:
             raise NotFoundError(f"run {row.run_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, run.project_id)
         RunRepository._require_project_match(run, project_id)
         return row, run
 
@@ -1304,6 +1354,15 @@ class RunStepCallRepository(BaseRepository):
 
 # 24-hour dedup window per audit M-20 / PLAN.md L722-L729.
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
+IDEMPOTENCY_REQUEST_DIGEST_KEY = "_stackos_idempotency_request_sha256"
+
+
+def _strip_request_digest(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return payload
+    if IDEMPOTENCY_REQUEST_DIGEST_KEY not in payload:
+        return payload
+    return {key: value for key, value in payload.items() if key != IDEMPOTENCY_REQUEST_DIGEST_KEY}
 
 
 class IdempotencyKeyRepository(BaseRepository):
@@ -1317,6 +1376,7 @@ class IdempotencyKeyRepository(BaseRepository):
         idempotency_key: str,
         run_id: int | None = None,
         response_json: dict[str, Any] | None = None,
+        request_digest: str | None = None,
     ) -> tuple[IdempotencyOut, bool]:
         """Look up the key; create if absent.
 
@@ -1325,7 +1385,8 @@ class IdempotencyKeyRepository(BaseRepository):
         ``response_json``. Raises ``IdempotencyReplayError`` to give the
         transport layer a typed signal it can map to a 200 with the
         cached envelope; the existing ``run_id`` is in ``data['run_id']``
-        for surfacing.
+        for surfacing. Concurrent duplicate inserts or payload-mismatched
+        replays raise deterministic ``ConflictError`` (409).
         """
         existing = self._s.exec(
             select(IdempotencyKey).where(
@@ -1337,6 +1398,24 @@ class IdempotencyKeyRepository(BaseRepository):
         now = _utcnow()
         if existing is not None:
             if now - existing.created_at <= IDEMPOTENCY_WINDOW:
+                stored = existing.response_json
+                if (
+                    request_digest is not None
+                    and isinstance(stored, dict)
+                    and stored.get(IDEMPOTENCY_REQUEST_DIGEST_KEY) is not None
+                    and stored.get(IDEMPOTENCY_REQUEST_DIGEST_KEY) != request_digest
+                ):
+                    raise ConflictError(
+                        "idempotency key replayed with different request payload",
+                        data={
+                            "idempotency_key": idempotency_key,
+                            "run_id": existing.run_id,
+                            "tool_name": tool_name,
+                            "project_id": project_id,
+                            "replay": True,
+                            "payload_mismatch": True,
+                        },
+                    )
                 # Replay — short-circuit.
                 raise IdempotencyReplayError(
                     f"idempotency key {idempotency_key!r} replayed within 24h",
@@ -1345,21 +1424,47 @@ class IdempotencyKeyRepository(BaseRepository):
                         "run_id": existing.run_id,
                         "tool_name": tool_name,
                         "project_id": project_id,
-                        "response_json": existing.response_json,
+                        "response_json": _strip_request_digest(stored),
                     },
                 )
             # Stale: delete the old row and treat as fresh.
             self._s.delete(existing)
             self._s.flush()
+        stored_initial = (
+            {**response_json, IDEMPOTENCY_REQUEST_DIGEST_KEY: request_digest}
+            if response_json is not None and request_digest is not None
+            else response_json
+        )
         row = IdempotencyKey(
             project_id=project_id,
             tool_name=tool_name,
             idempotency_key=idempotency_key,
             run_id=run_id,
-            response_json=response_json,
+            response_json=stored_initial,
         )
         self._s.add(row)
-        self._s.commit()
+        try:
+            self._s.commit()
+        except IntegrityError as exc:
+            self._s.rollback()
+            raced = self._s.exec(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.project_id == project_id,
+                    IdempotencyKey.tool_name == tool_name,
+                    IdempotencyKey.idempotency_key == idempotency_key,
+                )
+            ).first()
+            raise ConflictError(
+                "idempotency key conflict; request is already in-flight or concurrently registered",
+                data={
+                    "idempotency_key": idempotency_key,
+                    "run_id": raced.run_id if raced is not None else run_id,
+                    "tool_name": tool_name,
+                    "project_id": project_id,
+                    "replay": True,
+                    "in_flight": raced is None or raced.response_json is None,
+                },
+            ) from exc
         self._s.refresh(row)
         return IdempotencyOut.model_validate(row), True
 
@@ -1370,6 +1475,7 @@ class IdempotencyKeyRepository(BaseRepository):
         tool_name: str,
         idempotency_key: str,
         response_json: dict[str, Any],
+        request_digest: str | None = None,
     ) -> Envelope[IdempotencyOut]:
         """Persist the response body once the original call returns.
 
@@ -1388,7 +1494,11 @@ class IdempotencyKeyRepository(BaseRepository):
                 "idempotency key not found",
                 data={"tool_name": tool_name, "project_id": project_id},
             )
-        row.response_json = response_json
+        row.response_json = (
+            {**response_json, IDEMPOTENCY_REQUEST_DIGEST_KEY: request_digest}
+            if request_digest is not None
+            else response_json
+        )
         self._s.add(row)
         self._s.commit()
         self._s.refresh(row)

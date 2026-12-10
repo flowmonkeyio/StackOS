@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import null
+from sqlalchemy import event, null
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from sqlmodel import Session, col, select
@@ -43,6 +44,57 @@ from stackos.repositories.resources import ResourceOut
 # Fixed signed int64 key ("STKOSPLG") for cross-process PostgreSQL manifest sync.
 _BUILTIN_SYNC_ADVISORY_LOCK_KEY = 6004547380886096967
 _STRICT_OPT_IN_PLUGINS = frozenset({"finance"})
+_PENDING_BUILTIN_SYNC_INFO_KEY = "_stackos_pending_builtin_plugin_sync"
+
+
+def _tx_was_rolled_back(
+    owning_tx: Any,
+    previous_transaction: Any,
+    *,
+    session: Session,
+) -> bool:
+    if not session.in_transaction():
+        return True
+    tx = owning_tx
+    while tx is not None:
+        if tx is previous_transaction:
+            return True
+        tx = getattr(tx, "parent", None)
+    return False
+
+
+def _on_plugin_sync_session_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    pending: list[dict[str, Any]] | None = session.info.get(_PENDING_BUILTIN_SYNC_INFO_KEY)
+    if not pending:
+        return
+    entries = list(pending)
+    pending.clear()
+    with PluginRepository._builtin_sync_lock:
+        for entry in entries:
+            bind = entry["bind"]
+            if isinstance(bind, Engine) or not bind.in_transaction():
+                PluginRepository._builtin_sync_generations[entry["engine"]] = entry["generation"]
+
+
+def _on_plugin_sync_session_rollback(session: Session, previous_transaction: Any) -> None:
+    pending: list[dict[str, Any]] | None = session.info.get(_PENDING_BUILTIN_SYNC_INFO_KEY)
+    if not pending:
+        return
+    remaining: list[dict[str, Any]] = []
+    rolled_back_entries: list[dict[str, Any]] = []
+    for entry in pending:
+        if _tx_was_rolled_back(entry["tx"], previous_transaction, session=session):
+            rolled_back_entries.append(entry)
+        else:
+            remaining.append(entry)
+    pending[:] = remaining
+    for entry in rolled_back_entries:
+        for repo in list(entry["repos"]):
+            repo._builtin_plugins_generation = None
+            repo._disabled_plugin_ids_cache.clear()
+            repo._connector_keys_cache = None
 
 
 def _utcnow() -> datetime:
@@ -180,7 +232,16 @@ class PluginRepository:
         self._connector_keys_cache: set[str] | None = None
 
     def sync_builtin_plugins(self) -> None:
-        """Idempotently upsert built-in plugin manifests into catalog tables."""
+        """Idempotently upsert built-in plugin manifests into catalog tables.
+
+        Never commits or rolls back an outer caller transaction (whether staged
+        or already flushed). Defers process-wide cache publication until outer
+        commit and invalidates per-repo caches if the outer transaction rolls
+        back.
+        """
+        caller_in_tx = bool(
+            self._s.in_transaction() or self._s.new or self._s.dirty or self._s.deleted
+        )
         snapshot = get_builtin_plugin_manifest_snapshot()
         if self._builtin_plugins_generation == snapshot.generation:
             return
@@ -189,6 +250,40 @@ class PluginRepository:
         with self._builtin_sync_lock:
             if self._builtin_sync_generations.get(engine) == snapshot.generation:
                 self._builtin_plugins_generation = snapshot.generation
+                return
+            if caller_in_tx:
+                if isinstance(bind, Engine) and bind.dialect.name == "postgresql":
+                    with Session(bind) as sync_session:
+                        try:
+                            connection = sync_session.connection()
+                            connection.exec_driver_sql(
+                                f"SELECT pg_advisory_xact_lock({_BUILTIN_SYNC_ADVISORY_LOCK_KEY})"
+                            )
+                            for manifest in snapshot.manifests:
+                                sync_plugin_manifest(sync_session, manifest)
+                            sync_session.commit()
+                        except Exception:
+                            sync_session.rollback()
+                            raise
+                    self._builtin_plugins_generation = snapshot.generation
+                    self._builtin_sync_generations[engine] = snapshot.generation
+                    return
+                # Flush caller's staged writes into the outer uncommitted transaction so
+                # SQLite emits BEGIN before SAVEPOINT; only the savepoint rolls back on error.
+                self._s.flush()
+                with self._s.begin_nested():
+                    connection = self._s.connection()
+                    if connection.dialect.name == "postgresql":
+                        connection.exec_driver_sql(
+                            f"SELECT pg_advisory_xact_lock({_BUILTIN_SYNC_ADVISORY_LOCK_KEY})"
+                        )
+                    for manifest in snapshot.manifests:
+                        self._sync_manifest(manifest)
+                    self._s.flush()
+                # Do not record in process-wide cache until outer transaction commits,
+                # and reset per-repo caches if the outer transaction rolls back.
+                self._builtin_plugins_generation = snapshot.generation
+                self._track_uncommitted_builtin_sync(bind, engine, snapshot.generation)
                 return
             try:
                 connection = self._s.connection()
@@ -203,7 +298,36 @@ class PluginRepository:
                 self._s.rollback()
                 raise
             self._builtin_plugins_generation = snapshot.generation
-            self._builtin_sync_generations[engine] = snapshot.generation
+            if isinstance(bind, Engine) or not bind.in_transaction():
+                self._builtin_sync_generations[engine] = snapshot.generation
+
+    def _track_uncommitted_builtin_sync(self, bind: Any, engine: Any, generation: str) -> None:
+        owning_tx = self._s.get_nested_transaction() or self._s.get_transaction()
+        pending: list[dict[str, Any]] | None = self._s.info.get(_PENDING_BUILTIN_SYNC_INFO_KEY)
+        if pending is None:
+            pending = []
+            self._s.info[_PENDING_BUILTIN_SYNC_INFO_KEY] = pending
+            event.listen(self._s, "after_commit", _on_plugin_sync_session_commit)
+            event.listen(self._s, "after_soft_rollback", _on_plugin_sync_session_rollback)
+        for entry in pending:
+            if (
+                entry["tx"] is owning_tx
+                and entry["engine"] is engine
+                and entry["generation"] == generation
+            ):
+                entry["repos"].add(self)
+                return
+        repos: weakref.WeakSet[PluginRepository] = weakref.WeakSet()
+        repos.add(self)
+        pending.append(
+            {
+                "tx": owning_tx,
+                "bind": bind,
+                "engine": engine,
+                "generation": generation,
+                "repos": repos,
+            }
+        )
 
     def _sync_manifest(self, manifest: PluginManifest) -> None:
         sync_plugin_manifest(self._s, manifest)

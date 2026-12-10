@@ -115,6 +115,8 @@ class MCPDispatcher:
                         return self._repo_error(ToolNotGrantedError("verified user required"))
             if self._services_resolver is not None:
                 session.info["operation_services"] = self._services_resolver()
+            if self._operation_registry is not None:
+                session.info["operation_registry"] = self._operation_registry
             if spec.operation_name is not None:
                 return await self._dispatch_operation(spec, arguments, session)
             ctx = build_context(arguments, session)

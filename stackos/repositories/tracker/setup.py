@@ -10,12 +10,11 @@ from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel import col, select, update
 
 from stackos.db.models import (
-    Project,
     TaskTracker,
     TaskTrackerLane,
     TaskTrackerPriority,
 )
-from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
+from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.tracker.schema import (
     TrackerLaneOut,
     TrackerPriorityOut,
@@ -431,8 +430,9 @@ class TrackerSetupMixin:
         return row
 
     def _require_project(self, project_id: int) -> None:
-        if self._s.get(Project, project_id) is None:
-            raise NotFoundError(f"project {project_id} not found")
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._s, project_id)
 
 
 __all__ = [

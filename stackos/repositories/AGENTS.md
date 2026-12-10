@@ -22,6 +22,32 @@ predictable, and fast.
   explicit `ExecutionContext.for_system(...)` or re-verify the owning project's
   `ExecutionContext.for_verified_user(...)` first, and scope maintenance queries
   to `environment_id`.
+- Every project-scoped repository (`ProjectRepository`, `WorkspaceRepository`,
+  `ResourceRepository`, `RunRepository`, `RunPlanRepository`,
+  `IntegrationBudgetRepository`, `ScheduledJobRepository`, `BrowserRepository`,
+  `PayloadSecretRepository`, `ExecutionContextRepository`, `WorkflowTemplateLoader`,
+  `ContextRepositoryBase`, `TrackerSetupMixin`, `ActionAuditMixin`,
+  `ProjectCleanupService`, `query_ticket_counts`, and `delivery_capacity`) must
+  enforce `require_project` / `project_owner_filter` rather than raw
+  `session.get(Project, project_id)` when a server `user_principal` is bound.
+- `Project.slug` and `order_index` are scoped per `(environment_id, owner_user_id)`
+  in server mode and across `owner_user_id IS NULL` rows in standalone mode
+  (migration `0055_project_owner_slug_and_order_scope`). `ProjectRepository._lock_order`
+  uses per-owner PostgreSQL `pg_advisory_xact_lock(hashtext(...))` instead of a
+  global table lock, and skips `WorkspaceBinding` / filesystem lookups when a
+  server `user_principal` is bound.
+- [`user_sessions.py`](user_sessions.py) (`UserSessionRepository`) owns all
+  `UserSession` persistence, locking, token updates, and revocation; keep ORM
+  session queries out of `auth.py` and `api/auth.py`.
+- Transaction safety: `PluginRepository.sync_builtin_plugins()` must never commit
+  or roll back staged uncommitted caller writes (uses a separate short-lived
+  `Session` on PostgreSQL engines or a `SAVEPOINT` via `begin_nested()` on
+  SQLite / bound connections). `IdempotencyKeyRepository` verifies deterministic
+  request digests on replay and converts concurrent `IntegrityError` races or
+  payload mismatches into deterministic `ConflictError` (`409`).
+- Dialect safety: `PatternRepository` selects `postgresql.insert` vs
+  `sqlite.insert` from the active session bind so bundled pattern refresh works
+  cleanly on both SQLite and PostgreSQL.
 - Emit bounded structured logs via `stackos.logging.get_logger(...)` (inheriting
   `trace_id` / `request_id` and active actor/scope fields from `ExecutionContext`)
   and never log credentials, payloads, or raw multi-line tracebacks into JSONL

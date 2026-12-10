@@ -20,7 +20,6 @@ from sqlmodel import Session, col, select
 
 import stackos
 from stackos.db.models import (
-    Project,
     ProjectWorkflowTemplate,
     WorkflowTemplate,
     WorkflowTemplateExtension,
@@ -1359,8 +1358,9 @@ class WorkflowTemplateLoader:
         PluginRepository(self._s).sync_builtin_plugins()
 
     def _require_project(self, project_id: int) -> None:
-        if self._s.get(Project, project_id) is None:
-            raise NotFoundError(f"project {project_id} not found")
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._s, project_id)
 
 
 __all__ = [

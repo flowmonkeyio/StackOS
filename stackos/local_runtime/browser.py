@@ -16,9 +16,9 @@ from stackos.browser.runtime import (
     gstack_state_file,
     safe_browser_key,
 )
-from stackos.cli.server_session import ServerSession
 from stackos.config import Settings
 from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore
+from stackos.local_runtime.server_session import ServerSession
 from stackos.operations.browser import operation_specs
 from stackos.operations.responses import resolve_response_mode, shape_operation_response
 from stackos.repositories.base import ValidationError

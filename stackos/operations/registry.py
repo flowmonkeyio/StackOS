@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from stackos.operations.access_policy import validate_registry_server_access_policies
 from stackos.operations.spec import OperationGroupOut, OperationListOut, OperationSpec
 from stackos.repositories.base import NotFoundError
 
@@ -228,6 +229,7 @@ def build_operation_registry() -> OperationRegistry:
         registry.register(spec)
     for spec in tracker_operations.operation_specs():
         registry.register(spec)
+    validate_registry_server_access_policies(registry)
     return registry
 
 

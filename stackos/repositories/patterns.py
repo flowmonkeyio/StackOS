@@ -1,15 +1,18 @@
 """One shared catalog and optimistic write boundary for every adapter."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 from datetime import datetime
-from typing import Literal, cast
+from typing import Any, Literal, NoReturn, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import JSON, delete, func, literal, or_, update
 from sqlalchemy import select as sa_select
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult
 from sqlmodel import Session, col, select
 
@@ -94,7 +97,7 @@ class PatternBundle(BaseModel):
     entries: list[BundledPattern] = Field(max_length=1000)
 
     @model_validator(mode="after")
-    def unique_identity(self):
+    def unique_identity(self) -> PatternBundle:
         for field in ("bundled_id", "key"):
             values = [getattr(entry, field) for entry in self.entries]
             if len(values) != len(set(values)):
@@ -109,13 +112,13 @@ def _content_hash(*, title: str, summary: str, tags: list[str], body: str) -> st
     ).hexdigest()
 
 
-def _source(row) -> Literal["custom", "stackos", "customized"]:
+def _source(row: Any) -> Literal["custom", "stackos", "customized"]:
     if row.bundled_id is None:
         return "custom"
     return "stackos" if row.content_hash == row.bundled_base_hash else "customized"
 
 
-def _summary(row) -> PatternSummary:
+def _summary(row: Any) -> PatternSummary:
     source = _source(row)
     return PatternSummary(
         id=row.id,
@@ -142,6 +145,12 @@ def _summary(row) -> PatternSummary:
 class PatternRepository:
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
         self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+
+    def _dialect_insert(self, table: Any) -> Any:
+        bind = self._s.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            return pg_insert(table)
+        return sqlite_insert(table)
 
     def get(self, *, pattern_id: int | None = None, key: str | None = None) -> PatternDetail:
         if (pattern_id is None) == (key is None):
@@ -218,7 +227,7 @@ class PatternRepository:
         total = self._s.exec(select(func.count()).select_from(Pattern)).one()
         return PatternPage(**page.model_dump(), catalog_total=total)
 
-    def upsert(self, *, expected_etag: str | None = None, **values) -> PatternDetail:
+    def upsert(self, *, expected_etag: str | None = None, **values: Any) -> PatternDetail:
         try:
             content = PatternContent.model_validate(values)
         except PydanticValidationError as exc:
@@ -232,7 +241,7 @@ class PatternRepository:
         if expected_etag is None:
             now = _utcnow()
             self._s.execute(
-                insert(Pattern)
+                self._dialect_insert(Pattern)
                 .values(
                     **payload,
                     revision=1,
@@ -279,7 +288,9 @@ class PatternRepository:
             self._conflict(self.get(pattern_id=pattern_id))
         if bundled_id is not None:
             self._s.execute(
-                insert(PatternDeletion).values(bundled_id=bundled_id).on_conflict_do_nothing()
+                self._dialect_insert(PatternDeletion)
+                .values(bundled_id=bundled_id)
+                .on_conflict_do_nothing()
             )
         self._s.commit()
         return PatternSummary(**current.model_dump(exclude={"body"}))
@@ -345,7 +356,7 @@ class PatternRepository:
                 .exists()
             )
             written = self._s.execute(
-                insert(Pattern)
+                self._dialect_insert(Pattern)
                 .from_select(
                     list(values),
                     sa_select(
@@ -356,8 +367,9 @@ class PatternRepository:
                     ).where(allowed),
                 )
                 .on_conflict_do_nothing()
+                .returning(col(Pattern.id))
             )
-            if cast(CursorResult, written).rowcount == 1:
+            if written.first() is not None:
                 result["inserted"] += 1
             elif self._s.get(PatternDeletion, entry.bundled_id) is not None:
                 result["deleted"] += 1
@@ -383,7 +395,7 @@ class PatternRepository:
         result["updated" if cast(CursorResult, written).rowcount == 1 else "concurrent"] += 1
 
     @staticmethod
-    def _conflict(current: PatternDetail):
+    def _conflict(current: PatternDetail) -> NoReturn:
         raise ConflictError(
             "Pattern changed; read the current entry before saving or deleting",
             data={

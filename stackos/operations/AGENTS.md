@@ -9,12 +9,21 @@ Read with the [root guide](../../AGENTS.md),
 ## Ownership Map
 
 - [`registry.py`](registry.py) and [`spec.py`](spec.py) own protocol-neutral
-  operation declarations (`OperationSpec`), schemas, surface policies, and grant
-  policies.
+  operation declarations (`OperationSpec`), schemas, surface policies, grant
+  policies, and `effective_server_access` validation.
+- [`access_policy.py`](access_policy.py) is the single declarative owner of
+  `ServerAccessPolicy` and `OperationAccessEvaluator`, enforcing server REST
+  admission (`api/project_access.py`), forbidden argument guards (`api/operations.py`),
+  raw-argument preflight (`dispatcher.py`), persisted project ownership
+  (`repositories/project_access.py`), and direct-owner/runtime/account-setup
+  context checks (`mcp/permissions.py`). `build_operation_registry()` verifies
+  completeness so every registered `OperationSpec` has an explicit policy.
 - [`dispatcher.py`](dispatcher.py) owns input validation, server principal and
-  project admission (`authorize_operation`), run/step grant checks, dispatcher
-  idempotency, response shaping, and the single terminal `operation.dispatch`
-  structured log event (`outcome`: `ok | replayed | denied | failed | aborted`).
+  project admission (`authorize_operation`), run/step grant checks, rollback
+  of partial handler writes before `_idempotency_forget`, request-digest-bound
+  dispatcher idempotency, response shaping, and the single terminal
+  `operation.dispatch` structured log event (`outcome`:
+  `ok | replayed | denied | failed | aborted`).
 - [`responses.py`](responses.py) owns compact/raw/ack response shaping after
   canonical raw idempotency storage.
 - Adapters in [`../api/operations.py`](../api/operations.py) and
@@ -38,6 +47,7 @@ Read with the [root guide](../../AGENTS.md),
 ## Focused Verification
 
 - [`tests/unit/test_execution_context_and_logging.py`](../../tests/unit/test_execution_context_and_logging.py)
+- [`tests/integration/test_routes/test_phase_s2_policy_and_repos.py`](../../tests/integration/test_routes/test_phase_s2_policy_and_repos.py)
 - [`tests/integration/test_routes/test_project_privacy.py`](../../tests/integration/test_routes/test_project_privacy.py)
 - [`tests/integration/test_routes/test_private_plugin_activation.py`](../../tests/integration/test_routes/test_private_plugin_activation.py)
 - [`tests/integration/test_mcp/test_mcp_ownership.py`](../../tests/integration/test_mcp/test_mcp_ownership.py)

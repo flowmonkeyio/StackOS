@@ -223,9 +223,24 @@ class ActionAuditMixin:
         sort: Literal["id", "created_at"] = "id",
         **filters: Any,
     ) -> Page[ActionCallAuditOut]:
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            require_project,
+            user_principal,
+        )
+
         if sort not in {"id", "created_at"}:
             raise ValidationError("sort must be id or created_at")
         stmt = select(ActionCall).where(*audit_predicates(project_id=project_id, **filters))
+        if user_principal(self._s) is not None:
+            if project_id is not None:
+                require_project(self._s, project_id)
+            else:
+                stmt = stmt.where(
+                    col(ActionCall.project_id).in_(
+                        select(Project.id).where(project_owner_filter(self._s))
+                    )
+                )
         return cursor_paginate_desc(
             self._s,
             stmt,

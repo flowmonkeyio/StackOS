@@ -40,10 +40,9 @@ async function configureSelectedRuntime() {
 
 async function prepareConnectedRuntime(options = {}) {
   if (!runtimeConfig) return { ok: false, phase: "configuration" };
-  // Use the existing service and host-registration owners. No full install,
-  // plugin/skill synchronization or application database is needed.
-  const registration = await repairMcpRegistrations(options);
-  if (!registration.ok) return { ok: false, phase: "registration", registration };
+  // Connected runtime startup must only start its isolated local runtime daemon.
+  // Never run global `stackos install --mcp-only` here, which would overwrite the
+  // user's standalone ~/.codex / ~/.claude / ~/.gemini MCP registrations.
   return ensureDaemonReady(options);
 }
 

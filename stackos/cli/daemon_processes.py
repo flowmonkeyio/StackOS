@@ -155,14 +155,15 @@ def _runtime_context(settings: Settings) -> dict[str, str | int | None]:
 
 def _write_pid_file(path: Path, pid: int, *, settings: Settings | None = None) -> None:
     if settings is not None and settings.process_role == "runtime":
+        from stackos.security_files import write_private_text
+
         # One process-ownership record, not a work queue or restart journal.
         record = {
             "pid": pid,
             "context": _runtime_context(settings),
             "process_started_at": _pid_start_time(pid),
         }
-        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
-        path.chmod(0o600)
+        write_private_text(path, json.dumps(record) + "\n")
     else:
         path.write_text(f"{pid}\n", encoding="utf-8")
 

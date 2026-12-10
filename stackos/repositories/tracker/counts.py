@@ -36,14 +36,25 @@ def ticket_counts_projection(*, project_id: int | None = None) -> Subquery:
 def query_ticket_counts(
     session: Session, *, project_id: int | None = None, is_active: bool | None = None
 ) -> TrackerTicketCountsOut:
+    from stackos.repositories.project_access import (
+        project_owner_filter,
+        require_project,
+        user_principal,
+    )
+
+    principal = user_principal(session)
+    if principal is not None and project_id is not None:
+        require_project(session, project_id)
     counts = ticket_counts_projection(project_id=project_id)
     statement = select(
         *(func.coalesce(func.sum(counts.c[status.value]), 0) for status in TrackerItemStatus)
     ).select_from(counts)
-    if is_active is not None:
-        statement = statement.join(Project, col(Project.id) == counts.c.project_id).where(
-            col(Project.is_active).is_(is_active)
-        )
+    if is_active is not None or principal is not None:
+        statement = statement.join(Project, col(Project.id) == counts.c.project_id)
+        if principal is not None:
+            statement = statement.where(project_owner_filter(session))
+        if is_active is not None:
+            statement = statement.where(col(Project.is_active).is_(is_active))
     row = session.execute(statement).one()
     by_status = {
         status.value: int(value) for status, value in zip(TrackerItemStatus, row, strict=True)

@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
@@ -24,18 +25,38 @@ from stackos.db.model_enums import (
 class Project(SQLModel, table=True):
     """Site registrations (PLAN.md L347).
 
-    ``slug`` is globally unique (no ``project_id`` prefix). ``locale`` is
-    singular per D3; multi-locale = separate row.
+    ``slug`` is unique per ``(environment_id, owner_user_id)`` in server mode
+    and unique across standalone rows where ``owner_user_id IS NULL``.
+    ``locale`` is singular per D3; multi-locale = separate row.
     """
 
     __tablename__ = "projects"
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = (
+        Index("ix_projects_slug", "slug"),
+        Index(
+            "uq_projects_owner_env_slug",
+            "environment_id",
+            "owner_user_id",
+            "slug",
+            unique=True,
+            sqlite_where=text("owner_user_id IS NOT NULL"),
+            postgresql_where=text("owner_user_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_projects_standalone_slug",
+            "slug",
+            unique=True,
+            sqlite_where=text("owner_user_id IS NULL"),
+            postgresql_where=text("owner_user_id IS NULL"),
+        ),
+        {"sqlite_autoincrement": True},
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     # Null identifies pre-login standalone data; signing up never adopts it.
     environment_id: str | None = Field(default=None, max_length=63, index=True)
     owner_user_id: str | None = Field(default=None, max_length=36, index=True)
-    slug: str = Field(max_length=80, unique=True, index=True)
+    slug: str = Field(max_length=80)
     name: str = Field(max_length=200)
     order_index: int = Field(default=0, nullable=False, index=True)
     domain: str = Field(max_length=255)

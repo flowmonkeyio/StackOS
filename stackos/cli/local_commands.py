@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -69,7 +68,12 @@ def connect_computer(
         if settings.process_role != "runtime":
             raise ValueError("select the computer's runtime environment file")
         selected = ServerSession(settings)
-        with httpx.Client(headers=selected.headers(), timeout=15, follow_redirects=False) as client:
+        with httpx.Client(
+            headers=selected.headers(),
+            timeout=15,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
             binding = connect(
                 client,
                 LocalConnectionStore(settings.state_dir),
@@ -113,7 +117,12 @@ def disconnect_computer(project_id: Annotated[int | None, typer.Option()] = None
             for key in ("server_url", "environment_id", "user_id")
         ):
             raise ValueError("connection belongs to another identity")
-        with httpx.Client(headers=selected.headers(), timeout=15, follow_redirects=False) as client:
+        with httpx.Client(
+            headers=selected.headers(),
+            timeout=15,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
             disconnect(client, store, project_id=project_id)
         typer.echo("Computer authorization revoked.")
     except DisconnectPersistenceError as exc:
@@ -167,6 +176,13 @@ def migrate() -> None:
     from stackos.db.migrate import upgrade_to_head
 
     settings = get_settings()
+    if settings.process_role == "runtime":
+        typer.echo(
+            "migrate: not applicable for process_role='runtime' "
+            "(connected local runtime has no application database).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
     result = upgrade_to_head(settings)
     if result.stamped_existing_schema:
         typer.echo("migrate: stamped existing create_all schema at alembic head.")
@@ -328,7 +344,8 @@ def install(
         migration_result = upgrade_to_head(settings)
         if migration_result.stamped_existing_schema:
             typer.echo("==> Database schema stamped at alembic head")
-        typer.echo(f"==> Database schema ready: {settings.db_path}")
+        db_target = "Postgres" if settings.process_role == "server" else str(settings.db_path)
+        typer.echo(f"==> Database schema ready: {db_target}")
         browser_ok, browser_message = installer.ensure_gstack_runtime(
             data_dir=Path(settings.data_dir)
         )
@@ -492,6 +509,18 @@ def rotate_seed(
     )
 
     settings = get_settings()
+    if settings.process_role != "standalone":
+        guidance = (
+            "connected local runtime has no application database or encryption seed."
+            if settings.process_role == "runtime"
+            else "server mode uses PostgreSQL rather than a local SQLite db_path; "
+            "run server seed rotation via explicit Postgres maintenance."
+        )
+        typer.echo(
+            f"rotate-seed: unsupported for process_role={settings.process_role!r} ({guidance})",
+            err=True,
+        )
+        raise typer.Exit(code=2)
     settings.ensure_dirs()
     configure_seed_path(settings.seed_path)
     engine = make_engine(settings.db_path)
@@ -614,21 +643,13 @@ def rotate_token(
     import secrets
 
     from stackos import install as installer
+    from stackos.security_files import write_private_text
 
     settings = get_settings()
     settings.ensure_dirs()
     new_token = secrets.token_hex(32)
     token_path = settings.token_path
-    # Write under temp + rename for atomicity, mode 0600 enforced.
-    fd = os.open(
-        str(token_path) + ".new",
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-        0o600,
-    )
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(new_token)
-        f.write("\n")
-    os.replace(str(token_path) + ".new", token_path)
+    write_private_text(token_path, new_token + "\n")
 
     # Reconcile host MCP clients to keep them on the stdio bridge path.
     ok, messages = installer.repair_mcp_hosts()

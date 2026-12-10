@@ -931,7 +931,9 @@ def mcp_bridge(
                 None,
                 connect=settings.bridge_startup_timeout_seconds,
                 pool=settings.bridge_startup_timeout_seconds,
-            )
+            ),
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             input_lines = iter(sys.stdin)
             while True:

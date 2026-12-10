@@ -34,6 +34,7 @@ from stackos.repositories.base import NotFoundError, ValidationError
 
 if TYPE_CHECKING:
     from stackos.auth import UserPrincipal
+    from stackos.operations.registry import OperationRegistry
 
 
 def server_environment_id(session_or_ctx: Session | ExecutionContext) -> str | None:
@@ -42,9 +43,13 @@ def server_environment_id(session_or_ctx: Session | ExecutionContext) -> str | N
     Fails closed if multiple sources disagree on the environment identity.
     """
     session, ctx = resolve_session_and_context(session_or_ctx)
-    try:
-        bind = session.get_bind()
-    except UnboundExecutionError:
+    get_bind = getattr(session, "get_bind", None)
+    if callable(get_bind):
+        try:
+            bind = get_bind()
+        except UnboundExecutionError:
+            bind = None
+    else:
         bind = None
     bind_env = engine_server_environment_id(bind)
     raw_info_env = session.info.get("server_environment_id")
@@ -250,130 +255,31 @@ def _identifier(value: Any) -> int:
     return result
 
 
-# Only audited state consumers are enabled here. Account/file/runtime/action
-# owners add their own authorization before their routes can be admitted.
-_PROJECT_DISCOVERY = {"project.list", "project.portfolio", "project.get", "project.create"}
-# Finite write entry points for selected-server REST/CLI clients. Admission is
-# followed by this same owner check and the unchanged operation grant policy;
-# standalone browser-token and local-admin surface policies are unaffected.
-PROJECT_PREPARATION_OPERATIONS = frozenset(
-    {
-        "tracker.createTask",
-        "tracker.createTicket",
-        "tracker.updateTask",
-        "tracker.updateTicket",
-        "tracker.patch",
-        "tracker.linkRunPlan",
-        "runPlan.validate",
-        "runPlan.create",
-        "runPlan.start",
-        "runPlan.update",
-        "runPlan.claimStep",
-        "runPlan.recordStep",
-        "workflowExtension.validate",
-        "workflowExtension.upsert",
-        "workflowTemplate.validate",
-        "action.validate",
-        "action.run",
-        "action.execute",
-    }
-)
-PLUGIN_ACTIVATION_OPERATIONS = frozenset({"plugin.enable", "plugin.disable"})
-_PROJECT_OPERATIONS = PROJECT_PREPARATION_OPERATIONS | {
-    "tracker.updateTaskContent",
-    "tracker.updateTaskPriority",
-    "tracker.reorderTask",
-    "tracker.placeTask",
-    "tracker.taskActivity",
-    "tracker.taskResults",
-    # Existing setup/discovery and execution owners retain their own grants,
-    # Account attachments, payload-secret resolution and direct-action policy.
-    "action.list",
-    "action.describe",
-    "actionCall.get",
-    "actionCall.query",
-    "actionCall.items",
-    "secret.set",
-    "plugin.list",
-    "catalog.list",
-    "catalog.describe",
-    "capability.list",
-    "provider.list",
-    "integration.list",
-    "toolProfile.resolve",
-    "workflowTemplate.list",
-    "workflowTemplate.describe",
-    "workflowExtension.list",
-    "workflowExtension.get",
-    "agentPreset.list",
-    "agentPreset.describe",
-    "agentPreset.resolveForWorkflow",
-    "skillPreset.list",
-    "skillPreset.describe",
-    "skillPreset.resolveForWorkflow",
-    "readiness.check",
-    "schedule.list",
-    "schedule.set",
-    "schedule.toggle",
-    "schedule.remove",
-    "schedule.runs",
-    "browser.runtime.status",
-    "browser.profile.create",
-    "browser.profile.list",
-    "browser.session.start",
-    "browser.session.list",
-    "browser.session.status",
-    "browser.session.stop",
-    "artifact.get",
-    "artifact.query",
-    "artifact.read",
-    "artifact.download",
-    "artifact.create",
-    "artifact.update",
-    "artifact.archive",
-    "artifact.supersede",
-    "artifact.upload",
-    "actionCall.download",
-    "run.get",
-    "run.list",
-    "run.children",
-    "run.cost",
-    "run.abort",
-    "run.listSteps",
-    "run.listStepCalls",
-    "runPlan.get",
-    "runPlan.list",
-    "runPlan.abort",
-    "runPlan.getStep",
-    "runPlan.checkConsistency",
-    "resource.get",
-    "resource.query",
-    "resource.upsert",
-    "context.query",
-    "context.timeline",
-    "context.snapshot",
-    "learning.query",
-    "learning.create",
-    "learning.update",
-    "experiment.query",
-    "experiment.create",
-    "experiment.recordObservation",
-    "experiment.recordDecision",
-    "decision.query",
-    "decision.record",
-    "tracker.status",
-    "tracker.get",
-    "tracker.brief",
-    "tracker.why",
-    "tracker.history",
-    "tracker.changed",
-    "tracker.search",
-    "tracker.blockers",
-    "tracker.next",
-    "tracker.ticketCounts",
-    "tracker.agentStats",
-    "tracker.startDelivery",
-}
+def __getattr__(name: str) -> Any:
+    """Lazily expose canonical policy sets without creating an import cycle."""
+    if name in {
+        "_PROJECT_DISCOVERY",
+        "_PROJECT_OPERATIONS",
+        "PLUGIN_ACTIVATION_OPERATIONS",
+        "PROJECT_PREPARATION_OPERATIONS",
+    }:
+        from stackos.operations.access_policy import (
+            PLUGIN_ACTIVATION_OPERATIONS,
+            PROJECT_DISCOVERY_OPERATIONS,
+            PROJECT_PREPARATION_OPERATIONS,
+            PROJECT_SCOPED_OPERATIONS,
+        )
+
+        if name == "_PROJECT_DISCOVERY":
+            return set(PROJECT_DISCOVERY_OPERATIONS)
+        if name == "_PROJECT_OPERATIONS":
+            return PROJECT_SCOPED_OPERATIONS | frozenset(
+                {"tracker.updateTaskContent", "tracker.startDelivery"}
+            )
+        if name == "PLUGIN_ACTIVATION_OPERATIONS":
+            return PLUGIN_ACTIVATION_OPERATIONS
+        return PROJECT_PREPARATION_OPERATIONS
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _authorize_setup_refs(
@@ -443,95 +349,21 @@ def authorize_operation(
     values: dict[str, Any],
     *,
     run: Run | None = None,
+    registry: OperationRegistry | None = None,
 ) -> int | None:
-    session, ctx = resolve_session_and_context(session_or_ctx)
-    if is_system_maintenance(session_or_ctx):
-        raise ToolNotGrantedError("system maintenance context cannot invoke operations")
-    if user_principal(session_or_ctx) is None:
-        return None
-    from stackos.operations.local_runtime import CONNECTION_OPERATIONS, RUNTIME_OPERATIONS
+    """Delegate server-mode operation ownership checks to ``OperationAccessEvaluator``."""
+    from stackos.operations.access_policy import OperationAccessEvaluator
 
-    runtime_id = (
-        ctx.actor.connection_id
-        if ctx is not None
-        else session.info.get("local_runtime_connection_id")
+    resolved_registry = registry
+    if resolved_registry is None:
+        session, _ctx = resolve_session_and_context(session_or_ctx)
+        candidate = session.info.get("operation_registry")
+        if candidate is not None:
+            resolved_registry = candidate
+        elif user_principal(session_or_ctx) is not None:
+            from stackos.operations.registry import build_operation_registry
+
+            resolved_registry = build_operation_registry()
+    return OperationAccessEvaluator(resolved_registry).authorize_operation_scope(
+        session_or_ctx, name, values, run=run
     )
-    if runtime_id is not None and name not in RUNTIME_OPERATIONS:
-        raise ToolNotGrantedError("computer credential cannot access this operation")
-    from stackos.auth_providers.repository.access import ACCOUNT_OPERATIONS
-
-    if name in ACCOUNT_OPERATIONS:
-        project_id = values.get("project_id")
-        for field in ("project_id", "attach_project_id"):
-            if values.get(field) is not None:
-                require_project(session_or_ctx, values[field])
-        # The auth repository checks the Account independently of the project.
-        # Keep run/step grants and project-bound test semantics in the dispatcher.
-        if run is not None:
-            return authorize_project_refs(session_or_ctx, values, run=run)
-        return project_id
-    if name in CONNECTION_OPERATIONS:
-        from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
-
-        project_id = _identifier(values.get("project_id"))
-        require_project(session_or_ctx, project_id)
-        if values.get("connection_id") is not None:
-            LocalRuntimeConnectionRepository(session_or_ctx).owned(
-                project_id, values["connection_id"]
-            )
-        return project_id
-    if name == "tracker.startDelivery":
-        from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
-
-        project_id = _identifier(values.get("project_id"))
-        if not values.get("connection_id"):
-            raise ToolNotGrantedError("server delivery requires an owned connected computer")
-        LocalRuntimeConnectionRepository(session_or_ctx).owned(project_id, values["connection_id"])
-        return authorize_project_refs(
-            session_or_ctx, {k: v for k, v in values.items() if k != "connection_id"}, run=run
-        )
-    if name in PLUGIN_ACTIVATION_OPERATIONS:
-        if run is not None or values.get("run_token") is not None:
-            raise ToolNotGrantedError(
-                "plugin activation requires direct verified owner authority without a run token"
-            )
-        project_id = authorize_project_refs(session_or_ctx, values)
-        if values.get("repo_root") is not None:
-            raise ToolNotGrantedError("repo_root is local-only; use the server project catalog")
-        return project_id
-    if name in {
-        "operation.list",
-        "operation.describe",
-        "schema.get",
-        "workflowTemplate.authoringGuide",
-    }:
-        return None  # Public contract metadata; no project state or execution authority.
-    if name not in _PROJECT_DISCOVERY | _PROJECT_OPERATIONS:
-        raise ToolNotGrantedError("operation requires an adapted owner boundary")
-    if name in _PROJECT_DISCOVERY:
-        if name == "project.create" and run is not None:
-            raise ToolNotGrantedError("project creation requires direct setup without a run token")
-        if values.get("project_id") is not None:
-            require_project(session_or_ctx, values["project_id"])
-        selected_project = None
-        if values.get("id_or_slug") is not None:
-            from stackos.repositories.projects import ProjectRepository
-
-            selected_project = ProjectRepository(session_or_ctx).get(values["id_or_slug"]).id
-            if values.get("project_id") is not None and selected_project != values["project_id"]:
-                raise NotFoundError("project or child not found")
-        if run is not None:
-            project_id = authorize_project_refs(
-                session_or_ctx, {"project_id": values.get("project_id")}, run=run
-            )
-            if selected_project is not None and selected_project != project_id:
-                raise NotFoundError("project or child not found")
-            return project_id
-        return None
-    project_id = authorize_project_refs(session_or_ctx, values, run=run)
-    # These catalog/setup operations support local repository overlays only in
-    # standalone mode. An online caller cannot select a server filesystem root.
-    if values.get("repo_root") is not None:
-        raise ToolNotGrantedError("repo_root is local-only; use the server project catalog")
-    _authorize_setup_refs(session_or_ctx, name, values, project_id)
-    return project_id

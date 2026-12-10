@@ -41,13 +41,11 @@ from urllib.parse import parse_qs, urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import delete
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from stackos.api.deps import get_session, get_settings
 from stackos.auth import ServerAuth, check_server_origin, session_cookie_name
 from stackos.config import Settings
-from stackos.db.model_auth import UserSession
 from stackos.logging import get_logger
 
 _log = get_logger("stackos.auth")
@@ -388,8 +386,8 @@ async def logout(request: Request, response: Response, auth: Auth) -> dict[str, 
         saved = auth.tokens(row)
         user_id = row.user_id
         environment_id = row.environment_id
-        auth.session.delete(row)
-        auth.session.commit()
+        auth.invalidate_principal_token(str(saved.get("access_token") or ""))
+        auth.sessions.delete_row(row)
     except HTTPException as exc:
         _log.warning(
             "auth.logout",
@@ -425,11 +423,9 @@ async def reset_password(
     auth.csrf(request, row)
     if not row.recovery:
         raise HTTPException(403, {"code": "recovery_required"})
-    auth.lock_rows(
-        select(UserSession).where(
-            UserSession.user_id == row.user_id,
-            UserSession.environment_id == row.environment_id,
-        )
+    auth.sessions.lock_for_user(
+        user_id=row.user_id,
+        environment_id=row.environment_id,
     )
     await auth.call(
         "PUT",
@@ -437,13 +433,11 @@ async def reset_password(
         payload={"password": _password(body.password)},
         access_token=auth.tokens(row)["access_token"],
     )
-    auth.session.exec(
-        delete(UserSession).where(
-            col(UserSession.user_id) == row.user_id,
-            col(UserSession.environment_id) == row.environment_id,
-        )
+    auth.invalidate_principal_user(row.user_id)
+    auth.sessions.delete_for_user(
+        user_id=row.user_id,
+        environment_id=row.environment_id,
     )
-    auth.session.commit()
     response.delete_cookie(
         session_cookie_name(auth.settings), path="/", httponly=True, samesite="strict"
     )

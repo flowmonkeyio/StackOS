@@ -151,7 +151,7 @@ def get_session(request: Request, engine: Engine = Depends(get_engine)) -> Itera
     """
     with Session(engine) as session:
         session.info["operation_services"] = getattr(request.app.state, "operation_services", {})
-        session.info["operation_registry"] = getattr(request.app.state, "operation_registry", None)
+        session.info["operation_registry"] = get_operation_registry(request)
         settings = getattr(request.app.state, "settings", None)
         principal = getattr(request.state, "principal", None)
         if settings is not None and settings.process_role == "server":

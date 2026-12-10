@@ -11,17 +11,17 @@ from sqlmodel import Session
 
 from stackos.config import Settings
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.operations.access_policy import OperationAccessEvaluator
 from stackos.repositories.base import RepositoryError
 from stackos.repositories.project_access import (
-    PLUGIN_ACTIVATION_OPERATIONS,
-    PROJECT_PREPARATION_OPERATIONS,
     authorize_project_refs,
     require_project,
 )
 
 _PROJECT_READ = re.compile(
     r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)(?:/"
-    r"(?:runs|run-plans|resource-records|schedules|action-calls|workflow-template-extensions|"
+    r"(?:runs|run-plans|resource-records|artifacts|schedules|action-calls|"
+    r"workflow-template-extensions|"
     r"workflow-templates(?:/[^/]+(?:/extension)?)?|cost|budgets(?:/[^/]+)?|"
     r"context/(?:timeline(?:/stream)?|snapshots)|learnings|experiments(?:/observations)?|decisions))?"
 )
@@ -30,7 +30,7 @@ _CHILD_READ = re.compile(
     r"(?:run-plans/(?P<run_plan_id>[1-9][0-9]*))|"
     r"(?:resource-records/(?P<record_id>[1-9][0-9]*)))"
 )
-_OPERATION_CALL = re.compile(r"/api/v1/operations/[^/]+/call")
+_OPERATION_CALL = re.compile(r"/api/v1/operations/(?P<operation_name>[^/]+)/call")
 _OPERATION_CATALOG = re.compile(r"/api/v1/operations(?:/[A-Za-z][A-Za-z0-9_.]*)?")
 _ACCOUNT_ROUTE = re.compile(
     r"/api/v1/(?:auth/providers|auth/accounts(?:/[^/]+(?:/(?:start|test|revoke))?)?"
@@ -44,7 +44,8 @@ _FILE_READ = re.compile(
 _FILE_UPLOAD = re.compile(r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)/files/upload")
 _ARTIFACT_READ = re.compile(r"/api/v1/artifacts(?:/(?P<artifact_id>[1-9][0-9]*))?")
 _CATALOG_READ = re.compile(
-    r"/api/v1/(?:plugins(?:/[^/]+)?|catalog(?:/[^/]+)?|capabilities|providers|actions(?:/[^/]+)?)"
+    r"/api/v1/(?:plugins(?:/[^/]+)?|catalog(?:/[^/]+)?|capabilities|providers|resources|"
+    r"actions(?:/[^/]+)?)"
 )
 
 
@@ -72,76 +73,33 @@ def bind_user_session(
 
 
 def authorize_request(session: Session, request: Request, settings: Settings) -> None:
-    from stackos.auth import _ui_scope_for_request
-
     bind_user_session(session, request, settings)
     path, method = request.url.path, request.method
-    from stackos.operations.backups import operation_specs as backup_specs
+    if method == "POST" and (op_match := _OPERATION_CALL.fullmatch(path)) is not None:
+        from stackos.api.deps import get_operation_registry
 
-    if method == "POST" and path in {spec.surfaces.rest.path for spec in backup_specs()}:
-        from stackos.backups.models import BackupError, require_standalone_backup
-
-        try:
-            require_standalone_backup(settings)
-        except BackupError as exc:
-            raise HTTPException(403, exc.as_dict()) from exc
+        registry = get_operation_registry(request)
+        OperationAccessEvaluator(registry).admit_http_operation(
+            op_match.group("operation_name"),
+            auth_scope=getattr(request.state, "auth_scope", None),
+            settings=settings,
+        )
+        return
     if path in {"/mcp", "/mcp/"}:
         return  # MCP binds this verified request to the shared operation dispatcher.
     if method in {"GET", "HEAD"} and _OPERATION_CATALOG.fullmatch(path):
         return  # Contract metadata, also consumed by existing CLI discovery.
     if _ACCOUNT_ROUTE.fullmatch(path) or path == "/api/v1/auth/oauth/complete":
         return  # Exact auth routes dispatch; repository owns both Account and project checks.
-    from stackos.operations.local_runtime import CONNECTION_OPERATIONS
-
-    if method == "POST" and path in {
-        f"/api/v1/operations/{name}/call" for name in CONNECTION_OPERATIONS
-    }:
-        return  # Dispatcher requires a verified owner and refuses runtime escalation.
-    from stackos.operations.browser import operation_specs as browser_specs
-
-    if method == "POST" and path in {
-        f"/api/v1/operations/{spec.name}/call" for spec in browser_specs()
-    }:
-        # Server handlers own metadata only; dispatcher retains owner/grant checks.
-        return
     if path == "/api/v1/projects" and method in {"GET", "POST"}:
         return
     if path == "/api/v1/context/timeline/stream" and method == "GET":
         return  # Each poll rechecks login and scopes events/usage to owned projects.
-    if method == "POST" and path in {
-        f"/api/v1/operations/schedule.{name}/call" for name in ("set", "toggle", "remove")
-    }:
-        return  # Shared schedule repository checks owner, target and existing grants.
-    if method == "POST" and path == "/api/v1/operations/tracker.startDelivery/call":
-        return  # Verified-owner admission is distinct from standalone UI-token policy.
-    if method == "POST" and path == "/api/v1/operations/artifact.upload/call":
-        return  # Shared dispatcher checks owner/grant and returns 422 multipart guidance.
     if method == "POST" and (upload_match := _FILE_UPLOAD.fullmatch(path)) is not None:
         try:
             authorize_project_refs(session, upload_match.groupdict())
         except RepositoryError as exc:
             raise HTTPException(exc.http_status, {"code": "project_access_denied"}) from None
-        return
-    if method == "POST" and path in {
-        f"/api/v1/operations/{name}/call" for name in PROJECT_PREPARATION_OPERATIONS
-    }:
-        # Existing setup and direct/step action policies, with no admin bypass.
-        # secret.set remains MCP-only and computer credentials remain restricted.
-        return
-    if method == "POST" and path in {
-        f"/api/v1/operations/{name}/call" for name in PLUGIN_ACTIVATION_OPERATIONS
-    }:
-        # Verified-owner plugin activation; dispatcher/permissions own grants and config_json fence.
-        return
-    # The dispatcher checks the exact operation and its persisted identifiers;
-    # verified login never creates local-admin or general mutation authority.
-    if (
-        _OPERATION_CALL.fullmatch(path)
-        and _ui_scope_for_request(
-            path, method, registry=getattr(request.app.state, "operation_registry", None)
-        )
-        is not None
-    ):
         return
     catalog_match = _CATALOG_READ.fullmatch(path) if method in {"GET", "HEAD"} else None
     match = (
@@ -180,11 +138,11 @@ async def authorize_stream_poll(
     if settings.process_role != "server":
         return True
     from stackos.auth import ServerAuth
-    from stackos.db.model_auth import UserSession
+    from stackos.repositories.user_sessions import UserSessionRepository
 
     bind_user_session(session, request, settings)
     try:
-        row = session.get(UserSession, request.state.user_session_digest)
+        row = UserSessionRepository(session).get_by_digest(request.state.user_session_digest)
         if row is None or row.expires_at <= time.time() or row.recovery:
             return False
         principal = request.state.principal

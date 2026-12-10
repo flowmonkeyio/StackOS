@@ -15,7 +15,9 @@ import json
 import os
 import secrets
 import stat
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,8 +26,7 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -40,6 +41,7 @@ from stackos.execution_context import (
     resolve_session_and_context,
 )
 from stackos.logging import get_logger, request_id_var
+from stackos.repositories.user_sessions import UserSessionRepository
 
 _log = get_logger("stackos.auth")
 
@@ -451,6 +453,75 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+class _PrincipalVerifyCache:
+    """Bounded, thread-safe short-TTL cache for Supabase principal verifications."""
+
+    def __init__(self, *, max_entries: int = 512) -> None:
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, tuple[float, UserPrincipal]] = OrderedDict()
+
+    @staticmethod
+    def key(
+        *,
+        environment_id: str,
+        server_url: str,
+        supabase_url: str,
+        access_token: str,
+    ) -> str:
+        raw = f"{environment_id}\0{server_url}\0{supabase_url}\0{access_token}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def get(self, cache_key: str) -> UserPrincipal | None:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._entries.get(cache_key)
+            if entry is None:
+                return None
+            expires_at, principal = entry
+            if expires_at <= now:
+                self._entries.pop(cache_key, None)
+                return None
+            self._entries.move_to_end(cache_key)
+            return principal
+
+    def put(self, cache_key: str, principal: UserPrincipal, *, ttl_seconds: float) -> None:
+        if ttl_seconds <= 0:
+            return
+        expires_at = time.monotonic() + ttl_seconds
+        with self._lock:
+            self._entries[cache_key] = (expires_at, principal)
+            self._entries.move_to_end(cache_key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def invalidate_key(self, cache_key: str) -> None:
+        with self._lock:
+            self._entries.pop(cache_key, None)
+
+    def invalidate_user(self, *, environment_id: str, user_id: str) -> None:
+        with self._lock:
+            stale = [
+                key
+                for key, (_exp, principal) in self._entries.items()
+                if principal.environment_id == environment_id and principal.user_id == user_id
+            ]
+            for key in stale:
+                self._entries.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_PRINCIPAL_VERIFY_CACHE = _PrincipalVerifyCache(max_entries=512)
+
+
+def clear_principal_verify_cache() -> None:
+    """Clear all cached Supabase principal verifications."""
+    _PRINCIPAL_VERIFY_CACHE.clear()
+
+
 def session_cookie_name(settings: Settings) -> str:
     # Cookies ignore ports. Bind both the name and persisted credential to the
     # exact selected origin, even when two environments share 127.0.0.1.
@@ -469,6 +540,25 @@ class ServerAuth:
             raise HTTPException(404, "user authentication requires the selected server")
         self.settings = settings
         self.session, self._ctx = resolve_session_and_context(session_or_ctx)
+        self.sessions = UserSessionRepository(session_or_ctx)
+
+    def _principal_cache_key(self, access_token: str) -> str:
+        return _PrincipalVerifyCache.key(
+            environment_id=self.settings.environment_id or "",
+            server_url=self.settings.server_url or "",
+            supabase_url=self.settings.supabase_url or "",
+            access_token=access_token,
+        )
+
+    def invalidate_principal_token(self, access_token: str) -> None:
+        if access_token:
+            _PRINCIPAL_VERIFY_CACHE.invalidate_key(self._principal_cache_key(access_token))
+
+    def invalidate_principal_user(self, user_id: str) -> None:
+        _PRINCIPAL_VERIFY_CACHE.invalidate_user(
+            environment_id=self.settings.environment_id or "",
+            user_id=user_id,
+        )
 
     async def call(
         self,
@@ -518,7 +608,14 @@ class ServerAuth:
         except (httpx.HTTPError, ValueError) as exc:
             raise HTTPException(503, {"code": "auth_unavailable", "retryable": True}) from exc
 
-    async def principal(self, access_token: str) -> UserPrincipal:
+    async def principal(self, access_token: str, *, bypass_cache: bool = False) -> UserPrincipal:
+        ttl = self.settings.auth_verify_cache_ttl_seconds
+        cache_key: str | None = None
+        if ttl > 0 and not bypass_cache and access_token:
+            cache_key = self._principal_cache_key(access_token)
+            cached = _PRINCIPAL_VERIFY_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
         user = await self.call("GET", "user", access_token=access_token)
         try:
             user_id = str(UUID(user["id"]))
@@ -526,7 +623,10 @@ class ServerAuth:
                 raise ValueError("email not verified")
         except (KeyError, ValueError, TypeError) as exc:
             raise HTTPException(401, {"code": "email_verification_required"}) from exc
-        return UserPrincipal(user_id, self.settings.environment_id or "")
+        verified = UserPrincipal(user_id, self.settings.environment_id or "")
+        if cache_key is not None:
+            _PRINCIPAL_VERIFY_CACHE.put(cache_key, verified, ttl_seconds=ttl)
+        return verified
 
     def tokens(self, row: UserSession) -> dict[str, Any]:
         try:
@@ -542,25 +642,42 @@ class ServerAuth:
         except (CryptoError, ValueError) as exc:
             raise HTTPException(401, {"code": "session_invalid_sign_in_required"}) from exc
 
-    def save_tokens(self, row: UserSession, tokens: dict[str, Any]) -> None:
-        row.encrypted_payload, row.nonce = encrypt(
+    def _encrypt_tokens(
+        self,
+        *,
+        environment_id: str,
+        server_origin: str,
+        token_digest: str,
+        tokens: dict[str, Any],
+    ) -> tuple[bytes, bytes]:
+        return encrypt(
             json.dumps(tokens).encode(),
             project_id=None,
-            kind=f"user-session:{row.environment_id}:{row.server_origin}:{row.token_digest}",
+            kind=f"user-session:{environment_id}:{server_origin}:{token_digest}",
             seed=load_seed(self.settings.seed_path),
         )
-        self.session.add(row)
-        self.session.commit()
+
+    def save_tokens(self, row: UserSession, tokens: dict[str, Any]) -> None:
+        encrypted_payload, nonce = self._encrypt_tokens(
+            environment_id=row.environment_id,
+            server_origin=row.server_origin,
+            token_digest=row.token_digest,
+            tokens=tokens,
+        )
+        self.sessions.update_tokens(row, encrypted_payload=encrypted_payload, nonce=nonce)
 
     async def renew(self, row: UserSession) -> UserPrincipal:
         """Rotate credentials for an already resolved, locked server session."""
         saved = self.tokens(row)
+        old_access_token = saved.get("access_token", "")
+        if isinstance(old_access_token, str) and old_access_token:
+            self.invalidate_principal_token(old_access_token)
         tokens = await self.call(
             "POST",
             "token?grant_type=refresh_token",
             payload={"refresh_token": saved["refresh_token"]},
         )
-        principal = await self.principal(tokens.get("access_token", ""))
+        principal = await self.principal(tokens.get("access_token", ""), bypass_cache=True)
         if principal.user_id != row.user_id:
             raise HTTPException(401, {"code": "session_invalid"})
         if row.expires_at <= time.time():
@@ -583,37 +700,33 @@ class ServerAuth:
         recovery: bool = False,
         previous_cookie: str | None = None,
     ) -> dict[str, Any]:
-        principal = await self.principal(tokens.get("access_token", ""))
+        principal = await self.principal(tokens.get("access_token", ""), bypass_cache=True)
         if not tokens.get("refresh_token"):
             raise HTTPException(401, {"code": "session_missing"})
         opaque, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-        row = UserSession(
-            token_digest=_digest(opaque),
+        token_digest = _digest(opaque)
+        server_origin = self.settings.server_url or ""
+        encrypted_payload, nonce = self._encrypt_tokens(
             environment_id=principal.environment_id,
-            server_origin=self.settings.server_url or "",
-            user_id=principal.user_id,
-            csrf_digest=_digest(csrf),
-            encrypted_payload=b"",
-            nonce=b"",
-            expires_at=int(time.time()) + (900 if recovery else 604800),
-            recovery=recovery,
-        )
-        if previous_cookie:
-            for previous in self.lock_rows(
-                select(UserSession).where(
-                    col(UserSession.token_digest) == _digest(previous_cookie),
-                    col(UserSession.environment_id) == principal.environment_id,
-                    col(UserSession.server_origin) == row.server_origin,
-                )
-            ):
-                self.session.delete(previous)
-        self.save_tokens(
-            row,
-            {
+            server_origin=server_origin,
+            token_digest=token_digest,
+            tokens={
                 "access_token": tokens["access_token"],
                 "refresh_token": tokens["refresh_token"],
                 "csrf": csrf,
             },
+        )
+        self.sessions.create(
+            token_digest=token_digest,
+            environment_id=principal.environment_id,
+            server_origin=server_origin,
+            user_id=principal.user_id,
+            csrf_digest=_digest(csrf),
+            encrypted_payload=encrypted_payload,
+            nonce=nonce,
+            expires_at=int(time.time()) + (900 if recovery else 604800),
+            recovery=recovery,
+            replace_digest=_digest(previous_cookie) if previous_cookie else None,
         )
         response.set_cookie(
             session_cookie_name(self.settings),
@@ -633,9 +746,12 @@ class ServerAuth:
 
     def resolve(self, request: Request, *, lock: bool = False) -> UserSession:
         value = request.cookies.get(session_cookie_name(self.settings), "")
-        query = select(UserSession).where(UserSession.token_digest == _digest(value))
-        rows = self.lock_rows(query) if lock else list(self.session.exec(query).all())
-        row = rows[0] if rows else None
+        token_digest = _digest(value)
+        if lock:
+            rows = self.sessions.lock_by_digest(token_digest)
+            row = rows[0] if rows else None
+        else:
+            row = self.sessions.get_by_digest(token_digest)
         if (
             row is None
             or row.environment_id != self.settings.environment_id
@@ -646,22 +762,7 @@ class ServerAuth:
         return row
 
     def lock_rows(self, query: Any) -> list[UserSession]:
-        # No synchronous lock wait while this async caller holds a lock over a
-        # provider await. The same rule covers refresh, logout, login replacement
-        # and recovery revocation, rather than only the first observed caller.
-        try:
-            # A preceding unlocked read may already be in this Session's identity
-            # map. Reload after locking so renewal cannot reuse stale credentials.
-            return list(
-                self.session.exec(
-                    query.with_for_update(nowait=True).execution_options(populate_existing=True)
-                ).all()
-            )
-        except OperationalError as exc:
-            self.session.rollback()
-            if getattr(exc.orig, "sqlstate", None) == "55P03":
-                raise HTTPException(409, {"code": "session_busy", "retryable": True}) from exc
-            raise
+        return self.sessions.lock_rows(query)
 
     def csrf(self, request: Request, row: UserSession) -> None:
         check_server_origin(request, self.settings, required=True)

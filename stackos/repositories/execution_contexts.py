@@ -22,7 +22,6 @@ from stackos.db.models import (
     ExecutionContextArtifact,
     ExecutionContextLink,
     Plugin,
-    Project,
     Provider,
 )
 from stackos.generated_inventory import (
@@ -262,6 +261,10 @@ class ExecutionContextRepository(BaseRepository):
         limit: int | None = None,
         after_id: int | None = None,
     ) -> Page[ExecutionContextOut]:
+        from stackos.repositories.project_access import user_principal
+
+        if user_principal(self._s) is not None:
+            self._require_project(project_id)
         n = _normalise_limit(limit)
         filters: list[Any] = [col(ExecutionContext.project_id) == project_id]
         if plugin_slug is not None:
@@ -732,8 +735,12 @@ class ExecutionContextRepository(BaseRepository):
         )
 
     def _row(self, *, context_ref: str, project_id: int) -> ExecutionContext:
+        from stackos.repositories.project_access import user_principal
+
         if project_id is None:
             raise ValidationError("project_id is required for execution context lookup")
+        if user_principal(self._s) is not None:
+            self._require_project(project_id)
         ref = _clean_required(context_ref, "context_ref")
         filters: list[Any] = [
             col(ExecutionContext.project_id) == project_id,
@@ -775,8 +782,9 @@ class ExecutionContextRepository(BaseRepository):
         )
 
     def _require_project(self, project_id: int) -> None:
-        if self._s.get(Project, project_id) is None:
-            raise NotFoundError(f"project {project_id} not found")
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._s, project_id)
 
     def _manifest_for_ref(
         self,

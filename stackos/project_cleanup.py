@@ -49,7 +49,8 @@ from stackos.db.models import (
 )
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import usage_executions
-from stackos.repositories.base import ConflictError, ValidationError
+from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
+from stackos.repositories.project_access import project_owner_filter, require_project
 from stackos.repositories.projects import ScheduledJobRepository
 
 
@@ -110,7 +111,9 @@ class ProjectCleanupService:
             # removes the project identity before retiring the pathname, so a
             # stale retry cannot recreate the lock after that commit.
             self.session.exec(
-                update(Project).where(col(Project.id) == project_id).values(id=Project.id)
+                update(Project)
+                .where(col(Project.id) == project_id, project_owner_filter(self.session))
+                .values(id=Project.id)
             )
             row = self._project(project_id)
             if row is None:
@@ -218,9 +221,13 @@ class ProjectCleanupService:
         )
 
     def _project(self, project_id: int) -> Project | None:
+        try:
+            require_project(self.session, project_id)
+        except NotFoundError:
+            return None
         return self.session.exec(
             select(Project)
-            .where(Project.id == project_id)
+            .where(Project.id == project_id, project_owner_filter(self.session))
             .execution_options(populate_existing=True)
         ).first()
 

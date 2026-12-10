@@ -7,8 +7,9 @@ import secrets as stdlib_secrets
 from sqlmodel import select
 
 from stackos.crypto.aes_gcm import decrypt, encrypt
-from stackos.db.models import PayloadSecret, Project
+from stackos.db.models import PayloadSecret
 from stackos.repositories.base import BaseRepository, ValidationError
+from stackos.repositories.project_access import require_project, user_principal
 
 _VALUE_TYPE = "string"
 _REF_PREFIX = "secret_"
@@ -22,11 +23,7 @@ class PayloadSecretRepository(BaseRepository):
     """Create opaque refs and resolve them only for the shared action runtime."""
 
     def set(self, *, project_id: int, value: str) -> PayloadSecret:
-        if self._s.get(Project, project_id) is None:
-            raise ValidationError(
-                "project does not exist",
-                data={"project_id": project_id},
-            )
+        require_project(self._s, project_id)
         if not isinstance(value, str):
             raise ValidationError("payload secret value must be a string")
         if not value:
@@ -66,6 +63,8 @@ class PayloadSecretRepository(BaseRepository):
         return plaintext.decode("utf-8")
 
     def _row(self, *, project_id: int, secret_ref: str) -> PayloadSecret | None:
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         return self._s.exec(
             select(PayloadSecret).where(
                 PayloadSecret.project_id == project_id,

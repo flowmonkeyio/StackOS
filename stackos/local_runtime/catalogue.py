@@ -9,7 +9,8 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse, Response
 
-from stackos.cli.server_session import (
+from stackos.config import Settings
+from stackos.local_runtime.server_session import (
     CONTENT_PATH,
     SCHEDULE_PATHS,
     WORK_OPERATION_PATHS,
@@ -21,7 +22,6 @@ from stackos.cli.server_session import (
     catalogue_work_operation_arguments,
     parse_catalogue_artifact_file_path,
 )
-from stackos.config import Settings
 from stackos.logging import request_id_var
 from stackos.validation_errors import is_safe_request_id
 

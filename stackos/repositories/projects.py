@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 from pydantic import ValidationError as SchemaValidationError
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, func, or_, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from stackos.db.models import (
@@ -266,7 +267,7 @@ class ProjectRepository(BaseRepository):
     ) -> Envelope[ProjectOut]:
         from stackos.mcp.errors import ToolNotGrantedError
 
-        from .project_access import server_environment_id, user_principal
+        from .project_access import project_owner_filter, server_environment_id, user_principal
 
         principal = user_principal(self._s)
         if server_environment_id(self._s) is not None and principal is None:
@@ -274,14 +275,21 @@ class ProjectRepository(BaseRepository):
         name = validate_project_name(name)
         self._lock_order()
         now = _utcnow()
-        if self._s.exec(select(Project.id).where(Project.slug == slug)).first() is not None:
+        owner_scope = project_owner_filter(self._s)
+        if (
+            self._s.exec(select(Project.id).where(Project.slug == slug, owner_scope)).first()
+            is not None
+        ):
             raise ConflictError(f"project slug {slug!r} already exists")
+        next_order = (
+            self._s.exec(select(func.max(Project.order_index)).where(owner_scope)).one() or 0
+        ) + 1
         row = Project(
             owner_user_id=principal.user_id if principal is not None else None,
             environment_id=principal.environment_id if principal is not None else None,
             slug=slug,
             name=name,
-            order_index=(self._s.exec(select(func.max(Project.order_index))).one() or 0) + 1,
+            order_index=next_order,
             domain=domain,
             niche=niche,
             locale=locale,
@@ -291,7 +299,11 @@ class ProjectRepository(BaseRepository):
             updated_at=now,
         )
         self._s.add(row)
-        self._s.commit()
+        try:
+            self._s.commit()
+        except IntegrityError as exc:
+            self._s.rollback()
+            raise ConflictError(f"project slug {slug!r} already exists") from exc
         self._s.refresh(row)
         return Envelope(data=self._out(row), project_id=row.id)
 
@@ -302,6 +314,10 @@ class ProjectRepository(BaseRepository):
     def _workspace_binding_index(
         self,
     ) -> tuple[dict[int, WorkspaceBinding], set[int], dict[Path, set[int]]]:
+        from .project_access import user_principal
+
+        if user_principal(self._s) is not None:
+            return {}, set(), {}
         bindings = self._s.exec(select(WorkspaceBinding)).all()
         by_id: dict[int, WorkspaceBinding] = {}
         projects_with_dir: set[int] = set()
@@ -331,7 +347,19 @@ class ProjectRepository(BaseRepository):
         _binding_index: tuple[dict[int, WorkspaceBinding], set[int], dict[Path, set[int]]]
         | None = None,
     ) -> ProjectOut:
+        from .project_access import user_principal
+
         out = ProjectOut.model_validate(row)
+        if user_principal(self._s) is not None:
+            return out.model_copy(
+                update={
+                    "project_folder_status": "directoryless",
+                    "project_folder_issue": (
+                        "This project has no local folder. Local agent files are unavailable; "
+                        "projects without a local folder can continue using other features."
+                    ),
+                }
+            )
         setup = (
             "Ask your setup agent to select this project's folder once from its existing "
             "workspace bindings in project setup. "
@@ -613,9 +641,20 @@ class ProjectRepository(BaseRepository):
     def _lock_order(self) -> None:
         # Serialize read/modify/write with moves and appends, including callers
         # whose dispatcher already owns a write transaction for idempotency.
+        from .project_access import user_principal
+
         connection = self._s.connection()
         if connection.dialect.name == "postgresql":
-            connection.exec_driver_sql("LOCK TABLE projects IN SHARE ROW EXCLUSIVE MODE")
+            principal = user_principal(self._s)
+            lock_key = (
+                f"projects:order:{principal.environment_id}:{principal.user_id}"
+                if principal is not None
+                else "projects:order:standalone"
+            )
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": lock_key},
+            )
         else:
             driver = connection.connection.driver_connection
             assert driver is not None
@@ -761,7 +800,14 @@ class IntegrationCredentialRepository(BaseRepository):
 class IntegrationBudgetRepository(BaseRepository):
     """Project-scoped cost and rate budget rows for tool connectors."""
 
+    def _require_tenant_project(self, project_id: int) -> None:
+        from .project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
+
     def list(self, project_id: int) -> list[IntegrationBudgetOut]:
+        self._require_tenant_project(project_id)
         rows = self._s.exec(
             select(IntegrationBudget)
             .where(col(IntegrationBudget.project_id) == project_id)
@@ -782,6 +828,7 @@ class IntegrationBudgetRepository(BaseRepository):
         alert_threshold_pct: int = 80,
         qps: float = 1.0,
     ) -> Envelope[IntegrationBudgetOut]:
+        self._require_tenant_project(project_id)
         now = _utcnow()
         row = self._s.exec(
             select(IntegrationBudget).where(
@@ -846,6 +893,7 @@ class IntegrationBudgetRepository(BaseRepository):
         return Envelope(data=IntegrationBudgetOut.model_validate(row), project_id=project_id)
 
     def _row(self, project_id: int, kind: str) -> IntegrationBudget:
+        self._require_tenant_project(project_id)
         row = self._s.exec(
             select(IntegrationBudget).where(
                 IntegrationBudget.project_id == project_id,
@@ -863,7 +911,14 @@ class IntegrationBudgetRepository(BaseRepository):
 class ScheduledJobRepository(BaseRepository):
     """Canonical project schedule configuration and linked execution projection."""
 
+    def _require_tenant_project(self, project_id: int) -> None:
+        from .project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
+
     def list(self, project_id: int) -> list[ScheduledJobOut]:
+        self._require_tenant_project(project_id)
         rows = self._s.exec(
             select(ScheduledJob)
             .where(ScheduledJob.project_id == project_id)
@@ -969,6 +1024,7 @@ class ScheduledJobRepository(BaseRepository):
         return Envelope(data=self._out(row), project_id=project_id)
 
     def _get(self, project_id: int, job_id: int) -> ScheduledJob:
+        self._require_tenant_project(project_id)
         row = self._s.get(ScheduledJob, job_id)
         if row is None or row.project_id != project_id:
             raise NotFoundError(

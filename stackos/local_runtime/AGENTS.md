@@ -21,8 +21,16 @@ Read with the [root guide](../../AGENTS.md),
 - [`service.py`](service.py) owns the local execution service FastAPI lifespan
   (`configure_logging`, availability forwarding, and `consume_invocations`
   worker supervision).
+- [`server_session.py`](server_session.py) owns `ServerSession`, `NativeSession`,
+  `DownloadedFile`, catalogue argument validators, and controlled upstream error
+  mapping (preserving `401`/`403`/`404`/`422`/`429` structured middleware codes
+  such as `project_access_denied`, `owner_boundary_required`, `csrf_failed`,
+  `origin_failed`, `runtime_scope_denied`, `password_reset_required`, and
+  `ambiguous_identifier`, and sharing active-content download sanitization from
+  [`../artifacts/files.py`](../artifacts/files.py)). [`../cli/server_session.py`](../cli/server_session.py)
+  is a compatibility alias only so `local_runtime` never depends on `stackos.cli`.
 - [`catalogue.py`](catalogue.py) owns the finite same-origin Desktop Catalogue
-  adapter over [`../cli/server_session.py`](../cli/server_session.py).
+  adapter over [`server_session.py`](server_session.py).
 - [`exchange.py`](exchange.py), [`native.py`](native.py), [`source.py`](source.py),
   and [`browser.py`](browser.py) own server-side in-memory invocation handoff,
   native harness launch guards, source validation, and local browser bridging.
@@ -42,7 +50,11 @@ Read with the [root guide](../../AGENTS.md),
   only — never credentials, local secrets, or raw exception messages.
 - Forward only validated, non-secret correlation headers (`X-Request-Id` /
   `X-Trace-Id`) upstream through `ServerSession`; never weaken catalogue
-  response header scrubbing or session fencing.
+  response header scrubbing (`X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: sandbox`, `Referrer-Policy: no-referrer`) or session
+  fencing. Persist private local files (`client-session.json`, runtime PID
+  metadata, tokens) atomically with mode `0600` via
+  [`../security_files.py`](../security_files.py).
 
 ## Focused Verification
 

@@ -163,6 +163,10 @@ class BrowserRepository(BaseRepository):
         )
 
     def get_profile(self, *, project_id: int, profile_ref: str) -> BrowserProfile:
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         row = self._s.exec(
             select(BrowserProfile).where(
                 col(BrowserProfile.project_id) == project_id,
@@ -274,6 +278,10 @@ class BrowserRepository(BaseRepository):
     def get_session(
         self, *, project_id: int, session_ref: str
     ) -> tuple[BrowserSession, BrowserProfile]:
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         row = self._s.exec(
             select(BrowserSession, BrowserProfile)
             .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
@@ -298,6 +306,10 @@ class BrowserRepository(BaseRepository):
         include_native_cli: bool = False,
         native_cli: dict[str, Any] | None = None,
     ) -> BrowserSessionOut:
+        from stackos.repositories.project_access import require_project, user_principal
+
+        if user_principal(self._s) is not None:
+            require_project(self._s, session_row.project_id)
         if profile is None:
             profile = self._s.get(BrowserProfile, session_row.profile_id)
             if profile is None:

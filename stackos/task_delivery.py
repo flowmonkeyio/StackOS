@@ -3815,11 +3815,19 @@ def delivery_capacity(
 ) -> dict[str, Any]:
     """One consolidated scalar read for all projects, or the selected project."""
     from stackos.db.models import Project, TaskDeliveryCapacity
+    from stackos.repositories.project_access import (
+        project_owner_filter,
+        require_project,
+        user_principal,
+    )
     from stackos.repositories.project_setup import ProjectSetupRepository
     from stackos.task_capacity import DEFAULT_TASK_CAPACITY, MAX_TASK_CAPACITY
 
     with managed_launch_lock:
         identity = _admission_id(scheduler)
+        principal = user_principal(session)
+        if principal is not None and project_id is not None:
+            require_project(session, project_id)
         query = (
             select(
                 Project.id,
@@ -3832,45 +3840,57 @@ def delivery_capacity(
             )
             .order_by(col(Project.id))
         )
+        if principal is not None:
+            query = query.where(project_owner_filter(session))
         if project_id is not None:
             query = query.where(Project.id == project_id)
         projects = session.execute(query).all()
         if project_id is not None and not projects:
             raise NotFoundError("Project not found", data={"project_id": project_id})
+        owned_project_ids = [int(owner) for owner, *_ in projects if owner is not None]
+        owned_project_id_set = set(owned_project_ids)
         reserved = func.coalesce(
             col(TrackerTask.metadata_json)["delivery"]["slot_reserved"].as_boolean(), False
         ).is_(True)
         queued = col(TrackerTask.metadata_json)["delivery"]["status"].as_string() == "queued"
-        counts_query = (
-            select(
-                TrackerTask.project_id,
-                func.sum(case((reserved, 1), else_=0)),
-                func.sum(case((and_(queued, ~reserved), 1), else_=0)),
-            )
-            .where(
-                or_(
-                    col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string()
-                    == identity,
-                    and_(
-                        reserved,
-                        col(TrackerTask.metadata_json)["delivery"]["continuation_intent"][
-                            "status"
-                        ].as_string()
-                        == "held",
-                    ),
+        counts: dict[int, list[int]] = {}
+        if principal is None or owned_project_ids:
+            counts_query = (
+                select(
+                    TrackerTask.project_id,
+                    func.sum(case((reserved, 1), else_=0)),
+                    func.sum(case((and_(queued, ~reserved), 1), else_=0)),
                 )
+                .where(
+                    or_(
+                        col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string()
+                        == identity,
+                        and_(
+                            reserved,
+                            col(TrackerTask.metadata_json)["delivery"]["continuation_intent"][
+                                "status"
+                            ].as_string()
+                            == "held",
+                        ),
+                    )
+                )
+                .group_by(col(TrackerTask.project_id))
             )
-            .group_by(col(TrackerTask.project_id))
-        )
-        if project_id is not None:
-            counts_query = counts_query.where(TrackerTask.project_id == project_id)
-        counts = {
-            owner: [running, waiting]
-            for owner, running, waiting in session.exec(counts_query).all()
-        }
+            if project_id is not None:
+                counts_query = counts_query.where(TrackerTask.project_id == project_id)
+            elif principal is not None:
+                counts_query = counts_query.where(
+                    col(TrackerTask.project_id).in_(owned_project_ids)
+                )
+            counts = {
+                owner: [running, waiting]
+                for owner, running, waiting in session.exec(counts_query).all()
+            }
         # The existing setup owner validates only live ownership scalars, once.
         # Reserved callbacks from a previous daemon remain fenced until retired.
         for state in ProjectSetupRepository(session).managed_admissions(project_id=project_id):
+            if principal is not None and state.project_id not in owned_project_id_set:
+                continue
             totals = counts.setdefault(state.project_id, [0, 0])
             totals[0] += state.slot_reserved
             totals[1] += (

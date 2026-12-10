@@ -114,25 +114,52 @@ owns validation and enablement; the console does not receive agent grants.
 `plugin.disable` and legacy plugin write routes remain daemon-admin only.
 
 
-On a selected online server, the shared dispatcher checks the verified principal
-against persisted project ownership before grants, handlers or idempotent replay.
-Admitted child IDs resolve their stored project; supplying another project ID
-does not override it. Project list/portfolio discovery includes only the current
-user's environment-owned projects. Other state operations require one owned
-project scope, explicitly or through an admitted persisted child. Resolved
-implicit scope is passed into the validated query input before pagination and
-counting; operations that cannot carry that project scope are refused. Payload
-JSON does not select authority. The finite setup boundary admits owned tracker
-preparation, run-plan validation/creation/start and granted step calls, workflow
-catalog/extension and preset discovery, and action discovery/validation/execution.
-Nested tracker list targets, workflow provenance and plan snapshot IDs are
-checked before mutation. Workflow tasks are created by `runPlan.create` through
-its existing mirror owner; direct `tracker.createTask` prepares manual work.
-Catalog calls cannot select a server `repo_root`;
-repository overlays stay local. Global administration and unadapted operations
-remain denied.
+On a selected online server, every registered `OperationSpec` carries an explicit
+declarative `ServerAccessPolicy` (validated at registry build time in
+`stackos/operations/access_policy.py` and enforced by `OperationAccessEvaluator`).
+REST perimeter admission (`stackos/api/project_access.py`), argument fences
+(`stackos/api/operations.py`), dispatcher preflight (`stackos/operations/dispatcher.py`),
+persisted project ownership (`stackos/repositories/project_access.py`), and
+context-aware call grants (`stackos/mcp/permissions.py`) all delegate to that
+single evaluator so adapters cannot drift out of sync:
 
-Selected-server REST/CLI clients use these existing preparation operations and
+- Policy modes: `public_contract`, `project_discovery`, `project_scoped`,
+  `direct_owner_only` (direct verified-user REST without `run_token`, including
+  `plugin.enable` with `forbid_argument_keys=("config_json",)`, `plugin.disable`,
+  `tracker.updateTaskContent`, `tracker.startDelivery`, and owner-only
+  `localRuntime.{authorize,list,reconcile}`), `runtime_shared`
+  (`localRuntime.{status,revoke}`), `runtime_exchange`
+  (`localRuntime.{poll,report}`), `account_scoped`, and `standalone_only`
+  (failing closed on server mode, while preserving structured `BackupError`
+  responses for `backup.*`).
+- All server-authorized operations (including `project.create`, `account.*`,
+  `connection.{attach,detach}`, `resource.upsert`, `artifact.*`,
+  `context.snapshot`, `learning.{create,update}`, `experiment.*`,
+  `decision.record`, and `run.abort`) are admitted through
+  `POST /api/v1/operations/{name}/call` (`stackos ops call`) under the same
+  ownership and run/step grant checks as MCP. REST read perimeter also admits
+  owner-scoped `GET/HEAD /api/v1/projects/{id}/artifacts` and
+  `GET/HEAD /api/v1/resources?project_id={id}`.
+- Admitted child IDs resolve their stored project; supplying another project ID
+  does not override it. Project list/portfolio discovery includes only the current
+  user's environment-owned projects. Other state operations require one owned
+  project scope, explicitly or through an admitted persisted child. Resolved
+  implicit scope is passed into the validated query input before pagination and
+  counting; operations that cannot carry that project scope are refused. Payload
+  JSON does not select authority. Nested tracker list targets, workflow provenance
+  and plan snapshot IDs are checked before mutation. Workflow tasks are created by
+  `runPlan.create` through its existing mirror owner; direct `tracker.createTask`
+  prepares manual work. Catalog calls cannot select a server `repo_root`;
+  repository overlays stay local. Global administration and unadapted operations
+  remain denied.
+- Transaction and idempotency safety: `OperationDispatcher` rolls back the
+  session on handler exceptions or cancellation before forgetting any
+  idempotency reservation, preventing partial uncommitted writes from being
+  committed during cleanup. `IdempotencyKeyRepository` validates deterministic
+  SHA-256 request digests on replay and converts concurrent duplicate inserts or
+  payload mismatches into deterministic `409 ConflictError`.
+
+Selected-server REST/CLI clients use these admitted operations and
 `action.run`/`action.execute` with the same owner and grant checks as MCP. Direct
 actions still need their existing confirmation/intent policy; workflow actions
 need the exact running step grant. Account attachment, payload-secret resolution,

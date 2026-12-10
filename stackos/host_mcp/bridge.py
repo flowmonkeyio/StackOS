@@ -114,6 +114,7 @@ def _bridge_context(command: Sequence[str]) -> tuple[list[str], dict[str, str | 
         "--port": str(Settings.model_fields["port"].default),
         "--data-dir": str(_default_data_dir()),
         "--state-dir": str(_default_state_dir()),
+        "--env-file": None,
         "--runtime": None,
         "--workspace-root": None,
     }

@@ -21,7 +21,11 @@ from sqlmodel import Session, col, or_, select
 from stackos.db.models import AgentSession, LocalRuntimeConnection, Project, WorkspaceBinding
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import BaseRepository, Envelope, NotFoundError, ValidationError
-from stackos.repositories.project_access import require_project, user_principal
+from stackos.repositories.project_access import (
+    project_owner_filter,
+    require_project,
+    user_principal,
+)
 from stackos.repositories.projects import ProjectOut, ProjectRepository
 from stackos.repositories.workspace_guidance import (
     _connect_required_next_step,
@@ -387,8 +391,7 @@ class WorkspaceRepository(BaseRepository):
         named_binding = _is_named_workspace_fingerprint(effective_fingerprint)
         if _is_filesystem_root_fingerprint(effective_fingerprint):
             raise ValidationError("workspace root must be a usable project directory")
-        if self._s.get(Project, project_id) is None:
-            raise NotFoundError(f"project {project_id} not found")
+        require_project(self._s, project_id)
 
         normalized_root = _normalize_path(last_known_root)
         if normalized_root is not None and not _is_usable_workspace_root(normalized_root):
@@ -413,6 +416,8 @@ class WorkspaceRepository(BaseRepository):
                 last_seen_at=now,
             )
         else:
+            if user_principal(self._s) is not None:
+                require_project(self._s, row.project_id)
             if row.project_id != project_id and not rebind_existing:
                 raise ValidationError(
                     "workspace is already bound to another project; "
@@ -629,17 +634,29 @@ class WorkspaceRepository(BaseRepository):
         if _is_filesystem_root_fingerprint(effective_fingerprint):
             effective_fingerprint = None
         if effective_fingerprint and not usable_cwd:
-            row = self._s.exec(
-                select(WorkspaceBinding).where(
-                    WorkspaceBinding.repo_fingerprint == effective_fingerprint
+            stmt = select(WorkspaceBinding).where(
+                WorkspaceBinding.repo_fingerprint == effective_fingerprint
+            )
+            if user_principal(self._s) is not None:
+                stmt = stmt.where(
+                    col(WorkspaceBinding.project_id).in_(
+                        select(Project.id).where(project_owner_filter(self._s))
+                    )
                 )
-            ).first()
+            row = self._s.exec(stmt).first()
         if row is None and usable_cwd:
-            rows = self._s.exec(
+            stmt = (
                 select(WorkspaceBinding)
                 .where(col(WorkspaceBinding.last_known_root).is_not(None))
                 .order_by(col(WorkspaceBinding.updated_at).desc())
-            ).all()
+            )
+            if user_principal(self._s) is not None:
+                stmt = stmt.where(
+                    col(WorkspaceBinding.project_id).in_(
+                        select(Project.id).where(project_owner_filter(self._s))
+                    )
+                )
+            rows = self._s.exec(stmt).all()
             matching = [
                 candidate
                 for candidate in rows
@@ -727,7 +744,15 @@ class WorkspaceRepository(BaseRepository):
     def list_bindings(self, project_id: int | None = None) -> list[WorkspaceBindingOut]:
         stmt = select(WorkspaceBinding)
         if project_id is not None:
+            if user_principal(self._s) is not None:
+                require_project(self._s, project_id)
             stmt = stmt.where(WorkspaceBinding.project_id == project_id)
+        elif user_principal(self._s) is not None:
+            stmt = stmt.where(
+                col(WorkspaceBinding.project_id).in_(
+                    select(Project.id).where(project_owner_filter(self._s))
+                )
+            )
         rows = self._s.exec(stmt.order_by(WorkspaceBinding.id.asc())).all()  # type: ignore[union-attr]
         return [_workspace_binding_out(row) for row in rows]
 
@@ -739,9 +764,13 @@ class WorkspaceRepository(BaseRepository):
         framework: str | None = None,
         content_model_json: dict[str, Any] | None = None,
     ) -> Envelope[WorkspaceBindingOut]:
+        if project_id is not None and user_principal(self._s) is not None:
+            require_project(self._s, project_id)
         row = self._s.get(WorkspaceBinding, binding_id)
         if row is None:
             raise NotFoundError(f"workspace binding {binding_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
         if project_id is not None and row.project_id != project_id:
             raise NotFoundError(
                 f"workspace binding {binding_id} not found in project {project_id}",
@@ -968,7 +997,7 @@ class WorkspaceRepository(BaseRepository):
         projects = self._s.exec(
             select(Project)
             .join(WorkspaceBinding, col(WorkspaceBinding.project_id) == col(Project.id))
-            .where(or_(*hints))
+            .where(or_(*hints), project_owner_filter(self._s))
             .distinct()
             .order_by(col(Project.id))
             .limit(10)
@@ -977,16 +1006,17 @@ class WorkspaceRepository(BaseRepository):
 
     def _named_workspace_candidates(self) -> list[NamedWorkspaceCandidateOut]:
         rows = self._s.exec(
-            select(WorkspaceBinding)
-            .where(col(WorkspaceBinding.repo_fingerprint).like(f"{_NAMED_WORKSPACE_PREFIX}%"))
+            select(WorkspaceBinding, Project)
+            .join(Project, col(WorkspaceBinding.project_id) == col(Project.id))
+            .where(
+                col(WorkspaceBinding.repo_fingerprint).like(f"{_NAMED_WORKSPACE_PREFIX}%"),
+                project_owner_filter(self._s),
+            )
             .order_by(col(WorkspaceBinding.updated_at).desc())
             .limit(10)
         ).all()
         candidates: list[NamedWorkspaceCandidateOut] = []
-        for row in rows:
-            project = self._s.get(Project, row.project_id)
-            if project is None:
-                continue
+        for row, project in rows:
             candidate = _named_workspace_candidate(binding=row, project=project)
             if candidate is not None:
                 candidates.append(candidate)
@@ -1024,7 +1054,9 @@ class WorkspaceRepository(BaseRepository):
                     True,
                 )
         if project_name:
-            rows = self._s.exec(select(Project).where(Project.name == project_name)).all()
+            rows = self._s.exec(
+                select(Project).where(Project.name == project_name, project_owner_filter(self._s))
+            ).all()
             if len(rows) == 1:
                 return ProjectOut.model_validate(rows[0]), False
             if len(rows) > 1:
@@ -1039,12 +1071,16 @@ class WorkspaceRepository(BaseRepository):
             raise ValidationError("project_name or project_slug is required")
         base_slug = _slugify(source_name)
         if project_name is None and repo_name is not None:
-            existing_slug = self._s.exec(select(Project).where(Project.slug == base_slug)).first()
+            existing_slug = self._s.exec(
+                select(Project).where(Project.slug == base_slug, project_owner_filter(self._s))
+            ).first()
             if existing_slug is not None:
                 return ProjectOut.model_validate(existing_slug), False
             candidate_names = {repo_name, _title_from_slug(base_slug)}
             existing_names = self._s.exec(
-                select(Project).where(col(Project.name).in_(candidate_names))
+                select(Project).where(
+                    col(Project.name).in_(candidate_names), project_owner_filter(self._s)
+                )
             ).all()
             if len(existing_names) == 1:
                 return ProjectOut.model_validate(existing_names[0]), False
@@ -1081,7 +1117,12 @@ class WorkspaceRepository(BaseRepository):
         return candidate
 
     def _project_slug_exists(self, slug: str) -> bool:
-        return self._s.exec(select(Project.id).where(Project.slug == slug)).first() is not None
+        return (
+            self._s.exec(
+                select(Project.id).where(Project.slug == slug, project_owner_filter(self._s))
+            ).first()
+            is not None
+        )
 
     def _protect_primary_root(self, row: WorkspaceBinding, new_root: str | None) -> None:
         if new_root is None or new_root == row.last_known_root:
@@ -1111,6 +1152,9 @@ class WorkspaceRepository(BaseRepository):
         row = self._s.get(WorkspaceBinding, binding_id)
         if row is None:
             raise NotFoundError(f"workspace binding {binding_id} not found")
+        if user_principal(self._s) is not None:
+            require_project(self._s, row.project_id)
+            require_project(self._s, project_id)
         self._protect_primary_root(row, last_known_root)
         if row.repo_fingerprint != repo_fingerprint:
             conflict = self._s.exec(
@@ -1120,6 +1164,8 @@ class WorkspaceRepository(BaseRepository):
                 )
             ).first()
             if conflict is not None:
+                if user_principal(self._s) is not None:
+                    require_project(self._s, conflict.project_id)
                 raise ValidationError(
                     "repo_fingerprint is already bound to another workspace binding"
                 )

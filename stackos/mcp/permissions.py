@@ -792,30 +792,23 @@ def _check_run_plan_dynamic_grant(tool_name: str, ctx: Any, parsed_arguments: An
         )
 
 
-def _reject_plugin_enable_config_json(parsed_arguments: Any) -> None:
-    if parsed_arguments is None:
-        raise ToolNotGrantedError(
-            "verified user plugin enablement requires validated arguments without config_json"
-        )
-    if isinstance(parsed_arguments, dict):
-        if "config_json" in parsed_arguments:
-            raise ToolNotGrantedError(
-                "verified user plugin enablement cannot change plugin configuration"
-            )
-        return
-    model_fields_set = getattr(parsed_arguments, "model_fields_set", None)
-    if isinstance(model_fields_set, set | frozenset):
-        if (
-            "config_json" in model_fields_set
-            or getattr(parsed_arguments, "config_json", None) is not None
-        ):
-            raise ToolNotGrantedError(
-                "verified user plugin enablement cannot change plugin configuration"
-            )
-        return
-    raise ToolNotGrantedError(
-        "verified user plugin enablement requires validated arguments without config_json"
-    )
+def _resolve_operation_registry(ctx: Any) -> Any | None:
+    extras = getattr(ctx, "extras", None)
+    if isinstance(extras, dict):
+        candidate = extras.get("operation_registry")
+        if candidate is not None:
+            return candidate
+    session = getattr(ctx, "session", None)
+    info = getattr(session, "info", None)
+    if isinstance(info, dict):
+        candidate = info.get("operation_registry")
+        if candidate is not None:
+            return candidate
+    if getattr(ctx, "principal", None) is not None:
+        from stackos.operations.registry import build_operation_registry
+
+        return build_operation_registry()
+    return None
 
 
 def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = None) -> None:
@@ -825,76 +818,10 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     generic mutation tools so a stored run plan, not agent discretion, defines
     what can be called.
     """
-    from stackos.repositories.project_access import PLUGIN_ACTIVATION_OPERATIONS, user_principal
+    from stackos.operations.access_policy import OperationAccessEvaluator
 
-    if tool_name in PLUGIN_ACTIVATION_OPERATIONS and ctx.principal is not None:
-        settings = ctx.extras.get("settings")
-        principal = user_principal(ctx.session)
-        if (
-            principal is None
-            or ctx.principal != principal
-            or settings is None
-            or settings.process_role != "server"
-            or settings.environment_id != principal.environment_id
-            or ctx.extras.get("surface") != "rest"
-            or ctx.extras.get("auth_scope") != "verified-user"
-            or ctx.run_token is not None
-            or getattr(ctx, "run", None) is not None
-            or ctx.session.info.get("local_runtime_connection_id") is not None
-        ):
-            raise ToolNotGrantedError("plugin activation requires direct verified owner authority")
-        if tool_name == "plugin.enable":
-            _reject_plugin_enable_config_json(parsed_arguments)
-        return
-    if tool_name == "tracker.updateTaskContent":
-        settings = ctx.extras.get("settings")
-        principal = user_principal(ctx.session)
-        if (
-            principal is None
-            or ctx.principal != principal
-            or settings is None
-            or settings.process_role != "server"
-            or settings.environment_id != principal.environment_id
-            or ctx.extras.get("surface") != "rest"
-            or ctx.extras.get("auth_scope") != "verified-user"
-            or ctx.run_token is not None
-            or ctx.session.info.get("local_runtime_connection_id") is not None
-        ):
-            raise ToolNotGrantedError("task content requires direct verified owner authority")
-        return
-    from stackos.auth_providers.repository.access import ACCOUNT_SETUP_OPERATIONS
-
-    if tool_name in ACCOUNT_SETUP_OPERATIONS and ctx.principal is not None:
-        if (
-            ctx.extras.get("surface") != "rest"
-            or ctx.extras.get("auth_scope") != "verified-user"
-            or ctx.run_token is not None
-        ):
-            raise ToolNotGrantedError("Account setup requires direct verified owner authority")
-        return
-    from stackos.operations.local_runtime import (
-        CONNECTION_OPERATIONS,
-        EXCHANGE_OPERATIONS,
-        RUNTIME_OPERATIONS,
-    )
-
-    if tool_name in CONNECTION_OPERATIONS:
-        arguments = _model_to_dict(parsed_arguments)
-        settings = ctx.extras.get("settings")
-        scope = ctx.extras.get("auth_scope")
-        if (
-            ctx.principal is None
-            or settings is None
-            or settings.process_role != "server"
-            or ctx.extras.get("surface") != "rest"
-            or scope not in {"verified-user", "local-runtime"}
-            or (scope == "local-runtime" and tool_name not in RUNTIME_OPERATIONS)
-            or (tool_name in EXCHANGE_OPERATIONS and scope != "local-runtime")
-            or ctx.run_token is not None
-            or arguments.get("idempotency_key") is not None
-            or arguments.get("expected_etag") is not None
-        ):
-            raise ToolNotGrantedError("computer setup requires direct verified owner authority")
+    registry = _resolve_operation_registry(ctx)
+    if OperationAccessEvaluator(registry).authorize_call_context(tool_name, ctx, parsed_arguments):
         return
     skill_name = getattr(ctx, "skill_name", INVALID_SKILL)
     check_grant(tool_name, skill_name)

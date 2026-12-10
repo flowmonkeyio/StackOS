@@ -21,6 +21,22 @@ from python_multipart.multipart import MultipartParser, parse_options_header
 from sqlmodel import Session
 
 from stackos.artifacts import redact_secrets
+from stackos.artifacts.download_headers import (
+    _MIME_TYPE_RE,
+    _has_control_chars,
+)
+from stackos.artifacts.download_headers import (
+    UNSAFE_DOWNLOAD_CONTENT_TYPES as UNSAFE_DOWNLOAD_CONTENT_TYPES,
+)
+from stackos.artifacts.download_headers import (
+    safe_download_headers as safe_download_headers,
+)
+from stackos.artifacts.download_headers import (
+    sanitize_download_disposition as sanitize_download_disposition,
+)
+from stackos.artifacts.download_headers import (
+    sanitize_download_media_type as sanitize_download_media_type,
+)
 from stackos.auth import check_server_origin
 from stackos.config import Settings
 from stackos.db.models import ActionCall, Artifact
@@ -65,10 +81,6 @@ _ALLOWED_UPLOAD_FIELDS = frozenset(
 )
 _SAFE_EXTENSION_RE = re.compile(r"[A-Za-z0-9]{1,16}", re.ASCII)
 _SHA256_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
-_MIME_TYPE_RE = re.compile(
-    r"[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,95}",
-    re.ASCII,
-)
 
 
 class UploadTooLargeError(Exception):
@@ -317,10 +329,6 @@ def _sanitize_part_mime_type(raw_ct: bytes | None) -> str:
     if candidate.isascii() and _MIME_TYPE_RE.fullmatch(candidate) and len(candidate) <= 160:
         return candidate
     return "application/octet-stream"
-
-
-def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
 def _parse_non_negative_int(value: str, *, field: str, max_value: int = _MAX_DB_INT32) -> int:

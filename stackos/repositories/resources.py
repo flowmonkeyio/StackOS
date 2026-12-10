@@ -200,6 +200,8 @@ class ResourceRepository(BaseRepository):
         return self._resource_out(resource, plugin)
 
     def get_record(self, record_id: int) -> ResourceRecordOut:
+        from stackos.repositories.project_access import require_project, user_principal
+
         self._sync_catalog()
         row = self._s.exec(
             select(ResourceRecord, Resource, Plugin)
@@ -210,6 +212,8 @@ class ResourceRepository(BaseRepository):
         if row is None:
             raise NotFoundError(f"resource record {record_id} not found")
         record, resource, plugin = row
+        if user_principal(self._s) is not None:
+            require_project(self._s, record.project_id)
         return self._record_out(record, resource, plugin)
 
     def query_records(
