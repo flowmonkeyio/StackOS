@@ -151,6 +151,15 @@ test alone cannot prove that wiring. Use the existing UI checks and selected
 browser proof where rendering or interaction changes, with the independent
 guards in `ui/src/design/DESIGN.md`.
 
+For relative-date assertions, control the clock explicitly and restore it after
+the test; avoid dates whose expected meaning changes with the wall clock. Scope
+fake timers so unrelated asynchronous work can still complete. Streaming request
+mocks must model the consumer's lifetime: keep an open stream pending until its
+owned abort/unmount, or control and assert reconnect timing when EOF is the case
+under test. Clean up mounted components, requests and timers so work cannot leak
+into another test. Use the maintained SchedulesTab and HomeView cases as local
+examples; a passing assertion before a leaked timer fires is not complete proof.
+
 Lifecycle source tests use disposable HOME, data/state directories and explicit
 host/port settings before invoking the real caller. A sandbox HOME alone does
 not isolate a probe that still targets the installed daemon. For an absent
@@ -175,6 +184,7 @@ During test design or planning, pick the row that matches the changed behavior. 
 
 | When changing | Decisive observation | Maintained checks |
 | --- | --- | --- |
+| FastAPI routes, methods or schemas | Run `make gen-types`, review and commit the resulting `ui/src/api.ts` change with its producer, or record that regeneration produced no diff. Execute `.venv/bin/pytest tests/unit/test_ui_api_contract.py -q`; separately check affected UI consumers because generated types alone do not prove behavior. | [Generator](../scripts/gen-types.sh), [source OpenAPI/client contract](../tests/unit/test_ui_api_contract.py). |
 | Setup ownership, reporting or cancellation | Only the original owner can recover a writer token on replay. A malformed source read or committed write response preserves evidence. Optional roles remain optional. Uncertain ownership prevents cleanup; cancelling before the first report retains the possibility of edits. | [Start/report replay](../tests/integration/test_mcp/test_mcp_project_setup_replay.py), [damaged source and optional roles](../tests/integration/test_repositories/test_project_setup.py), [uncertain ownership](../tests/integration/test_repositories/test_managed_setup.py), [external cancel before report](../tests/integration/test_routes/test_project_setup_operations.py). |
 | Host choice, preference inheritance or readiness | Start with a custom-model-only host or omit the host with saved settings. Compare the inherited host before proposal overrides. A process exiting zero with a failed outcome earns no readiness. A fresh reviewer needs no preseeded task; after evidence rejection the recovery reviewer remains available. | [Launch dialog](../ui/src/views/project-setup/ProjectSetupLaunchDialog.spec.ts), [managed activation](../tests/integration/test_repositories/test_managed_setup_activation.py), [logical failure](../tests/integration/test_repositories/test_project_setup_activation.py). |
 | Preset text, host capabilities or local guidance | Follow YAML through the local role and routed docs, resolved instructions, packaged source and MCP response. Check inherited obligations, scoped amendments, contradictory instructions and required compact handoffs as well as version identity. Record installed or loaded consumption only when observed there. | [Agent](../tests/unit/test_agent_presets.py), [skill/package](../tests/unit/test_skill_presets.py), [local contracts](../tests/unit/test_project_guidance_contract.py), [MCP preset](../tests/integration/test_mcp/test_mcp_agent_presets.py) and [MCP host status](../tests/integration/test_mcp/test_mcp_host_status.py). |

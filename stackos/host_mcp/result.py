@@ -29,6 +29,50 @@ class ModelObservation(TypedDict):
     provider: NotRequired[str]
 
 
+class NativeDiagnostic(TypedDict):
+    """Bounded host observations, not agent output or invocation failure."""
+
+    code: Literal["tool_permission_denied", "permission_notice"]
+    source: Literal["antigravity.tool", "antigravity.stderr"]
+    count: int
+
+
+def normalize_native_diagnostics(value: Any) -> list[NativeDiagnostic]:
+    """Retain only known machine-authored codes and capped observation counts.
+
+    Never copy native messages, commands, paths or arbitrary metadata into receipts.
+    Duplicate observations aggregate into at most one entry per known code/source.
+    """
+    if not isinstance(value, (list, tuple)):
+        return []
+    sources: dict[
+        Literal["tool_permission_denied", "permission_notice"],
+        Literal["antigravity.tool", "antigravity.stderr"],
+    ] = {
+        "tool_permission_denied": "antigravity.tool",
+        "permission_notice": "antigravity.stderr",
+    }
+    counts: dict[str, int] = {}
+    for item in value[:32]:
+        if not isinstance(item, dict):
+            continue
+        code, source, count = item.get("code"), item.get("source"), item.get("count")
+        if (
+            not isinstance(code, str)
+            or code not in sources
+            or source != sources[code]
+            or type(count) is not int
+            or count <= 0
+        ):
+            continue
+        counts[code] = min(1_000_000, counts.get(code, 0) + count)
+    return [
+        {"code": code, "source": source, "count": counts[code]}
+        for code, source in sources.items()
+        if code in counts
+    ]
+
+
 def normalize_model_observation(
     value: Any, *, session_id: str | None, host_key: str | None
 ) -> ModelObservation | None:
@@ -85,6 +129,10 @@ class AgentRunResult:
     error: str | None = None
     usage: dict[str, Any] | None = None
     model_observation: ModelObservation | None = None
+    diagnostics: list[NativeDiagnostic] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "diagnostics", normalize_native_diagnostics(self.diagnostics))
 
     @property
     def ok(self) -> bool:

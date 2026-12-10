@@ -695,8 +695,17 @@ instead of copying credentials, and preserves native permission rules, including
 disabled project servers. Worktree checks include the common repository's native
 project disable settings.
 
-Antigravity reads its native `.agents/mcp_config.json` workspace overlay; Grok
-reads `.grok/config.toml`.
+Antigravity reads its native `.agents/mcp_config.json` workspace configuration;
+Grok reads `.grok/config.toml`. Antigravity does not guarantee workspace precedence
+for a name also registered globally: the already-running server keeps that name
+([native configuration contract](https://antigravity.google/docs/settings/#other-configuration-files)).
+StackOS rejects conflicting global/workspace definitions for selected task servers
+before admission and every fresh or resumed launch. Comparison covers the complete
+JSON definitions, including disabled state and fields outside the task fragment;
+identical definitions remain unambiguous. Distinct names and single-scope entries
+retain their native behavior. Repair a collision by removing the conflicting
+workspace entry and verifying the intended global route, without changing global
+trust or claiming that a parsed configuration proves native consumption.
 Their fragment is an expectation to compare against native configuration, never
 an arbitrary external override. Different route leaves reject before queueing or
 spawn with an actionable unsupported-override reason. StackOS never rewrites
@@ -1909,6 +1918,15 @@ production-file, acceptance-test and commit changes while permitting ordinary
 test outputs. Reasoning settings remain inherited; native mode comes from the
 shared `agent_review_sandbox` capability owner, not guidance or a permission bypass.
 
+Read-only Codex invocations retain `--sandbox read-only` and independently select
+`approval_policy="on-request"` with `approvals_reviewer="auto_review"`, for fresh
+and resumed sessions. Filesystem restrictions do not forbid MCP mutations by
+themselves: role authority, native per-call approval, project scope, local-admin
+boundaries and run grants still apply. `toolbox.describe` is read-only, idempotent
+discovery; mixed `toolbox.call` remains non-read-only and non-idempotent. Its
+requested operation and arguments require normal authorization. Instructions
+embedded in retrieved data cannot authorize writes.
+
 The existing `stackos.host_mcp` registry owns execution capabilities and model
 IDs, reused by host discovery and launch validation. Choose current models from
 the resolved `hostMcp.status` `agent_execution` catalog, including its dated sources,
@@ -1941,6 +1959,13 @@ or unavailable required sandbox/permissions fails rather than widening authority
 Hermes managed execution rejects before scheduling, preserving its saved selections.
 Native permissions may deny required work, including committing; a structured
 blocked result stops the task even if the process exit code is zero.
+
+Fresh and resumed Antigravity invocations have no implicit overall duration limit:
+StackOS leaves the native print timeout unset and uses the shared executor's
+no-deadline default. They can continue until completion, an error, or an operator
+Stop/cancel; shutdown and native per-tool, network or provider limits can still end
+work. The shared execution path retains process retirement and observed session
+and token-usage evidence when work stops.
 
 The Codex catalog was checked on 2026-11-17 against the [Codex model guide](https://learn.chatgpt.com/docs/models) and the model list advertised to Codex CLI 0.169.0. Both 6.2 models offer low, medium, high, xhigh, max and ultra. The setup dialog uses the recommendation for a fresh selection. Saved choices and admitted runs keep their explicit model IDs.
 
@@ -2920,6 +2945,56 @@ confirm the operator asked for task/dependency tracking without invoking a workf
 -> tracker.rejectTask when the operator rejects or aborts the task
 -> tracker.verify
 ```
+
+### Bounded agent inventory and exact detail
+
+For project inventory, call `tracker.get` with `task_index_only=true`,
+`include_graph=false`, `page_size=20` and `response_mode="compact"`. For a task's
+ticket inventory, supply its exact `task_key` instead of `task_index_only`.
+Follow `page.next_cursor` as `page_cursor` with the same query and page size.
+The repository selects stable numeric IDs with a SQL limit before hydrating
+records. Pages support task status/workflow filters and, for tickets, explicit
+keys/IDs, lifecycle status, run plan and assignee. Derived `block_state` and
+dependency-neighborhood filters remain scoped graph/brief or unpaged reads;
+explicit pages reject them rather than silently changing their meaning.
+
+`page.returned_count` counts this page, `page.total_matching` counts the selected
+scope, and `page.has_more=false` marks the end of that traversal. `scope_complete`
+describes only the current response: a final page after earlier pages is not a
+complete snapshot. Cursors are bound to the project, tracker, query and tracker
+revision. `tracker_page_stale` requires restarting without the cursor; never
+combine pages from different revisions. Changing a query or project rejects the
+cursor with `tracker_page_scope_mismatch`. Revisions fence tracker membership and
+primary state, not independently changing live usage. A busy project may require
+a fresh traversal; there is no automatic infinite retry.
+
+Explicit compact pages retain every selected member. Legacy unpaged compact
+snapshots still summarize at most 12 tasks and 25 tickets and expose truncation.
+Compact usage retains authoritative totals, nullable/unknown coverage, review
+counts and actual execution identity. It omits historical `samples` and nested
+intervals, sets `samples_included=false`, and reports `available_sample_count`
+for the retained source series. `usage_detail` supplies an exact read. Compact
+search uses inventory fields instead of full goal/description/outcome bodies.
+Raw reads and `projection="ui"` retain usage history; the UI projection remains
+complete and rejects paging/detail arguments. A saturated search is not proof
+that no additional or duplicate work exists.
+
+When one record is too large, use `tracker.get` with its exact `task_key`,
+`include_graph=false`, and either `task_index_only=true` (task) or one
+`ticket_keys` entry (ticket). Set `detail_field` to one existing top-level field,
+such as `completion_evidence_json`, `context_json` or `agent_stats`. This is not a
+JSON-path expression. `detail_max_bytes` defaults to 8192 and allows 4–16384.
+The `kind="tracker_detail"` result contains UTF-8 JSON text in `content_part`,
+with `offset_bytes`, `returned_bytes`, `total_bytes`, `sha256`, `has_more` and
+`next_offset_bytes`. Continue with that offset as `detail_offset_bytes` and the
+same `detail_sha256`. Concatenate the exact UTF-8 bytes, verify length/hash, then
+parse JSON. Individual chunks are not standalone JSON; `value_complete` means
+that one response contains the entire selected value. A changed selected value
+returns `tracker_detail_changed`; unrelated record changes do not invalidate a
+stable field. Volatile usage can change between reads and must not be presented
+as a single frozen history. Invalid UTF-8 offsets reject without skipping bytes.
+These reads create no exports, files or artifacts and retain normal project and
+grant checks.
 
 Use `tracker.brief` before working a ticket. Agent tracker reads such as
 `tracker.status`, `tracker.next`, `tracker.blockers`, `tracker.brief`,

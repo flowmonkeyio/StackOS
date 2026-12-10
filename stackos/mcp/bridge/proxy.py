@@ -262,6 +262,24 @@ class AgentBridgeProxy:
                 response_text=out,
                 response_mode=response_mode,
             )
+        self._ensure_tool_catalog(client)
+        if tool_name not in self.tool_catalog:
+            self._ensure_tool_catalog(client, refresh=True)
+        if tool_name not in self.tool_catalog:
+            return _bridge_call_error(
+                request_id,
+                -32601,
+                "Unknown StackOS tool.",
+                {
+                    "reason": "unknown_tool",
+                    "tool": tool_name,
+                    "hint": (
+                        "Discover supported names with toolbox.call operation.list, mode=grouped "
+                        "and response_mode=compact; then describe exact names. "
+                        "Do not repeat an invented tool name."
+                    ),
+                },
+            )
         return _bridge_call_error(
             request_id,
             -32007,

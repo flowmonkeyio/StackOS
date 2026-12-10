@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import cast
+
 from starlette.concurrency import run_in_threadpool
 
 from stackos.mcp.context import MCPContext
@@ -38,7 +41,11 @@ from stackos.repositories.tracker import (
     TrackerVerifyOut,
 )
 from stackos.repositories.tracker.inspection_schema import TaskActivityOut, TaskResultsOut
-from stackos.repositories.tracker.schema import ActiveTasksOut, TrackerAgentStatsOut
+from stackos.repositories.tracker.schema import (
+    ActiveTasksOut,
+    TrackerAgentStatsOut,
+    TrackerDetailPageOut,
+)
 
 
 async def tracker_active_tasks(
@@ -142,10 +149,10 @@ async def tracker_get(
     inp: TrackerGetInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> TrackerSnapshotOut:
+) -> TrackerSnapshotOut | TrackerDetailPageOut:
     repository = TrackerRepository(ctx.session)
     return await run_in_threadpool(
-        repository.get,
+        cast(Callable[..., TrackerSnapshotOut | TrackerDetailPageOut], repository.get),
         project_id=inp.project_id,
         statuses=inp.statuses,
         task_statuses=inp.task_statuses,
@@ -161,6 +168,12 @@ async def tracker_get(
         task_index_only=inp.task_index_only,
         projection=inp.projection,
         metric_demand=inp.metric_demand,
+        page_size=inp.page_size,
+        page_cursor=inp.page_cursor,
+        detail_field=inp.detail_field,
+        detail_offset_bytes=inp.detail_offset_bytes,
+        detail_max_bytes=inp.detail_max_bytes,
+        detail_sha256=inp.detail_sha256,
     )
 
 

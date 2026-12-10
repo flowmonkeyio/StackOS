@@ -17,12 +17,12 @@ WORKFLOW_PATH = REPO_ROOT / "plugins/engineering/workflows/tracked-delivery.yaml
 
 
 def test_workflow_adoption_accepts_only_equal_or_reviewed_pending_versions() -> None:
-    assert_workflow_adoption("engineering.tracked-delivery", "0.8.9", "0.8.9")
-    assert_workflow_adoption("engineering.tracked-delivery", "0.8.8", "0.8.9")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.10", "0.8.10")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.8", "0.8.10")
     for key, local_version, source_version in (
         ("unrelated.workflow", "0.8.8", "0.8.9"),
         ("engineering.tracked-delivery", "0.8.7", "0.8.9"),
-        ("engineering.tracked-delivery", "0.8.8", "0.8.10"),
+        ("engineering.tracked-delivery", "0.8.8", "0.8.11"),
     ):
         with pytest.raises(AssertionError):
             assert_workflow_adoption(key, local_version, source_version)
@@ -42,6 +42,18 @@ def _verification_summary() -> dict:
     return {
         "checks": [
             {
+                "criterion": {
+                    "id": "AC1",
+                    "kind": "acceptance_case",
+                    "status": "current",
+                    "statement": "Current proof covers the contract",
+                    "applicability": "required",
+                    "acceptance_kind": "technical",
+                    "permission_required": False,
+                },
+                "reuse_basis": "Executed for this candidate and environment",
+                "repository_fingerprint": {"commit_sha": "fixture-candidate"},
+                "environment_snapshot": {"ref": "isolated-fixture"},
                 "check_id": "workflow-contract",
                 "kind": "automated",
                 "required": True,
@@ -90,7 +102,7 @@ def test_tracked_delivery_keeps_one_key_and_eleven_steps() -> None:
 
     assert validation.valid is True, validation.errors
     assert workflow["key"] == "engineering.tracked-delivery"
-    assert workflow["version"] == "0.8.9"
+    assert workflow["version"] == "0.8.10"
     assert [step["id"] for step in workflow["steps"]] == [
         "scope-work",
         "define-requirements",
@@ -276,6 +288,27 @@ def test_verification_validity_requires_no_failed_or_required_unexecuted_checks(
     stale_required_proof = deepcopy(valid)
     stale_required_proof["checks"][0]["lifecycle_state"] = "historical"
     assert list(validator.iter_errors(stale_required_proof))
+
+
+def test_current_acceptance_cases_require_applicability_and_authority() -> None:
+    schema = _output(_workflow(), "requirements_brief")["schema"]["properties"][
+        "effective_contract"
+    ]
+    validator = Draft202012Validator(schema)
+    criterion = deepcopy(_verification_summary()["checks"][0]["criterion"])
+    assert not list(validator.iter_errors([criterion]))
+    assert list(validator.iter_errors([]))
+    criterion["status"] = "retired"
+    assert list(validator.iter_errors([criterion]))
+    criterion["status"] = "current"
+    criterion["applicability"] = "not_applicable"
+    assert list(validator.iter_errors([criterion]))
+    criterion["authority_basis"] = "approved-scope"
+    assert not list(validator.iter_errors([criterion]))
+    criterion["permission_required"] = True
+    assert list(validator.iter_errors([criterion]))
+    criterion["approval_ref"] = "approved-test-decision"
+    assert not list(validator.iter_errors([criterion]))
 
 
 def test_dedicated_review_and_release_outputs_require_explicit_disposition() -> None:

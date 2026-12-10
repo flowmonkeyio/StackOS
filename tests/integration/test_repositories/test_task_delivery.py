@@ -71,6 +71,79 @@ def generic_result(status="success", outputs=None, summary="Checked", followups=
     }
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_denial_diagnostics_preserve_report_disposition_and_receipt(
+    session, project_id, tmp_path, monkeypatch, blocked
+):
+    from stackos import task_delivery
+    from stackos.host_mcp.adapters.antigravity_execution import decode_result
+
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="deliver", title="Deliver")
+    repo.create_ticket(project_id=project_id, task_key="deliver", key="first", title="First")
+    calls = []
+
+    def launch(*args, **kwargs):
+        phase = json.loads(args[3])["phase"]
+        calls.append(phase)
+        outputs = (
+            {"fixture": "required"}
+            if blocked
+            else {
+                "commit_sha": commit(tmp_path, "independent-authorized-work")
+                if phase == "delivery"
+                else git(tmp_path, "rev-parse", "HEAD")
+            }
+        )
+        events = [
+            {
+                "event": "step_update",
+                "conversation_id": f"first-{phase}",
+                "step_update": {
+                    "tool_info": {"error": "Permission denied; api_key=private-fixture-value"}
+                },
+            },
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": f"first-{phase}",
+                    "status": "SUCCESS",
+                    "structured_output": generic_result(
+                        "blocked" if blocked else "success",
+                        outputs,
+                        "Required fixture unavailable" if blocked else "Independent check passed",
+                    ),
+                },
+            },
+        ]
+        result = decode_result("\n".join(json.dumps(event) for event in events))
+        assert result.ok  # Valid transport does not decide the report's disposition.
+        return result
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    submit(session, project_id, tmp_path, scheduler)
+    scheduler.run()
+    session.expire_all()
+    snapshot = repo.get(project_id=project_id, task_key="deliver")
+    ticket = snapshot.tickets[0]
+    evidence = ticket.completion_evidence_json["automatic_delivery"]
+    assert calls == (["delivery"] if blocked else ["delivery", "review"])
+    assert ticket.status == ("in-progress" if blocked else "complete")
+    assert ticket.blocker_reason == ("Required fixture unavailable" if blocked else None)
+    assert evidence["delivery"]["validated_outcome"] == ("blocked" if blocked else "success")
+    assert evidence["delivery"]["diagnostics"] == [
+        {"code": "tool_permission_denied", "source": "antigravity.tool", "count": 1}
+    ]
+    assert "private-fixture-value" not in json.dumps(evidence)
+    if blocked:
+        assert snapshot.tasks[0].metadata_json["delivery"]["status"] == "stopped"
+        assert repo.delivery_ready(project_id=project_id, task_key="deliver") == []
+        assert evidence["sessions"]["delivery"]["thread_id"] == "first-delivery"
+    else:
+        assert evidence["review"]["validated_outcome"] == "success"
+
+
 def test_git_candidate_echo_is_reporting_error_and_retains_finding(
     session, project_id, tmp_path, monkeypatch
 ):
@@ -1223,8 +1296,9 @@ def test_taskwide_dispatch_cannot_complete_with_pending_actions(
     assert state["status"] == "stopped" and "action" in state["reason"]
 
 
+@pytest.mark.parametrize("approval_status", ["pending", "rejected"])
 def test_taskwide_dispatch_preserves_pending_approval_gate(
-    session, project_id, tmp_path, monkeypatch
+    session, project_id, tmp_path, monkeypatch, approval_status
 ):
     from stackos import task_delivery
 
@@ -1247,6 +1321,15 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
             ],
         },
     ).data
+    if approval_status == "rejected":
+        from stackos.db.models import ApprovalRequestStatus
+
+        plans.update(
+            run_plan_id=plan.id,
+            approval_key="operator-review",
+            approval_status=ApprovalRequestStatus.REJECTED,
+            decided_by="operator",
+        )
     started = plans.start(plan.id, project_id=project_id)
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="read-local")
     calls = []
@@ -1271,7 +1354,7 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
     final = plans.get(plan.id)
     assert calls == ["read-local"]
     assert [s.status for s in final.steps] == ["success", "pending"]
-    assert final.approval_requests[0].status == "pending"
+    assert final.approval_requests[0].status == approval_status
     state = (
         TrackerRepository(session)
         .get(project_id=project_id, task_key=f"workflow-{plan.id}")
@@ -1279,6 +1362,84 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
         .metadata_json["delivery"]
     )
     assert state["status"] == "stopped" and "approval" in state["reason"]
+
+
+def test_native_step_dispatch_and_resume_reuse_exact_approval_context(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+    from stackos.db.models import ApprovalRequestStatus
+
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        run_plan_json={
+            "key": "approval-handoff",
+            "title": "Approval handoff",
+            "approvals": [
+                {"key": "fixture-check", "title": "Fixture check", "step_id": "check"},
+                {"key": "unrelated", "title": "Unrelated"},
+            ],
+            "steps": [{"id": "check", "title": "Check"}],
+        },
+    ).data
+    decision = {
+        "source_ref": "operator:original-message",
+        "accepted_scope": ["criterion-1"],
+        "target": "fixture:local",
+        "permitted_effects": ["read-fixture"],
+        "test_allowance": {"attempt_limit": 3, "attempts_used": 1, "seconds_used": 10},
+        "time_budget_seconds": 90,
+        "stop_conditions": ["scope changes", "allowance exhausted"],
+    }
+    approved = (
+        plans.update(
+            run_plan_id=plan.id,
+            approval_key="fixture-check",
+            approval_status=ApprovalRequestStatus.APPROVED,
+            decided_by="operator",
+            decision_json=decision,
+        )
+        .data.approval_requests[0]
+        .model_dump(mode="json")
+    )
+    started = plans.start(plan.id, project_id=project_id)
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="check")
+    calls = []
+
+    def launch(*args, **kwargs):
+        packet = json.loads(args[3])
+        calls.append(packet)
+        assert packet["workflow_step"]["approval_requests"] == [approved]
+        assert kwargs.get("resume_thread_id") == ("approval-session" if len(calls) > 1 else None)
+        return AgentRunResult(
+            0,
+            thread_id="approval-session",
+            result=generic_result("blocked" if len(calls) == 1 else "success"),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    scope = {"task_key": f"workflow-{plan.id}", "run_plan_id": plan.id, "step_id": "check"}
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+    assert plans.get_step(plan.id, "check").status == "blocked"
+    # Explicit fixture recovery; the existing approval is neither reset nor re-requested.
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="check")
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+    assert len(calls) == 2
+    assert plans.get(plan.id).status == "completed"
+    assert plans.get(plan.id).approval_requests[0].model_dump(mode="json") == approved
+    automatic = (
+        TrackerRepository(session)
+        .brief(project_id=project_id, ticket_key=f"workflow-{plan.id}-check")
+        .ticket.completion_evidence_json["automatic_delivery"]
+    )
+    assert automatic.get("repair_count", 0) == 0
+    assert automatic["attempts"][0]["delivery"]["result"]["status"] == "blocked"
 
 
 @pytest.mark.parametrize(
@@ -1508,6 +1669,23 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
                     "title": "Report",
                     "depends_on": ["accepted"],
                     "metadata_json": {"agent_assignment": f"{phase}_agent"},
+                    "expected_outputs": {
+                        "proof": {
+                            "required": True,
+                            "schema_json": {
+                                "type": "object",
+                                "x-stackos-coverage": {
+                                    "source_step": "accepted",
+                                    "source_output": "proof",
+                                    "source_path": ["records"],
+                                    "where": {"current": True},
+                                    "identity_field": "id",
+                                    "result_path": ["checks"],
+                                    "record_field": "record",
+                                },
+                            },
+                        }
+                    },
                 },
             ],
         },
@@ -1519,7 +1697,12 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
         run_id=started.run_id,
         step_id="accepted",
         status=RunPlanStepStatus.SUCCESS,
-        result_json={"proof_ref": "accepted-proof"},
+        result_json={
+            "proof_ref": "accepted-proof",
+            "proof": {
+                "records": [{"id": "accepted-proof", "current": True}],
+            },
+        },
     )
     predecessor = plans.get_step(plan.id, "accepted").model_dump(mode="json")
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="report")
@@ -1531,8 +1714,9 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
         "key admissions; rotate any disclosed key. Native0.2.8 intentionally lacks CFO provider "
         "support."
     )
-    original = {**candidate, "recovery_plan": {"credentials": prose}}
-    corrected = {**candidate, "recovery_plan": {"access_recovery": prose}}
+    proof = {"checks": [{"record": {"id": "accepted-proof", "current": True}}]}
+    original = {**candidate, "proof": proof, "recovery_plan": {"credentials": prose}}
+    corrected = {**candidate, "proof": proof, "recovery_plan": {"access_recovery": prose}}
     calls, accepted, writes, native_calls = [], [], [], []
     original_record = RunPlanRepository.record_step
     original_write = TrackerRepository.update_ticket
@@ -1829,6 +2013,7 @@ def test_report_correction_preparation_failure_preserves_unused_allowance(
             "candidate",
             "blocked",
             "missing-proof",
+            "missing-coverage",
             "pending-action",
             "second-key",
             "changed-value",
@@ -1886,11 +2071,41 @@ def test_report_correction_fails_closed_and_retains_consumed_allowance(
     }
     if failure == "missing-proof":
         step["expected_outputs"] = {"proof": {"type": "object", "required": True}}
+    steps = [step]
+    if failure == "missing-coverage":
+        step["depends_on"] = ["accepted"]
+        step["expected_outputs"] = {
+            "proof": {
+                "required": True,
+                "schema_json": {
+                    "type": "object",
+                    "x-stackos-coverage": {
+                        "source_step": "accepted",
+                        "source_output": "proof",
+                        "source_path": ["records"],
+                        "where": {"current": True},
+                        "identity_field": "id",
+                        "result_path": ["checks"],
+                        "record_field": "record",
+                    },
+                },
+            }
+        }
+        steps.insert(0, {"id": "accepted", "title": "Accepted"})
     plan = plans.create(
         project_id=project_id,
-        run_plan_json={"key": "closed-report", "title": "Closed report", "steps": [step]},
+        run_plan_json={"key": "closed-report", "title": "Closed report", "steps": steps},
     ).data
     started = plans.start(plan.id, project_id=project_id)
+    if failure == "missing-coverage":
+        plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="accepted")
+        plans.record_step(
+            run_plan_id=plan.id,
+            run_id=started.run_id,
+            step_id="accepted",
+            status=RunPlanStepStatus.SUCCESS,
+            result_json={"proof": {"records": [{"id": "accepted-proof", "current": True}]}},
+        )
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="report")
     task_key, ticket_key = f"workflow-{plan.id}", f"workflow-{plan.id}-report"
     repo = TrackerRepository(session)
@@ -1909,6 +2124,9 @@ def test_report_correction_fails_closed_and_retains_consumed_allowance(
         "access_recovery": original["credentials"],
         "proof_ref": "retained-proof",
     }
+    if failure == "missing-coverage":
+        original["proof"] = {"checks": []}
+        corrected["proof"] = {"checks": []}
     if failure == "value":
         original["credentials"] = "Bearer synthetic-private-material"
     if failure == "late-value":
@@ -4019,6 +4237,45 @@ def test_native_task_without_route_ref_still_requires_stackos(
             delivery_agent={"name": "build", "instructions": "Build"},
             review_agent={"name": "review", "instructions": "Review"},
         )
+
+
+def test_antigravity_conflicting_workspace_route_rejects_before_queue(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos.host_mcp import bridge, service
+    from stackos.host_mcp.adapters import antigravity
+    from stackos.repositories.workspaces import WorkspaceRepository
+
+    prepared_task(session, project_id)
+    # This test owns both definitions. The general lifecycle fixture normally
+    # writes an unrelated healthy global registration during submit().
+    monkeypatch.setattr(sys.modules[__name__], "write_native_route", lambda *_args: None)
+    home = tmp_path.parent / f"{tmp_path.name}-native-home"
+    home.mkdir()
+    monkeypatch.setattr(service, "default_home", lambda: home)
+    monkeypatch.setattr(bridge, "default_home", lambda: home)
+    WorkspaceRepository(session).connect(
+        project_id=project_id, last_known_root=str(tmp_path), repo_fingerprint=f"route:{tmp_path}"
+    )
+    command = bridge.resolve_bridge_command(runtime="antigravity", workspace_root=tmp_path)
+    entry = {"command": command[0], "args": command[1:]}
+    workspace = tmp_path / ".agents/mcp_config.json"
+    workspace.parent.mkdir()
+    workspace.write_text(json.dumps({"mcpServers": {"stackos": entry}}))
+    global_path = antigravity.config_path(home)
+    global_path.parent.mkdir(parents=True)
+    global_path.write_text(
+        json.dumps({"mcpServers": {"stackos": {**entry, "env": {"STACKOS_PORT": "5999"}}}})
+    )
+    repo = TrackerRepository(session)
+    before = repo.get(project_id=project_id, task_key="deliver").model_dump()
+    config_before = (workspace.read_bytes(), global_path.read_bytes())
+    scheduler = QueuedScheduler()
+    with pytest.raises(ValidationError, match="conflicting global and workspace MCP definitions"):
+        submit(session, project_id, tmp_path, scheduler, host_key="antigravity")
+    assert scheduler.jobs == []
+    assert repo.get(project_id=project_id, task_key="deliver").model_dump() == before
+    assert (workspace.read_bytes(), global_path.read_bytes()) == config_before
 
 
 def submit(session: Session, project_id: int, tmp_path: Path, scheduler: QueuedScheduler, **scope):

@@ -54,6 +54,7 @@ class RunPlanStepOut(BaseModel):
     resource_refs_json: list[str]
     policy_refs_json: list[str]
     approval_refs_json: list[str]
+    approval_requests: list[ApprovalRequestOut] = Field(default_factory=list)
     output_refs_json: list[str]
     instructions_json: list[str]
     success_criteria_json: list[str]

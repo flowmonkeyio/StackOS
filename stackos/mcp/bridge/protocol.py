@@ -24,6 +24,66 @@ _BASE64_SENTINEL = re.compile(r"^=\?base64\?.*\?=$")
 _PROTOCOL_FAILURE_REASONS = frozenset(
     {"empty_response", "invalid_json", "invalid_envelope", "mismatched_id"}
 )
+# Product wire budget, not an assertion about any particular client's frame limit.
+BRIDGE_MAX_RESPONSE_BYTES = 512 * 1024
+
+
+def bounded_stdio_response(text: str, *, request_payload: object, read_only: bool = False) -> str:
+    """Guard the final escaped/duplicated wire envelope; never replay execution."""
+    size = len(text.encode("utf-8")) + (not text.endswith("\n"))
+    if size <= BRIDGE_MAX_RESPONSE_BYTES:
+        return text
+    payload = request_payload if isinstance(request_payload, dict) else {}
+    args = _bridge_tool_call_arguments(payload)
+    tool_name = _bridge_tool_call_name(payload)
+    if tool_name == "toolbox.call":
+        tool_name = args.get("tool_name")
+        nested_args = args.get("arguments")
+        args = nested_args if isinstance(nested_args, dict) else {}
+    method = payload.get("method")
+    safe_read = read_only or method in {
+        "ping",
+        "initialize",
+        "tools/list",
+        "resources/read",
+        "resources/list",
+        "prompts/list",
+        "prompts/get",
+    }
+    repair = {
+        "reason": "response_too_large",
+        "actual_bytes": size,
+        "max_bytes": BRIDGE_MAX_RESPONSE_BYTES,
+        "response_delivered": False,
+        "execution_may_have_occurred": not safe_read,
+        "auto_retry": False,
+        "hint": (
+            "The response was withheld, not the operation. Inspect existing durable receipts "
+            "before retrying any mutation; no request was replayed."
+        ),
+    }
+    if isinstance(tool_name, str) and len(tool_name) <= 160:
+        repair["tool_name"] = tool_name
+    if tool_name == "tracker.get":
+        repair["hint"] = (
+            "Use response_mode=compact and page_size with task_index_only=true or an exact "
+            "task_key, include_graph=false. Follow page.next_cursor. For one oversized field "
+            "use detail_field, detail_max_bytes (4..16384), then "
+            "detail_offset_bytes/detail_sha256; do not treat a partial read as complete."
+        )
+    correlation = {
+        key: args[key]
+        for key in ("intent_id", "idempotency_key", "run_id", "run_plan_id", "step_id")
+        if key in args
+        and (type(args[key]) is int or (isinstance(args[key], str) and len(args[key]) <= 160))
+    }
+    if correlation:
+        repair["correlation"] = correlation
+    request_id = payload.get("id")
+    if isinstance(request_id, str) and len(request_id.encode()) > 1024:
+        # An oversized caller ID itself cannot fit a bounded response.
+        return bridge_error(None, -32600, "Request id is too large for a bounded response.")
+    return _bridge_tool_result(request_id, repair, is_error=True)
 
 
 class BridgeProtocolError(ValueError):

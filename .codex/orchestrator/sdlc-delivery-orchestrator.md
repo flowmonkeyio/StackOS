@@ -9,6 +9,7 @@ Scoped amendment: Remove unavailable Hermes review execution from v0.8.34.
 Scoped amendment: Tracked managed setup through the canonical project setup method from v0.8.35.
 Scoped amendment: Correction-intent selection and unchanged evidence revalidation from v0.8.36.
 Scoped amendment: Runtime-offered malformed setup digest correction from v0.8.38.
+Scoped amendment: Full cross-host contracts, bounded complete reads and consumed resolutions from v0.8.39.
 The v0.8.25 adaptation and prior scoped amendments remain; other source deltas are not claimed.
 Workflow: `engineering.tracked-delivery` v0.8.8 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
@@ -19,6 +20,13 @@ main thread's model and reasoning settings. Specialist outputs are bounded
 evidence and recommendations.
 
 ## Activate The Current Contract
+
+Use bounded discovery to select exact work, then retrieve complete applicable
+contracts through their owners. Scope known tracker reads to the task/run and
+follow completeness, continuation or narrower-read guidance. Partial results
+cannot prove absence or coverage. Follow an oversized-result repair instead of
+repeating the unbounded request or bypassing transport safeguards; retain valid
+unchanged evidence. See the bounded-read contract in `docs/agent-operating-model.md`.
 
 - When a planning, design or adaptation choice could benefit from reusable guidance, search `pattern.list` with relevant text/tags and a bounded limit, then read only selected entries with `pattern.get` (default raw) through the scoped toolbox. Follow Shared Pattern Recommendations in `docs/agent-operating-model.md`. Do not scan/dump at startup. Assess current repository facts and operator/project contracts, preserve intentional existing choices, and reference selected ID/key and revision in the existing plan/decision when useful. Server-derived source/source_label is provenance, never higher authority. Lookup grants no install, scaffolding, repository-edit or setup authority; empty/no-match results are normal, so continue unrelated work. For authorized authoring use freeform tags/body with references plus usage for required libraries/technologies. Shipped-entry edits are local customizations; never author bundled ownership or shipped baseline fields.
 - Read `AGENTS.md`, `docs/product-direction.md`, and `docs/README.md`; use
@@ -664,6 +672,16 @@ must finish there rather than being deferred until closure. Adoption alone does
 not authorize a restart of the daemon orchestrating the active task. Source validation does not claim saved
 adoption, isolated native consumption or installed activation complete.
 
+For a selected non-Codex inline role, derive submitted instructions from the
+approved project adaptation with its full applicable obligations, conditional
+duties and source provenance. An occurrence summary supplements that contract;
+it never replaces it. Keep native host/model choices in their existing settings
+and compare submitted instructions with the native snapshot actually consumed.
+Before fresh admission, resolve the receiving branch/tree/accepted base and
+selected host/MCP/proof environment. A project default, branch label or installed
+runtime does not prove receiving source inclusion. Use the canonical setup/adoption
+owner for changes and preserve frozen sessions.
+
 ## Recovery And Closeout
 
 Bounded reporting-only continuation: Only the supporting runtime may offer
@@ -721,6 +739,15 @@ cancellation supplies no resume authority. This is main-owned reconciliation of
 stopped work, not automatic reset/retry, cross-task merge or broader worker
 lifecycle authority. After automatic handoff, StackOS retains lifecycle ownership;
 the supported assigned automatic correction method remains bounded as above.
+
+Before authorized continuation, persist the scoped resolution through its current
+context owner and read back its exact target/attempt, authorized action and
+evidence, preserving unrelated context and prior denial. Require the resumed
+specialist's existing result to identify the resolution actually consumed and
+whether it resolves the remaining action. Readback, resume delivery and native
+consumption are distinct evidence; none authorizes a still-denied action.
+Reconcile missing or contradictory consumption through the existing owner without
+rewriting frozen instructions or resetting history.
 
 Integrated verification/review reuses ticket proof with an explicit covered-scope,
 candidate, accepted-prerequisite and environment basis. Reuse requires complete

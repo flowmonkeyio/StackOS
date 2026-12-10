@@ -914,6 +914,25 @@ creation with a repository savepoint: late relation failures cannot leave partia
 tickets, relations, revisions, or task rollup changes for error cleanup to commit.
 List updates keep their existing per-item outcomes.
 
+The local MCP stdio bridge also enforces a 512 KiB final wire budget, including
+UTF-8 encoding, JSON escaping, duplicated text/structured content and the newline.
+This is a StackOS transport budget, not a claimed universal MCP client limit.
+An oversized result or error becomes a bounded `response_too_large` tool error
+before any response bytes are written. The same bridge remains usable. Its
+`actual_bytes`, `max_bytes`, `response_delivered=false`, `auto_retry=false` and
+`execution_may_have_occurred` distinguish an unavailable reply from execution
+failure. A mutation may already have run: inspect existing durable receipts and
+retained intent/idempotency/run identifiers before deciding whether to retry.
+The bridge never replays the request and never logs the withheld payload.
+For tracker reads use explicit pages or exact field chunks documented in
+[bounded tracker reads](task-tracker.md#bounded-agent-inventory-and-exact-detail).
+REST/UI complete snapshots are unaffected by the stdio wire budget.
+
+An unknown direct MCP name returns `unknown_tool`/`-32601` with supported-name
+discovery guidance. A registered operation hidden behind the toolbox retains
+its `-32007` toolbox/authority repair. Discovery does not grant mutation rights;
+host approval waits before a request reaches the bridge remain a host concern.
+
 External provider actions through `action.run` and `action.execute` are
 compact file-backed by default for MCP/REST and raw-by-default for CLI, with
 explicit `response_mode` still allowed by policy. MCP/REST compact responses

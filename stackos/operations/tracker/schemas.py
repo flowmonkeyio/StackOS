@@ -378,13 +378,14 @@ class TrackerGetInput(MCPInput):
         extra="forbid",
         json_schema_extra={
             "examples": [
-                {"project_id": 1, "include_graph": True},
+                {"project_id": 1, "include_graph": False, "task_index_only": True, "page_size": 20},
                 {
                     "project_id": 1,
                     "task_index_only": True,
                     "task_statuses": ["not-started", "in-progress"],
                     "include_graph": False,
-                    "response_mode": "raw",
+                    "page_size": 20,
+                    "response_mode": "compact",
                 },
                 {
                     "project_id": 1,
@@ -427,8 +428,22 @@ class TrackerGetInput(MCPInput):
     projection: Literal["full", "ui"] = "full"
     metric_demand: TrackerMetricDemand | None = None
 
+    page_size: int | None = Field(default=None, ge=1, le=50)
+    page_cursor: str | None = Field(default=None, max_length=2048)
+    detail_field: str | None = Field(default=None, min_length=1, max_length=100)
+    detail_offset_bytes: int = Field(default=0, ge=0)
+    detail_max_bytes: int = Field(default=8192, ge=4, le=16384)
+    detail_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
     @model_validator(mode="after")
     def validate_task_index_scope(self) -> TrackerGetInput:
+        from stackos.repositories.base import ValidationError
+        from stackos.repositories.tracker.bounded_reads import validate_bounded_scope
+
+        try:
+            validate_bounded_scope(self.model_dump())
+        except ValidationError as exc:
+            raise ValueError(str(exc)) from exc
         if self.metric_demand is not None and self.projection != "ui":
             raise ValueError("metric_demand requires projection=ui")
         if not self.task_index_only:

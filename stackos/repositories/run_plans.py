@@ -810,11 +810,11 @@ class RunPlanRepository:
                 },
             )
         step = self._next_step(run_plan_id, step_id)
-        pending_approvals = self._pending_approvals(
-            run_plan_id,
-            set(step.approval_refs_json or []),
-            step_pk=step.id,
-        )
+        pending_approvals = [
+            approval
+            for approval in self._step_approvals(plan, step)
+            if approval.status != ApprovalRequestStatus.APPROVED
+        ]
         if pending_approvals:
             raise ConflictError(
                 "step requires approval before it can be claimed",
@@ -893,7 +893,7 @@ class RunPlanRepository:
             self._ensure_no_running_step_actions(plan, step)
         if status == RunPlanStepStatus.SUCCESS:
             self._ensure_dependencies_complete(run_plan_id, step)
-            validate_step_expected_outputs(step, result_json)
+            validate_step_expected_outputs(step, result_json, steps=self._step_rows(run_plan_id))
         validate_transition(
             step.status,
             status,
@@ -1232,25 +1232,21 @@ class RunPlanRepository:
                 data={"run_plan_id": run_plan_id, "step_id": step.step_id, "missing": missing},
             )
 
-    def _pending_approvals(
-        self,
-        run_plan_id: int,
-        approval_refs: set[str],
-        *,
-        step_pk: int | None,
-    ) -> builtins.list[ApprovalRequest]:
-        if not approval_refs and step_pk is None:
-            return []
+    def _step_approvals(self, plan: RunPlan, step: RunPlanStep) -> builtins.list[ApprovalRequest]:
+        """Use the same relevant records for claim gates and dispatch context."""
         rows = self._s.exec(
-            select(ApprovalRequest).where(
-                col(ApprovalRequest.run_plan_id) == run_plan_id,
-                col(ApprovalRequest.status) != ApprovalRequestStatus.APPROVED,
+            select(ApprovalRequest)
+            .where(
+                col(ApprovalRequest.run_plan_id) == plan.id,
+                col(ApprovalRequest.project_id) == plan.project_id,
             )
+            .order_by(col(ApprovalRequest.id).asc())
         ).all()
+        approval_refs = set(step.approval_refs_json or [])
         return [
             row
             for row in rows
-            if row.approval_key in approval_refs or row.run_plan_step_id == step_pk
+            if row.approval_key in approval_refs or row.run_plan_step_id == step.id
         ]
 
     def _step_rows(self, run_plan_id: int | None) -> builtins.list[RunPlanStep]:
@@ -1288,6 +1284,10 @@ class RunPlanRepository:
         if plan is None:
             plan = self._s.get(RunPlan, step.run_plan_id)
         if plan is not None:
+            data.approval_requests = [
+                ApprovalRequestOut.model_validate(approval)
+                for approval in self._step_approvals(plan, step)
+            ]
             data.workflow_contract = workflow_contract or inspect_workflow_contract(self._s, plan)
             data.allowed_tools = sorted(
                 allowed_tools_for_run_plan_step(

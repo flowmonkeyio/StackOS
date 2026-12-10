@@ -30,7 +30,7 @@ from stackos.workflows.run_plan_grants import (
     validate_run_plan_mcp_tool_grants,
 )
 from stackos.workflows.secret_policy import is_operator_authorization_metadata
-from stackos.workflows.template_schema import ActionContractSpec
+from stackos.workflows.template_schema import ActionContractSpec, validate_output_coverage_schema
 
 if TYPE_CHECKING:
     from stackos.workflows.template_loader import LoadedWorkflowTemplate
@@ -264,6 +264,14 @@ class RunPlanStepSpec(BaseModel):
         default=None,
         validation_alias=AliasChoices("metadata", "metadata_json"),
     )
+
+    @field_validator("expected_outputs_json")
+    @classmethod
+    def _coverage(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        for contract in (value or {}).values():
+            if isinstance(contract, dict) and isinstance(contract.get("schema_json"), dict):
+                validate_output_coverage_schema(contract["schema_json"])
+        return value
 
     @field_validator(
         "id",

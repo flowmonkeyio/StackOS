@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session
@@ -61,6 +63,15 @@ def test_temporal_usage_evidence_survives_tracker_and_home_adapters(api, project
         ("tracker.get", {"task_index_only": True, "include_graph": False}),
         ("tracker.get", {"task_key": "temporal", "include_graph": False}),
         ("tracker.activeTasks", {}),
+        (
+            "tracker.get",
+            {
+                "task_key": "temporal",
+                "include_graph": False,
+                "projection": "ui",
+                "metric_demand": {"task_keys": ["temporal"]},
+            },
+        ),
     ):
         response = api.post(
             f"/api/v1/operations/{operation}/call",
@@ -71,6 +82,29 @@ def test_temporal_usage_evidence_survives_tracker_and_home_adapters(api, project
         task = data["items" if operation == "tracker.activeTasks" else "tasks"][0]
         stats = task["agent_stats"]
         assert stats["reported_usage"]["input"] == 2000
+        if mode == "compact" and operation == "tracker.get" and scope.get("projection") != "ui":
+            assert "samples" not in stats
+            assert stats["samples_included"] is False
+            assert stats["available_sample_count"] == len(points)
+            hint = task["usage_detail"]
+            assert hint["tool_name"] == "tracker.get"
+            assert hint["arguments"]["task_key"] == "temporal"
+            assert hint["arguments"]["detail_field"] == "agent_stats"
+            detail_response = api.post(
+                "/api/v1/operations/tracker.get/call",
+                json={"arguments": {"project_id": project_id, **hint["arguments"]}},
+            )
+            assert detail_response.status_code == 200, detail_response.text
+            detail = _operation_data(detail_response)
+            assert detail["value_complete"] is True
+            assert detail["has_more"] is False
+            recovered = json.loads(detail["content_part"])
+            assert {
+                key: value
+                for key, value in stats.items()
+                if key not in {"samples_included", "available_sample_count"}
+            } == {key: value for key, value in recovered.items() if key != "samples"}
+            stats = recovered
         assert [
             (p["intervals"][0]["kind"], p["intervals"][0]["input"]) for p in stats["samples"]
         ] == [("baseline", 1000), ("checkpoint", 100), ("batched", 900)]
@@ -549,7 +583,17 @@ def test_tracker_metrics_survive_raw_and_compact_browser_projections(
             assert metrics["launch_attempts"] == 5
             assert metrics["coverage"]["usage_status"] == "partial"
             expected = metrics if expected is None else expected
-            assert metrics == expected
+            if mode == "compact":
+                assert "samples" not in metrics
+                assert metrics["samples_included"] is False
+                assert metrics["available_sample_count"] == len(expected["samples"])
+                assert {
+                    key: value
+                    for key, value in metrics.items()
+                    if key not in {"samples_included", "available_sample_count"}
+                } == {key: value for key, value in expected.items() if key != "samples"}
+            else:
+                assert metrics == expected
             assert "PRIVATE" not in str(metrics)
             if not index_only:
                 unknown_metrics = next(

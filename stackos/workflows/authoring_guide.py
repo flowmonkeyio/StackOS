@@ -80,6 +80,13 @@ def project_setup_method() -> ProjectSetupMethod:
             "impose engineering policy on unrelated workflows. Explain compatible adaptations "
             "and only omit obligations where the source permits it, citing the policy and reason. "
             "Material unresolved loss prevents that workflow's completion.\n\n"
+            "Apply that coverage to host files, saved inline contracts and session-only packets "
+            "alike. An inline host needs the complete applicable adapted role contract, not a "
+            "short task summary. Keep source identity and project references in the existing "
+            "provenance; native host/model choices and occurrence facts retain their owners. "
+            "Preserve conditional duties: implementation and commits apply to assigned source "
+            "work, not evidence-only verification. Compare the submitted contract with what the "
+            "native session actually consumed before claiming activation.\n\n"
             "Keep internal setup handoffs concise and sufficient: disposition, actual scope "
             "and outcome, project/attempt/revision and actual run/task refs, source-to-target "
             "role identities, decisive "
@@ -986,6 +993,10 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
             "recovery/authority rules; phrase-only tests do not establish preservation. Keep "
             "selected sources, saved adaptations, loaded sessions and installed activation "
             "distinct.",
+            "Saved inline contracts and session-only packets preserve the same applicable source "
+            "obligations and provenance as host files. A task summary supplements, never replaces, "
+            "the adapted role contract. Preserve conditional duties and compare the exact "
+            "submitted contract with native consumption; saved readback alone proves no loading.",
         ],
         prerequisite_persistence_policy=[
             "Classify each setup value as infrastructure, durable_prerequisite, or run_input "

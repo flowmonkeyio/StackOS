@@ -5806,7 +5806,9 @@ def run_delivery(
                                 )
                                 plans._ensure_no_running_step_actions(raw_plan, raw_step)
                                 plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
-                                validate_step_expected_outputs(raw_step, outputs)
+                                validate_step_expected_outputs(
+                                    raw_step, outputs, steps=plans._step_rows(state["run_plan_id"])
+                                )
                                 evidence[phase]["validation_context"].update(diagnostics)
                                 # Persist allowance and safe original identity before any
                                 # continuation. Rehandoff/restart cannot mint a retry.
@@ -5850,7 +5852,9 @@ def run_delivery(
                                 )
                                 plans._ensure_no_running_step_actions(raw_plan, raw_step)
                                 plans._ensure_dependencies_complete(state["run_plan_id"], raw_step)
-                                validate_step_expected_outputs(raw_step, outputs)
+                                validate_step_expected_outputs(
+                                    raw_step, outputs, steps=plans._step_rows(state["run_plan_id"])
+                                )
                                 evidence[phase]["validation_error"] = (
                                     "Setup report digest representation is invalid"
                                 )

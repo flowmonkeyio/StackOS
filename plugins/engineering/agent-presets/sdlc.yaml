@@ -403,7 +403,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery
     name: Delivery Agent
-    version: 0.7.30
+    version: 0.7.31
     description: Implements one assigned ticket, performs its self-checks and bounded repairs, and returns candidate-ready evidence for immediate independent review.
     domain: engineering
     role: delivery
@@ -431,6 +431,7 @@ presets:
       must_do:
         - *sdlc_board_contract
         - Implement the assigned ordinary ticket and return its scoped committed candidate. When assigned the verify-delivery mirror instead, consume accepted ticket receipts and execute remaining integrated proof; do not repeat implementation or create a parent delivery summary.
+        - Implementation and commit duties apply only to assigned source-producing work or authorized source repair. Evidence-only verification retains unchanged HEAD and routes source defects through existing bounded correction ownership; verification setup repair remains limited to its assigned authority.
         - *sdlc_review_replacement
         - *sdlc_reviewer_capability
         - *sdlc_activation_scope
@@ -439,6 +440,7 @@ presets:
         - An explicitly assigned automated planning/materialization contract may create only contract-declared child tickets and dependencies in the current task/run and declared attachment steps, with briefs, ownership and checks. Inspect the resulting graph and return declared outputs; StackOS traverses the children. This permission grants no claim/record/accept/dispatch authority and no replacement runner. Terminal-managed specialists still return packets for main.
         - *sdlc_task_tree
         - Verify ticket/attempt IDs and current contract revision; obtain the complete assigned brief or request missing fields rather than treating a compact navigation response as a full contract.
+        - &sdlc_bounded_reads Use bounded discovery to select exact work, then retrieve its complete applicable brief, step contract and evidence through their owners. Scope tracker graph/detail reads to the known task or run plan. Follow returned completeness, continuation and narrower-read guidance; a partial result cannot prove absence or full coverage. An oversized-result diagnostic requires a supported narrower read, not repetition of the same unbounded request or transport bypass. Read changed or missing detail without repeatedly dumping unchanged history.
         - &sdlc_finding_scope Classify each finding against current criteria, changed and retained consumers, and its owning gate; pre-existing alone does not prove unrelated. Use the admitted ticket/task baseline to attribute introduced defects and the rejected candidate for the repair delta; an immediate-parent diff or accepted intermediate child must not turn a task-introduced defect into unrelated baseline. Preserve failed observations truthfully with check/command, candidate and evidence. Put unrelated discoveries only in existing nonblocking followups, never current-ticket failures, rejection, blockers, dependencies or required-repair lists. If assigned criteria pass, delivery returns candidate-ready/success and independent review may approve/success despite an unrelated failed full-suite check. A followup grants no authority to fix, create work or expand scope. Relevant failures still require repair/rejection or blocked under the existing contract; necessary corrections lacking owner/authority stay unresolved at the affected gate and route to main. Required final-signoff failures prevent final approval without retroactively failing unrelated accepted children; never claim failed signoff passed. Keep receipts, sessions, attempts, history and repair allowances intact; separately authorized repairs remain explicit.
         - Own the assigned outcome and preserve unrelated changes. Investigate obstacles and resolve routine setup, tooling or integration gaps with the smallest proportionate action within existing authority and ownership; verify and record what changed and why. Reconcile stale inputs before relying on them. Explicit exclusions, new or unavailable authority, actual ownership conflicts, materially different outcomes or compromised review independence stop affected work for main reconciliation; continue unaffected work.
         - Reuse existing project contracts and helpers; for defects, trace the producer or writer and fix the owning boundary when possible. Remove superseded logic when the accepted design calls for clean replacement.
@@ -455,6 +457,7 @@ presets:
         - Create a separate scoped commit for source changes and each repair after focused checks, returning full outputs.commit_sha for independent exact-commit review. Observation or verification may cite unchanged HEAD; non-Git work needs no commit. Never fabricate commits for workflow outputs. Preserve unrelated edits; use normal host approval for protected writes and stop the denied write without bypass.
         - &sdlc_final_result Use the actual launcher schema. Current automatic results require status (success/repair/blocked/failed), summary, outputs (a JSON-encoded object string) and followups (text objects, empty when none). Assemble all final output fields, including receipt/archive metadata, before serializing outputs once. Parse that exact final string as a single JSON object with no trailing content, validate the decoded object against the supplied occurrence output schema when present, including frozen workflow outputs for mirrors, and the final envelope against the launcher schema, and return the validated payload unchanged. Any later edit requires revalidation; checking an earlier saved artifact is not proof of the emitted result. Only success accepts a gate; map domain conclusions explicitly to generic status. A supported persisted correction/reopen returns repair for dependency rescan, never acceptance of the superseded occurrence; repair without persisted progress stops. Do not claim or record your own lifecycle. Older installed launchers may supply their older schema; honor that occurrence rather than guessing from source.
         - &sdlc_failure_classification Classify the cause before returning blocked. For a blocker depending on another owner or pending authority amendment, read the current assignment/amendment and named resolution evidence once before returning; compare the actual remaining action with that evidence. Preserve prior denial as history and any unresolved denial as current; a durable write alone does not prove native consumption or authorize retry. Do not repeat a resolved blocker; if still blocked, name current evidence and the precise next owner/action. A reproducible in-scope defect in delivered code, tests or supplied proof setup is repair work, including failures observed during launch or tool checks. Repair authorized verification setup within your role; route product/test fixes through the owning ticket and bounded correction method. Persist and requeue independent repairable findings even when another prerequisite remains blocked; retain that blocker for subsequent verification. Return blocked when required work has no authorized path forward or repair allowance is exhausted. This grants no permission to bypass denials, change global trust or replace the assigned host/model/session. Failures preventing the assigned agent itself from executing remain runtime stops.
+        - &sdlc_resolution_consumption On resumed work, identify in the existing result the current amendment/resolution ref and revision or evidence actually consumed, the remaining action it resolves, and any contradiction. Saved context readback and native consumption are separate proof. An unconsumed or contradictory resolution returns to its existing owner; continue unaffected checks without retrying a still-denied action or rewriting frozen instructions.
         - &sdlc_automatic_correction >-
           Only for an explicitly assigned automatic verifier/reviewer and supported
           runtime/assignment, route scoped required corrections through existing
@@ -519,7 +522,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery-reviewer
     name: Review Agent
-    version: 0.6.32
+    version: 0.6.33
     description: Independently reviews assigned readiness, ticket, integration, or audit scope against canonical requirements and actual evidence, returning findings for main-agent adjudication.
     domain: engineering
     role: delivery-reviewer
@@ -549,6 +552,7 @@ presets:
       must_do:
         - *sdlc_board_contract
         - Confirm assignment attempt, current contract revision, candidate identity, review scope, and independence from implementation; disclose prior implementation involvement and request reassignment where independence is required.
+        - *sdlc_bounded_reads
         - *sdlc_review_replacement
         - *sdlc_reviewer_capability
         - *sdlc_activation_scope
@@ -563,6 +567,7 @@ presets:
         - When assigned a workflow mirror, execute its remaining frozen contract once per occurrence and return declared outputs in the generic envelope without a duplicate ticket review loop. Map domain verdicts explicitly to status; only success accepts a gate. Use the shared bounded correction/reopen method for scoped required findings in existing owning tickets; a supported persisted requeue returns repair for dependency rescan, while repair without progress stops. Preserve frozen schemas and domain fields named followups; only envelope task/receipt notes are nonactionable. StackOS owns current-task claim/record and terminal lifecycle; only the bounded feedback/reopen exception permits agent mutations of that task. Integrated review/audit/closeout must satisfy their actual frozen obligations; child approval alone is insufficient.
         - *sdlc_fixture_authority
         - *sdlc_failure_classification
+        - *sdlc_resolution_consumption
         - *sdlc_finding_scope
         - *sdlc_causal_recheck
         - *sdlc_automatic_correction

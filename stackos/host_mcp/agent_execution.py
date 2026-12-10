@@ -338,6 +338,7 @@ def execute_json_agent(
         # failed output read cannot establish completeness for those formats.
         usage=None if usage_requires_complete_output and process_error else native.usage,
         model_observation=native.model_observation,
+        diagnostics=native.diagnostics,
         error=process_error
         or native.error
         or diagnostic_error

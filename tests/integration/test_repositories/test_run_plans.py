@@ -2497,6 +2497,62 @@ def test_step_linked_approval_gate_blocks_claim(session: Session, project_id: in
     assert step.status == RunPlanStepStatus.RUNNING
 
 
+def test_step_approval_context_uses_reference_or_binding_with_exact_scope(
+    session: Session, project_id: int
+) -> None:
+    from stackos.repositories.projects import ProjectRepository
+
+    repo = RunPlanRepository(session)
+    payload = {
+        "key": "approval-context",
+        "title": "Approval context",
+        "approvals": [
+            {"key": "referenced", "title": "Referenced"},
+            {"key": "bound", "title": "Bound", "step_id": "check"},
+            {"key": "unrelated", "title": "Unrelated", "step_id": "later"},
+        ],
+        "steps": [
+            {"id": "check", "title": "Check", "approval_refs": ["referenced"]},
+            {"id": "later", "title": "Later", "depends_on": ["check"]},
+        ],
+    }
+    plan = repo.create(project_id=project_id, run_plan_json=payload).data
+    other_project = (
+        ProjectRepository(session).create(slug="other", name="Other", domain="example.test").data.id
+    )
+    repo.create(project_id=other_project, run_plan_json=payload)
+    repo.create(project_id=project_id, run_plan_json={**payload, "key": "other-plan"})
+    decision = {
+        "source_ref": "operator-message:accepted-scope",
+        "accepted_scope": ["check-1"],
+        "target": "isolated-fixture",
+        "permitted_effects": ["fixture-read"],
+        "test_allowance": {"attempt_limit": 3, "attempts_used": 1, "seconds_limit": 90},
+        "stop_conditions": ["scope changes"],
+    }
+    for key in ("referenced", "bound"):
+        repo.update(
+            run_plan_id=plan.id,
+            approval_key=key,
+            approval_status=ApprovalRequestStatus.APPROVED,
+            decided_by="operator",
+            decision_json=decision,
+        )
+    expected = [a for a in repo.get(plan.id).approval_requests if a.approval_key != "unrelated"]
+    assert repo.get_step(plan.id, "check").approval_requests == expected
+    assert all(a.project_id == project_id and a.run_plan_id == plan.id for a in expected)
+    assert all(a.decision_json == decision and a.decided_by == "operator" for a in expected)
+    assert [a.approval_key for a in repo.get_step(plan.id, "later").approval_requests] == [
+        "unrelated"
+    ]
+    with pytest.raises(NotFoundError):
+        repo.get_step(plan.id, "check", project_id=other_project)
+    started = repo.start(plan.id, project_id=project_id).data
+    claimed = repo.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="check").data
+    assert claimed.approval_requests == expected
+    assert repo.get_step(plan.id, "check", full_context=True).approval_requests == expected
+
+
 def test_started_plan_cannot_be_started_again_or_return_token(
     session: Session,
     project_id: int,

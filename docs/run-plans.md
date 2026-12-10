@@ -134,6 +134,17 @@ Recording a decision does not invent authority or broaden what the operator
 approved. If a decision is missing or its scope is unclear, the gate stays
 unresolved.
 
+Each step exposes its relevant canonical `approval_requests`, selected by
+`approval_refs_json` or the approval's step binding within the same project and
+plan. Initial automatic dispatch and native-session resume carry these records,
+including the original decision source, scope, effects, limits and consumed
+allowances saved in `decision_json`/`metadata_json`. They do not reset allowances
+or turn a budget into permission. Compact reads preserve complete small approval
+payloads; oversized payloads explicitly report truncation and the raw recovery
+call. `runPlan.getStep` with `response_mode=raw` returns the full step records.
+Approval status, tool grants and native permissions retain their existing owners;
+opaque decision fields are context, not a new budget enforcement engine.
+
 Approval `decision_json` may include the optional root fields `prior_tokens` and
 `cumulative_planning_exposure_tokens`. Each must be an integer from `0` through
 `9007199254740991` inclusive; booleans, floats, strings, null, containers, and

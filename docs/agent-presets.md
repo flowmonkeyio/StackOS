@@ -221,10 +221,19 @@ reject. Writes retain full instructions, unknown keys, comments and file
 permissions, recheck source and registration identity before replacement, and
 verify exact saved-byte readback. Writes are raw-only; neither compact nor ack
 can hide a failed save.
+
 Retries recheck authority, workspace and current bytes in the handler. Exclusive
 create collisions and stale updates reject safely, without replaying prompt
 content from generic database idempotency storage. A write failure reports
 whether the source was untouched, rolled back, or remains unconfirmed.
+
+For Codex, a read-only filesystem sandbox still permits authorized MCP reads
+through native per-call approval (`on-request` with `auto_review`), including
+retained-session resumes. It does not itself prohibit every MCP write. Role
+instructions and the existing native approval, project/admin and run-grant
+boundaries retain tool authority; source files cannot set approval policy or
+reviewer. Read-only discovery metadata applies to `toolbox.describe`, not to the
+mixed `toolbox.call` operation dispatcher.
 
 Native-name changes keep the filename stable. Reassign saved project defaults
 and legacy registrations before renaming a referenced identity;
@@ -244,11 +253,15 @@ learn workflow names. Both setup entrypoints consume the authored
 `workflowTemplate.authoringGuide.project_setup_method`; its mode instructions
 and report contract own adoption and the previous/local/new update comparison.
 Map required/recommended role decisions and the full applicable source obligations
-to exact adapted files/session packets, with main-agent guidance separate from
-specialists. Preserve compatible overrides and conditional resilience rules;
-justify adaptations and only source-permitted omissions. Material unresolved
+to exact adapted files, saved inline contracts or session packets, with main-agent
+guidance separate from specialists. Preserve compatible overrides and conditional
+resilience rules; justify adaptations and only source-permitted omissions. Material unresolved
 loss prevents completion. Host syntax/registration, references, actual behavior
 and loading/reload each require evidence; saved versions alone prove none of them.
+The same coverage applies across hosts: a short task summary cannot replace the
+adapted role contract. Preserve conditional duties, including source commits only
+for assigned source work, and compare submitted instructions with actual native
+consumption through the canonical setup method.
 
 Ordinary Setup/Update requests `ready_to_use`; only explicit `infrastructure_only`
 stops at preparation without execution state. Use the effective workflow method;

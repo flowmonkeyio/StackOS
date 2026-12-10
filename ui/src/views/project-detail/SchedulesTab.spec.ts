@@ -46,7 +46,7 @@ function mockFetch(jobs: unknown[] = []) {
 
 describe('Automations and Runs', () => {
   beforeEach(() => { setActivePinia(createPinia()); vi.mocked(openTrackerStatusStream).mockClear(); mockFetch() })
-  afterEach(() => { wrapper?.unmount(); wrapper = null; globalThis.fetch = ORIG_FETCH; vi.restoreAllMocks() })
+  afterEach(() => { wrapper?.unmount(); wrapper = null; globalThis.fetch = ORIG_FETCH; vi.restoreAllMocks(); vi.useRealTimers() })
 
   it('passes the recorded run-plan identity to the same shared run action', async () => {
     const w = await mountTab()
@@ -118,6 +118,8 @@ describe('Automations and Runs', () => {
     expect(w.get('table [role="switch"]').attributes('aria-checked')).toBe('true')
   })
   it('keeps missing, setup, failure and success results readable with exact result times', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-10T12:00:00Z'))
     const last_run_at = '2026-11-10T06:00:00Z'
     mockFetch([
       { ...job, id: 1 },
@@ -129,8 +131,8 @@ describe('Automations and Runs', () => {
     const cells = w.findAll('tbody tr').map(row => row.findAll('td')[3]!)
     expect(cells.map(cell => cell.text())).toEqual(['—', expect.stringContaining('Needs setup'), expect.stringContaining('Failed'), expect.stringContaining('Success')])
     for (const cell of cells.slice(1)) {
-      expect(cell.get('.text-xs[title]').attributes('title')).toMatch(/11\/9\/2026|11\/10\/2026/)
-      expect(cell.get('.text-xs[title]').text()).toMatch(/ago/)
+      expect(cell.get('.text-xs[title]').attributes('title')).toBe(new Date(last_run_at).toLocaleString())
+      expect(cell.get('.text-xs[title]').text()).toBe('6h ago')
     }
   })
 

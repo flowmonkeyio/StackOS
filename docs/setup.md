@@ -378,15 +378,30 @@ with `--runtime antigravity` and the selected daemon context. It preserves
 foreign entries and malformed files for review. An executable shim alone does
 not prove that Antigravity is installed; discovery requires a successful bounded
 native version probe. See the [native MCP contract](https://antigravity.google/docs/mcp/).
+For task routing, `.agents/mcp_config.json` does not override a same-name global
+server. Antigravity keeps the already-running server on a name collision
+([CLI configuration contract](https://antigravity.google/docs/settings/#other-configuration-files)).
+StackOS rejects conflicting definitions for selected task servers before admission
+or launch, including exact-session resume. Identical JSON definitions are
+unambiguous; differently named entries retain their native scope. Remove a
+conflicting workspace entry and verify that the intended global route matches the
+task. This check neither rewrites native configuration nor proves a live connection.
 The bridge exposes underscore tool names to Antigravity (for example,
 `workspace_startSession` and `toolbox_call`) because its native tool-name
 validator rejects dots. It accepts both spellings at that boundary; operation
 refs inside toolbox arguments remain canonical, such as `project.get`.
 Native task execution uses session-only `--settings`: terminal sandbox enabled,
 `proceed-in-sandbox`, non-workspace access disabled, and explicit names for the
-StackOS MCP tools. Saved ask/deny rules are carried forward; strict approval,
-malformed settings and soft-denied required actions fail closed. Daemon project
-scope, grants and approval checks still apply. Native init identity is published
+StackOS MCP tools. Saved ask/deny rules are carried forward; strict approval and
+malformed settings fail closed. A denied tool observation or permission-related
+stderr message is retained as a bounded diagnostic code and observation count,
+without raw messages, commands or paths. It does not by itself invalidate a later
+valid completion or stop usage observations. Native cancellation, nonzero exit,
+terminal failure, identity/protocol errors and invalid structured reports still
+fail. Required proof that remains unavailable must be reported blocked; the
+normal delivery owner interprets that report. A diagnostic grants no permission
+to retry a denied action or bypass its restriction. Daemon project scope, grants
+and approval checks still apply. Native init identity is published
 through the existing invocation/receipt owner before exit, with distinct completed
 step usage observed live and terminal usage reconciled once. Exact resume retains
 the conversation; usage without a native pre-invocation baseline stays unknown.

@@ -12,7 +12,7 @@ import pytest
 import tomlkit
 
 from stackos.host_mcp import bridge, service
-from stackos.host_mcp.adapters import antigravity_execution, claude_code, grok
+from stackos.host_mcp.adapters import antigravity, antigravity_execution, claude_code, grok
 from stackos.host_mcp.result import AgentRunResult
 
 SCHEMA = {"type": "object", "properties": {"summary": {"type": "string"}}}
@@ -198,6 +198,132 @@ def test_workspace_routes_do_not_apply_external_overrides(tmp_path, monkeypatch,
     with pytest.raises(ValueError, match="arbitrary external overrides are unsupported"):
         service.task_mcp_route(host, tree, ref)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("resume", [None, "exact-native-session"])
+@pytest.mark.parametrize("explicit_ref", [False, True])
+def test_antigravity_conflicting_global_route_stops_before_native_launch(
+    tmp_path, monkeypatch, resume, explicit_ref
+):
+    from copy import deepcopy
+    from dataclasses import replace
+
+    tree, path, content, _, ref = route_fixture(tmp_path, monkeypatch, "antigravity")
+    reference = ref if explicit_ref else None
+    identity = service.task_mcp_route("antigravity", tree, reference)
+    global_path = antigravity.config_path(tmp_path / "home")
+    global_path.parent.mkdir(parents=True)
+    global_content = deepcopy(content)
+    global_content["mcpServers"]["stackos"]["env"] = {
+        "STACKOS_PORT": "5999",
+        "PRIVATE_SENTINEL": "must-not-appear",
+    }
+    global_path.write_text(json.dumps(global_content))
+    before = (path.read_bytes(), global_path.read_bytes())
+    calls = []
+    definition = service._definition_by_key("antigravity")
+
+    def execute(*args, **kwargs):
+        calls.append(kwargs)
+        return AgentRunResult(0, thread_id="native", result={"summary": "wrong route"})
+
+    monkeypatch.setattr(
+        service,
+        "_definition_by_key",
+        lambda _: replace(definition, run_agent=execute, native_models=None),
+    )
+    result = service.run_agent(
+        "antigravity",
+        tree,
+        "current role",
+        "read",
+        SCHEMA,
+        mcp_config_ref=reference,
+        mcp_route_identity=identity,
+        resume_thread_id=resume,
+    )
+    assert not result.ok
+    assert "conflicting global and workspace MCP definitions" in result.error
+    assert "stackos" in result.error and "Remove the conflicting workspace entry" in result.error
+    assert "must-not-appear" not in result.error and "5999" not in result.error
+    assert calls == []
+    assert (path.read_bytes(), global_path.read_bytes()) == before
+
+
+def test_antigravity_duplicate_definitions_and_distinct_names_are_unambiguous(
+    tmp_path, monkeypatch
+):
+    tree, path, content, _, _ref = route_fixture(tmp_path, monkeypatch, "antigravity")
+    global_path = antigravity.config_path(tmp_path / "home")
+    global_path.parent.mkdir(parents=True)
+    shared = content["mcpServers"]["stackos"]
+    global_only = {"command": "global-reader", "args": ["--read"]}
+    workspace_only = {"command": "workspace-reader", "args": []}
+    global_path.write_text(
+        json.dumps(
+            {"mcpServers": {"stackos": dict(reversed(list(shared.items()))), "global": global_only}}
+        )
+    )
+    content["mcpServers"]["workspace"] = workspace_only
+    path.write_text(json.dumps(content))
+    before = (path.read_bytes(), global_path.read_bytes())
+    assert antigravity.task_mcp_servers(
+        tree, tmp_path / "home", {"stackos", "global", "workspace"}
+    ) == {
+        "stackos": shared,
+        "global": global_only,
+        "workspace": workspace_only,
+    }
+    assert service.task_mcp_route("antigravity", tree, None)["host_key"] == "antigravity"
+    assert (path.read_bytes(), global_path.read_bytes()) == before
+
+
+@pytest.mark.parametrize("scope", ["global", "workspace"])
+def test_antigravity_single_scope_stackos_route_remains_supported(tmp_path, monkeypatch, scope):
+    tree, path, _content, _, _ref = route_fixture(tmp_path, monkeypatch, "antigravity")
+    if scope == "global":
+        target = antigravity.config_path(tmp_path / "home")
+        target.parent.mkdir(parents=True)
+        target.write_bytes(path.read_bytes())
+        path.unlink()
+        path = target
+    before = path.read_bytes()
+    assert service.task_mcp_route("antigravity", tree, None)["host_key"] == "antigravity"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "field,other", [("command", "different"), ("enabled", False), ("timeout", True)]
+)
+def test_antigravity_collision_compares_complete_json_definitions(
+    tmp_path, monkeypatch, field, other
+):
+    from copy import deepcopy
+
+    tree, _path, content, _, _ref = route_fixture(tmp_path, monkeypatch, "antigravity")
+    global_path = antigravity.config_path(tmp_path / "home")
+    global_path.parent.mkdir(parents=True)
+    global_content = deepcopy(content)
+    if field == "timeout":
+        content["mcpServers"]["stackos"][field] = 1
+        _path.write_text(json.dumps(content))
+    global_content["mcpServers"]["stackos"][field] = other
+    global_path.write_text(json.dumps(global_content))
+    with pytest.raises(ValueError, match="conflicting global and workspace MCP definitions"):
+        antigravity.task_mcp_servers(tree, tmp_path / "home", {"stackos"})
+
+
+@pytest.mark.parametrize("raw", ["[", "[]", '{"mcpServers": []}', '{"mcpServers": null}'])
+@pytest.mark.parametrize("location", ["global", "workspace"])
+def test_antigravity_malformed_native_route_files_fail_closed(tmp_path, monkeypatch, raw, location):
+    tree, path, _content, _, _ref = route_fixture(tmp_path, monkeypatch, "antigravity")
+    if location == "global":
+        path = antigravity.config_path(tmp_path / "home")
+        path.parent.mkdir(parents=True)
+    path.write_text(raw)
+    with pytest.raises(ValueError, match="existing native workspace servers"):
+        service.task_mcp_route("antigravity", tree, None)
+    assert path.read_text() == raw
 
 
 @pytest.mark.parametrize("resume", [None, "exact-native-session"])

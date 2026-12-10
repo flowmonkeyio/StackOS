@@ -927,8 +927,8 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
         "planning": "0.7.32",
         "architecture": "0.6.11",
         "test-designer": "0.6.16",
-        "delivery": "0.7.30",
-        "delivery-reviewer": "0.6.32",
+        "delivery": "0.7.31",
+        "delivery-reviewer": "0.6.33",
     }
     presets = {
         key: loader.describe_preset(key=f"stackos.sdlc.{key}").preset for key in expected_versions
@@ -1234,13 +1234,13 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
     pending_rule_adoptions = {
         ("delivery", "Before handoff,"): (
             "0.7.26",
-            "0.7.30",
+            "0.7.31",
             "f39eec2b17c99ec1b8098b276b506c22461141eae252c3346fe772b4b037fdf8",
             "b77be96a59cc67e3aeadfb3f8b9986ac8f556a3b779dd2e432c1545200ebd34b",
         ),
         ("delivery-reviewer", "Own the assigned review outcome."): (
             "0.6.27",
-            "0.6.32",
+            "0.6.33",
             "a71967d68bd5e9ecf6d556be98acf85d249d5b571b81295b3d10e8551f90f1cb",
             "8a3fd533b645f58a78d1206060afe0bd88cc26d318efcda0f87789accda238c4",
         ),

@@ -100,7 +100,9 @@ def test_antigravity_registered_delivery_and_distinct_review(
         assert settings["enableTerminalSandbox"] is True
         assert settings["agentMode"] == ("accept-edits" if phase == "delivery" else "")
         assert command[command.index("--model") + 1] == roles[f"{phase}_agent"]["model"]
-        assert options["process_control"] is not None and options["timeout"] > 0
+        assert options["process_control"] is not None
+        assert "timeout" not in options
+        assert "--print-timeout" not in command
         calls.append(phase)
         envelope = {
             "conversation_id": f"agy-{phase}",

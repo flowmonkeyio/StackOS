@@ -56,6 +56,56 @@ def _spec(name: str, *, mutating: bool = True) -> OperationSpec:
     )
 
 
+@pytest.mark.parametrize("oversized", [False, True])
+@pytest.mark.parametrize("shape", ["step", "plan", "wrapped"])
+def test_step_approval_context_preserves_decisions_or_explicit_recovery(oversized, shape):
+    approval = {
+        "id": 10,
+        "project_id": 1,
+        "run_plan_id": 2,
+        "approval_key": "operator-check",
+        "status": "approved",
+        "decided_by": "operator",
+        "decided_at": "2026-12-09T12:00:00",
+        "decision_json": {
+            "source_ref": "operator:scope",
+            "accepted_scope": ["criterion-1"],
+            "target": "fixture",
+            "permitted_effects": ["read"],
+            "attempt_limit": 3,
+            "attempts_used": 2,
+            "stop_conditions": ["scope changed"],
+            "evidence": "x" * (5000 if oversized else 30),
+        },
+        "metadata_json": {"provenance": "original-request"},
+    }
+    step = {
+        "run_plan_id": 2,
+        "step_id": "check",
+        "status": "running",
+        "approval_requests": [approval],
+    }
+    payload = step if shape == "step" else {"id": 2, "steps": [step]}
+    if shape == "wrapped":
+        payload = {"data": {"plan": payload}, "project_id": 1}
+    spec = _spec("runPlan.getStep" if shape == "step" else "runPlan.get", mutating=False)
+    assert shape_operation_response(spec, payload, response_mode="raw") == payload
+    compact = shape_operation_response(spec, payload, response_mode="compact")["data"]
+    if shape == "wrapped":
+        compact = compact["plan"]
+    if shape != "step":
+        compact = compact["steps"][0]
+    if oversized:
+        assert compact["approval_requests_truncated"] is True
+        assert compact["approval_request_count"] == 1
+        assert "runPlan.getStep" in compact["approval_requests_recovery"]
+        assert "step_id='check'" in compact["approval_requests_recovery"]
+        assert "response_mode=raw" in compact["approval_requests_recovery"]
+        assert "approval_requests" not in compact
+    else:
+        assert compact["approval_requests"] == [approval]
+
+
 @pytest.mark.parametrize("name", ["tracker.taskActivity", "tracker.taskResults"])
 def test_task_inspection_compact_preserves_bounded_projection(name):
     spec = _spec(name, mutating=False)

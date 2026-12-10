@@ -7,6 +7,7 @@ foreign same-name entry. Workspace and legacy Gemini CLI settings are untouched.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from dataclasses import replace
@@ -85,18 +86,38 @@ def config_path(home: Path) -> Path:
 
 
 def task_mcp_servers(project_dir: Path, home: Path, names: set[str]) -> dict:
-    """Read AGY's native workspace overlay without changing its global registry."""
+    """Read unambiguous native routes without assuming workspace precedence."""
     global_config = read_json_object(config_path(home))
     workspace = read_json_object(project_dir / ".agents" / "mcp_config.json")
+    global_servers = global_config.data.get("mcpServers", {})
+    workspace_servers = workspace.data.get("mcpServers", {})
+    if (
+        not global_config.ok
+        or not workspace.ok
+        or not isinstance(global_servers, dict)
+        or not isinstance(workspace_servers, dict)
+    ):
+        raise ValueError("Antigravity task routes require existing native workspace servers")
+    # Native AGY keeps whichever same-name server is already running. A Python
+    # overlay merge cannot establish which definition it will actually consume.
+    # Compare complete JSON definitions, preserving distinctions such as true/1.
+    conflicts = sorted(
+        name
+        for name in names & global_servers.keys() & workspace_servers.keys()
+        if json.dumps(global_servers[name], sort_keys=True)
+        != json.dumps(workspace_servers[name], sort_keys=True)
+    )
+    if conflicts:
+        raise ValueError(
+            "Antigravity has conflicting global and workspace MCP definitions for "
+            f"{', '.join(repr(name) for name in conflicts)}; the already-running server "
+            "keeps its name. Remove the conflicting workspace entry and verify the "
+            "intended global route before retrying. StackOS does not change native configuration."
+        )
     try:
-        if not global_config.ok or not workspace.ok:
-            raise ValueError
-        servers = {
-            **global_config.data.get("mcpServers", {}),
-            **workspace.data.get("mcpServers", {}),
-        }
+        servers = {**global_servers, **workspace_servers}
         return {name: servers[name] for name in names}
-    except (ValueError, KeyError, TypeError):
+    except KeyError:
         raise ValueError(
             "Antigravity task routes require existing native workspace servers"
         ) from None

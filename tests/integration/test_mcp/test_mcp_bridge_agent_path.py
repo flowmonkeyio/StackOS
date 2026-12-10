@@ -1539,6 +1539,96 @@ def test_bridge_lists_only_agent_surface(mcp_client: MCPClient) -> None:
         tool for tool in envelope["result"]["tools"] if tool["name"] == "toolbox.describe"
     )
     assert "tool_names" in describe_tool["inputSchema"]["properties"]
+    assert describe_tool["annotations"] == {"readOnlyHint": True, "idempotentHint": True}
+    call_tool = next(tool for tool in envelope["result"]["tools"] if tool["name"] == "toolbox.call")
+    assert call_tool["annotations"] == {"readOnlyHint": False, "idempotentHint": False}
+
+
+def test_bridge_discovery_preserves_mutation_boundaries(
+    mcp_client: MCPClient, mcp_settings: Settings, tmp_path: Path
+) -> None:
+    from stackos.db.models import ResourceRecord, TaskTracker, TrackerTask
+    from stackos.workspace_identity import path_fingerprint
+
+    project_id = _create_project(mcp_client, "auditor-read-boundary")
+    other_project_id = _create_project(mcp_client, "auditor-foreign-boundary")
+    mcp_client.call_tool_structured(
+        "workspace.connect",
+        {
+            "project_id": project_id,
+            "last_known_root": str(tmp_path),
+            "repo_fingerprint": path_fingerprint(tmp_path),
+        },
+    )
+    for target in (project_id, other_project_id):
+        mcp_client.call_tool_structured(
+            "tracker.createTask",
+            {"project_id": target, "key": "protected", "title": "Protected state"},
+        )
+    proxy, client = _scoped_bridge(
+        mcp_client, cwd=str(tmp_path), repo_fingerprint=path_fingerprint(tmp_path)
+    )
+    _initialize(proxy, client)
+    started = _tool_call(proxy, client, "workspace.startSession", {})
+    assert not started["result"].get("isError"), started
+    assert proxy.scoped_project_id == project_id, started
+    described = _tool_call(proxy, client, "toolbox.describe", {"tool_names": ["tracker.get"]})
+    assert not described["result"].get("isError"), described
+    read = _toolbox_call(
+        proxy, client, "tracker.get", {"task_key": "protected", "response_mode": "raw"}
+    )
+    assert not read["result"].get("isError"), read
+    assert _operation_data(_structured(read))["tasks"][0]["title"] == "Protected state", read
+
+    engine = make_engine(mcp_settings.db_path)
+
+    def protected_state():
+        with Session(engine) as session:
+            return {
+                model.__name__: [row.model_dump(mode="json") for row in session.exec(select(model))]
+                for model in (TaskTracker, TrackerTask, ResourceRecord)
+            }
+
+    try:
+        before = protected_state()
+        foreign = _toolbox_call(
+            proxy,
+            client,
+            "tracker.updateTask",
+            {
+                "project_id": other_project_id,
+                "task_key": "protected",
+                "patch_json": {"title": "Unauthorized"},
+            },
+        )
+        assert _is_bridge_scope_error(foreign), foreign
+        admin = _toolbox_call(
+            proxy,
+            client,
+            "tracker.configureDelivery",
+            {"delivery": {"host_key": "claude-code"}},
+        )
+        assert admin["result"]["isError"] is True
+        # Delivery configuration is REST-admin-only and absent from the real
+        # daemon MCP catalog, rather than an agent operation with run grants.
+        assert _structured(admin)["code"] == -32601, admin
+        assert "tracker.configureDelivery" in _structured(admin)["message"]
+        ungranted = _toolbox_call(
+            proxy,
+            client,
+            "resource.upsert",
+            {
+                "plugin_slug": "core",
+                "resource_key": "learning",
+                "data_json": {"body": "Unauthorized resource"},
+            },
+        )
+        assert ungranted["result"]["isError"] is True
+        assert _structured(ungranted)["code"] == -32007
+        assert _structured(ungranted)["data"]["reason"] == "run_context_unavailable"
+        assert protected_state() == before
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("use_alias", [False, True])
@@ -1577,7 +1667,10 @@ def test_antigravity_public_names_use_canonical_dispatch(
 
     # Aliases cannot expose hidden operations or turn underscored inner names into grants.
     for name in ("project_get", "unknown_tool"):
-        assert _is_bridge_scope_error(_tool_call(proxy, client, name, {"project_id": project}))
+        response = _tool_call(proxy, client, name, {"project_id": project})
+        assert response["result"]["isError"] is True
+        assert _structured(response)["code"] == -32601
+        assert _structured(response)["data"]["reason"] == "unknown_tool"
     denied_inner = call(
         "toolbox.call", {"tool_name": "project_get", "arguments": {"project_id": project}}
     )
