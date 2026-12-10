@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: engineering.tracked-delivery
 name: Engineering Tracked Delivery
-version: 0.8.9
+version: 0.8.10
 description: Reusable SDLC workflow for requirements, project-native design and proof planning, executable ticket breakdown, delegated delivery with immediate independent review, integrated verification, and truthful release closeout.
 domain: engineering
 owner:
@@ -429,6 +429,7 @@ steps:
       - Treat contradictory current contract entries as blocking unresolved decisions; do not ask implementation to reconcile them implicitly.
       - Keep the brief project-adapted and implementation-aware, but avoid importing domain assumptions from another project.
       - Name the proof surface expected for each acceptance criterion.
+      - Give each current acceptance_case a unique nonblank id, applicability (required or not_applicable), acceptance_kind (technical, human_acceptance or deployment), and permission_required. Accepted N/A needs authority_basis; bounded proof needs approval_ref to the original decision carrying source, scope, target, effects, budget and stops. A budget alone never grants permission.
       - Trace the original operator request and subsequent clarifications to current acceptance criteria; distinguish ticket-local obligations from combined business outcomes whose proof belongs to integration.
     policy_refs:
       - evidence_over_assertion
@@ -603,6 +604,7 @@ steps:
       - Classify changed surfaces and choose the smallest convincing checks first.
       - Map accepted ticket receipts to the approved proof plan and verify their candidate, prerequisite, environment, and scope freshness. Reuse valid receipts; execute remaining combined-flow checks and recheck only evidence invalidated by relevant changes, failures, or project requirements.
       - Record enough structured evidence to reproduce and judge each check. Repository-bound executed checks identify the covered candidate; other checks identify their exact run, environment, scope, time, result, and lifecycle.
+      - Return one grouped check for each current acceptance_case in requirements_brief.effective_contract, copying its exact accepted record into criterion. Group multiple proof commands in its evidence_refs; keep technical, human_acceptance and deployment cases distinct. Only accepted not_applicable records with authority_basis permit N/A. For permission_required cases, retain the approval_ref to the original scope/target/effects/budget/stop decision and report consumed/remaining allowances in permission_context separately from repair_count. Missing or exhausted permission cannot support new proof; reused evidence retains its valid_at_execution basis without renewing permission. Report failures or unresolved required proof as non-success, preserving observations in the existing receipt.
       - Execute, update, or explicitly mark every automated and manual proof item from the test plan. Trace actual affected flows for necessary omitted checks and record why the proportionate proof changed; a green planned slice alone does not prove completeness.
       - Execute the agent-owned E2E/manual flow scenarios from the test plan before signoff, capturing evidence for changed user, data, system, and business flows.
       - For browser-assisted platform proof, reuse the profile_key specified by the test plan so persisted cookies/session state is tested intentionally.
@@ -804,11 +806,17 @@ outputs:
         unresolved_decisions: {type: array}
         effective_contract:
           type: array
+          contains:
+            type: object
+            required: [kind, status]
+            properties:
+              kind: {const: acceptance_case}
+              status: {const: current}
           items:
             type: object
             required: [id, kind, statement, status]
             properties:
-              id: {type: string}
+              id: {type: string, pattern: '\S'}
               kind:
                 type: string
                 enum:
@@ -828,6 +836,31 @@ outputs:
               precedence: {type: integer}
               supersedes: {type: array}
               verification_surfaces: {type: array}
+              applicability: {enum: [required, not_applicable]}
+              acceptance_kind: {enum: [technical, human_acceptance, deployment]}
+              authority_basis: {type: string, pattern: '\S'}
+              permission_required: {type: boolean}
+              approval_ref: {type: string, pattern: '\S'}
+            allOf:
+              - if:
+                  required: [kind, status]
+                  properties:
+                    kind: {const: acceptance_case}
+                    status: {const: current}
+                then:
+                  required: [applicability, acceptance_kind, permission_required]
+              - if:
+                  required: [applicability]
+                  properties:
+                    applicability: {const: not_applicable}
+                then:
+                  required: [authority_basis]
+              - if:
+                  required: [permission_required]
+                  properties:
+                    permission_required: {const: true}
+                then:
+                  required: [approval_ref]
         contradictions: {type: array}
         retired_contract_refs: {type: array}
   - key: flow_design
@@ -988,9 +1021,17 @@ outputs:
     name: Verification Summary
     type: object
     required: true
-    description: Structured current integrated proof, including reused valid ticket evidence, executed state, failures, required unexecuted checks, and evidence lifecycle.
+    description: One grouped check per current accepted criterion, with its exact accepted record and current evidence basis. Reuse valid proof; permission observations describe execution authority, not implementation repair allowance.
     schema:
       type: object
+      x-stackos-coverage:
+        source_step: define-requirements
+        source_output: requirements_brief
+        source_path: [effective_contract]
+        where: {kind: acceptance_case, status: current}
+        identity_field: id
+        result_path: [checks]
+        record_field: criterion
       required:
         - checks
         - failed_checks
@@ -1000,10 +1041,31 @@ outputs:
       properties:
         checks:
           type: array
+          minItems: 1
           items:
             type: object
-            required: [check_id, kind, required, status, executed, scope, checked_at, evidence_refs]
+            required: [check_id, kind, required, status, executed, scope, checked_at, evidence_refs, criterion, reuse_basis]
             properties:
+              criterion:
+                type: object
+                required: [id, kind, status, applicability, acceptance_kind, permission_required]
+                properties:
+                  id: {type: string, pattern: '\S'}
+                  kind: {const: acceptance_case}
+                  status: {const: current}
+                  applicability: {enum: [required, not_applicable]}
+                  acceptance_kind: {enum: [technical, human_acceptance, deployment]}
+                  permission_required: {type: boolean}
+                  approval_ref: {type: string, pattern: '\S'}
+                  authority_basis: {type: string, pattern: '\S'}
+              reuse_basis: {type: string, pattern: '\S'}
+              permission_context:
+                type: object
+                required: [disposition, consumed, remaining]
+                properties:
+                  disposition: {const: valid_at_execution}
+                  consumed: {type: object, minProperties: 1}
+                  remaining: {type: object, minProperties: 1}
               check_id: {type: string}
               kind: {type: string}
               required: {type: boolean}
@@ -1011,11 +1073,14 @@ outputs:
                 type: string
                 enum: [passed, failed, skipped, blocked, not_applicable]
               executed: {type: boolean}
-              scope: {type: array}
+              scope: {type: array, minItems: 1}
               checked_at: {type: string}
-              evidence_refs: {type: array}
-              repository_fingerprint: {type: object}
-              environment_snapshot: {type: object}
+              evidence_refs:
+                type: array
+                minItems: 1
+                items: {type: string, pattern: '\S'}
+              repository_fingerprint: {type: object, minProperties: 1}
+              environment_snapshot: {type: object, minProperties: 1}
               command_or_run_ref: {type: string}
               counts:
                 type: object
@@ -1032,6 +1097,31 @@ outputs:
             allOf:
               - if:
                   properties:
+                    criterion:
+                      properties:
+                        applicability: {const: required}
+                then:
+                  required: [repository_fingerprint, environment_snapshot]
+                  properties:
+                    required: {const: true}
+                else:
+                  properties:
+                    criterion:
+                      required: [authority_basis]
+                    required: {const: false}
+                    status: {const: not_applicable}
+              - if:
+                  properties:
+                    criterion:
+                      properties:
+                        permission_required: {const: true}
+                then:
+                  required: [permission_context]
+                  properties:
+                    criterion:
+                      required: [approval_ref]
+              - if:
+                  properties:
                     status: {const: passed}
                   required: [status]
                 then:
@@ -1042,8 +1132,8 @@ outputs:
                         failed: {const: 0}
         failed_checks: {type: array}
         required_unexecuted: {type: array}
-        coverage_gaps: {type: array}
-        validity_status: {type: string, enum: [valid, invalid, incomplete]}
+        coverage_gaps: {type: array, maxItems: 0}
+        validity_status: {const: valid}
       allOf:
         - if:
             properties:

@@ -412,6 +412,26 @@ run-plan owner records lifecycle and validates declared outputs. Source template
 changes apply to future plans; use an explicit task map for an older frozen plan
 without rewriting its snapshot. See [task automation](task-tracker.md#automated-task-delivery).
 
+An output JSON Schema may opt into `x-stackos-coverage`, a frozen keyed-set
+relation: `source_step`, `source_output`, `source_path` (object-key array),
+`where` (exact JSON field predicates), `identity_field`, `result_path`, and
+`record_field`. The source must be a successful transitive ancestor in the same
+run. The selected source set must be nonempty, with unique nonblank string IDs;
+the result must contain each ID exactly once and retain its exact accepted
+record. Missing, extra, duplicate or changed records reject success before
+step or tracker state changes. Templates without the keyword keep their frozen
+behavior. Domain schemas define evidence dispositions; this structural check
+does not establish that an agent's evidence is true.
+
+Engineering 0.8.10 uses this relation for current accepted criteria and grouped
+verification checks. Its success schema requires current successful proof or
+previously accepted N/A, empty gaps, candidate/environment/reuse basis, and valid
+execution permission where the accepted criterion requires it. Permission
+observations reference the existing approval decision and remain separate from
+implementation repair allowance; the daemon does not meter arbitrary host
+commands. Source availability does not activate project defaults or alter active
+sessions and historical run snapshots.
+
 Steps are defaults, not a prison. A good step defines:
 
 - `id`

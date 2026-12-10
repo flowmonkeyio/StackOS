@@ -31,7 +31,7 @@ PENDING_PRESET_ADOPTIONS = {
 }
 
 PENDING_WORKFLOW_ADOPTIONS = {
-    "engineering.tracked-delivery": ("0.8.8", "0.8.9"),
+    "engineering.tracked-delivery": ("0.8.8", "0.8.10"),
 }
 
 

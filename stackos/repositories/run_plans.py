@@ -893,7 +893,7 @@ class RunPlanRepository:
             self._ensure_no_running_step_actions(plan, step)
         if status == RunPlanStepStatus.SUCCESS:
             self._ensure_dependencies_complete(run_plan_id, step)
-            validate_step_expected_outputs(step, result_json)
+            validate_step_expected_outputs(step, result_json, steps=self._step_rows(run_plan_id))
         validate_transition(
             step.status,
             status,

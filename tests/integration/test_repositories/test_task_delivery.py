@@ -1581,6 +1581,23 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
                     "title": "Report",
                     "depends_on": ["accepted"],
                     "metadata_json": {"agent_assignment": f"{phase}_agent"},
+                    "expected_outputs": {
+                        "proof": {
+                            "required": True,
+                            "schema_json": {
+                                "type": "object",
+                                "x-stackos-coverage": {
+                                    "source_step": "accepted",
+                                    "source_output": "proof",
+                                    "source_path": ["records"],
+                                    "where": {"current": True},
+                                    "identity_field": "id",
+                                    "result_path": ["checks"],
+                                    "record_field": "record",
+                                },
+                            },
+                        }
+                    },
                 },
             ],
         },
@@ -1592,7 +1609,12 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
         run_id=started.run_id,
         step_id="accepted",
         status=RunPlanStepStatus.SUCCESS,
-        result_json={"proof_ref": "accepted-proof"},
+        result_json={
+            "proof_ref": "accepted-proof",
+            "proof": {
+                "records": [{"id": "accepted-proof", "current": True}],
+            },
+        },
     )
     predecessor = plans.get_step(plan.id, "accepted").model_dump(mode="json")
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="report")
@@ -1604,8 +1626,9 @@ def test_report_correction_resumes_once_without_replaying_accepted_work(
         "key admissions; rotate any disclosed key. Native0.2.8 intentionally lacks CFO provider "
         "support."
     )
-    original = {**candidate, "recovery_plan": {"credentials": prose}}
-    corrected = {**candidate, "recovery_plan": {"access_recovery": prose}}
+    proof = {"checks": [{"record": {"id": "accepted-proof", "current": True}}]}
+    original = {**candidate, "proof": proof, "recovery_plan": {"credentials": prose}}
+    corrected = {**candidate, "proof": proof, "recovery_plan": {"access_recovery": prose}}
     calls, accepted, writes, native_calls = [], [], [], []
     original_record = RunPlanRepository.record_step
     original_write = TrackerRepository.update_ticket
@@ -1902,6 +1925,7 @@ def test_report_correction_preparation_failure_preserves_unused_allowance(
             "candidate",
             "blocked",
             "missing-proof",
+            "missing-coverage",
             "pending-action",
             "second-key",
             "changed-value",
@@ -1959,11 +1983,41 @@ def test_report_correction_fails_closed_and_retains_consumed_allowance(
     }
     if failure == "missing-proof":
         step["expected_outputs"] = {"proof": {"type": "object", "required": True}}
+    steps = [step]
+    if failure == "missing-coverage":
+        step["depends_on"] = ["accepted"]
+        step["expected_outputs"] = {
+            "proof": {
+                "required": True,
+                "schema_json": {
+                    "type": "object",
+                    "x-stackos-coverage": {
+                        "source_step": "accepted",
+                        "source_output": "proof",
+                        "source_path": ["records"],
+                        "where": {"current": True},
+                        "identity_field": "id",
+                        "result_path": ["checks"],
+                        "record_field": "record",
+                    },
+                },
+            }
+        }
+        steps.insert(0, {"id": "accepted", "title": "Accepted"})
     plan = plans.create(
         project_id=project_id,
-        run_plan_json={"key": "closed-report", "title": "Closed report", "steps": [step]},
+        run_plan_json={"key": "closed-report", "title": "Closed report", "steps": steps},
     ).data
     started = plans.start(plan.id, project_id=project_id)
+    if failure == "missing-coverage":
+        plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="accepted")
+        plans.record_step(
+            run_plan_id=plan.id,
+            run_id=started.run_id,
+            step_id="accepted",
+            status=RunPlanStepStatus.SUCCESS,
+            result_json={"proof": {"records": [{"id": "accepted-proof", "current": True}]}},
+        )
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="report")
     task_key, ticket_key = f"workflow-{plan.id}", f"workflow-{plan.id}-report"
     repo = TrackerRepository(session)
@@ -1982,6 +2036,9 @@ def test_report_correction_fails_closed_and_retains_consumed_allowance(
         "access_recovery": original["credentials"],
         "proof_ref": "retained-proof",
     }
+    if failure == "missing-coverage":
+        original["proof"] = {"checks": []}
+        corrected["proof"] = {"checks": []}
     if failure == "value":
         original["credentials"] = "Bearer synthetic-private-material"
     if failure == "late-value":
