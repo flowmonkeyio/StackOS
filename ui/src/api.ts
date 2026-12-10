@@ -3009,6 +3009,49 @@ export interface components {
              */
             filesystem_write: boolean;
         };
+        /**
+         * AgentExecutionScope
+         * @description Safe attribution supplied by the caller, never inferred from tracker status.
+         */
+        AgentExecutionScope: {
+            /**
+             * Agent
+             * @default
+             */
+            agent: string;
+            /**
+             * Attempt
+             * @default null
+             */
+            attempt: number | null;
+            /**
+             * Phase
+             * @default null
+             */
+            phase: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Remote Invocation Id
+             * @default null
+             */
+            remote_invocation_id: string | null;
+            /**
+             * Request Id
+             * @default null
+             */
+            request_id: number | null;
+            /**
+             * Task Key
+             * @default null
+             */
+            task_key: string | null;
+            /**
+             * Ticket Key
+             * @default null
+             */
+            ticket_key: string | null;
+        };
         /** AgentFields */
         AgentFields: {
             /** Description */
@@ -3478,6 +3521,166 @@ export interface components {
          * @enum {string}
          */
         ApprovalRequestStatus: ApprovalRequestStatus;
+        /** ArchiveCandidate */
+        ArchiveCandidate: {
+            build: components["schemas"]["ArchiveCandidatePart"];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "archives";
+            source: components["schemas"]["ArchiveCandidatePart"];
+        };
+        /**
+         * ArchiveCandidatePart
+         * @description One archive and the exact live file inventory it identifies.
+         */
+        ArchiveCandidatePart: {
+            /** Exclude */
+            exclude?: string[];
+            /** Path */
+            path: string;
+            /** Root */
+            root: string;
+            /** Sha256 */
+            sha256: string;
+        };
+        /**
+         * ArtifactArchiveInput
+         * @example {
+         *       "artifact_id": 1,
+         *       "project_id": 1,
+         *       "reason": "Accidental scratch draft created during iteration."
+         *     }
+         */
+        ArtifactArchiveInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Metadata Patch Json
+             * @default null
+             */
+            metadata_patch_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactArchiveInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
+         * ArtifactCreateInput
+         * @example {
+         *       "kind": "image",
+         *       "plugin_slug": "utils",
+         *       "project_id": 1,
+         *       "uri": "/generated-assets/image.png"
+         *     }
+         */
+        ArtifactCreateInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Metadata Json
+             * @default null
+             */
+            metadata_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Mime Type
+             * @default null
+             */
+            mime_type: string | null;
+            /**
+             * Name
+             * @default null
+             */
+            name: string | null;
+            /**
+             * Plugin Slug
+             * @default null
+             */
+            plugin_slug: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Provenance Json
+             * @default null
+             */
+            provenance_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Resource Record Id
+             * @default null
+             */
+            resource_record_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactCreateInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Size Bytes
+             * @default null
+             */
+            size_bytes: number | null;
+            /**
+             * Status
+             * @default draft
+             * @enum {string}
+             */
+            status: ArtifactCreateInputStatus;
+            /** Uri */
+            uri: string;
+        };
         /**
          * ArtifactCreateRequest
          * @description Local-admin/internal body for creating artifact references.
@@ -3520,6 +3723,76 @@ export interface components {
             status: ArtifactCreateRequestStatus;
             /** Uri */
             uri: string;
+        };
+        /** ArtifactDownloadInput */
+        ArtifactDownloadInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Destination Path
+             * @description Optional absolute NEW local file path. The native MCP bridge writes it; the server never does. Omit for an authenticated download URI.
+             * @default null
+             */
+            destination_path: string | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactDownloadInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
+         * ArtifactGetInput
+         * @example {
+         *       "artifact_id": 1
+         *     }
+         */
+        ArtifactGetInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactGetInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
         };
         /** ArtifactOut */
         ArtifactOut: {
@@ -3567,6 +3840,381 @@ export interface components {
             uri: string;
         };
         /**
+         * ArtifactQueryInput
+         * @example {
+         *       "kind": "image",
+         *       "project_id": 1
+         *     }
+         */
+        ArtifactQueryInput: {
+            /**
+             * After Id
+             * @default null
+             */
+            after_id: number | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Include Inactive
+             * @default false
+             */
+            include_inactive: boolean;
+            /**
+             * Kind
+             * @default null
+             */
+            kind: string | null;
+            /**
+             * Limit
+             * @default null
+             */
+            limit: number | null;
+            /**
+             * Plugin Slug
+             * @default null
+             */
+            plugin_slug: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Resource Record Id
+             * @default null
+             */
+            resource_record_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactQueryInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Status
+             * @default null
+             */
+            status: ArtifactQueryInputStatusAnyOf0 | null;
+        };
+        /**
+         * ArtifactReadInput
+         * @example {
+         *       "artifact_id": 1,
+         *       "json_path": "$.data.items[0]",
+         *       "max_bytes": 16000,
+         *       "project_id": 1
+         *     }
+         */
+        ArtifactReadInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Json Path
+             * @default null
+             */
+            json_path: string | null;
+            /**
+             * Max Bytes
+             * @default 16000
+             */
+            max_bytes: number;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactReadInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
+         * ArtifactSupersedeInput
+         * @example {
+         *       "artifact_id": 1,
+         *       "project_id": 1,
+         *       "reason": "Operator approved the refined packet.",
+         *       "replacement_artifact_id": 2
+         *     }
+         */
+        ArtifactSupersedeInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Metadata Patch Json
+             * @default null
+             */
+            metadata_patch_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
+            /** Replacement Artifact Id */
+            replacement_artifact_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactSupersedeInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
+         * ArtifactUpdateInput
+         * @example {
+         *       "artifact_id": 1,
+         *       "metadata_patch_json": {
+         *         "review": {
+         *           "approved_by": "operator"
+         *         }
+         *       },
+         *       "project_id": 1,
+         *       "status": "approved"
+         *     }
+         */
+        ArtifactUpdateInput: {
+            /** Artifact Id */
+            artifact_id: number;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Kind
+             * @default null
+             */
+            kind: string | null;
+            /**
+             * Metadata Json
+             * @default null
+             */
+            metadata_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Metadata Patch Json
+             * @default null
+             */
+            metadata_patch_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Mime Type
+             * @default null
+             */
+            mime_type: string | null;
+            /**
+             * Name
+             * @default null
+             */
+            name: string | null;
+            /**
+             * Plugin Slug
+             * @default null
+             */
+            plugin_slug: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Provenance Json
+             * @default null
+             */
+            provenance_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Provenance Patch Json
+             * @default null
+             */
+            provenance_patch_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Resource Record Id
+             * @default null
+             */
+            resource_record_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactUpdateInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Size Bytes
+             * @default null
+             */
+            size_bytes: number | null;
+            /**
+             * Status
+             * @default null
+             */
+            status: ArtifactUpdateInputStatusAnyOf0 | null;
+            /**
+             * Superseded By Artifact Id
+             * @default null
+             */
+            superseded_by_artifact_id: number | null;
+            /**
+             * Uri
+             * @default null
+             */
+            uri: string | null;
+        };
+        /** ArtifactUploadInput */
+        ArtifactUploadInput: {
+            /**
+             * Expected Bytes
+             * @default null
+             */
+            expected_bytes: number | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Expected Sha256
+             * @default null
+             */
+            expected_sha256: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Kind
+             * @default file
+             */
+            kind: string;
+            /**
+             * Metadata Json
+             * @default null
+             */
+            metadata_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Mime Type
+             * @default null
+             */
+            mime_type: string | null;
+            /**
+             * Name
+             * @default null
+             */
+            name: string | null;
+            /**
+             * Plugin Slug
+             * @default null
+             */
+            plugin_slug: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Provenance Json
+             * @default null
+             */
+            provenance_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Resource Record Id
+             * @default null
+             */
+            resource_record_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ArtifactUploadInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Source Path
+             * @description Absolute path to an existing regular local file. Read only by the local native MCP bridge; the server never opens client filesystem paths.
+             * @default null
+             */
+            source_path: string | null;
+            /**
+             * Status
+             * @default draft
+             * @enum {string}
+             */
+            status: ArtifactUploadInputStatus;
+        };
+        /**
          * AuthAuthorizationSubmitRequest
          * @description A write-only local-admin answer for a native Account challenge.
          */
@@ -3577,6 +4225,29 @@ export interface components {
             };
             /** Generation */
             generation: number;
+        };
+        /**
+         * AuthCallbackResult
+         * @description Safe presentation facts returned by auth verification endpoints.
+         */
+        AuthCallbackResult: {
+            /**
+             * Next Action
+             * @enum {string}
+             */
+            next_action: AuthCallbackResultNext_action;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: AuthCallbackResultOutcome;
+            /**
+             * Purpose
+             * @enum {string}
+             */
+            purpose: AuthCallbackResultPurpose;
+            /** Retryable */
+            retryable: boolean;
         };
         /**
          * AuthCredentialEditOut
@@ -3700,6 +4371,16 @@ export interface components {
              */
             type: string;
         };
+        /** AuthLogoutResponse */
+        AuthLogoutResponse: {
+            /** Provider Revoked */
+            provider_revoked: boolean;
+            /**
+             * Status
+             * @constant
+             */
+            status: "signed_out";
+        };
         /** AuthMethodOut */
         AuthMethodOut: {
             /** Auth Type */
@@ -3733,6 +4414,14 @@ export interface components {
             payload_format: string;
             permission_verification?: components["schemas"]["PermissionVerificationOut"] | null;
         };
+        /** AuthPasswordResetResponse */
+        AuthPasswordResetResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "password_reset_sign_in_required";
+        };
         /** AuthProviderOut */
         AuthProviderOut: {
             /** Auth Methods */
@@ -3757,6 +4446,32 @@ export interface components {
             plugin_slug: string | null;
             /** Scopes */
             scopes: string[];
+        };
+        /** AuthRecoverResponse */
+        AuthRecoverResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "recovery_email_sent";
+        };
+        /** AuthRefreshResponse */
+        AuthRefreshResponse: {
+            /** Csrf Token */
+            csrf_token: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "authenticated";
+        };
+        /** AuthRegisterResponse */
+        AuthRegisterResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "verification_pending";
         };
         /**
          * AuthRequirementSpec
@@ -3785,6 +4500,14 @@ export interface components {
             /** Scopes */
             scopes?: string[];
         };
+        /** AuthResendResponse */
+        AuthResendResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "verification_pending";
+        };
         /** AuthRevokeOut */
         AuthRevokeOut: {
             /** Credential Ref */
@@ -3805,6 +4528,20 @@ export interface components {
              * @default revoked
              */
             status: string;
+        };
+        /** AuthSessionResponse */
+        AuthSessionResponse: {
+            /** Csrf Token */
+            csrf_token: string;
+            /** Environment Id */
+            environment_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: AuthSessionResponseStatus;
+            /** User Id */
+            user_id: string;
         };
         /** AuthStartOut */
         AuthStartOut: {
@@ -3904,6 +4641,21 @@ export interface components {
             /** Summary */
             summary: string;
         };
+        /** AuthVerifyResponse */
+        AuthVerifyResponse: {
+            callback: components["schemas"]["AuthCallbackResult"];
+            /** Csrf Token */
+            csrf_token: string;
+            /** Environment Id */
+            environment_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: AuthVerifyResponseStatus;
+            /** User Id */
+            user_id: string;
+        };
         /** BudgetUpsertRequest */
         BudgetUpsertRequest: {
             /**
@@ -3923,6 +4675,29 @@ export interface components {
              * @default 1
              */
             qps: number;
+        };
+        /**
+         * CandidateReconciliation
+         * @description Explicit correction of a stopped delivery's mistaken Git enrollment.
+         */
+        CandidateReconciliation: {
+            candidate: components["schemas"]["ArchiveCandidate"];
+            /** Expected Attempt */
+            expected_attempt: number;
+            /** Expected Backend Commit Sha */
+            expected_backend_commit_sha: string;
+            /** Expected Delivery Receipt Digest */
+            expected_delivery_receipt_digest: string;
+            /** Expected Delivery Thread Id */
+            expected_delivery_thread_id: string;
+            /** Expected Repair Count */
+            expected_repair_count: number;
+            /** Expected Review Thread Id */
+            expected_review_thread_id: string;
+            /** Reason */
+            reason: string;
+            /** Ticket Key */
+            ticket_key: string;
         };
         /** CapabilityOut */
         CapabilityOut: {
@@ -3966,6 +4741,60 @@ export interface components {
         CatalogOut: {
             /** Plugins */
             plugins: components["schemas"]["PluginCatalogOut"][];
+        };
+        /** ConnectionInput */
+        ConnectionInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ConnectionInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** ConnectionRefInput */
+        ConnectionRefInput: {
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ConnectionRefInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
         };
         /** ContextItemOut */
         ContextItemOut: {
@@ -4820,6 +5649,35 @@ export interface components {
             resources_json?: {
                 [key: string]: unknown;
             }[] | null;
+        };
+        /**
+         * FileUploadOut
+         * @description Concrete wire contract for a published project artifact upload.
+         */
+        FileUploadOut: {
+            artifact: components["schemas"]["ArtifactOut"];
+            /** Artifact Id */
+            artifact_id: number;
+            /** Bytes */
+            bytes: number;
+            /** Content Type */
+            content_type: string;
+            /** Download Uri */
+            download_uri: string;
+            /** Filename */
+            filename: string;
+            /** Idempotency Key */
+            idempotency_key?: string | null;
+            /** Project Id */
+            project_id: number;
+            /** Replayed */
+            replayed: boolean;
+            /** Request Sha256 */
+            request_sha256: string;
+            /** Sha256 */
+            sha256: string;
+            /** Uri */
+            uri: string;
         };
         /** FinanceAccessOut */
         FinanceAccessOut: {
@@ -6002,6 +6860,25 @@ export interface components {
              */
             ready_count: number;
         };
+        /** InvocationReport */
+        InvocationReport: {
+            /** Attempt */
+            attempt: number;
+            /** Invocation Id */
+            invocation_id: string;
+            /** @default null */
+            outcome: components["schemas"]["NativeResult"] | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: InvocationReportState;
+            /**
+             * Stop Outcome
+             * @default null
+             */
+            stop_outcome: InvocationReportStop_outcomeAnyOf0 | null;
+        };
         /** LearningCreateRequest */
         LearningCreateRequest: {
             /** Applies To Json */
@@ -6256,6 +7133,201 @@ export interface components {
             /** Thread Ref */
             thread_ref: string;
         };
+        /** LocalRuntimeAuthorizeOut */
+        LocalRuntimeAuthorizeOut: {
+            /** Connection Id */
+            connection_id: string;
+            /** Credential */
+            credential: string;
+            /** Environment Id */
+            environment_id: string;
+            /** Expires At */
+            expires_at: number;
+            /** Project Id */
+            project_id: number;
+            /** Server Url */
+            server_url: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: LocalRuntimeAuthorizeOutStatus;
+            /** User Id */
+            user_id: string;
+        };
+        /** LocalRuntimeConnectionStatusOut */
+        LocalRuntimeConnectionStatusOut: {
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Connection State
+             * @enum {string}
+             */
+            connection_state: LocalRuntimeConnectionStatusOutConnection_state;
+            /** Environment Id */
+            environment_id: string;
+            /** Expires At */
+            expires_at: number;
+            /**
+             * Invocation Id
+             * @default null
+             */
+            invocation_id: string | null;
+            /**
+             * Last Known State
+             * @default null
+             */
+            last_known_state: LocalRuntimeConnectionStatusOutLast_known_stateAnyOf0 | null;
+            /**
+             * Last Seen At
+             * @default null
+             */
+            last_seen_at: number | null;
+            /**
+             * Needed Action
+             * @default null
+             */
+            needed_action: string | null;
+            /** Needs Attention */
+            needs_attention: boolean;
+            /** Project Id */
+            project_id: number;
+            /** Server Url */
+            server_url: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: LocalRuntimeConnectionStatusOutStatus;
+            /** Unresolved Tasks */
+            unresolved_tasks?: components["schemas"]["LocalRuntimeUnresolvedTaskOut"][];
+            /** User Id */
+            user_id: string;
+        };
+        /** LocalRuntimeListOut */
+        LocalRuntimeListOut: {
+            /** Items */
+            items: components["schemas"]["LocalRuntimeConnectionStatusOut"][];
+        };
+        /** LocalRuntimePollIdleOut */
+        LocalRuntimePollIdleOut: {
+            /** Needs Attention */
+            needs_attention: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: LocalRuntimePollIdleOutState;
+        };
+        /** LocalRuntimePollLaunchOut */
+        LocalRuntimePollLaunchOut: {
+            /** Host Key */
+            host_key: string;
+            /** Invocation Id */
+            invocation_id: string;
+            launch: components["schemas"]["NativeLaunch"];
+            /** Model */
+            model: string | null;
+            /**
+             * Needs Attention
+             * @constant
+             */
+            needs_attention: false;
+            scope: components["schemas"]["AgentExecutionScope"];
+            /**
+             * State
+             * @constant
+             */
+            state: "launch";
+        };
+        /** LocalRuntimePollOut */
+        LocalRuntimePollOut: components["schemas"]["LocalRuntimePollIdleOut"] | components["schemas"]["LocalRuntimePollStatusOut"] | components["schemas"]["LocalRuntimePollStopOut"] | components["schemas"]["LocalRuntimePollLaunchOut"];
+        /** LocalRuntimePollStatusOut */
+        LocalRuntimePollStatusOut: {
+            /** Invocation Id */
+            invocation_id: string;
+            /** Needs Attention */
+            needs_attention: boolean;
+            scope: components["schemas"]["AgentExecutionScope"];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: LocalRuntimePollStatusOutState;
+        };
+        /** LocalRuntimePollStopOut */
+        LocalRuntimePollStopOut: {
+            /** Attempt */
+            attempt: number;
+            /** Invocation Id */
+            invocation_id: string;
+            /** Needs Attention */
+            needs_attention: boolean;
+            /**
+             * State
+             * @constant
+             */
+            state: "stop";
+        };
+        /** LocalRuntimeReconcileOut */
+        LocalRuntimeReconcileOut: {
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Reconciled
+             * @constant
+             */
+            reconciled: true;
+            /** Task Key */
+            task_key: string;
+        };
+        /** LocalRuntimeReportOut */
+        LocalRuntimeReportOut: {
+            /** Invocation Id */
+            invocation_id: string;
+            /** Replayed */
+            replayed: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: LocalRuntimeReportOutState;
+        };
+        /** LocalRuntimeRevokeOut */
+        LocalRuntimeRevokeOut: {
+            /** Connection Id */
+            connection_id: string;
+            /** Environment Id */
+            environment_id: string;
+            /** Expires At */
+            expires_at: number;
+            /** Project Id */
+            project_id: number;
+            /** Server Url */
+            server_url: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: LocalRuntimeRevokeOutStatus;
+            /** User Id */
+            user_id: string;
+        };
+        /** LocalRuntimeUnresolvedTaskOut */
+        LocalRuntimeUnresolvedTaskOut: {
+            /**
+             * Handoff Id
+             * @default null
+             */
+            handoff_id: string | null;
+            /**
+             * Invocation Id
+             * @default null
+             */
+            invocation_id: string | null;
+            /** Task Key */
+            task_key: string;
+        };
         /** LoginInput */
         LoginInput: {
             /** Email */
@@ -6338,6 +7410,96 @@ export interface components {
             source_id: number | null;
             /** Source Type */
             source_type: string | null;
+        };
+        /**
+         * NativeLaunch
+         * @description Finite host input. Local configuration alone chooses folder and MCP paths.
+         */
+        NativeLaunch: {
+            /**
+             * Candidate
+             * @default null
+             */
+            candidate: {
+                [key: string]: string;
+            } | null;
+            /** Instructions */
+            instructions: string;
+            /**
+             * Model Reasoning Effort
+             * @default null
+             */
+            model_reasoning_effort: string | null;
+            /**
+             * Native Settings
+             * @default null
+             */
+            native_settings: {
+                [key: string]: unknown;
+            } | null;
+            /** Output Schema */
+            output_schema: {
+                [key: string]: unknown;
+            };
+            /**
+             * Profile
+             * @default null
+             */
+            profile: string | null;
+            /** Prompt */
+            prompt: string;
+            /**
+             * Provider
+             * @default null
+             */
+            provider: string | null;
+            /**
+             * Resume Thread Id
+             * @default null
+             */
+            resume_thread_id: string | null;
+            /**
+             * Sandbox
+             * @default workspace-write
+             * @enum {string}
+             */
+            sandbox: NativeLaunchSandbox;
+        };
+        /** NativeResult */
+        NativeResult: {
+            /**
+             * Error
+             * @default null
+             */
+            error: string | null;
+            /** Exit Code */
+            exit_code: number | null;
+            /**
+             * Model Observation
+             * @default null
+             */
+            model_observation: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Result
+             * @default null
+             */
+            result: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Thread Id
+             * @default null
+             */
+            thread_id: string | null;
+            /**
+             * Usage
+             * @default null
+             */
+            usage: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * OperationCallIn
@@ -6742,6 +7904,21 @@ export interface components {
              */
             total_estimate: number;
         };
+        /** Page[ArtifactOut] */
+        Page_ArtifactOut_: {
+            /** Items */
+            items: components["schemas"]["ArtifactOut"][];
+            /**
+             * Next Cursor
+             * @default null
+             */
+            next_cursor: number | null;
+            /**
+             * Total Estimate
+             * @default 0
+             */
+            total_estimate: number;
+        };
         /** Page[ScheduledRunOut] */
         Page_ScheduledRunOut_: {
             /** Items */
@@ -7037,6 +8214,81 @@ export interface components {
             resources: components["schemas"]["ResourceOut"][];
         };
         /**
+         * PluginDisableInput
+         * @example {
+         *       "plugin_slug": "seo",
+         *       "project_id": 1
+         *     }
+         */
+        PluginDisableInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Plugin Slug */
+            plugin_slug: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: PluginDisableInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
+         * PluginEnableInput
+         * @example {
+         *       "plugin_slug": "seo",
+         *       "project_id": 1
+         *     }
+         */
+        PluginEnableInput: {
+            /**
+             * Config Json
+             * @default null
+             */
+            config_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Plugin Slug */
+            plugin_slug: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: PluginEnableInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /**
          * PluginEnableRequest
          * @description Local-admin setup body for enabling a plugin on a project.
          * @example {
@@ -7048,6 +8300,40 @@ export interface components {
             config_json?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * PluginListInput
+         * @example {
+         *       "project_id": 1
+         *     }
+         */
+        PluginListInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: PluginListInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
         };
         /** PluginOut */
         PluginOut: {
@@ -7103,6 +8389,39 @@ export interface components {
              * @default general
              */
             kind: string;
+        };
+        /** PollInput */
+        PollInput: {
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Invocation Id
+             * @default null
+             */
+            invocation_id: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: PollInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
         };
         /** ProjectAgentCreateInput */
         ProjectAgentCreateInput: {
@@ -7294,6 +8613,61 @@ export interface components {
             status: ProjectCleanupResultStatus;
         };
         /**
+         * ProjectCreateInput
+         * @example {
+         *       "domain": "example.com",
+         *       "locale": "en-US",
+         *       "name": "Acme",
+         *       "slug": "acme"
+         *     }
+         */
+        ProjectCreateInput: {
+            /** Domain */
+            domain: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Locale
+             * @default en-US
+             */
+            locale: string;
+            /** Name */
+            name: string;
+            /**
+             * Niche
+             * @default null
+             */
+            niche: string | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ProjectCreateInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Schedule Json
+             * @default null
+             */
+            schedule_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Slug */
+            slug: string;
+        };
+        /**
          * ProjectCreateRequest
          * @example {
          *       "domain": "example.com",
@@ -7460,6 +8834,17 @@ export interface components {
             project_id: number;
             /** Reconciled */
             reconciled: boolean;
+        };
+        /**
+         * ProjectFileUploadEnvelopeOut
+         * @description Concrete OpenAPI envelope for ``POST /api/v1/projects/{project_id}/files/upload``.
+         */
+        ProjectFileUploadEnvelopeOut: {
+            data: components["schemas"]["FileUploadOut"];
+            /** Project Id */
+            project_id: number;
+            /** Run Id */
+            run_id?: number | null;
         };
         /** ProjectMoveInput */
         ProjectMoveInput: {
@@ -8068,6 +9453,76 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** ReconcileInput */
+        ReconcileInput: {
+            /**
+             * Confirmed Stopped
+             * @constant
+             */
+            confirmed_stopped: true;
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /** Handoff Id */
+            handoff_id: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Invocation Id */
+            invocation_id: string | null;
+            /** Outcome Note */
+            outcome_note: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ReconcileInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /** Task Key */
+            task_key: string;
+        };
+        /** ReportInput */
+        ReportInput: {
+            /** Connection Id */
+            connection_id: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Project Id */
+            project_id: number;
+            report: components["schemas"]["InvocationReport"];
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: ReportInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
         /** ResourceContractSpec */
         ResourceContractSpec: {
             /** Key */
@@ -8184,6 +9639,31 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /** ReviewReplacement */
+        ReviewReplacement: {
+            /** Expected Attempt */
+            expected_attempt: number;
+            /** Expected Candidate Commit Sha */
+            expected_candidate_commit_sha: string;
+            /** Expected Review Thread Id */
+            expected_review_thread_id: string;
+            /** Expected Reviewer Snapshot Digest */
+            expected_reviewer_snapshot_digest: string;
+            /** Reason */
+            reason: string;
+            /** @default null */
+            reviewer_source: components["schemas"]["ReviewReplacementSource"] | null;
+            /** Ticket Key */
+            ticket_key: string;
+        };
+        /** ReviewReplacementSource */
+        ReviewReplacementSource: {
+            /** Binding Id */
+            binding_id: number;
+            /** Expected Digest */
+            expected_digest: string;
+            source_ref: components["schemas"]["AgentSourceRef"];
+        };
         /**
          * RunKind
          * @description Persists to ``runs.kind`` for StackOS execution audit rows.
@@ -8221,6 +9701,148 @@ export interface components {
              */
             started_at: string;
             status: components["schemas"]["RunStatus"];
+        };
+        /**
+         * RunPlanAbortInput
+         * @example {
+         *       "actor": "codex",
+         *       "reason": "Superseded by a newer support workflow run.",
+         *       "run_plan_id": 1
+         *     }
+         */
+        RunPlanAbortInput: {
+            /**
+             * Actor
+             * @default null
+             */
+            actor: string | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: RunPlanAbortInputResponse_modeAnyOf0 | null;
+            /** Run Plan Id */
+            run_plan_id: number;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** RunPlanAbortOut */
+        RunPlanAbortOut: {
+            /** Approval Requests */
+            approval_requests?: components["schemas"]["ApprovalRequestOut"][];
+            /** Budget Snapshot Json */
+            budget_snapshot_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Cancellation */
+            cancellation: {
+                [key: string]: unknown;
+            };
+            /** Completed At */
+            completed_at: string | null;
+            /** Consistency Issues */
+            consistency_issues?: components["schemas"]["RunPlanConsistencyIssueOut"][];
+            /** Context Filters Json */
+            context_filters_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Context Snapshot Id */
+            context_snapshot_id: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string | null;
+            /** Goal */
+            goal: string;
+            /** Grant Snapshot Json */
+            grant_snapshot_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Id */
+            id: number;
+            /** Inputs Json */
+            inputs_json: {
+                [key: string]: unknown;
+            };
+            /** Key */
+            key: string;
+            /** Metadata Json */
+            metadata_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Output Contract Json */
+            output_contract_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Policy Snapshot Json */
+            policy_snapshot_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Project Id */
+            project_id: number;
+            /** Run Id */
+            run_id: number | null;
+            /** Selected Context Json */
+            selected_context_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Started At */
+            started_at: string | null;
+            status: components["schemas"]["RunPlanStatus"];
+            /** Steps */
+            steps?: components["schemas"]["RunPlanStepOut"][];
+            /** Template Id */
+            template_id: number | null;
+            /** Template Key */
+            template_key: string | null;
+            /** Template Origin Path */
+            template_origin_path: string | null;
+            /** Template Snapshot Json */
+            template_snapshot_json: {
+                [key: string]: unknown;
+            } | null;
+            /** Template Source */
+            template_source: string | null;
+            /** Template Version */
+            template_version: string | null;
+            /** Template Version Id */
+            template_version_id: number | null;
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** @default null */
+            workflow_contract: components["schemas"]["RunPlanWorkflowContractOut"] | null;
         };
         /** RunPlanConsistencyIssueOut */
         RunPlanConsistencyIssueOut: {
@@ -10163,6 +11785,135 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * TrackerCreateTaskInput
+         * @example {
+         *       "created_by": "codex",
+         *       "goal": "Support message ingress and safe replies.",
+         *       "key": "telegram-comms",
+         *       "project_id": 1,
+         *       "title": "Telegram communications flow"
+         *     }
+         */
+        TrackerCreateTaskInput: {
+            /**
+             * Completion Evidence Json
+             * @default null
+             */
+            completion_evidence_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Constraints Json
+             * @default null
+             */
+            constraints_json: string[] | null;
+            /**
+             * Context Json
+             * @default null
+             */
+            context_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Create Default Ticket
+             * @default false
+             */
+            create_default_ticket: boolean;
+            /**
+             * Created By
+             * @default null
+             */
+            created_by: string | null;
+            /**
+             * Definition Of Done Json
+             * @default null
+             */
+            definition_of_done_json: string[] | null;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Expected Outcomes Json
+             * @default null
+             */
+            expected_outcomes_json: string[] | null;
+            /**
+             * Goal
+             * @default
+             */
+            goal: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Key */
+            key: string;
+            /**
+             * Lane Key
+             * @default implementation
+             */
+            lane_key: string;
+            /**
+             * Metadata Json
+             * @default null
+             */
+            metadata_json: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Owner
+             * @default null
+             */
+            owner: string | null;
+            /**
+             * Priority Key
+             * @default p2
+             */
+            priority_key: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: TrackerCreateTaskInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Source Json
+             * @default null
+             */
+            source_json: {
+                [key: string]: unknown;
+            } | null;
+            /** @default manual */
+            source_kind: components["schemas"]["TrackerSourceKind"];
+            /**
+             * @description Tracker lifecycle status. not-started = planned but not begun; in-progress = actively being worked; complete = finished successfully; deferred = valid work postponed for later; aborted = stopped, cancelled, or rejected; failed = attempted and unsuccessful; skipped = intentionally not executed.
+             * @default not-started
+             */
+            status: components["schemas"]["TrackerItemStatus"];
+            /**
+             * Task Type
+             * @default task
+             */
+            task_type: string;
+            /** Title */
+            title: string;
+        };
         /** TrackerDependencyOut */
         TrackerDependencyOut: {
             /** Dependency Type */
@@ -10180,6 +11931,28 @@ export interface components {
             } | null;
             /** Ticket Key */
             ticket_key: string;
+        };
+        /** TrackerDependencyPreviewOut */
+        TrackerDependencyPreviewOut: {
+            /** Added Dependency Keys */
+            added_dependency_keys?: string[];
+            /** Current Dependency Keys */
+            current_dependency_keys?: string[];
+            /** Final Dependency Keys */
+            final_dependency_keys?: string[];
+            /** Kept Dependency Keys */
+            kept_dependency_keys?: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: TrackerDependencyPreviewOutMode;
+            /** Removed Dependency Keys */
+            removed_dependency_keys?: string[];
+            /** Ticket Key */
+            ticket_key: string;
+            /** Warnings */
+            warnings?: string[];
         };
         /**
          * TrackerGetInput
@@ -10428,6 +12201,64 @@ export interface components {
             /** Title */
             title: string | null;
         };
+        /** TrackerListIssueOut */
+        TrackerListIssueOut: {
+            /**
+             * Field
+             * @default null
+             */
+            field: string | null;
+            /**
+             * Index
+             * @default null
+             */
+            index: number | null;
+            /**
+             * Key
+             * @default null
+             */
+            key: string | null;
+            /** Message */
+            message: string;
+        };
+        /** TrackerListItemResultOut */
+        TrackerListItemResultOut: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: TrackerListItemResultOutAction;
+            /** Changed Fields */
+            changed_fields?: string[];
+            /** @default null */
+            dependency_preview: components["schemas"]["TrackerDependencyPreviewOut"] | null;
+            /**
+             * Error
+             * @default null
+             */
+            error: string | null;
+            /**
+             * Error Data
+             * @default null
+             */
+            error_data: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Id
+             * @default null
+             */
+            id: number | null;
+            /** Index */
+            index: number;
+            /**
+             * Key
+             * @default null
+             */
+            key: string | null;
+            /** @default null */
+            ticket: components["schemas"]["TrackerTicketOut"] | null;
+        };
         /**
          * TrackerMetricDemand
          * @description Exact current UI demand. Empty means no metrics, never all metrics.
@@ -10437,6 +12268,38 @@ export interface components {
             task_keys?: string[];
             /** Ticket Keys */
             ticket_keys?: string[];
+        };
+        /** TrackerMutationOut */
+        TrackerMutationOut: {
+            /** Dependencies */
+            dependencies?: components["schemas"]["TrackerDependencyOut"][];
+            /** @default null */
+            dependency_preview: components["schemas"]["TrackerDependencyPreviewOut"] | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /** Errors */
+            errors?: components["schemas"]["TrackerListIssueOut"][];
+            /** Results */
+            results?: components["schemas"]["TrackerListItemResultOut"][];
+            /** Rev */
+            rev: number;
+            /** @default null */
+            task: components["schemas"]["TrackerTaskOut"] | null;
+            /** @default null */
+            ticket: components["schemas"]["TrackerTicketOut"] | null;
+            /** Tickets */
+            tickets?: components["schemas"]["TrackerTicketOut"][];
+            tracker: components["schemas"]["TrackerSummaryOut"];
+            /**
+             * Valid
+             * @default true
+             */
+            valid: boolean;
+            /** Warnings */
+            warnings?: string[];
         };
         /** TrackerPlaceTaskInput */
         TrackerPlaceTaskInput: {
@@ -10484,6 +12347,59 @@ export interface components {
             position: number;
             /** Rank */
             rank: number;
+        };
+        /**
+         * TrackerRejectTaskInput
+         * @example {
+         *       "actor": "codex",
+         *       "project_id": 1,
+         *       "reason": "Superseded by operator decision.",
+         *       "task_key": "workflow-10"
+         *     }
+         */
+        TrackerRejectTaskInput: {
+            /**
+             * Actor
+             * @default null
+             */
+            actor: string | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Project Id */
+            project_id: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: TrackerRejectTaskInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Plan Id
+             * @description Run-plan id to reject. The tracker task key resolves to workflow-{run_plan_id}; draft or started run plans are aborted before tracker cascade.
+             * @default null
+             */
+            run_plan_id: number | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Task Key
+             * @description Task key to reject. Use this for manual tracker tasks.
+             * @default null
+             */
+            task_key: string | null;
         };
         /** TrackerReorderTaskInput */
         TrackerReorderTaskInput: {
@@ -10582,6 +12498,97 @@ export interface components {
          * @enum {string}
          */
         TrackerSourceKind: TrackerSourceKind;
+        /** TrackerStartDeliveryInput */
+        TrackerStartDeliveryInput: {
+            /**
+             * Agent Assignments
+             * @default null
+             */
+            agent_assignments: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Agents
+             * @default null
+             */
+            agents: {
+                [key: string]: components["schemas"]["TaskDeliveryAgentOverride"];
+            } | null;
+            /**
+             * Base Commit Sha
+             * @default null
+             */
+            base_commit_sha: string | null;
+            /**
+             * Connection Id
+             * @default null
+             */
+            connection_id: string | null;
+            /** @default null */
+            delivery_agent: components["schemas"]["TaskDeliveryAgentOverride"] | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Host Key
+             * @default null
+             */
+            host_key: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * @description Task-only absolute native TOML path and SHA256. Existing Codex stdio server args/cwd/non-secret env only; immutable across role sessions and rehandoff. Keep the fragment outside Git. Other hosts reject this reference.
+             * @default null
+             */
+            mcp_config_ref: components["schemas"]["TaskMcpConfigRef"] | null;
+            /**
+             * Project Dir
+             * @default null
+             */
+            project_dir: string | null;
+            /** Project Id */
+            project_id: number;
+            /**
+             * @description Explicit operator-authorized recovery of a stopped Git candidate validation failure for archive-identified delivery. Pins the retained receipt, attempt, sessions and repair count; verifies archives and live inventories, then resumes the retained independent reviewer without rerunning delivery.
+             * @default null
+             */
+            reconcile_candidate: components["schemas"]["CandidateReconciliation"] | null;
+            /**
+             * @description Explicit operator-authorized replacement of one quiescent stopped review; never restarts delivery.
+             * @default null
+             */
+            replace_review: components["schemas"]["ReviewReplacement"] | null;
+            /**
+             * Response Mode
+             * @default compact
+             * @enum {string}
+             */
+            response_mode: TrackerStartDeliveryInputResponse_mode;
+            /** @default null */
+            review_agent: components["schemas"]["TaskDeliveryAgentOverride"] | null;
+            /**
+             * Run Plan Id
+             * @default null
+             */
+            run_plan_id: number | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Step Id
+             * @default null
+             */
+            step_id: string | null;
+            /** Task Key */
+            task_key: string;
+        };
         /** TrackerSummaryOut */
         TrackerSummaryOut: {
             /**
@@ -11922,6 +13929,20 @@ export interface components {
              */
             run_id: number | null;
         };
+        /** WriteEnvelope[ArtifactOut] */
+        WriteEnvelope_ArtifactOut_: {
+            data: components["schemas"]["ArtifactOut"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
         /** WriteEnvelope[DeliveryCapacityOut] */
         WriteEnvelope_DeliveryCapacityOut_: {
             data: components["schemas"]["DeliveryCapacityOut"];
@@ -12076,9 +14097,37 @@ export interface components {
              */
             run_id: number | null;
         };
+        /** WriteEnvelope[ProjectPluginOut] */
+        WriteEnvelope_ProjectPluginOut_: {
+            data: components["schemas"]["ProjectPluginOut"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
         /** WriteEnvelope[ProjectSetupOut] */
         WriteEnvelope_ProjectSetupOut_: {
             data: components["schemas"]["ProjectSetupOut"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
+        /** WriteEnvelope[RunPlanAbortOut] */
+        WriteEnvelope_RunPlanAbortOut_: {
+            data: components["schemas"]["RunPlanAbortOut"];
             /**
              * Project Id
              * @default null
@@ -12135,6 +14184,20 @@ export interface components {
         /** WriteEnvelope[SetupStartOut] */
         WriteEnvelope_SetupStartOut_: {
             data: components["schemas"]["SetupStartOut"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
+        /** WriteEnvelope[TrackerMutationOut] */
+        WriteEnvelope_TrackerMutationOut_: {
+            data: components["schemas"]["TrackerMutationOut"];
             /**
              * Project Id
              * @default null
@@ -12508,6 +14571,7 @@ export type SchemaActiveTaskProjectOut = components['schemas']['ActiveTaskProjec
 export type SchemaActiveTasksOut = components['schemas']['ActiveTasksOut'];
 export type SchemaAgentDefinition = components['schemas']['AgentDefinition'];
 export type SchemaAgentExecutionRequirements = components['schemas']['AgentExecutionRequirements'];
+export type SchemaAgentExecutionScope = components['schemas']['AgentExecutionScope'];
 export type SchemaAgentFields = components['schemas']['AgentFields'];
 export type SchemaAgentList = components['schemas']['AgentList'];
 export type SchemaAgentPatch = components['schemas']['AgentPatch'];
@@ -12522,26 +14586,49 @@ export type SchemaAgentStatsRowOut = components['schemas']['AgentStatsRowOut'];
 export type SchemaAgentStatsUsageOut = components['schemas']['AgentStatsUsageOut'];
 export type SchemaApprovalGateSpec = components['schemas']['ApprovalGateSpec'];
 export type SchemaApprovalRequestOut = components['schemas']['ApprovalRequestOut'];
+export type SchemaArchiveCandidate = components['schemas']['ArchiveCandidate'];
+export type SchemaArchiveCandidatePart = components['schemas']['ArchiveCandidatePart'];
+export type SchemaArtifactArchiveInput = components['schemas']['ArtifactArchiveInput'];
+export type SchemaArtifactCreateInput = components['schemas']['ArtifactCreateInput'];
 export type SchemaArtifactCreateRequest = components['schemas']['ArtifactCreateRequest'];
+export type SchemaArtifactDownloadInput = components['schemas']['ArtifactDownloadInput'];
+export type SchemaArtifactGetInput = components['schemas']['ArtifactGetInput'];
 export type SchemaArtifactOut = components['schemas']['ArtifactOut'];
+export type SchemaArtifactQueryInput = components['schemas']['ArtifactQueryInput'];
+export type SchemaArtifactReadInput = components['schemas']['ArtifactReadInput'];
+export type SchemaArtifactSupersedeInput = components['schemas']['ArtifactSupersedeInput'];
+export type SchemaArtifactUpdateInput = components['schemas']['ArtifactUpdateInput'];
+export type SchemaArtifactUploadInput = components['schemas']['ArtifactUploadInput'];
 export type SchemaAuthAuthorizationSubmitRequest = components['schemas']['AuthAuthorizationSubmitRequest'];
+export type SchemaAuthCallbackResult = components['schemas']['AuthCallbackResult'];
 export type SchemaAuthCredentialEditOut = components['schemas']['AuthCredentialEditOut'];
 export type SchemaAuthCredentialSetOut = components['schemas']['AuthCredentialSetOut'];
 export type SchemaAuthCredentialSetRequest = components['schemas']['AuthCredentialSetRequest'];
 export type SchemaAuthCredentialUpdateRequest = components['schemas']['AuthCredentialUpdateRequest'];
 export type SchemaAuthFieldOut = components['schemas']['AuthFieldOut'];
+export type SchemaAuthLogoutResponse = components['schemas']['AuthLogoutResponse'];
 export type SchemaAuthMethodOut = components['schemas']['AuthMethodOut'];
+export type SchemaAuthPasswordResetResponse = components['schemas']['AuthPasswordResetResponse'];
 export type SchemaAuthProviderOut = components['schemas']['AuthProviderOut'];
+export type SchemaAuthRecoverResponse = components['schemas']['AuthRecoverResponse'];
+export type SchemaAuthRefreshResponse = components['schemas']['AuthRefreshResponse'];
+export type SchemaAuthRegisterResponse = components['schemas']['AuthRegisterResponse'];
 export type SchemaAuthRequirementSpec = components['schemas']['AuthRequirementSpec'];
+export type SchemaAuthResendResponse = components['schemas']['AuthResendResponse'];
 export type SchemaAuthRevokeOut = components['schemas']['AuthRevokeOut'];
+export type SchemaAuthSessionResponse = components['schemas']['AuthSessionResponse'];
 export type SchemaAuthStartOut = components['schemas']['AuthStartOut'];
 export type SchemaAuthStartRequest = components['schemas']['AuthStartRequest'];
 export type SchemaAuthStatusOut = components['schemas']['AuthStatusOut'];
 export type SchemaAuthTestOut = components['schemas']['AuthTestOut'];
+export type SchemaAuthVerifyResponse = components['schemas']['AuthVerifyResponse'];
 export type SchemaBudgetUpsertRequest = components['schemas']['BudgetUpsertRequest'];
+export type SchemaCandidateReconciliation = components['schemas']['CandidateReconciliation'];
 export type SchemaCapabilityOut = components['schemas']['CapabilityOut'];
 export type SchemaCapabilityRequirementSpec = components['schemas']['CapabilityRequirementSpec'];
 export type SchemaCatalogOut = components['schemas']['CatalogOut'];
+export type SchemaConnectionInput = components['schemas']['ConnectionInput'];
+export type SchemaConnectionRefInput = components['schemas']['ConnectionRefInput'];
 export type SchemaContextItemOut = components['schemas']['ContextItemOut'];
 export type SchemaContextQueryOut = components['schemas']['ContextQueryOut'];
 export type SchemaContextQueryRequest = components['schemas']['ContextQueryRequest'];
@@ -12573,6 +14660,7 @@ export type SchemaExperimentObservationRequest = components['schemas']['Experime
 export type SchemaExperimentOut = components['schemas']['ExperimentOut'];
 export type SchemaExperimentVariantOut = components['schemas']['ExperimentVariantOut'];
 export type SchemaExperimentVariantRequest = components['schemas']['ExperimentVariantRequest'];
+export type SchemaFileUploadOut = components['schemas']['FileUploadOut'];
 export type SchemaFinanceAccessOut = components['schemas']['FinanceAccessOut'];
 export type SchemaFinanceAccountFilterOptionOut = components['schemas']['FinanceAccountFilterOptionOut'];
 export type SchemaFinanceCommitInput = components['schemas']['FinanceCommitInput'];
@@ -12610,6 +14698,7 @@ export type SchemaIntegrationBudgetOut = components['schemas']['IntegrationBudge
 export type SchemaIntegrationListInput = components['schemas']['IntegrationListInput'];
 export type SchemaIntegrationListItemOut = components['schemas']['IntegrationListItemOut'];
 export type SchemaIntegrationListOut = components['schemas']['IntegrationListOut'];
+export type SchemaInvocationReport = components['schemas']['InvocationReport'];
 export type SchemaLearningCreateRequest = components['schemas']['LearningCreateRequest'];
 export type SchemaLearningHookSpec = components['schemas']['LearningHookSpec'];
 export type SchemaLearningOut = components['schemas']['LearningOut'];
@@ -12619,10 +14708,24 @@ export type SchemaLiveUsageSnapshotOut = components['schemas']['LiveUsageSnapsho
 export type SchemaLoadedWorkflowTemplate = components['schemas']['LoadedWorkflowTemplate'];
 export type SchemaLocalAgentChatCreateMessageInput = components['schemas']['LocalAgentChatCreateMessageInput'];
 export type SchemaLocalAgentChatMessageOut = components['schemas']['LocalAgentChatMessageOut'];
+export type SchemaLocalRuntimeAuthorizeOut = components['schemas']['LocalRuntimeAuthorizeOut'];
+export type SchemaLocalRuntimeConnectionStatusOut = components['schemas']['LocalRuntimeConnectionStatusOut'];
+export type SchemaLocalRuntimeListOut = components['schemas']['LocalRuntimeListOut'];
+export type SchemaLocalRuntimePollIdleOut = components['schemas']['LocalRuntimePollIdleOut'];
+export type SchemaLocalRuntimePollLaunchOut = components['schemas']['LocalRuntimePollLaunchOut'];
+export type SchemaLocalRuntimePollOut = components['schemas']['LocalRuntimePollOut'];
+export type SchemaLocalRuntimePollStatusOut = components['schemas']['LocalRuntimePollStatusOut'];
+export type SchemaLocalRuntimePollStopOut = components['schemas']['LocalRuntimePollStopOut'];
+export type SchemaLocalRuntimeReconcileOut = components['schemas']['LocalRuntimeReconcileOut'];
+export type SchemaLocalRuntimeReportOut = components['schemas']['LocalRuntimeReportOut'];
+export type SchemaLocalRuntimeRevokeOut = components['schemas']['LocalRuntimeRevokeOut'];
+export type SchemaLocalRuntimeUnresolvedTaskOut = components['schemas']['LocalRuntimeUnresolvedTaskOut'];
 export type SchemaLoginInput = components['schemas']['LoginInput'];
 export type SchemaMainAgentPreferences = components['schemas']['MainAgentPreferences'];
 export type SchemaMainRoleSettingsPatch = components['schemas']['MainRoleSettingsPatch'];
 export type SchemaMetricSnapshotOut = components['schemas']['MetricSnapshotOut'];
+export type SchemaNativeLaunch = components['schemas']['NativeLaunch'];
+export type SchemaNativeResult = components['schemas']['NativeResult'];
 export type SchemaOperationCallIn = components['schemas']['OperationCallIn'];
 export type SchemaOperationDescribeOut = components['schemas']['OperationDescribeOut'];
 export type SchemaOperationExampleOut = components['schemas']['OperationExampleOut'];
@@ -12645,6 +14748,7 @@ export type SchemaPageResponseResourceRecordOut = components['schemas']['PageRes
 export type SchemaPageResponseRunOut = components['schemas']['PageResponse_RunOut_'];
 export type SchemaPageResponseRunPlanSummaryOut = components['schemas']['PageResponse_RunPlanSummaryOut_'];
 export type SchemaPageActionCallAuditOut = components['schemas']['Page_ActionCallAuditOut_'];
+export type SchemaPageArtifactOut = components['schemas']['Page_ArtifactOut_'];
 export type SchemaPageScheduledRunOut = components['schemas']['Page_ScheduledRunOut_'];
 export type SchemaPasswordInput = components['schemas']['PasswordInput'];
 export type SchemaPatternDeleteInput = components['schemas']['PatternDeleteInput'];
@@ -12656,15 +14760,20 @@ export type SchemaPatternSummary = components['schemas']['PatternSummary'];
 export type SchemaPatternUpsertInput = components['schemas']['PatternUpsertInput'];
 export type SchemaPermissionVerificationOut = components['schemas']['PermissionVerificationOut'];
 export type SchemaPluginCatalogOut = components['schemas']['PluginCatalogOut'];
+export type SchemaPluginDisableInput = components['schemas']['PluginDisableInput'];
+export type SchemaPluginEnableInput = components['schemas']['PluginEnableInput'];
 export type SchemaPluginEnableRequest = components['schemas']['PluginEnableRequest'];
+export type SchemaPluginListInput = components['schemas']['PluginListInput'];
 export type SchemaPluginOut = components['schemas']['PluginOut'];
 export type SchemaPolicySpec = components['schemas']['PolicySpec'];
+export type SchemaPollInput = components['schemas']['PollInput'];
 export type SchemaProjectAgentCreateInput = components['schemas']['ProjectAgentCreateInput'];
 export type SchemaProjectAgentGetInput = components['schemas']['ProjectAgentGetInput'];
 export type SchemaProjectAgentScope = components['schemas']['ProjectAgentScope'];
 export type SchemaProjectAgentUpdateInput = components['schemas']['ProjectAgentUpdateInput'];
 export type SchemaProjectCapacityUpdate = components['schemas']['ProjectCapacityUpdate'];
 export type SchemaProjectCleanupResult = components['schemas']['ProjectCleanupResult'];
+export type SchemaProjectCreateInput = components['schemas']['ProjectCreateInput'];
 export type SchemaProjectCreateRequest = components['schemas']['ProjectCreateRequest'];
 export type SchemaProjectDeleteConfirmation = components['schemas']['ProjectDeleteConfirmation'];
 export type SchemaProjectDeleteInput = components['schemas']['ProjectDeleteInput'];
@@ -12672,6 +14781,7 @@ export type SchemaProjectDeliveryCapacityOut = components['schemas']['ProjectDel
 export type SchemaProjectEventOut = components['schemas']['ProjectEventOut'];
 export type SchemaProjectFileOwnershipInput = components['schemas']['ProjectFileOwnershipInput'];
 export type SchemaProjectFileOwnershipResult = components['schemas']['ProjectFileOwnershipResult'];
+export type SchemaProjectFileUploadEnvelopeOut = components['schemas']['ProjectFileUploadEnvelopeOut'];
 export type SchemaProjectMoveInput = components['schemas']['ProjectMoveInput'];
 export type SchemaProjectOut = components['schemas']['ProjectOut'];
 export type SchemaProjectPluginOut = components['schemas']['ProjectPluginOut'];
@@ -12687,11 +14797,17 @@ export type SchemaProjectUpdateRequest = components['schemas']['ProjectUpdateReq
 export type SchemaProviderOut = components['schemas']['ProviderOut'];
 export type SchemaProviderSetupOut = components['schemas']['ProviderSetupOut'];
 export type SchemaProviderSetupUrlOut = components['schemas']['ProviderSetupUrlOut'];
+export type SchemaReconcileInput = components['schemas']['ReconcileInput'];
+export type SchemaReportInput = components['schemas']['ReportInput'];
 export type SchemaResourceContractSpec = components['schemas']['ResourceContractSpec'];
 export type SchemaResourceOut = components['schemas']['ResourceOut'];
 export type SchemaResourceRecordOut = components['schemas']['ResourceRecordOut'];
 export type SchemaResourceRecordUpsertRequest = components['schemas']['ResourceRecordUpsertRequest'];
+export type SchemaReviewReplacement = components['schemas']['ReviewReplacement'];
+export type SchemaReviewReplacementSource = components['schemas']['ReviewReplacementSource'];
 export type SchemaRunOut = components['schemas']['RunOut'];
+export type SchemaRunPlanAbortInput = components['schemas']['RunPlanAbortInput'];
+export type SchemaRunPlanAbortOut = components['schemas']['RunPlanAbortOut'];
 export type SchemaRunPlanConsistencyIssueOut = components['schemas']['RunPlanConsistencyIssueOut'];
 export type SchemaRunPlanOut = components['schemas']['RunPlanOut'];
 export type SchemaRunPlanStepHandoffOut = components['schemas']['RunPlanStepHandoffOut'];
@@ -12752,19 +14868,26 @@ export type SchemaTrackerAgentStatsAllInput = components['schemas']['TrackerAgen
 export type SchemaTrackerAgentStatsInput = components['schemas']['TrackerAgentStatsInput'];
 export type SchemaTrackerAgentStatsOut = components['schemas']['TrackerAgentStatsOut'];
 export type SchemaTrackerConfigureDeliveryInput = components['schemas']['TrackerConfigureDeliveryInput'];
+export type SchemaTrackerCreateTaskInput = components['schemas']['TrackerCreateTaskInput'];
 export type SchemaTrackerDependencyOut = components['schemas']['TrackerDependencyOut'];
+export type SchemaTrackerDependencyPreviewOut = components['schemas']['TrackerDependencyPreviewOut'];
 export type SchemaTrackerGetInput = components['schemas']['TrackerGetInput'];
 export type SchemaTrackerGraphEdgeOut = components['schemas']['TrackerGraphEdgeOut'];
 export type SchemaTrackerGraphNodeOut = components['schemas']['TrackerGraphNodeOut'];
 export type SchemaTrackerGraphOut = components['schemas']['TrackerGraphOut'];
 export type SchemaTrackerLaneOut = components['schemas']['TrackerLaneOut'];
 export type SchemaTrackerLinkOut = components['schemas']['TrackerLinkOut'];
+export type SchemaTrackerListIssueOut = components['schemas']['TrackerListIssueOut'];
+export type SchemaTrackerListItemResultOut = components['schemas']['TrackerListItemResultOut'];
 export type SchemaTrackerMetricDemand = components['schemas']['TrackerMetricDemand'];
+export type SchemaTrackerMutationOut = components['schemas']['TrackerMutationOut'];
 export type SchemaTrackerPlaceTaskInput = components['schemas']['TrackerPlaceTaskInput'];
 export type SchemaTrackerPriorityOut = components['schemas']['TrackerPriorityOut'];
+export type SchemaTrackerRejectTaskInput = components['schemas']['TrackerRejectTaskInput'];
 export type SchemaTrackerReorderTaskInput = components['schemas']['TrackerReorderTaskInput'];
 export type SchemaTrackerServerTaskContentOut = components['schemas']['TrackerServerTaskContentOut'];
 export type SchemaTrackerSnapshotOut = components['schemas']['TrackerSnapshotOut'];
+export type SchemaTrackerStartDeliveryInput = components['schemas']['TrackerStartDeliveryInput'];
 export type SchemaTrackerSummaryOut = components['schemas']['TrackerSummaryOut'];
 export type SchemaTrackerTaskActivityInput = components['schemas']['TrackerTaskActivityInput'];
 export type SchemaTrackerTaskBoardOut = components['schemas']['TrackerTaskBoardOut'];
@@ -12803,6 +14926,7 @@ export type SchemaWorkflowTemplateSpec = components['schemas']['WorkflowTemplate
 export type SchemaWorkflowTemplateSummaryOut = components['schemas']['WorkflowTemplateSummaryOut'];
 export type SchemaWriteEnvelopeAccountView = components['schemas']['WriteEnvelope_AccountView_'];
 export type SchemaWriteEnvelopeAgentDefinition = components['schemas']['WriteEnvelope_AgentDefinition_'];
+export type SchemaWriteEnvelopeArtifactOut = components['schemas']['WriteEnvelope_ArtifactOut_'];
 export type SchemaWriteEnvelopeDeliveryCapacityOut = components['schemas']['WriteEnvelope_DeliveryCapacityOut_'];
 export type SchemaWriteEnvelopeDesiredAccount = components['schemas']['WriteEnvelope_DesiredAccount_'];
 export type SchemaWriteEnvelopeDurableActionJobOut = components['schemas']['WriteEnvelope_DurableActionJobOut_'];
@@ -12814,11 +14938,14 @@ export type SchemaWriteEnvelopePatternSummary = components['schemas']['WriteEnve
 export type SchemaWriteEnvelopeProjectCleanupResult = components['schemas']['WriteEnvelope_ProjectCleanupResult_'];
 export type SchemaWriteEnvelopeProjectFileOwnershipResult = components['schemas']['WriteEnvelope_ProjectFileOwnershipResult_'];
 export type SchemaWriteEnvelopeProjectOut = components['schemas']['WriteEnvelope_ProjectOut_'];
+export type SchemaWriteEnvelopeProjectPluginOut = components['schemas']['WriteEnvelope_ProjectPluginOut_'];
 export type SchemaWriteEnvelopeProjectSetupOut = components['schemas']['WriteEnvelope_ProjectSetupOut_'];
+export type SchemaWriteEnvelopeRunPlanAbortOut = components['schemas']['WriteEnvelope_RunPlanAbortOut_'];
 export type SchemaWriteEnvelopeScheduleRemovalOut = components['schemas']['WriteEnvelope_ScheduleRemovalOut_'];
 export type SchemaWriteEnvelopeScheduledJobOut = components['schemas']['WriteEnvelope_ScheduledJobOut_'];
 export type SchemaWriteEnvelopeSetupAttempt = components['schemas']['WriteEnvelope_SetupAttempt_'];
 export type SchemaWriteEnvelopeSetupStartOut = components['schemas']['WriteEnvelope_SetupStartOut_'];
+export type SchemaWriteEnvelopeTrackerMutationOut = components['schemas']['WriteEnvelope_TrackerMutationOut_'];
 export type SchemaWriteEnvelopeTrackerTaskBoardOut = components['schemas']['WriteEnvelope_TrackerTaskBoardOut_'];
 export type SchemaWriteEnvelopeTrackerTaskContentOut = components['schemas']['WriteEnvelope_TrackerTaskContentOut_'];
 export type SchemaWriteEnvelopeWorkflowTemplateExtensionDeleteOut = components['schemas']['WriteEnvelope_WorkflowTemplateExtensionDeleteOut_'];
@@ -13329,9 +15456,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthSessionResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13360,9 +15485,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthLogoutResponse"];
                 };
             };
         };
@@ -13419,9 +15542,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthPasswordResetResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13485,9 +15606,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthRecoverResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13516,9 +15635,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthRefreshResponse"];
                 };
             };
         };
@@ -13542,9 +15659,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthRegisterResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13577,9 +15692,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthResendResponse"];
                 };
             };
             /** @description Validation Error */
@@ -13608,9 +15721,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthSessionResponse"];
                 };
             };
         };
@@ -13674,9 +15785,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AuthVerifyResponse"];
                 };
             };
             /** @description Validation Error */
@@ -15216,7 +17325,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ProjectFileUploadEnvelopeOut"];
                 };
             };
             /** @description Validation Error */
@@ -16513,19 +18622,151 @@ export enum ApprovalRequestStatus {
     rejected = "rejected",
     cancelled = "cancelled"
 }
+export enum ArtifactArchiveInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactCreateInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactCreateInputStatus {
+    draft = "draft",
+    approved = "approved",
+    superseded = "superseded",
+    archived = "archived"
+}
 export enum ArtifactCreateRequestStatus {
     draft = "draft",
     approved = "approved",
     superseded = "superseded",
     archived = "archived"
 }
+export enum ArtifactDownloadInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactGetInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactQueryInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactQueryInputStatusAnyOf0 {
+    draft = "draft",
+    approved = "approved",
+    superseded = "superseded",
+    archived = "archived"
+}
+export enum ArtifactReadInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactSupersedeInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactUpdateInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactUpdateInputStatusAnyOf0 {
+    draft = "draft",
+    approved = "approved",
+    superseded = "superseded",
+    archived = "archived"
+}
+export enum ArtifactUploadInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ArtifactUploadInputStatus {
+    draft = "draft",
+    approved = "approved",
+    superseded = "superseded",
+    archived = "archived"
+}
+export enum AuthCallbackResultNext_action {
+    sign_in = "sign_in",
+    set_password = "set_password",
+    continue = "continue",
+    continue_reset = "continue_reset",
+    confirm_email = "confirm_email",
+    retry_verification = "retry_verification",
+    resend_verification = "resend_verification",
+    request_recovery = "request_recovery"
+}
+export enum AuthCallbackResultOutcome {
+    pending = "pending",
+    success = "success",
+    expired_or_used = "expired_or_used",
+    invalid = "invalid",
+    retry = "retry",
+    sign_in_required = "sign_in_required"
+}
+export enum AuthCallbackResultPurpose {
+    signup = "signup",
+    recovery = "recovery",
+    unknown = "unknown"
+}
 export enum AuthRevokeOutRemote_logout_statusAnyOf0 {
     requested = "requested",
     unconfirmed = "unconfirmed"
 }
+export enum AuthSessionResponseStatus {
+    authenticated = "authenticated",
+    recovery_required = "recovery_required"
+}
 export enum AuthStartRequestAuthorization_mode {
     phone = "phone",
     qr = "qr"
+}
+export enum AuthVerifyResponseStatus {
+    authenticated = "authenticated",
+    recovery_required = "recovery_required"
+}
+export enum ConnectionInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ConnectionRefInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum DeliveryCapacityInputResponse_mode {
     compact = "compact",
@@ -16718,6 +18959,16 @@ export enum IntegrationListInputResponse_modeAnyOf0 {
     standard = "standard",
     verbose = "verbose"
 }
+export enum InvocationReportState {
+    completed = "completed",
+    unknown = "unknown",
+    stopped = "stopped"
+}
+export enum InvocationReportStop_outcomeAnyOf0 {
+    stopped = "stopped",
+    prevented = "prevented",
+    unconfirmed = "unconfirmed"
+}
 export enum LocalAgentChatCreateMessageInputDirection {
     inbound = "inbound",
     outbound = "outbound"
@@ -16729,8 +18980,56 @@ export enum LocalAgentChatCreateMessageInputResponse_modeAnyOf0 {
     standard = "standard",
     verbose = "verbose"
 }
+export enum LocalRuntimeAuthorizeOutStatus {
+    authorized = "authorized",
+    revoked = "revoked",
+    expired = "expired"
+}
+export enum LocalRuntimeConnectionStatusOutConnection_state {
+    connected = "connected",
+    disconnected = "disconnected",
+    needs_attention = "needs_attention"
+}
+export enum LocalRuntimeConnectionStatusOutLast_known_stateAnyOf0 {
+    pending = "pending",
+    dispatched = "dispatched",
+    completed = "completed",
+    stopped = "stopped",
+    unknown = "unknown"
+}
+export enum LocalRuntimeConnectionStatusOutStatus {
+    authorized = "authorized",
+    revoked = "revoked",
+    expired = "expired"
+}
+export enum LocalRuntimePollIdleOutState {
+    idle = "idle",
+    unknown = "unknown"
+}
+export enum LocalRuntimePollStatusOutState {
+    pending = "pending",
+    dispatched = "dispatched",
+    completed = "completed",
+    stopped = "stopped",
+    unknown = "unknown"
+}
+export enum LocalRuntimeReportOutState {
+    completed = "completed",
+    unknown = "unknown",
+    stopped = "stopped"
+}
+export enum LocalRuntimeRevokeOutStatus {
+    authorized = "authorized",
+    revoked = "revoked",
+    expired = "expired"
+}
 export enum MainRoleSettingsPatchRole {
     main_agent = "main_agent"
+}
+export enum NativeLaunchSandbox {
+    read_only = "read-only",
+    workspace_write = "workspace-write",
+    normal = "normal"
 }
 export enum OperationDescribeOutIdempotency_policy {
     dispatcher = "dispatcher",
@@ -16803,11 +19102,39 @@ export enum PermissionVerificationOutEvidence_source {
     provider_probe = "provider_probe",
     unavailable = "unavailable"
 }
+export enum PluginDisableInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum PluginEnableInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum PluginListInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
 export enum PluginSource {
     builtin = "builtin",
     repo = "repo",
     project = "project",
     user = "user"
+}
+export enum PollInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum ProjectAgentCreateInputResponse_mode {
     raw = "raw",
@@ -16836,6 +19163,13 @@ export enum ProjectCleanupResultStatus {
     incomplete = "incomplete",
     deleted = "deleted",
     missing = "missing"
+}
+export enum ProjectCreateInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum ProjectDeleteInputResponse_modeAnyOf0 {
     compact = "compact",
@@ -16947,12 +19281,33 @@ export enum ProjectUpdateInputScope {
     project = "project",
     catalog = "catalog"
 }
+export enum ReconcileInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum ReportInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
 export enum RunKind {
     run_plan = "run-plan",
     skill_run = "skill-run",
     action = "action",
     scheduled_job = "scheduled-job",
     maintenance = "maintenance"
+}
+export enum RunPlanAbortInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum RunPlanConsistencyIssueOutSeverity {
     warning = "warning",
@@ -17222,6 +19577,18 @@ export enum TrackerConfigureDeliveryInputResponse_mode {
     standard = "standard",
     verbose = "verbose"
 }
+export enum TrackerCreateTaskInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum TrackerDependencyPreviewOutMode {
+    none = "none",
+    replace = "replace",
+    add_remove = "add-remove"
+}
 export enum TrackerGetInputBlock_stateAnyOf0 {
     blocked = "blocked",
     open = "open"
@@ -17266,12 +19633,28 @@ export enum TrackerLinkKind {
     action_call = "action-call",
     external = "external"
 }
+export enum TrackerListItemResultOutAction {
+    validated = "validated",
+    created = "created",
+    updated = "updated",
+    rejected = "rejected",
+    skipped = "skipped",
+    noop = "noop",
+    error = "error"
+}
 export enum TrackerPlaceTaskInputBoard_column {
     backlog = "backlog",
     todo = "todo"
 }
 export enum TrackerPlaceTaskInputResponse_mode {
     raw = "raw",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum TrackerRejectTaskInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
     standard = "standard",
     verbose = "verbose"
 }
@@ -17298,6 +19681,12 @@ export enum TrackerSourceKind {
     agent_request = "agent-request",
     external = "external",
     system = "system"
+}
+export enum TrackerStartDeliveryInputResponse_mode {
+    compact = "compact",
+    raw = "raw",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum TrackerTaskActivityInputResponse_mode {
     compact = "compact",

@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from sqlmodel import Session, SQLModel
 from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -78,6 +79,7 @@ from stackos.local_runtime.ui import _mount_ui
 from stackos.logging import configure_logging, get_logger
 from stackos.mcp import register_mcp
 from stackos.repositories.patterns import PatternRepository
+from stackos.repositories.resources import ArtifactOut
 from stackos.repositories.runs import RunRepository
 
 _SEED_BYTES = 32
@@ -96,6 +98,31 @@ _OAUTH_CALLBACK_PATH = "/api/v1/auth/oauth/callback"
 _SLOW_REQUEST_MS = 100
 _PRIVATE_TRANSFER_STAGING_ROOTS = ("imap-transfers", "stripe-invoice-transfers")
 BACKUP_MAINTENANCE_JOB_ID = "background-encrypted-backups"
+
+
+class FileUploadOut(BaseModel):
+    """Concrete wire contract for a published project artifact upload."""
+
+    artifact: ArtifactOut
+    artifact_id: int
+    project_id: int
+    uri: str
+    download_uri: str
+    filename: str
+    content_type: str
+    bytes: int
+    sha256: str
+    idempotency_key: str | None = None
+    request_sha256: str
+    replayed: bool
+
+
+class ProjectFileUploadEnvelopeOut(BaseModel):
+    """Concrete OpenAPI envelope for ``POST /api/v1/projects/{project_id}/files/upload``."""
+
+    data: FileUploadOut
+    run_id: int | None = None
+    project_id: int
 
 
 class GeneratedAssetsStaticFiles(StaticFiles):
@@ -598,7 +625,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             background=BackgroundTask(_log_download_completed),
         )
 
-    @app.post("/api/v1/projects/{project_id}/files/upload")
+    @app.post(
+        "/api/v1/projects/{project_id}/files/upload",
+        response_model=ProjectFileUploadEnvelopeOut,
+    )
     async def upload_project_file_route(
         request: Request,
         project_id: int,

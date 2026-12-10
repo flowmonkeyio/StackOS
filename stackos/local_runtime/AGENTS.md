@@ -4,8 +4,9 @@ Read with the [root guide](../../AGENTS.md),
 [operations contract](../../docs/operations.md),
 [server placement map](../../docs/server-placement.md),
 [`ExecutionContext`](../execution_context.py),
-[operations ownership notes](../operations/AGENTS.md), and
-[repository ownership notes](../repositories/AGENTS.md).
+[operations ownership notes](../operations/AGENTS.md),
+[repository ownership notes](../repositories/AGENTS.md), and
+[task delivery ownership notes](../delivery/AGENTS.md).
 
 ## Ownership Map
 

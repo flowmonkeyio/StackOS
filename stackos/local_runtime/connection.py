@@ -7,7 +7,9 @@ import json
 import os
 import stat
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -94,7 +96,7 @@ def chosen_folder(folder: Path) -> tuple[Path, os.stat_result]:
 class LocalConnectionStore:
     """A private local config file, scoped by an explicitly selected state dir."""
 
-    def __init__(self, state_dir: Path):
+    def __init__(self, state_dir: Path) -> None:
         self.path = state_dir.expanduser().absolute() / "connection.json"
 
     def _directory(self) -> None:
@@ -115,8 +117,8 @@ class LocalConnectionStore:
                 raise ValueError("runtime connection file must be private and owned by this user")
 
             # A malformed/incomplete record stops; it never silently reconnects.
-            def unique(pairs):
-                result = {}
+            def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                result: dict[str, Any] = {}
                 for key, value in pairs:
                     if key in result:
                         raise ValueError("duplicate computer binding field")
@@ -158,7 +160,7 @@ class LocalConnectionStore:
         return self.resolve()
 
     @contextmanager
-    def mutation(self):
+    def mutation(self) -> Iterator[None]:
         self._directory()
         fd = os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
@@ -198,7 +200,7 @@ class LocalConnectionStore:
             os.close(fd)
 
     @contextmanager
-    def reserve(self):
+    def reserve(self) -> Iterator[TextIOWrapper]:
         self._directory()
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
@@ -275,7 +277,7 @@ def _call(
     return result
 
 
-def check_connection(client, binding: LocalBinding) -> dict[str, Any]:
+def check_connection(client: Any, binding: LocalBinding) -> dict[str, Any]:
     result = _call(
         client,
         binding.server_url,
@@ -298,7 +300,7 @@ def check_connection(client, binding: LocalBinding) -> dict[str, Any]:
 
 
 def connect(
-    client,
+    client: Any,
     store: LocalConnectionStore,
     *,
     server_url: str,
@@ -394,7 +396,7 @@ class DisconnectPersistenceError(ValueError):
     """Confirmed revocation with a separate, safely described local write failure."""
 
 
-def disconnect(client, store: LocalConnectionStore, *, project_id: int | None = None) -> None:
+def disconnect(client: Any, store: LocalConnectionStore, *, project_id: int | None = None) -> None:
     # The owner's session may revoke an already-revoked connection. Use it when
     # available; never erase local identity on unconfirmed network failure.
     with store.mutation():

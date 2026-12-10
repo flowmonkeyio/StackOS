@@ -1,5 +1,7 @@
 """Shared installation-wide catalog contracts. No project scope or content policy."""
 
+from typing import Any
+
 from pydantic import Field, model_validator
 
 from stackos.mcp.contract import MCPInput, WriteEnvelope
@@ -114,7 +116,7 @@ def operation_specs():
             arguments={"pattern_id": 1, "expected_etag": "1:1"},
         ),
     }
-    definitions = [
+    definitions: list[tuple[str, type[MCPInput], Any, Any, str]] = [
         (
             "list",
             PatternListInput,

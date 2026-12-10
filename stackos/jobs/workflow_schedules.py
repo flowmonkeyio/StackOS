@@ -347,6 +347,7 @@ class WorkflowScheduleRuntime:
                     self._result(session, current, due, "overlap")
                     return
                 connection_id = (current.execution_json or {}).get("connection_id")
+                connection: LocalRuntimeConnection | None = None
                 if server_env_id is not None:
                     from stackos.auth import UserPrincipal
 
@@ -415,8 +416,10 @@ class WorkflowScheduleRuntime:
                 )
                 assert settings is not None
                 if connection_id:
-                    from stackos.task_delivery import connection_execution_state
+                    from stackos.delivery.connected import connection_execution_state
 
+                    if connection is None:
+                        raise ValueError("Computer authorization unavailable")
                     exchange = self.operation_services["local_invocations"]
                     exchange.require_available(connection)
                     if connection_execution_state(session, connection, exchange)["needs_attention"]:

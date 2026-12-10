@@ -2,11 +2,12 @@
 import { computed, ref } from 'vue'
 import { UiButton, UiCallout, UiCard, UiSectionHeader } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
+import type { ConnectedComputer, LocalRuntimeListResponse } from '@/lib/localRuntime'
 import { formatApiError } from '@/lib/client'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 
 const props = defineProps<{ projectId: number }>()
-const items = ref<Array<{ connection_id: string; status: string }>>([])
+const items = ref<Pick<ConnectedComputer, 'connection_id' | 'status'>[]>([])
 const error = ref('')
 const loading = ref(false)
 const setup = ref(false)
@@ -17,7 +18,7 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await callOperation<{ items: typeof items.value }>('localRuntime.list', { project_id: props.projectId })
+    const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', { project_id: props.projectId })
     if (current === generation) items.value = result.items
   } catch (err) {
     if (current === generation) error.value = formatApiError(err, 'Computer status unavailable.')

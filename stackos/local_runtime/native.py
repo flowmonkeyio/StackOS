@@ -7,14 +7,15 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from threading import Event, RLock
+from typing import Any, ClassVar
 
+from stackos.delivery.worktree import candidate_commit
 from stackos.host_mcp import service as hosts
 from stackos.host_mcp.result import AgentRunResult
 from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore
 from stackos.local_runtime.exchange import InvocationCommand, StopOutcome
 from stackos.local_runtime.source import check_codex_source
 from stackos.repositories.base import ValidationError
-from stackos.task_delivery import _candidate_commit
 
 
 class NativeAgentRunner:
@@ -25,13 +26,15 @@ class NativeAgentRunner:
     decision here. The current first-flow tool identity check supports Codex.
     """
 
+    accepts_invocation_command: ClassVar[bool] = True
+
     def __init__(
         self,
         store: LocalConnectionStore,
         *,
         mcp_config_ref: dict[str, str] | None = None,
         launch_allowed: Callable[[], bool] | None = None,
-    ):
+    ) -> None:
         self.store = store
         self.mcp_config_ref = dict(mcp_config_ref) if mcp_config_ref is not None else None
         self.launch_allowed = launch_allowed
@@ -69,8 +72,14 @@ class NativeAgentRunner:
             return "prevented"
         return "unconfirmed"
 
-    def __call__(self, request: dict, root: Path, binding: LocalBinding) -> AgentRunResult:
-        command = InvocationCommand.model_validate(request)
+    def __call__(
+        self, request: InvocationCommand | dict[str, Any], root: Path, binding: LocalBinding
+    ) -> AgentRunResult:
+        command = (
+            request
+            if isinstance(request, InvocationCommand)
+            else InvocationCommand.model_validate(request)
+        )
         self.prepare(command)
         if (
             not isinstance(binding, LocalBinding)
@@ -164,7 +173,7 @@ class NativeAgentRunner:
                 if isinstance(outputs, str):
                     outputs = json.loads(outputs)
                 if isinstance(outputs, dict) and "commit_sha" in outputs:
-                    commit_sha = _candidate_commit(
+                    commit_sha = candidate_commit(
                         str(root),
                         outputs["commit_sha"],
                         (launch.candidate or {}).get("base_commit_sha"),

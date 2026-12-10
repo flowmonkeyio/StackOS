@@ -1,28 +1,16 @@
 import { computed, onScopeDispose, ref, type Ref } from 'vue'
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import type {
+  ConnectedComputer,
+  LocalRuntimeListResponse,
+  UnresolvedDeliveryTask,
+} from '@/lib/localRuntime'
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import type { TaskPriority } from './taskPriority'
 
-export interface UnresolvedDeliveryTask {
-  task_key: string
-  handoff_id: string | null
-  invocation_id: string | null
-}
-
-export interface ConnectedComputer {
-  project_id?: number
-  connection_id: string
-  status: 'authorized' | 'revoked' | 'expired'
-  connection_state: 'connected' | 'disconnected' | 'needs_attention'
-  needs_attention?: boolean
-  last_seen_at?: number | null
-  invocation_id?: string | null
-  last_known_state?: string | null
-  needed_action?: string | null
-  unresolved_tasks?: UnresolvedDeliveryTask[]
-}
+export type { ConnectedComputer, UnresolvedDeliveryTask }
 
 export interface UnresolvedDeliveryTarget {
   connection_id: string
@@ -455,7 +443,7 @@ export function useServerWorkControls(options: {
     computersLoading.value = true
     computersError.value = null
     try {
-      const result = await callOperation<{ items: ConnectedComputer[] }>('localRuntime.list', {
+      const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', {
         project_id: projectId,
       })
       if (!stillInScope(gen, projectId) || request !== computerGeneration) return

@@ -42,7 +42,7 @@ class OutboundWorker:
         self,
         client: Any,
         store: LocalConnectionStore,
-        runner: Callable[[dict[str, Any], Path, LocalBinding], AgentRunResult] | None = None,
+        runner: Callable[[Any, Path, LocalBinding], AgentRunResult] | None = None,
         *,
         binding: LocalBinding | None = None,
     ) -> None:
@@ -179,7 +179,12 @@ class OutboundWorker:
                 attempt=scope.attempt,
             )
             try:
-                result = self.runner(command.model_dump(), root, binding.model_copy(deep=True))
+                command_arg: InvocationCommand | dict[str, Any] = (
+                    command
+                    if getattr(self.runner, "accepts_invocation_command", False)
+                    else command.model_dump()
+                )
+                result = self.runner(command_arg, root, binding.model_copy(deep=True))
             finally:
                 stop_presence.set()
                 presence.join(4)

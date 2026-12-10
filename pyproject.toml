@@ -133,6 +133,7 @@ strict = false
 # code review cycles tracking the exact ignore code per line.
 warn_unused_ignores = false
 no_implicit_optional = true
+check_untyped_defs = true
 ignore_missing_imports = true
 exclude = [
     "stackos/db/migrations/",

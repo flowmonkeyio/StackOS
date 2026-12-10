@@ -149,21 +149,23 @@ class LocalRuntimeConnectionRepository:
             self._s.commit()
         return self.public(row)
 
-    def list(self, project_id: int) -> list[dict[str, Any]]:
+    def list_rows(self, project_id: int) -> list[LocalRuntimeConnection]:
         require_project(self._s, project_id)
         principal = user_principal(self._s)
         if principal is None:
             raise ValidationError("verified owner required")
-        return [
-            self.public(row)
-            for row in self._s.exec(
-                select(LocalRuntimeConnection).where(
-                    LocalRuntimeConnection.project_id == project_id,
-                    LocalRuntimeConnection.owner_user_id == principal.user_id,
-                    LocalRuntimeConnection.environment_id == principal.environment_id,
-                )
-            ).all()
-        ]
+        stmt = select(LocalRuntimeConnection).where(
+            LocalRuntimeConnection.project_id == project_id,
+            LocalRuntimeConnection.owner_user_id == principal.user_id,
+            LocalRuntimeConnection.environment_id == principal.environment_id,
+        )
+        runtime_id = self._s.info.get("local_runtime_connection_id")
+        if runtime_id is not None:
+            stmt = stmt.where(LocalRuntimeConnection.id == runtime_id)
+        return list(self._s.exec(stmt).all())
+
+    def list(self, project_id: int) -> list[dict[str, Any]]:
+        return [self.public(row) for row in self.list_rows(project_id)]
 
     @staticmethod
     def public(row: LocalRuntimeConnection) -> dict[str, Any]:

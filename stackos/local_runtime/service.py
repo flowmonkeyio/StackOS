@@ -7,6 +7,7 @@ Binding-pinned outbound consumers delegate finite invocations to the existing na
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from secrets import compare_digest
 from threading import Event, Thread
@@ -208,7 +209,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raise ValueError("local execution service requires an explicit runtime environment")
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.ensure_dirs()
         configure_logging(log_path=settings.log_path, level=settings.log_level)
         app.state.token = ensure_token(settings.token_path)
@@ -256,8 +257,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
 
-    @app.post(AVAILABILITY_PATH)
-    async def native_availability(request: Request):
+    @app.post(AVAILABILITY_PATH, response_model=None)
+    async def native_availability(request: Request) -> StreamingResponse:
         # The local disk token is never browser login. Only Electron main can
         # hold this transport; the project credential stays on this computer.
         if not compare_digest(
@@ -277,7 +278,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         readers: dict[str, asyncio.Task] = {}
         refused: set[str] = set()
 
-        async def close(key: str):
+        async def close(key: str) -> None:
             task = readers.pop(key, None)
             if task is not None:
                 task.cancel()
@@ -330,14 +331,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await upstream_client.aclose()
             return False
 
-        async def read_stream(response):
+        async def read_stream(response: httpx.Response) -> None:
             try:
                 async for _ in response.aiter_bytes():
                     pass
             except httpx.HTTPError:
                 pass
 
-        async def cleanup():
+        async def cleanup() -> None:
             with anyio.CancelScope(shield=True):
                 for key in list(streams):
                     await close(key)
@@ -360,7 +361,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # headers, before the body iterator has ever been entered.
                     await cleanup()
 
-        async def events():
+        async def events() -> AsyncIterator[bytes]:
             try:
                 while True:
                     try:
@@ -397,8 +398,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"}
         )
 
-    @app.get("/api/v1/health")
-    def health(request: Request):
+    @app.get("/api/v1/health", response_model=None)
+    def health(request: Request) -> JSONResponse:
         pairs = list(request.query_params.multi_items())
         local = pairs == [("readiness", "local")]
         exact = len(pairs) == 1 and pairs[0][0] == "connection_id" and bool(pairs[0][1])

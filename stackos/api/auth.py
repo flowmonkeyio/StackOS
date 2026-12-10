@@ -107,10 +107,67 @@ CallbackPurpose = Literal["signup", "recovery", "unknown"]
 CallbackOutcome = Literal[
     "pending", "success", "expired_or_used", "invalid", "retry", "sign_in_required"
 ]
+CallbackNextAction = Literal[
+    "sign_in",
+    "set_password",
+    "continue",
+    "continue_reset",
+    "confirm_email",
+    "retry_verification",
+    "resend_verification",
+    "request_recovery",
+]
 
 
-def _callback_result(purpose: CallbackPurpose, outcome: CallbackOutcome) -> dict:
+class AuthCallbackResult(BaseModel):
+    """Safe presentation facts returned by auth verification endpoints."""
+
+    purpose: CallbackPurpose
+    outcome: CallbackOutcome
+    next_action: CallbackNextAction
+    retryable: bool
+
+
+class AuthRegisterResponse(BaseModel):
+    status: Literal["verification_pending"]
+
+
+class AuthResendResponse(BaseModel):
+    status: Literal["verification_pending"]
+
+
+class AuthRecoverResponse(BaseModel):
+    status: Literal["recovery_email_sent"]
+
+
+class AuthSessionResponse(BaseModel):
+    status: Literal["authenticated", "recovery_required"]
+    user_id: str
+    environment_id: str
+    csrf_token: str
+
+
+class AuthVerifyResponse(AuthSessionResponse):
+    callback: AuthCallbackResult
+
+
+class AuthRefreshResponse(BaseModel):
+    status: Literal["authenticated"]
+    csrf_token: str
+
+
+class AuthLogoutResponse(BaseModel):
+    status: Literal["signed_out"]
+    provider_revoked: bool
+
+
+class AuthPasswordResetResponse(BaseModel):
+    status: Literal["password_reset_sign_in_required"]
+
+
+def _callback_result(purpose: CallbackPurpose, outcome: CallbackOutcome) -> AuthCallbackResult:
     """Safe presentation facts; the shared client owns rendering and app return."""
+    action: CallbackNextAction
     if outcome == "sign_in_required":
         action = "sign_in"
     elif outcome == "success":
@@ -120,17 +177,18 @@ def _callback_result(purpose: CallbackPurpose, outcome: CallbackOutcome) -> dict
     elif outcome == "retry":
         action = "retry_verification"
     else:
-        action = {
+        fallback_actions: dict[CallbackPurpose, CallbackNextAction] = {
             "signup": "resend_verification",
             "recovery": "request_recovery",
             "unknown": "sign_in",
-        }[purpose]
-    return {
-        "purpose": purpose,
-        "outcome": outcome,
-        "next_action": action,
-        "retryable": outcome == "retry",
-    }
+        }
+        action = fallback_actions[purpose]
+    return AuthCallbackResult(
+        purpose=purpose,
+        outcome=outcome,
+        next_action=action,
+        retryable=outcome == "retry",
+    )
 
 
 def _callback_redirect(
@@ -151,7 +209,7 @@ def _callback_redirect(
 
 def _callback_error(
     exc: HTTPException, purpose: CallbackPurpose, *, verification_completed: bool
-) -> dict:
+) -> dict[str, Any]:
     code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
     outcome: CallbackOutcome = "invalid"
     if verification_completed and purpose == "signup":
@@ -170,7 +228,7 @@ def _callback_error(
         outcome = "expired_or_used"
     elif exc.status_code in {409, 429}:
         outcome = "retry"
-    return _callback_result(purpose, outcome)
+    return _callback_result(purpose, outcome).model_dump(mode="json")
 
 
 class PasswordInput(BaseModel):
@@ -185,8 +243,8 @@ def _password(value: SecretStr) -> str:
     return password
 
 
-@router.post("/register")
-async def register(body: LoginInput, auth: Auth) -> dict[str, Any]:
+@router.post("/register", response_model=AuthRegisterResponse)
+async def register(body: LoginInput, auth: Auth) -> AuthRegisterResponse:
     try:
         await auth.call(
             "POST", "signup", payload={"email": body.email, "password": _password(body.password)}
@@ -207,13 +265,13 @@ async def register(body: LoginInput, auth: Auth) -> dict[str, Any]:
     )
     # Signup never adopts existing StackOS records and never silently signs in,
     # including when an incorrectly configured provider auto-confirms email.
-    return {"status": "verification_pending"}
+    return AuthRegisterResponse(status="verification_pending")
 
 
-@router.post("/login")
+@router.post("/login", response_model=AuthSessionResponse)
 async def login(
     body: LoginInput, request: Request, response: Response, auth: Auth
-) -> dict[str, Any]:
+) -> AuthSessionResponse:
     try:
         tokens = await auth.call(
             "POST",
@@ -237,30 +295,33 @@ async def login(
             environment_id=auth.settings.environment_id,
         )
         raise
+    session_out = AuthSessionResponse.model_validate(result)
     _log.info(
         "auth.login",
         outcome="ok",
-        user_id=result["user_id"],
-        environment_id=result["environment_id"],
-        recovery=result["status"] == "recovery_required",
+        user_id=session_out.user_id,
+        environment_id=session_out.environment_id,
+        recovery=session_out.status == "recovery_required",
     )
-    return result
+    return session_out
 
 
-@router.post("/resend")
-async def resend(body: EmailInput, auth: Auth) -> dict:
+@router.post("/resend", response_model=AuthResendResponse)
+async def resend(body: EmailInput, auth: Auth) -> AuthResendResponse:
     await auth.call("POST", "resend", payload={"email": body.email, "type": "signup"})
-    return {"status": "verification_pending"}
+    return AuthResendResponse(status="verification_pending")
 
 
-@router.post("/recover")
-async def recover(body: EmailInput, auth: Auth) -> dict:
+@router.post("/recover", response_model=AuthRecoverResponse)
+async def recover(body: EmailInput, auth: Auth) -> AuthRecoverResponse:
     await auth.call("POST", "recover", payload={"email": body.email})
-    return {"status": "recovery_email_sent"}
+    return AuthRecoverResponse(status="recovery_email_sent")
 
 
-@router.post("/verify")
-async def verify(body: VerificationInput, request: Request, response: Response, auth: Auth) -> dict:
+@router.post("/verify", response_model=AuthVerifyResponse)
+async def verify(
+    body: VerificationInput, request: Request, response: Response, auth: Auth
+) -> AuthVerifyResponse:
     verification_completed = False
     try:
         if not 1 <= len(body.token_hash.get_secret_value()) <= 1024:
@@ -289,7 +350,9 @@ async def verify(body: VerificationInput, request: Request, response: Response, 
         )
         detail["retryable"] = detail["callback"]["retryable"]
         raise HTTPException(exc.status_code, detail) from exc
-    return {**result, "callback": _callback_result(body.type, "success")}
+    return AuthVerifyResponse.model_validate(
+        {**result, "callback": _callback_result(body.type, "success")}
+    )
 
 
 @router.get("/callback", response_class=RedirectResponse, status_code=303)
@@ -342,19 +405,19 @@ async def consume_callback(request: Request, auth: Auth) -> Response:
     return response
 
 
-@router.get("/session")
-async def user_session(request: Request, auth: Auth) -> dict:
+@router.get("/session", response_model=AuthSessionResponse)
+async def user_session(request: Request, auth: Auth) -> AuthSessionResponse:
     row = auth.resolve(request)
-    return {
-        "status": "recovery_required" if row.recovery else "authenticated",
-        "user_id": row.user_id,
-        "environment_id": row.environment_id,
-        "csrf_token": auth.tokens(row)["csrf"],
-    }
+    return AuthSessionResponse(
+        status="recovery_required" if row.recovery else "authenticated",
+        user_id=row.user_id,
+        environment_id=row.environment_id,
+        csrf_token=auth.tokens(row)["csrf"],
+    )
 
 
-@router.post("/refresh")
-async def refresh(request: Request, auth: Auth) -> dict[str, Any]:
+@router.post("/refresh", response_model=AuthRefreshResponse)
+async def refresh(request: Request, auth: Auth) -> AuthRefreshResponse:
     try:
         row = auth.resolve(request, lock=True)
         auth.csrf(request, row)
@@ -375,11 +438,11 @@ async def refresh(request: Request, auth: Auth) -> dict[str, Any]:
         user_id=row.user_id,
         environment_id=row.environment_id,
     )
-    return {"status": "authenticated", "csrf_token": csrf_token}
+    return AuthRefreshResponse(status="authenticated", csrf_token=csrf_token)
 
 
-@router.post("/logout")
-async def logout(request: Request, response: Response, auth: Auth) -> dict[str, Any]:
+@router.post("/logout", response_model=AuthLogoutResponse)
+async def logout(request: Request, response: Response, auth: Auth) -> AuthLogoutResponse:
     try:
         row = auth.resolve(request, lock=True)
         auth.csrf(request, row)
@@ -412,13 +475,13 @@ async def logout(request: Request, response: Response, auth: Auth) -> dict[str, 
         environment_id=environment_id,
         provider_revoked=remote_revoked,
     )
-    return {"status": "signed_out", "provider_revoked": remote_revoked}
+    return AuthLogoutResponse(status="signed_out", provider_revoked=remote_revoked)
 
 
-@router.post("/password")
+@router.post("/password", response_model=AuthPasswordResetResponse)
 async def reset_password(
     body: PasswordInput, request: Request, response: Response, auth: Auth
-) -> dict:
+) -> AuthPasswordResetResponse:
     row = auth.resolve(request, lock=True)
     auth.csrf(request, row)
     if not row.recovery:
@@ -441,4 +504,4 @@ async def reset_password(
     response.delete_cookie(
         session_cookie_name(auth.settings), path="/", httponly=True, samesite="strict"
     )
-    return {"status": "password_reset_sign_in_required"}
+    return AuthPasswordResetResponse(status="password_reset_sign_in_required")

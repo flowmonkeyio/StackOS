@@ -28,6 +28,8 @@ def main() -> int:
         for spec in build_operation_registry().by_surface("rest")
         if (
             spec.name.startswith("actionCall.")
+            or spec.name.startswith("artifact.")
+            or spec.name.startswith("localRuntime.")
             or spec.name.startswith("pattern.")
             or spec.name.startswith("projectSetup.")
             or spec.name.startswith("schedule.")
@@ -35,21 +37,29 @@ def main() -> int:
             in {
                 "action.list",
                 "integration.list",
-                "tracker.agentStats",
-                "tracker.agentStatsAll",
+                "plugin.disable",
+                "plugin.enable",
+                "plugin.list",
+                "project.create",
+                "project.delete",
+                "project.move",
+                "project.reconcileFileOwnership",
+                "project.update",
+                "runPlan.abort",
                 "tracker.activeTasks",
                 "tracker.activeTasksAll",
+                "tracker.agentStats",
+                "tracker.agentStatsAll",
+                "tracker.createTask",
                 "tracker.get",
+                "tracker.placeTask",
+                "tracker.rejectTask",
+                "tracker.reorderTask",
+                "tracker.startDelivery",
                 "tracker.taskActivity",
                 "tracker.taskResults",
-                "tracker.updateTaskPriority",
-                "tracker.reorderTask",
-                "tracker.placeTask",
                 "tracker.updateTaskContent",
-                "project.move",
-                "project.update",
-                "project.delete",
-                "project.reconcileFileOwnership",
+                "tracker.updateTaskPriority",
             }
             or spec.grant_policy in {"local-admin-console-read", "local-admin-console-write"}
             or spec.name == "localAgentChat.createMessage"

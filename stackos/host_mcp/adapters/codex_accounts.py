@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Thread
+from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
@@ -121,7 +122,7 @@ def _home(env: dict[str, str]) -> Path:
 
 
 def _config(binary, env, cwd=None, *, overrides=()):
-    args = {"includeLayers": False}
+    args: dict[str, Any] = {"includeLayers": False}
     if cwd is not None:
         args["cwd"] = str(cwd)
     responses = _rpc(binary, env, ("config/read", args), overrides=overrides)

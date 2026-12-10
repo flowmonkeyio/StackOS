@@ -1216,36 +1216,6 @@ class ServerSession:
         try:
             raw = response.json()
             name = SCHEDULE_PATHS[path]
-            encoded: str | bytes
-            if name == "schedule.list":
-                # The registered dispatcher serializes list handlers as {items: [...]};
-                # validate the actual wire contract as well as its canonical row model.
-                if not isinstance(raw, dict) or set(raw) != {"items"}:
-                    raise ValueError
-                encoded = json.dumps(raw["items"])
-            else:
-                encoded = response.content
-            result = TypeAdapter(catalogue_schedule_spec(path).output_model).validate_json(
-                encoded, strict=True
-            )
-            value = TypeAdapter(catalogue_schedule_spec(path).output_model).dump_python(
-                result, mode="json"
-            )
-            if name == "workflowTemplate.list":
-                if any(
-                    item["project_id"] not in {None, args["project_id"]}
-                    for item in value["templates"]
-                ):
-                    raise ValueError
-                return safe(
-                    {
-                        "templates": [
-                            {"key": item["key"], "name": item["name"]}
-                            for item in value["templates"]
-                        ],
-                        "include_shadowed": False,
-                    }
-                )
             if name == "localRuntime.list":
                 if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
                     raise ValueError
@@ -1330,6 +1300,36 @@ class ServerSession:
                         }
                     )
                 return safe({"items": items})
+            encoded: str | bytes
+            if name == "schedule.list":
+                # The registered dispatcher serializes list handlers as {items: [...]};
+                # validate the actual wire contract as well as its canonical row model.
+                if not isinstance(raw, dict) or set(raw) != {"items"}:
+                    raise ValueError
+                encoded = json.dumps(raw["items"])
+            else:
+                encoded = response.content
+            result = TypeAdapter(catalogue_schedule_spec(path).output_model).validate_json(
+                encoded, strict=True
+            )
+            value = TypeAdapter(catalogue_schedule_spec(path).output_model).dump_python(
+                result, mode="json"
+            )
+            if name == "workflowTemplate.list":
+                if any(
+                    item["project_id"] not in {None, args["project_id"]}
+                    for item in value["templates"]
+                ):
+                    raise ValueError
+                return safe(
+                    {
+                        "templates": [
+                            {"key": item["key"], "name": item["name"]}
+                            for item in value["templates"]
+                        ],
+                        "include_shadowed": False,
+                    }
+                )
             rows = (
                 value
                 if name == "schedule.list"

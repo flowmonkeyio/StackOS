@@ -14,6 +14,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from stackos.delivery.worktree import baseline, candidate_commit, run_git
 from stackos.host_mcp.adapters import codex
 from stackos.host_mcp.bridge import is_stackos_bridge_command
 from stackos.host_mcp.discovery import subprocess_env_for_cli
@@ -22,7 +23,6 @@ from stackos.host_mcp.service import agent_selection_error
 from stackos.host_mcp.toml_config import read_mcp_config_ref
 from stackos.local_runtime.connection import LocalBinding, LocalConnectionStore
 from stackos.repositories.base import ValidationError
-from stackos.task_delivery import _baseline, _candidate_commit, _git
 
 
 def check_codex_source(
@@ -51,25 +51,27 @@ def check_codex_source(
     if candidate is not None and not isinstance(candidate, dict):
         raise ValueError("invalid local Git candidate evidence")
     try:
-        observed = _baseline(str(root))
+        observed = baseline(str(root))
         common_dir = None
         if observed or any((p / ".git").exists() for p in (root, *root.parents)):
-            if Path(_git(str(root), "rev-parse", "--show-toplevel")).resolve() != root:
+            if Path(run_git(str(root), "rev-parse", "--show-toplevel")).resolve() != root:
                 raise ValueError("bound folder differs from the Git repository root")
-            common_dir = _git(str(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+            common_dir = run_git(
+                str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
         if candidate:
             if not set(candidate) <= {"base_commit_sha", "commit_sha"} or any(
                 not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{7,64}", value)
                 for value in candidate.values()
             ):
                 raise ValueError("invalid local Git candidate evidence")
-            sha = _candidate_commit(
+            sha = candidate_commit(
                 str(root),
                 candidate.get("commit_sha") or candidate.get("base_commit_sha"),
                 candidate.get("base_commit_sha"),
             )
             observed = {
-                key: _git(str(root), "rev-parse", "--verify", f"{value}^{{commit}}")
+                key: run_git(str(root), "rev-parse", "--verify", f"{value}^{{commit}}")
                 for key, value in candidate.items()
             }
             if "commit_sha" in candidate:
@@ -125,17 +127,17 @@ def check_codex_source(
     # Probe subprocesses can take time. Recheck local identities after discovery.
     store.require_folder(binding, root)
     try:
-        if _baseline(str(root)) != (
+        if baseline(str(root)) != (
             {"base_commit_sha": observed.get("commit_sha") or observed["base_commit_sha"]}
             if observed
             else {}
         ):
             raise ValueError("local source changed during native discovery")
         if candidate:
-            _candidate_commit(str(root), sha, candidate.get("base_commit_sha"))
+            candidate_commit(str(root), sha, candidate.get("base_commit_sha"))
         if (
             common_dir is not None
-            and _git(str(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+            and run_git(str(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
             != common_dir
         ):
             raise ValueError("local repository changed during native discovery")

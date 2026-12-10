@@ -1,14 +1,21 @@
 """Finite computer authorization and identified host invocation exchange."""
 
-from typing import Literal
+from __future__ import annotations
 
-from pydantic import Field
+from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+from stackos.db.model_runtime import LocalRuntimeConnection
 from stackos.host_mcp.agent_execution import managed_launch_lock
-from stackos.local_runtime.exchange import InvocationReport
+from stackos.host_mcp.service import AgentExecutionScope
+from stackos.local_runtime.exchange import InvocationCommand, InvocationReport
+from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
+from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.spec import (
     OperationExample,
+    OperationHandler,
     OperationResponsePolicy,
     OperationSpec,
     OperationSurface,
@@ -29,6 +36,14 @@ SETUP_OPERATIONS = frozenset(
 EXCHANGE_OPERATIONS = frozenset({"localRuntime.poll", "localRuntime.report"})
 CONNECTION_OPERATIONS = SETUP_OPERATIONS | EXCHANGE_OPERATIONS
 RUNTIME_OPERATIONS = frozenset({"localRuntime.status", "localRuntime.revoke"}) | EXCHANGE_OPERATIONS
+
+LocalRuntimeConnectionStatus = Literal["authorized", "revoked", "expired"]
+LocalRuntimeExecutionState = Literal["connected", "disconnected", "needs_attention"]
+LocalRuntimeLastKnownState = Literal["pending", "dispatched", "completed", "stopped", "unknown"]
+LocalRuntimePollState = Literal[
+    "idle", "unknown", "stop", "launch", "pending", "dispatched", "completed", "stopped"
+]
+LocalRuntimeReportState = Literal["completed", "unknown", "stopped"]
 
 
 class ConnectionInput(MCPInput):
@@ -55,37 +70,142 @@ class ReconcileInput(ConnectionRefInput):
     outcome_note: str = Field(min_length=1, max_length=2000)
 
 
-async def authorize(inp, ctx, _emit):
-    return LocalRuntimeConnectionRepository(ctx.session).authorize(
+class LocalRuntimeConnectionPublicOut(BaseModel):
+    connection_id: str
+    project_id: int
+    user_id: str
+    environment_id: str
+    server_url: str
+    expires_at: float
+    status: LocalRuntimeConnectionStatus
+
+
+class LocalRuntimeAuthorizeOut(LocalRuntimeConnectionPublicOut):
+    credential: str
+
+
+class LocalRuntimeUnresolvedTaskOut(BaseModel):
+    task_key: str
+    handoff_id: str | None = None
+    invocation_id: str | None = None
+
+
+class LocalRuntimeConnectionStatusOut(LocalRuntimeConnectionPublicOut):
+    connection_state: LocalRuntimeExecutionState
+    needs_attention: bool
+    last_seen_at: float | None = None
+    invocation_id: str | None = None
+    last_known_state: LocalRuntimeLastKnownState | None = None
+    unresolved_tasks: list[LocalRuntimeUnresolvedTaskOut] = Field(default_factory=list)
+    needed_action: str | None = None
+
+
+class LocalRuntimeListOut(BaseModel):
+    items: list[LocalRuntimeConnectionStatusOut]
+
+
+class LocalRuntimeRevokeOut(LocalRuntimeConnectionPublicOut):
+    pass
+
+
+class LocalRuntimeReconcileOut(BaseModel):
+    task_key: str
+    connection_id: str
+    reconciled: Literal[True]
+
+
+class LocalRuntimePollIdleOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal["idle", "unknown"]
+    needs_attention: bool
+
+
+class LocalRuntimePollStatusOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal["pending", "dispatched", "completed", "stopped", "unknown"]
+    needs_attention: bool
+    invocation_id: str
+    scope: AgentExecutionScope
+
+
+class LocalRuntimePollStopOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal["stop"]
+    needs_attention: bool
+    invocation_id: str
+    attempt: int
+
+
+class LocalRuntimePollLaunchOut(InvocationCommand):
+    pass
+
+
+LocalRuntimePollVariant = (
+    LocalRuntimePollIdleOut
+    | LocalRuntimePollStatusOut
+    | LocalRuntimePollStopOut
+    | LocalRuntimePollLaunchOut
+)
+
+
+class LocalRuntimePollOut(RootModel[LocalRuntimePollVariant]):
+    pass
+
+
+class LocalRuntimeReportOut(BaseModel):
+    invocation_id: str
+    state: LocalRuntimeReportState
+    replayed: bool
+
+
+async def authorize(
+    inp: ConnectionInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeAuthorizeOut:
+    raw = LocalRuntimeConnectionRepository(ctx.session).authorize(
         inp.project_id, ctx.extras["settings"].server_url
+    )
+    return LocalRuntimeAuthorizeOut.model_validate(raw)
+
+
+async def list_connections(
+    inp: ConnectionInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeListOut:
+    repo = LocalRuntimeConnectionRepository(ctx.session)
+    rows = repo.list_rows(inp.project_id)
+    return LocalRuntimeListOut(
+        items=[
+            LocalRuntimeConnectionStatusOut.model_validate(
+                repo.public(row) | _execution_state(ctx, row)
+            )
+            for row in rows
+        ]
     )
 
 
-async def list_connections(inp, ctx, _emit):
-    repo = LocalRuntimeConnectionRepository(ctx.session)
-    return {
-        "items": [
-            item | _execution_state(ctx, repo.owned(inp.project_id, item["connection_id"]))
-            for item in repo.list(inp.project_id)
-        ]
-    }
-
-
-def _execution_state(ctx, row):
+def _execution_state(ctx: MCPContext, row: LocalRuntimeConnection) -> dict[str, Any]:
     from stackos.task_delivery import connection_execution_state
 
     return connection_execution_state(ctx.session, row, ctx.extras["local_invocations"])
 
 
-async def status(inp, ctx, _emit):
+async def status(
+    inp: ConnectionRefInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeConnectionStatusOut:
     repo = LocalRuntimeConnectionRepository(ctx.session)
     row = repo.owned(inp.project_id, inp.connection_id)
     if row.server_origin != ctx.extras["settings"].server_url:
         raise ValidationError("connection belongs to another server")
-    return repo.public(row) | _execution_state(ctx, row)
+    return LocalRuntimeConnectionStatusOut.model_validate(
+        repo.public(row) | _execution_state(ctx, row)
+    )
 
 
-async def reconcile(inp, ctx, _emit):
+async def reconcile(
+    inp: ReconcileInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeReconcileOut:
     from stackos.task_delivery import reconcile_connected_delivery
 
     if ctx.extras.get("auth_scope") == "local-runtime":
@@ -93,7 +213,7 @@ async def reconcile(inp, ctx, _emit):
     row = LocalRuntimeConnectionRepository(ctx.session).owned(inp.project_id, inp.connection_id)
     if row.server_origin != ctx.extras["settings"].server_url:
         raise ValidationError("connection belongs to another server")
-    return reconcile_connected_delivery(
+    raw = reconcile_connected_delivery(
         ctx.session,
         row,
         ctx.extras["local_invocations"],
@@ -102,13 +222,17 @@ async def reconcile(inp, ctx, _emit):
         invocation_id=inp.invocation_id,
         outcome_note=inp.outcome_note,
     )
+    return LocalRuntimeReconcileOut.model_validate(raw)
 
 
-async def revoke(inp, ctx, _emit):
-    return LocalRuntimeConnectionRepository(ctx.session).revoke(inp.project_id, inp.connection_id)
+async def revoke(
+    inp: ConnectionRefInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeRevokeOut:
+    raw = LocalRuntimeConnectionRepository(ctx.session).revoke(inp.project_id, inp.connection_id)
+    return LocalRuntimeRevokeOut.model_validate(raw)
 
 
-def _exchange_connection(inp, ctx):
+def _exchange_connection(inp: ConnectionRefInput, ctx: MCPContext) -> LocalRuntimeConnection:
     if ctx.extras.get("auth_scope") != "local-runtime":
         raise ValidationError("invocation exchange requires the bound computer credential")
     row = LocalRuntimeConnectionRepository(ctx.session).owned(inp.project_id, inp.connection_id)
@@ -120,32 +244,37 @@ def _exchange_connection(inp, ctx):
     return row
 
 
-async def poll(inp, ctx, _emit):
+async def poll(inp: PollInput, ctx: MCPContext, _emit: ProgressEmitter) -> LocalRuntimePollVariant:
     row = _exchange_connection(inp, ctx)
     # Keep the dispatch decision in the same publication/retirement boundary as
     # its observation. Neither call waits for native work or stop confirmation.
     with managed_launch_lock:
         observed = _execution_state(ctx, row)
-        return ctx.extras["local_invocations"].poll(
+        raw = ctx.extras["local_invocations"].poll(
             row, inp.invocation_id, allow_dispatch=not observed["unresolved_tasks"]
         )
+    return LocalRuntimePollOut.model_validate(raw).root
 
 
-async def report(inp, ctx, _emit):
-    return ctx.extras["local_invocations"].report(_exchange_connection(inp, ctx), inp.report)
+async def report(
+    inp: ReportInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> LocalRuntimeReportOut:
+    raw = ctx.extras["local_invocations"].report(_exchange_connection(inp, ctx), inp.report)
+    return LocalRuntimeReportOut.model_validate(raw)
 
 
 def operation_specs() -> list[OperationSpec]:
-    specs = []
-    for name, handler, model, mutating in (
-        ("authorize", authorize, ConnectionInput, True),
-        ("list", list_connections, ConnectionInput, False),
-        ("status", status, ConnectionRefInput, False),
-        ("revoke", revoke, ConnectionRefInput, True),
-        ("reconcile", reconcile, ReconcileInput, True),
-        ("poll", poll, PollInput, True),
-        ("report", report, ReportInput, True),
-    ):
+    definitions: tuple[tuple[str, OperationHandler, type[MCPInput], type[BaseModel], bool], ...] = (
+        ("authorize", authorize, ConnectionInput, LocalRuntimeAuthorizeOut, True),
+        ("list", list_connections, ConnectionInput, LocalRuntimeListOut, False),
+        ("status", status, ConnectionRefInput, LocalRuntimeConnectionStatusOut, False),
+        ("revoke", revoke, ConnectionRefInput, LocalRuntimeRevokeOut, True),
+        ("reconcile", reconcile, ReconcileInput, LocalRuntimeReconcileOut, True),
+        ("poll", poll, PollInput, LocalRuntimePollOut, True),
+        ("report", report, ReportInput, LocalRuntimeReportOut, True),
+    )
+    specs: list[OperationSpec] = []
+    for name, handler, model, output_model, mutating in definitions:
         full_name = f"localRuntime.{name}"
         specs.append(
             OperationSpec(
@@ -154,7 +283,7 @@ def operation_specs() -> list[OperationSpec]:
                 if full_name in EXCHANGE_OPERATIONS
                 else f"{name.capitalize()} one owned project's computer authorization.",
                 input_model=model,
-                output_model=dict,
+                output_model=output_model,
                 handler=handler,
                 surfaces=OperationSurfaces(
                     rest=OperationSurface(

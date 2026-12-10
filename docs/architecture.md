@@ -156,6 +156,9 @@ instruction packets, and execution progress. Canonical tracker briefs,
 dependencies, evidence, and completion rollup remain the work-state owners.
 There is no additional table or scheduler. The initial memory job continues
 after the submitting process exits but does not resume after a daemon restart.
+For the internal decomposition across `stackos/delivery/` (`capacity`,
+`worktree`, `connected`, `managed_upgrade`, `roles`) and the `stackos/task_delivery.py`
+orchestration facade, see [`stackos/delivery/AGENTS.md`](../stackos/delivery/AGENTS.md).
 
 `stackos.host_mcp` owns the shared internal `run_agent` entry point through the
 same host registry and capability catalog used by Overview. Harness/model choices

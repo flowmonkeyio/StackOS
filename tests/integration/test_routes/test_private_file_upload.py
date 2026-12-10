@@ -1027,7 +1027,11 @@ def test_explicit_mime_type_validation_and_download_roundtrip(online) -> None:
         dl = client.get(data["download_uri"])
         assert dl.status_code == 200, dl.text
         assert dl.content == payload
-        assert dl.headers["content-type"].startswith(normalized_mime)
+        if normalized_mime == "image/svg+xml":
+            assert dl.headers["content-type"].startswith("application/octet-stream")
+            assert dl.headers.get("content-security-policy") == "sandbox"
+        else:
+            assert dl.headers["content-type"].startswith(normalized_mime)
         op_dl = client.post(
             "/api/v1/operations/artifact.download/call",
             json={"arguments": {"project_id": project_id, "artifact_id": data["artifact_id"]}},

@@ -525,6 +525,8 @@ async def tracker_reject_task(
             data={"task_key": inp.task_key, "run_plan_id": inp.run_plan_id},
         )
     reason = _safe_rejection_reason(inp.reason)
+    server_actor = _verified_server_actor(ctx)
+    effective_actor = server_actor if server_actor is not None else inp.actor
     workflow_run_plan_id = inp.run_plan_id or _workflow_run_plan_id_from_task_key(inp.task_key)
     if workflow_run_plan_id is not None:
         plan = ctx.session.get(RunPlan, workflow_run_plan_id)
@@ -538,7 +540,7 @@ async def tracker_reject_task(
                     project_id=inp.project_id,
                     run_plan_id=workflow_run_plan_id,
                     reason=reason,
-                    actor=inp.actor,
+                    actor=effective_actor,
                     scheduler=ctx.extras.get("scheduler"),
                 )
             elif plan.status in {RunPlanStatus.COMPLETED, RunPlanStatus.FAILED}:
@@ -562,14 +564,42 @@ async def tracker_reject_task(
                     "next_operations": ["runPlan.get", "runPlan.checkConsistency"],
                 },
             )
-    env = TrackerRepository(ctx.session).reject_task(
-        project_id=inp.project_id,
-        task_key=inp.task_key,
-        run_plan_id=workflow_run_plan_id,
-        reason=reason,
-        actor=inp.actor,
-        allow_workflow_reject=workflow_run_plan_id is not None,
-    )
+        env = TrackerRepository(ctx.session).reject_task(
+            project_id=inp.project_id,
+            task_key=inp.task_key,
+            run_plan_id=workflow_run_plan_id,
+            reason=reason,
+            actor=effective_actor,
+            allow_workflow_reject=True,
+        )
+    else:
+        assert inp.task_key is not None
+        from stackos.task_delivery import (
+            _begin_manual_task_rejection,
+            _finish_manual_task_rejection,
+            _retire_cancelled_invocations,
+        )
+
+        env, state, calls, expected = _begin_manual_task_rejection(
+            ctx.session,
+            project_id=inp.project_id,
+            task_key=inp.task_key,
+            reason=reason,
+            actor=effective_actor,
+        )
+        cancellation, unconfirmed = await run_in_threadpool(
+            _retire_cancelled_invocations, calls, expected
+        )
+        _finish_manual_task_rejection(
+            ctx.session,
+            project_id=inp.project_id,
+            task_key=inp.task_key,
+            state=state,
+            calls=calls,
+            cancellation=cancellation,
+            unconfirmed=unconfirmed,
+            scheduler=ctx.extras.get("scheduler"),
+        )
     return WriteEnvelope[TrackerMutationOut](
         data=env.data,
         run_id=ctx.run_id,

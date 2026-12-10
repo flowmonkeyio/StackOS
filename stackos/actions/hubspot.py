@@ -5080,9 +5080,10 @@ async def _native_call(request, operation, data, *, redact_values=(), receipt=No
             and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", str(body["id"]))
         ):
             identity["object_id"] = str(body["id"])
-        if isinstance(result.metadata_json.get("request_id"), str) and re.fullmatch(
-            r"[A-Za-z0-9_-]{1,200}", result.metadata_json["request_id"]
-        ):
-            identity["request_id"] = result.metadata_json["request_id"]
+        metadata_json = result.metadata_json
+        if isinstance(metadata_json, dict):
+            request_id = metadata_json.get("request_id")
+            if isinstance(request_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", request_id):
+                identity["request_id"] = request_id
         receipt.update(write=True, provider_receipt=redact_secrets(identity))
     return result.output_json["status_code"], body, result.output_json["headers"]

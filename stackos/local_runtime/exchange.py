@@ -81,7 +81,7 @@ class InvocationReport(BaseModel):
     stop_outcome: StopOutcome | None = None
 
     @model_validator(mode="after")
-    def terminal_shape(self):
+    def terminal_shape(self) -> InvocationReport:
         if self.stop_outcome is not None:
             expected = "unknown" if self.stop_outcome == "unconfirmed" else "stopped"
             if self.state != expected:

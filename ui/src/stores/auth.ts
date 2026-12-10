@@ -2,14 +2,15 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
+import type { components } from '@/api'
 import { apiFetch, ApiError, setAuthStore } from '@/lib/client'
 
-interface UserSession {
-  status: 'authenticated' | 'recovery_required'
-  user_id: string
-  environment_id: string
-  csrf_token: string
+type UserSession = Omit<components['schemas']['AuthSessionResponse'], 'status'> & {
+  status: `${components['schemas']['AuthSessionResponse']['status']}`
 }
+type AuthRefreshResponse = components['schemas']['AuthRefreshResponse']
+type AuthLogoutResponse = components['schemas']['AuthLogoutResponse']
+type UiTokenResponse = components['schemas']['UiTokenResponse']
 
 export type AuthBootstrapState =
   | { kind: 'idle' | 'bootstrapping' | 'renewing' | 'ready' | 'signed_out' | 'recovery' }
@@ -41,7 +42,7 @@ export const useAuthStore = defineStore('auth', () => {
     state.value = { kind: 'renewing' }
     renewing = (async () => {
       try {
-        const result = await apiFetch<{status: string; csrf_token: string}>('/api/v1/auth/refresh', { method: 'POST' })
+        const result = await apiFetch<AuthRefreshResponse>('/api/v1/auth/refresh', { method: 'POST' })
         if (started !== generation) return false
         if (result.status !== 'authenticated' || result.csrf_token !== csrfToken.value) throw new Error('Invalid session renewal response.')
         state.value = { kind: previous }
@@ -90,7 +91,7 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         if (mode.value !== 'server') {
           try {
-            const res = await apiFetch<{ token: string }>('/api/v1/auth/ui-token', { cache: 'no-store' })
+            const res = await apiFetch<UiTokenResponse>('/api/v1/auth/ui-token', { cache: 'no-store' })
             if (!res?.token) throw new Error('Bootstrap response missing token field.')
             token.value = res.token
             state.value = { kind: 'ready' }
@@ -141,7 +142,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout(): Promise<void> {
     try {
-      await apiFetch('/api/v1/auth/logout', { method: 'POST' })
+      await apiFetch<AuthLogoutResponse>('/api/v1/auth/logout', { method: 'POST' })
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 401) throw err
     }

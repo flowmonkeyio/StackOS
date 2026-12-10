@@ -5,6 +5,7 @@ import type { SchemaWorkflowTemplateListOut } from '@/api'
 import { UiButton, UiCallout, UiCheckbox, UiConfirmDialog, UiDialog, UiFormField, UiInput, UiLoadingState, UiRadioGroup, UiSelect, UiTextarea } from '@/components/ui'
 import { useProjectFolder } from '@/composables/useProjectFolder'
 import { formatApiError } from '@/lib/client'
+import type { ConnectedComputer, LocalRuntimeListResponse } from '@/lib/localRuntime'
 import { callOperation } from '@/lib/operations'
 import { useAuthStore } from '@/stores/auth'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
@@ -47,8 +48,7 @@ function changeMode(value: string | number) {
 const executionOptions = { ...job?.execution_json }
 delete executionOptions.project_dir
 if (catalogue) { delete executionOptions.connection_id; delete executionOptions.mcp_config_ref }
-type Computer = { connection_id: string; status: 'authorized' | 'revoked' | 'expired'; connection_state: string }
-const computers = ref<Computer[]>([])
+const computers = ref<ConnectedComputer[]>([])
 const computerError = ref<string | null>(null)
 const computersLoading = ref(false)
 let computerGeneration = 0
@@ -62,7 +62,7 @@ async function refreshComputers() {
   computersLoading.value = true
   computerError.value = null
   try {
-    const result = await callOperation<{ items: Computer[] }>('localRuntime.list', { project_id: editorProjectId })
+    const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', { project_id: editorProjectId })
     if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computers.value = result.items
   } catch (cause) {
     if (!disposed && request === computerGeneration && !scopeChanged.value && current() && !store.retireAuthority(cause)) computerError.value = formatApiError(cause)

@@ -225,7 +225,7 @@ def attempt_projection(session, attempt):
         )
         latest_invocation = session.exec(
             select(invocation)
-            .join(TrackerTicket, TrackerReceiptProjection.ticket_id == TrackerTicket.id)
+            .join(TrackerTicket, col(TrackerReceiptProjection.ticket_id) == col(TrackerTicket.id))
             .where(
                 TrackerTicket.project_id == attempt.project_id,
                 TrackerTicket.task_id == attempt.workflow_admission.task_id,
@@ -255,7 +255,9 @@ def _started(session, attempt, *, attached=False):
     return SetupStartOut(
         attempt=attempt,
         attached=attached,
-        **{key: work.get(key) for key in ("run_plan_id", "run_id", "task_key")},
+        run_plan_id=work.get("run_plan_id"),
+        run_id=work.get("run_id"),
+        task_key=work.get("task_key"),
         next_action="observe_existing_attempt" if attached else "view_work",
     )
 
@@ -499,6 +501,8 @@ def _completed_checks(session, current, completed_tickets):
                     ):
                         continue
                     stored = repo._row(current.project_id, workflow)
+                    if stored is None or not isinstance(stored.latest_result_json, dict):
+                        continue
                     proof = VerifiedSetup.model_validate(stored.latest_result_json["verification"])
                     roles = repo.activation_role_claims(current.project_id, proof.sources)
                     check = SetupActivationCheck(
@@ -588,6 +592,7 @@ def bind_verification(session, project_id, task, attempt):
                 context_json={"setup_checks": requests},
                 commit=False,
             ).data.ticket
+            assert child is not None
             state["agent_assignments"][child.key] = selected_role
     _validate_agent_assignments(
         state["agents"],

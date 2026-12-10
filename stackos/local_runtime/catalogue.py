@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal, NoReturn
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -73,13 +74,15 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
     }
 
     @app.middleware("http")
-    async def presentation_boundary(request: Request, call_next):
+    async def presentation_boundary(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         # Native health/availability retain their existing independent admission.
         if request.url.path in {"/api/v1/health", "/api/v1/desktop/availability"}:
             return await call_next(request)
         headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
-        def denied(status: int, code: str):
+        def denied(status: int, code: str) -> JSONResponse:
             return JSONResponse(
                 {"detail": {"code": code, "client_mode": CLIENT_MODE}},
                 status_code=status,
@@ -193,7 +196,7 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         except httpx.HTTPError:
             raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
 
-    async def automation(request: Request):
+    async def automation(request: Request) -> dict[str, Any] | JSONResponse:
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(400, {"code": "invalid_automation_input"})
         data = bytearray()
@@ -213,9 +216,9 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         return await run_in_threadpool(invoke, request.url.path, request, args)
 
     for path in SCHEDULE_PATHS:
-        app.add_api_route(path, automation, methods=["POST"])
+        app.add_api_route(path, automation, methods=["POST"], response_model=None)
 
-    async def work_operation(request: Request):
+    async def work_operation(request: Request) -> dict[str, Any] | JSONResponse:
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(400, {"code": "invalid_work_input"})
         data = bytearray()
@@ -235,14 +238,14 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         return await run_in_threadpool(invoke, request.url.path, request, args)
 
     for path in WORK_OPERATION_PATHS:
-        app.add_api_route(path, work_operation, methods=["POST"])
+        app.add_api_route(path, work_operation, methods=["POST"], response_model=None)
 
-    @app.get(AUTH_PATH + "ui-token")
-    def bootstrap():
+    @app.get(AUTH_PATH + "ui-token", response_model=None)
+    def bootstrap() -> NoReturn:
         raise HTTPException(401, {"code": "sign_in_required", "client_mode": CLIENT_MODE})
 
-    @app.post(WORK_PATH)
-    async def work(request: Request):
+    @app.post(WORK_PATH, response_model=None)
+    async def work(request: Request) -> dict[str, Any] | JSONResponse:
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(400, {"code": "invalid_work_input"})
         data = bytearray()
@@ -259,8 +262,8 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
 
         return await run_in_threadpool(invoke, "work", request, args)
 
-    @app.post(CONTENT_PATH)
-    async def content(request: Request):
+    @app.post(CONTENT_PATH, response_model=None)
+    async def content(request: Request) -> dict[str, Any] | JSONResponse:
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(400, {"code": "invalid_content_input"})
         data = bytearray()
@@ -277,12 +280,12 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
 
         return await run_in_threadpool(invoke, "content", request, args)
 
-    @app.get(AUTH_PATH + "session")
-    def session(request: Request):
+    @app.get(AUTH_PATH + "session", response_model=None)
+    def session(request: Request) -> dict[str, Any] | JSONResponse:
         return invoke("session", request)
 
-    @app.post(AUTH_PATH + "login")
-    async def login(request: Request):
+    @app.post(AUTH_PATH + "login", response_model=None)
+    async def login(request: Request) -> dict[str, Any]:
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(400, {"code": "invalid_login_input"})
         data = bytearray()
@@ -314,13 +317,13 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         except httpx.HTTPError:
             raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
 
-    @app.post(AUTH_PATH + "refresh")
-    def refresh(request: Request):
+    @app.post(AUTH_PATH + "refresh", response_model=None)
+    def refresh(request: Request) -> dict[str, Any] | JSONResponse:
         _require_single_csrf(request)
         return invoke("refresh", request)
 
-    @app.post(AUTH_PATH + "logout")
-    def logout(request: Request):
+    @app.post(AUTH_PATH + "logout", response_model=None)
+    def logout(request: Request) -> dict[str, Any] | JSONResponse:
         _require_single_csrf(request)
         return invoke("logout", request)
 
@@ -347,8 +350,8 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
         except httpx.HTTPError:
             raise HTTPException(503, {"code": "server_unavailable", "retryable": True}) from None
 
-    @app.get("/api/v1/projects/{project_id}/files/artifact/{artifact_id}")
-    async def artifact_file(request: Request, project_id: str, artifact_id: str):
+    @app.get("/api/v1/projects/{project_id}/files/artifact/{artifact_id}", response_model=None)
+    async def artifact_file(request: Request, project_id: str, artifact_id: str) -> Response:
         parsed = parse_catalogue_artifact_file_path(request.url.path)
         if parsed is None or (str(parsed[0]), str(parsed[1])) != (project_id, artifact_id):
             raise HTTPException(404, {"code": "route_not_available"})
@@ -359,8 +362,8 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
 
         return await run_in_threadpool(invoke_file, request)
 
-    @app.get("/api/v1/projects")
-    async def projects(request: Request):
+    @app.get("/api/v1/projects", response_model=None)
+    async def projects(request: Request) -> dict[str, Any] | JSONResponse:
         pairs = list(request.query_params.multi_items())
         params = dict(pairs)
         try:
