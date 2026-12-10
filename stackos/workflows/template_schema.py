@@ -212,6 +212,33 @@ class TemplateBaseSpec(BaseModel):
         return _validate_key(value)
 
 
+class OutputCoverageSpec(BaseModel):
+    """Opt-in keyed-set relation between a result and a successful ancestor."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    source_step: str = Field(pattern=r"\S")
+    source_output: str = Field(pattern=r"\S")
+    source_path: list[str] = Field(min_length=1)
+    where: dict[str, Any] = Field(min_length=1)
+    identity_field: str = Field(pattern=r"\S")
+    result_path: list[str] = Field(min_length=1)
+    record_field: str = Field(pattern=r"\S")
+
+    @field_validator("source_path", "result_path", "where")
+    @classmethod
+    def _nonblank_keys(cls, value: Any) -> Any:
+        if any(not isinstance(key, str) or not key.strip() for key in value):
+            raise ValueError("coverage paths and predicates require nonblank keys")
+        return value
+
+
+def validate_output_coverage_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    if "x-stackos-coverage" in schema:
+        OutputCoverageSpec.model_validate(schema["x-stackos-coverage"])
+    return schema
+
+
 class TemplateIOSpec(BaseModel):
     """Reusable input/output contract for templates and stages."""
 
@@ -232,6 +259,11 @@ class TemplateIOSpec(BaseModel):
         serialization_alias="schema_json",
     )
     options_json: list[Any] | None = None
+
+    @field_validator("schema_data")
+    @classmethod
+    def _coverage(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_output_coverage_schema(value)
 
     @field_validator("key")
     @classmethod
