@@ -296,8 +296,16 @@ function financeStatusMessage(code: string): string {
     ? messages[code]!
     : 'Project Finance data is unavailable. Refresh or check the local storage.'
 }
+function isServerMode(): boolean {
+  return auth.mode === 'server'
+}
 async function loadStatus() {
   if (loading.value) return
+  if (auth.mode === 'server') {
+    clearScope()
+    serverUnsupported.value = true
+    return
+  }
   const sequence = ++scopeSequence,
     id = projectId.value
   querySequence++
@@ -357,7 +365,7 @@ async function loadStatus() {
     if (active && sequence === scopeSequence) {
       const code = cause instanceof ApiError ? text(object(cause.data).finance_code) : ''
       const unsupportedOnServer =
-        auth.mode === 'server' && cause instanceof ApiError && cause.status === 403 && !code
+        isServerMode() && cause instanceof ApiError && cause.status === 403 && !code
       if (code || (cause instanceof ApiError && [401, 403, 404].includes(cause.status)))
         clearScope()
       authorityReady.value = false

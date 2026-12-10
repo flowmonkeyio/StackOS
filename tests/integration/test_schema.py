@@ -131,6 +131,7 @@ def test_postgres_migration_repositories_and_private_schema(postgres_settings: S
     from sqlmodel import Session, SQLModel
 
     from stackos.db.models import Project, Run, RunKind
+    from stackos.execution_context import ExecutionContext
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.runs import RunRepository
 
@@ -147,7 +148,13 @@ def test_postgres_migration_repositories_and_private_schema(postgres_settings: S
         SQLModel.metadata.create_all(engine)
         payload = {"nested": {"unicode": "持久化", "values": [None, True, 1, 1.25]}, "empty": {}}
         slug = f"pg-{uuid4().hex[:16]}"
+        owner_env = selected.environment_id or "pg-schema"
         with Session(engine) as session:
+            ExecutionContext.for_verified_user(
+                user_id="pg-schema-owner",
+                environment_id=owner_env,
+                session=session,
+            )
             project = (
                 ProjectRepository(session)
                 .create(
@@ -218,6 +225,11 @@ def test_postgres_migration_repositories_and_private_schema(postgres_settings: S
         engine = make_settings_engine(selected)
         assert upgrade_to_head(selected).stamped_existing_schema is False
         with Session(engine) as session:
+            ExecutionContext.for_verified_user(
+                user_id="pg-schema-owner",
+                environment_id=owner_env,
+                session=session,
+            )
             loaded = ProjectRepository(session).get(project.id)
             assert loaded.schedule_json == payload
             assert loaded.created_at == project.created_at
@@ -301,11 +313,13 @@ def test_postgres_application_restart_reads_persisted_data(postgres_settings: Se
     from sqlmodel import Session
 
     from stackos.db.models import Project
+    from stackos.execution_context import ExecutionContext
     from stackos.repositories.projects import ProjectRepository
     from stackos.server import create_app
 
     selected = postgres_settings
     slug = f"restart-{uuid4().hex[:16]}"
+    owner_env = selected.environment_id or "pg-restart"
     for attempt in range(2):
         app = create_app(selected)
         with TestClient(app, base_url=selected.server_url) as client:
@@ -315,6 +329,11 @@ def test_postgres_application_restart_reads_persisted_data(postgres_settings: Se
             assert health.json()["scheduler_running"] is True
             assert app.state.engine.dialect.name == "postgresql"
             with Session(app.state.engine) as session:
+                ExecutionContext.for_verified_user(
+                    user_id="pg-restart-owner",
+                    environment_id=owner_env,
+                    session=session,
+                )
                 repository = ProjectRepository(session)
                 if attempt == 0:
                     project = repository.create(

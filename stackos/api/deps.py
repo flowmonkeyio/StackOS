@@ -13,7 +13,8 @@ hook; the M2 test fixtures do exactly that to swap in an in-memory engine
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Annotated
+from functools import lru_cache
+from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.engine import Engine
@@ -26,12 +27,26 @@ from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations.registry import OperationRegistry, build_operation_registry
 
 
+@lru_cache(maxsize=1)
+def _fallback_operation_registry() -> OperationRegistry:
+    return build_operation_registry()
+
+
+def _request_app_state(request: Request) -> Any | None:
+    scope = getattr(request, "scope", None)
+    app = scope.get("app") if isinstance(scope, dict) else getattr(request, "app", None)
+    return getattr(app, "state", None)
+
+
 def get_operation_registry(request: Request) -> OperationRegistry:
     """Resolve the per-app ``OperationRegistry`` from ``app.state``."""
-    registry: OperationRegistry | None = getattr(request.app.state, "operation_registry", None)
+    app_state = _request_app_state(request)
+    if app_state is None:
+        return _fallback_operation_registry()
+    registry: OperationRegistry | None = getattr(app_state, "operation_registry", None)
     if registry is None:
         registry = build_operation_registry()
-        request.app.state.operation_registry = registry
+        app_state.operation_registry = registry
     return registry
 
 
@@ -41,7 +56,8 @@ def get_settings(request: Request) -> Settings:
     The lifespan startup hook stashes the active ``Settings`` on
     ``app.state.settings`` so we don't re-read env at every request.
     """
-    settings: Settings | None = getattr(request.app.state, "settings", None)
+    app_state = _request_app_state(request)
+    settings: Settings | None = getattr(app_state, "settings", None)
     if settings is None:  # pragma: no cover — only triggers if lifespan didn't run
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -52,7 +68,8 @@ def get_settings(request: Request) -> Settings:
 
 def get_engine(request: Request) -> Engine:
     """Resolve the SQLAlchemy ``Engine`` from app state."""
-    engine: Engine | None = getattr(request.app.state, "engine", None)
+    app_state = _request_app_state(request)
+    engine: Engine | None = getattr(app_state, "engine", None)
     if engine is None:  # pragma: no cover — only when lifespan failed
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -71,7 +88,7 @@ def build_request_execution_context(
 
     Fails closed when running in server mode without a verified principal.
     """
-    app_state = getattr(getattr(request, "app", None), "state", None)
+    app_state = _request_app_state(request)
     active_settings = settings or getattr(app_state, "settings", None)
     headers = getattr(request, "headers", None)
     trace_id = normalize_trace_id(
@@ -150,9 +167,10 @@ def get_session(request: Request, engine: Engine = Depends(get_engine)) -> Itera
     semantics).
     """
     with Session(engine) as session:
-        session.info["operation_services"] = getattr(request.app.state, "operation_services", {})
+        app_state = _request_app_state(request)
+        session.info["operation_services"] = getattr(app_state, "operation_services", {})
         session.info["operation_registry"] = get_operation_registry(request)
-        settings = getattr(request.app.state, "settings", None)
+        settings = getattr(app_state, "settings", None)
         principal = getattr(request.state, "principal", None)
         if settings is not None and settings.process_role == "server":
             session.info["server_environment_id"] = settings.environment_id

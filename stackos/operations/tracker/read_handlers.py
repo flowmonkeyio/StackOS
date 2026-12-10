@@ -41,11 +41,18 @@ from stackos.repositories.tracker.inspection_schema import TaskActivityOut, Task
 from stackos.repositories.tracker.schema import ActiveTasksOut, TrackerAgentStatsOut
 
 
+def _repo(ctx: MCPContext) -> TrackerRepository:
+    exec_ctx = getattr(ctx, "execution_context", None)
+    if exec_ctx is not None and exec_ctx.session is not None:
+        return TrackerRepository(exec_ctx)
+    return TrackerRepository(ctx.session)
+
+
 async def tracker_active_tasks(
     inp: TrackerActiveTasksInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> ActiveTasksOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).active_tasks,
+        _repo(ctx).active_tasks,
         project_id=inp.project_id,
         limit=inp.limit,
         after_id=inp.after_id,
@@ -56,7 +63,7 @@ async def tracker_active_tasks_all(
     inp: TrackerActiveTasksAllInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> ActiveTasksOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).active_tasks,
+        _repo(ctx).active_tasks,
         limit=inp.limit,
         after_id=inp.after_id,
     )
@@ -66,7 +73,7 @@ async def tracker_task_activity(
     inp: TrackerTaskActivityInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TaskActivityOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).task_activity,
+        _repo(ctx).task_activity,
         project_id=inp.project_id,
         task_key=inp.task_key,
         limit=inp.limit,
@@ -78,7 +85,7 @@ async def tracker_task_results(
     inp: TrackerTaskResultsInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TaskResultsOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).task_results,
+        _repo(ctx).task_results,
         project_id=inp.project_id,
         task_key=inp.task_key,
         source_kind=inp.source_kind,
@@ -91,7 +98,7 @@ async def tracker_agent_stats(
     inp: TrackerAgentStatsInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TrackerAgentStatsOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).agent_stats,
+        _repo(ctx).agent_stats,
         project_id=inp.project_id,
         group_by=inp.group_by,
         start_date=inp.start_date,
@@ -104,7 +111,7 @@ async def tracker_agent_stats_all(
     inp: TrackerAgentStatsAllInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TrackerAgentStatsOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).agent_stats_all,
+        _repo(ctx).agent_stats_all,
         is_active=inp.is_active,
         group_by=inp.group_by,
         start_date=inp.start_date,
@@ -118,24 +125,20 @@ async def tracker_status(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> TrackerStatusOut:
-    repository = TrackerRepository(ctx.session)
+    repository = _repo(ctx)
     return await run_in_threadpool(repository.status, project_id=inp.project_id)
 
 
 async def tracker_ticket_counts(
     inp: TrackerTicketCountsInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TrackerTicketCountsOut:
-    return await run_in_threadpool(
-        TrackerRepository(ctx.session).ticket_counts, project_id=inp.project_id
-    )
+    return await run_in_threadpool(_repo(ctx).ticket_counts, project_id=inp.project_id)
 
 
 async def tracker_ticket_counts_all(
     inp: TrackerTicketCountsAllInput, ctx: MCPContext, _emitter: ProgressEmitter
 ) -> TrackerTicketCountsOut:
-    return await run_in_threadpool(
-        TrackerRepository(ctx.session).ticket_counts_all, is_active=inp.is_active
-    )
+    return await run_in_threadpool(_repo(ctx).ticket_counts_all, is_active=inp.is_active)
 
 
 async def tracker_get(
@@ -143,7 +146,7 @@ async def tracker_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> TrackerSnapshotOut:
-    repository = TrackerRepository(ctx.session)
+    repository = _repo(ctx)
     return await run_in_threadpool(
         repository.get,
         project_id=inp.project_id,
@@ -170,7 +173,7 @@ async def tracker_next(
     _emitter: ProgressEmitter,
 ) -> TrackerNextOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).next,
+        _repo(ctx).next,
         project_id=inp.project_id,
         limit=inp.limit,
         assignee=inp.assignee,
@@ -184,7 +187,7 @@ async def tracker_blockers(
     _emitter: ProgressEmitter,
 ) -> TrackerNextOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).blockers,
+        _repo(ctx).blockers,
         project_id=inp.project_id,
     )
 
@@ -195,7 +198,7 @@ async def tracker_brief(
     _emitter: ProgressEmitter,
 ) -> TrackerBriefOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).brief,
+        _repo(ctx).brief,
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
     )
@@ -207,7 +210,7 @@ async def tracker_why(
     _emitter: ProgressEmitter,
 ) -> TrackerBriefOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).brief,
+        _repo(ctx).brief,
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
     )
@@ -219,7 +222,7 @@ async def tracker_execute(
     _emitter: ProgressEmitter,
 ) -> TrackerBriefOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).brief,
+        _repo(ctx).brief,
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
     )
@@ -231,7 +234,7 @@ async def tracker_verify(
     _emitter: ProgressEmitter,
 ) -> TrackerVerifyOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).verify,
+        _repo(ctx).verify,
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
     )
@@ -243,7 +246,7 @@ async def tracker_history(
     _emitter: ProgressEmitter,
 ) -> Page[TrackerHistoryOut]:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).history,
+        _repo(ctx).history,
         project_id=inp.project_id,
         limit=inp.limit,
         after_id=inp.after_id,
@@ -256,7 +259,7 @@ async def tracker_changed(
     _emitter: ProgressEmitter,
 ) -> TrackerChangedOut | TrackerNotificationChangesOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).changed,
+        _repo(ctx).changed,
         project_id=inp.project_id,
         since_rev=inp.since_rev,
         limit=inp.limit,
@@ -270,7 +273,7 @@ async def tracker_search(
     _emitter: ProgressEmitter,
 ) -> TrackerSearchOut:
     return await run_in_threadpool(
-        TrackerRepository(ctx.session).search,
+        _repo(ctx).search,
         project_id=inp.project_id,
         query=inp.query,
         limit=inp.limit,

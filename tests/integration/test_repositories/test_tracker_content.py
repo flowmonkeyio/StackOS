@@ -358,10 +358,12 @@ def content_postgres_target(content_postgres_engine):
     from sqlalchemy import delete
 
     from stackos.auth import UserPrincipal
+    from stackos.db.connection import engine_server_environment_id
     from stackos.db.models import Project
     from stackos.repositories.projects import ProjectRepository
 
-    principal = UserPrincipal(str(uuid4()), "stackos-h2-955")
+    env_id = engine_server_environment_id(content_postgres_engine) or "stackos-h2-955"
+    principal = UserPrincipal(str(uuid4()), env_id)
     with Session(content_postgres_engine) as writer:
         writer.info["user_principal"] = principal
         project_id = (

@@ -51,6 +51,7 @@ from stackos.db.connection import make_engine, make_settings_engine
 from stackos.db.migrate import upgrade_to_head
 from stackos.db.model_auth import UserSession
 from stackos.db.models import Artifact, Project, TrackerTask
+from stackos.execution_context import ExecutionContext
 from stackos.host_mcp.adapters import codex as codex_adapter
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.toml_config import read_mcp_config_ref
@@ -1439,6 +1440,23 @@ def _run_live_teardown(
             ):
                 try:
                     with Session(engine) as session:
+                        row = session.get(Project, owner_project_id)
+                        if row is not None and row.owner_user_id and row.environment_id:
+                            ExecutionContext.for_verified_user(
+                                user_id=row.owner_user_id,
+                                environment_id=row.environment_id,
+                                session=session,
+                            )
+                        elif (
+                            server_settings.process_role == "server"
+                            and server_settings.environment_id
+                        ):
+                            ExecutionContext.for_system(
+                                purpose="node_g_teardown_abort",
+                                process_role="server",
+                                environment_id=server_settings.environment_id,
+                                session=session,
+                            )
                         abort_run_plan(
                             session,
                             run_plan_id=upload_plan_id,
@@ -1460,6 +1478,23 @@ def _run_live_teardown(
                                 session, server_settings, project_id, slug
                             )
                         else:
+                            row = session.get(Project, project_id)
+                            if row is not None and row.owner_user_id and row.environment_id:
+                                ExecutionContext.for_verified_user(
+                                    user_id=row.owner_user_id,
+                                    environment_id=row.environment_id,
+                                    session=session,
+                                )
+                            elif (
+                                server_settings.process_role == "server"
+                                and server_settings.environment_id
+                            ):
+                                ExecutionContext.for_system(
+                                    purpose="node_g_teardown_cleanup",
+                                    process_role="server",
+                                    environment_id=server_settings.environment_id,
+                                    session=session,
+                                )
                             cleanup_result = asyncio.run(
                                 ProjectCleanupService(session, server_settings).delete(
                                     project_id,
@@ -2318,6 +2353,12 @@ def test_node_g_live_end_to_end_flow(
             # 12. Snapshot PG17 + disk state before foreign-user denials and session switch.
             def snapshot_pg_and_disk() -> dict[str, Any]:
                 with Session(engine) as session:
+                    assert server_settings.environment_id is not None
+                    ExecutionContext.for_verified_user(
+                        user_id=owner_user_id,
+                        environment_id=server_settings.environment_id,
+                        session=session,
+                    )
                     repo = TrackerRepository(session)
                     return {
                         "primary_task": repo.get(

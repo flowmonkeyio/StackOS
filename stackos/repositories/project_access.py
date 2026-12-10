@@ -52,7 +52,8 @@ def server_environment_id(session_or_ctx: Session | ExecutionContext) -> str | N
     else:
         bind = None
     bind_env = engine_server_environment_id(bind)
-    raw_info_env = session.info.get("server_environment_id")
+    info = getattr(session, "info", None)
+    raw_info_env = info.get("server_environment_id") if isinstance(info, dict) else None
     if raw_info_env is not None and (not isinstance(raw_info_env, str) or not raw_info_env.strip()):
         raise ToolNotGrantedError("verified environment principal required")
     info_env: str | None = raw_info_env
@@ -63,8 +64,8 @@ def server_environment_id(session_or_ctx: Session | ExecutionContext) -> str | N
     if len(distinct) > 1:
         raise ToolNotGrantedError("verified environment principal required")
     resolved = bind_env or info_env or ctx_env
-    if bind_env is not None:
-        session.info.setdefault("server_environment_id", bind_env)
+    if bind_env is not None and isinstance(info, dict):
+        info.setdefault("server_environment_id", bind_env)
     return resolved
 
 
@@ -93,9 +94,11 @@ def user_principal(session_or_ctx: Session | ExecutionContext) -> UserPrincipal 
 
     session, ctx = resolve_session_and_context(session_or_ctx)
     env_id = server_environment_id(session_or_ctx)
-    principal = ctx.actor.principal if ctx is not None else session.info.get("user_principal")
+    info = getattr(session, "info", None)
+    session_info = info if isinstance(info, dict) else {}
+    principal = ctx.actor.principal if ctx is not None else session_info.get("user_principal")
     if ctx is not None:
-        session_principal = session.info.get("user_principal")
+        session_principal = session_info.get("user_principal")
         if session_principal is not None and session_principal != principal:
             raise ToolNotGrantedError("verified user principal required")
     if principal is not None and not isinstance(principal, UserPrincipal):
@@ -357,7 +360,8 @@ def authorize_operation(
     resolved_registry = registry
     if resolved_registry is None:
         session, _ctx = resolve_session_and_context(session_or_ctx)
-        candidate = session.info.get("operation_registry")
+        info = getattr(session, "info", None)
+        candidate = info.get("operation_registry") if isinstance(info, dict) else None
         if candidate is not None:
             resolved_registry = candidate
         elif user_principal(session_or_ctx) is not None:

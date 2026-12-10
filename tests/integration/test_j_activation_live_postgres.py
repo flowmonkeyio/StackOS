@@ -67,7 +67,8 @@ from stackos.config import Settings, get_settings
 from stackos.db.connection import make_settings_engine
 from stackos.db.migrate import upgrade_to_head
 from stackos.db.model_auth import Credential, UserSession
-from stackos.db.models import Plugin, ProjectPlugin
+from stackos.db.models import Plugin, Project, ProjectPlugin
+from stackos.execution_context import ExecutionContext
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.plugins.builtin_finance import FinanceConsole
 from stackos.project_cleanup import ProjectCleanupService
@@ -341,10 +342,13 @@ def _create_project(client: httpx.Client, slug: str, name: str) -> int:
 
 
 def _bind_principal(session: Session, user_id: str, environment_id: str) -> UserPrincipal:
-    principal = UserPrincipal(user_id, environment_id)
-    session.info["user_principal"] = principal
-    session.info["server_environment_id"] = environment_id
-    return principal
+    ctx = ExecutionContext.for_verified_user(
+        user_id=user_id,
+        environment_id=environment_id,
+        session=session,
+    )
+    assert ctx.actor.principal is not None
+    return ctx.actor.principal
 
 
 def _snapshot_project_plugins(engine: Any, project_ids: list[int]) -> list[dict[str, Any]]:
@@ -706,6 +710,12 @@ def test_j_activation_live_postgres_end_to_end(
 
         def _external_process_sync(barrier: threading.Barrier) -> str:
             with Session(engine) as session:
+                ExecutionContext.for_system(
+                    purpose="cold_start_plugin_sync",
+                    process_role="server",
+                    environment_id=environment_id,
+                    session=session,
+                )
                 barrier.wait(timeout=15.0)
                 PluginRepository(session).sync_builtin_plugins()
                 return "synced"
@@ -1408,6 +1418,16 @@ def test_j_activation_live_postgres_end_to_end(
                 for project_id, plan_id in list(active_run_plans):
                     try:
                         with Session(engine) as session:
+                            row = session.get(Project, project_id)
+                            if row is not None and row.owner_user_id is not None:
+                                _bind_principal(session, row.owner_user_id, environment_id)
+                            else:
+                                ExecutionContext.for_system(
+                                    purpose="j_activation_teardown_abort",
+                                    process_role="server",
+                                    environment_id=environment_id,
+                                    session=session,
+                                )
                             abort_run_plan(
                                 session,
                                 run_plan_id=plan_id,
@@ -1422,6 +1442,16 @@ def test_j_activation_live_postgres_end_to_end(
                 for project_id, slug in created_projects:
                     try:
                         with Session(engine) as session:
+                            row = session.get(Project, project_id)
+                            if row is not None and row.owner_user_id is not None:
+                                _bind_principal(session, row.owner_user_id, environment_id)
+                            else:
+                                ExecutionContext.for_system(
+                                    purpose="j_activation_teardown_cleanup",
+                                    process_role="server",
+                                    environment_id=environment_id,
+                                    session=session,
+                                )
                             cleanup = asyncio.run(
                                 ProjectCleanupService(session, server_settings).delete(
                                     project_id,

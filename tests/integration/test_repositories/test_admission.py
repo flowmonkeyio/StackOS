@@ -33,25 +33,55 @@ from tests.integration.test_repositories.test_task_delivery import (
 
 @pytest.fixture(params=["sqlite", "postgres"])
 def admission_engine(request, tmp_path, monkeypatch):
+    restore_session_init = None
     if request.param == "postgres":
         env_file = os.environ.get("STACKOS_TEST_POSTGRES_ENV_FILE")
         if not env_file:
             pytest.skip("real Postgres requires explicit STACKOS_TEST_POSTGRES_ENV_FILE")
+        from sqlalchemy.exc import UnboundExecutionError
+        from sqlalchemy.orm import Session as OrmSession
+
         from stackos.config import get_settings
         from stackos.db.migrate import upgrade_to_head
+        from stackos.execution_context import ExecutionContext
 
         monkeypatch.setenv("STACKOS_ENV_FILE", env_file)
         settings = get_settings()
         assert settings.process_role == "server"
+        assert settings.environment_id is not None
         upgrade_to_head(settings)
         engine = make_settings_engine(settings)
         assert engine.dialect.name == "postgresql"
+        environment_id = settings.environment_id
+        original_init = OrmSession.__init__
+
+        def _stamp_admission_session(self: OrmSession, *args: object, **kwargs: object) -> None:
+            original_init(self, *args, **kwargs)
+            try:
+                bound = self.get_bind()
+            except UnboundExecutionError:
+                bound = None
+            if (bound is engine or getattr(bound, "engine", None) is engine) and self.info.get(
+                "user_principal"
+            ) is None:
+                ExecutionContext.for_verified_user(
+                    user_id="admission-pg-owner",
+                    environment_id=environment_id,
+                    session=self,  # type: ignore[arg-type]
+                )
+
+        OrmSession.__init__ = _stamp_admission_session  # type: ignore[method-assign]
+
+        def restore_session_init() -> None:
+            OrmSession.__init__ = original_init  # type: ignore[method-assign]
     else:
         engine = make_engine(tmp_path / "admission.sqlite")
         SQLModel.metadata.create_all(engine)
     try:
         yield engine
     finally:
+        if restore_session_init is not None:
+            restore_session_init()
         engine.dispose()
 
 

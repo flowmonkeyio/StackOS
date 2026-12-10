@@ -136,14 +136,36 @@ def test_private_portfolio_search_keeps_database_case_rules_counts_and_cursors(
         return row.id
 
     try:
-        session.info.pop("user_principal", None)
-        project("legacy")
+        legacy = Project(
+            slug=f"unicodepf-{stamp}-legacy",
+            name="Éclair_100%/legacy",
+            domain=f"legacy.{stamp}.test",
+            locale="en-US",
+            is_active=True,
+            order_index=0,
+        )
+        session.add(legacy)
+        session.commit()
+        assert legacy.id is not None
+        created.append(legacy.id)
         session.info["user_principal"] = UserPrincipal(owner, environment)
         alpha, beta = project("Alpha"), project("Beta")
         session.info["user_principal"] = UserPrincipal(other, environment)
         foreign = project("foreign")
-        session.info["user_principal"] = UserPrincipal(owner, environment + "-other")
-        project("other-environment")
+        other_env = Project(
+            owner_user_id=owner,
+            environment_id=environment + "-other",
+            slug=f"unicodepf-{stamp}-other-environment",
+            name="Éclair_100%/other-environment",
+            domain=f"other-environment.{stamp}.test",
+            locale="en-US",
+            is_active=True,
+            order_index=0,
+        )
+        session.add(other_env)
+        session.commit()
+        assert other_env.id is not None
+        created.append(other_env.id)
         session.info["user_principal"] = UserPrincipal(owner, environment)
 
         for query in ("Éclair", "CLAIR", "_100%/", "_", "%", "/", f"{stamp}.TEST"):

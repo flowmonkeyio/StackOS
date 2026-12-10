@@ -256,12 +256,17 @@ class ExecutionContext:
 
     def with_session(self, session: Session) -> ExecutionContext:
         """Return a copy bound to ``session`` and stamp ``session.info`` consistently."""
-        try:
-            bind = session.get_bind()
-        except UnboundExecutionError:
+        get_bind = getattr(session, "get_bind", None)
+        if callable(get_bind):
+            try:
+                bind = get_bind()
+            except UnboundExecutionError:
+                bind = None
+        else:
             bind = None
         bind_env = engine_server_environment_id(bind)
-        info_env = session.info.get("server_environment_id")
+        info = getattr(session, "info", None)
+        info_env = info.get("server_environment_id") if isinstance(info, dict) else None
         existing_server_env = bind_env or (
             info_env if isinstance(info_env, str) and info_env else None
         )
@@ -273,12 +278,13 @@ class ExecutionContext:
                 "to a server session"
             )
         new_ctx = replace(self, session=session)
-        session.info["execution_context"] = new_ctx
-        session.info["user_principal"] = self.actor.principal
-        session.info["local_runtime_connection_id"] = self.actor.connection_id
-        session.info["system_worker_purpose"] = self.actor.system_purpose
-        if self.actor.process_role == "server":
-            session.info["server_environment_id"] = self.actor.environment_id
+        if isinstance(info, dict):
+            info["execution_context"] = new_ctx
+            info["user_principal"] = self.actor.principal
+            info["local_runtime_connection_id"] = self.actor.connection_id
+            info["system_worker_purpose"] = self.actor.system_purpose
+            if self.actor.process_role == "server":
+                info["server_environment_id"] = self.actor.environment_id
         return new_ctx
 
     def with_scope(
@@ -339,7 +345,8 @@ def resolve_session_and_context(
     """Extract ``(session, execution_context)`` from either ``Session`` or ``ExecutionContext``."""
     if isinstance(session_or_ctx, ExecutionContext):
         return session_or_ctx.require_session(), session_or_ctx
-    existing = session_or_ctx.info.get("execution_context")
+    info = getattr(session_or_ctx, "info", None)
+    existing = info.get("execution_context") if isinstance(info, dict) else None
     return session_or_ctx, existing if isinstance(existing, ExecutionContext) else None
 
 

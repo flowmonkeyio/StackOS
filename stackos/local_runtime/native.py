@@ -17,6 +17,8 @@ from stackos.local_runtime.exchange import InvocationCommand, StopOutcome
 from stackos.local_runtime.source import check_codex_source
 from stackos.repositories.base import ValidationError
 
+_candidate_commit = candidate_commit
+
 
 class NativeAgentRunner:
     """Keep subscriptions, tools, folder and owned process handles on this computer.
@@ -173,7 +175,7 @@ class NativeAgentRunner:
                 if isinstance(outputs, str):
                     outputs = json.loads(outputs)
                 if isinstance(outputs, dict) and "commit_sha" in outputs:
-                    commit_sha = candidate_commit(
+                    commit_sha = _candidate_commit(
                         str(root),
                         outputs["commit_sha"],
                         (launch.candidate or {}).get("base_commit_sha"),

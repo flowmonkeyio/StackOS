@@ -2301,8 +2301,7 @@ describe('Finance management', () => {
     expect(wrapper.text()).toContain('USD 5,000.00')
     wrapper.unmount()
   })
-  it('shows an informational callout instead of a local-storage error when finance.status returns 403 in server mode', async () => {
-    vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Operation not enabled in server mode', 403, null))
+  it('shows an informational callout without calling finance.status in server mode', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const auth = useAuthStore(pinia)
@@ -2316,11 +2315,18 @@ describe('Finance management', () => {
     await router.isReady()
     const wrapper = mount(FinanceView, { global: { plugins: [pinia, router] } })
     await flushPromises()
+    expect(callOperation).not.toHaveBeenCalled()
     expect(wrapper.get('[data-test="finance-server-unsupported"]').text()).toContain(
       'Finance server operations are not yet enabled in this server environment.',
     )
     expect(wrapper.text()).not.toContain('local storage')
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await wrapper.get('[data-test="refresh-finance"]').trigger('click')
+    await flushPromises()
+    expect(callOperation).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="finance-server-unsupported"]').text()).toContain(
+      'Finance server operations are not yet enabled in this server environment.',
+    )
     wrapper.unmount()
   })
 })

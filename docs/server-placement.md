@@ -499,10 +499,11 @@ owners without adding duplicate registries or speculative UI toggles:
   `useProjectNavigation.ts`) while preserving `ui/src/read-only-ui.spec.ts`.
   Default compact `plugin.list` retains `enabled_for_project`.
 - **Explicit `FinanceView.vue` and roadmap boundaries.**
-  - `FinanceView.vue` (`/projects/{id}/finance`) still calls `finance.status`
-    first to detect `plugin_not_enabled`; because `finance.status` remains
-    unadapted (`403`, Node K), the in-view **Enable Finance** CTA is not yet
-    reachable on `/projects/{id}/finance` in server mode until Node K lands.
+  - `FinanceView.vue` (`/projects/{id}/finance`) short-circuits in server mode
+    before calling unadapted `finance.status` (Node K) and shows an informational
+    callout with zero `403` requests; operators enable or disable the `finance`
+    plugin from `/projects/{id}/plugins` (`PluginsView.vue`), while the in-view
+    `FinanceView.vue` workspace console awaits Node K.
   - `J-patterns` (`pattern.*`), Node I (remaining setup/catalog mutations),
     Node K (`finance.*` server operations), Desktop Catalogue plugin activation
     controls (`CatalogueRoot.vue` omits plugin toggles), installed app replacement,
@@ -556,5 +557,6 @@ widening backend allowlists:
   `communication.*` or `ingressEndpoint.*` reads) with server-custody copy;
   `ProjectSwitcher.vue` hides rename/move/delete (`project.update/delete/reorder`);
   `nav.ts` / `App.vue` hide the `Agents` nav item and add a mobile Overview link;
-  and `FinanceView.vue` shows an informational callout instead of a
-  local-storage error alert when `finance.status` returns `403` in server mode.
+  and `FinanceView.vue` short-circuits `loadStatus()` in server mode to show an
+  informational callout immediately without issuing a `403` `finance.status` call
+  (retaining its `403` catch fallback as defense-in-depth).

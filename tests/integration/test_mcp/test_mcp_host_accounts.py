@@ -303,6 +303,9 @@ def test_console_failure_correlates_with_actual_emitted_log(
     assert len(matching) == 1, emitted_log.read_text()
     event = matching[0]
     assert event["request_id"] == rid
+    assert event["trace_id"] == rid
+    assert event["actor_kind"] == "standalone_admin"
+    assert event["surface"] == "rest"
     assert event["operation"] == f"hostMcp.{verb}"
     assert event["host_key"] == "grok"
     assert event["reason"] == reason
@@ -313,6 +316,9 @@ def test_console_failure_correlates_with_actual_emitted_log(
         "level",
         "timestamp",
         "request_id",
+        "trace_id",
+        "actor_kind",
+        "surface",
         "operation",
         "host_key",
         "reason",
