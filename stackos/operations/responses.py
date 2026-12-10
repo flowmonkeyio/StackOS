@@ -19,7 +19,7 @@ from stackos.agent_responses import (
 )
 from stackos.operations.spec import OperationSpec, ResponseMode
 from stackos.repositories.base import ValidationError
-from stackos.repositories.run_plan_views import bounded_handoff_result
+from stackos.repositories.run_plan_views import bounded_handoff_result, bounded_step_payload
 
 _MODE_ALIASES: dict[str, ResponseMode] = {
     "compact": "compact",
@@ -1215,7 +1215,33 @@ def _compact_run_plan_step(step: dict[str, Any]) -> dict[str, Any]:
             "direct_dependency_handoffs",
             "action_execution_guidance",
         )
-    return {key: _compact_value(step[key]) for key in keys if step.get(key) is not None}
+    out = {key: _compact_value(step[key]) for key in keys if step.get(key) is not None}
+    out.update(_compact_approval_context(step))
+    return out
+
+
+def _compact_approval_context(data: dict[str, Any]) -> dict[str, Any]:
+    approvals = data.get("approval_requests")
+    if not isinstance(approvals, list):
+        return {}
+    if data.get("step_id") is not None:
+        recovery = (
+            f"Call runPlan.getStep with run_plan_id={data['run_plan_id']}, "
+            f"step_id={data['step_id']!r}, and response_mode=raw for complete approval records."
+        )
+    else:
+        recovery = (
+            f"Call runPlan.get with run_plan_id={data.get('id')}, "
+            "and response_mode=raw for complete approval records."
+        )
+    bounded, truncated = bounded_step_payload({"approval_requests": approvals}, recovery=recovery)
+    if not truncated:
+        return bounded or {}
+    return {
+        "approval_request_count": len(approvals),
+        "approval_requests_truncated": True,
+        "approval_requests_recovery": recovery,
+    }
 
 
 def _compact_run_plan_steps(steps: list[Any]) -> list[dict[str, Any]]:
@@ -1232,6 +1258,7 @@ def _compact_run_plan(data: dict[str, Any]) -> dict[str, Any]:
     plan = data.get("plan")
     if isinstance(plan, dict):
         out["plan"] = _compact_mapping(plan)
+        out["plan"].update(_compact_approval_context(plan))
         out["run_plan_id"] = plan.get("id")
         out["run_plan_key"] = plan.get("key")
         steps = plan.get("steps")
@@ -1251,11 +1278,7 @@ def _compact_run_plan(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(steps, list):
         out["step_count"] = len(steps)
         out["steps"] = _compact_run_plan_steps(steps)
-    approvals = data.get("approval_requests")
-    if isinstance(approvals, list):
-        out["approval_requests"] = [
-            _compact_mapping(item) for item in approvals if isinstance(item, dict)
-        ]
+    out.update(_compact_approval_context(data))
     return out
 
 

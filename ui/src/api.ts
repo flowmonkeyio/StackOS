@@ -8107,6 +8107,8 @@ export interface components {
             allowed_tools?: string[];
             /** Approval Refs Json */
             approval_refs_json: string[];
+            /** Approval Requests */
+            approval_requests?: components["schemas"]["ApprovalRequestOut"][];
             /** Claimed At */
             claimed_at: string | null;
             /** Claimed By */
