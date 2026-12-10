@@ -1028,12 +1028,21 @@ def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
     ]
 
     for path, extra in admitted_routes:
-        for method in ("GET", "HEAD"):
-            ok = api.request(method, path, params={"project_id": str(p1), **extra})
-            assert ok.status_code == 200, (method, path, ok.text)
-            if method == "HEAD":
-                assert ok.content == b"", (path, ok.content)
+        get_ok = api.get(path, params={"project_id": str(p1), **extra})
+        assert get_ok.status_code == 200, ("GET", path, get_ok.text)
+        assert len(get_ok.content) > 0, path
 
+        head_ok = api.head(path, params={"project_id": str(p1), **extra})
+        assert head_ok.status_code == 200, ("HEAD", path, head_ok.text)
+        assert head_ok.content == b"", (path, head_ok.content)
+        head_length = head_ok.headers.get("content-length")
+        assert head_length is None or int(head_length) == len(get_ok.content), (
+            path,
+            head_length,
+            len(get_ok.content),
+        )
+
+        for method in ("GET", "HEAD"):
             missing = api.request(method, path, params=extra)
             assert missing.status_code == 403, (method, path, missing.text)
 
@@ -1091,6 +1100,8 @@ def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
     assert finance_cat.json()["plugin"]["enabled_for_project"] is True
     finance_head = api.head("/api/v1/catalog/finance", params={"project_id": p1})
     assert finance_head.status_code == 200 and finance_head.content == b""
+    fin_head_len = finance_head.headers.get("content-length")
+    assert fin_head_len is None or int(fin_head_len) == len(finance_cat.content)
     assert api.get("/api/v1/catalog/utils", params={"project_id": p1}).status_code == 404
     assert api.head("/api/v1/catalog/utils", params={"project_id": p1}).status_code == 404
 
@@ -1100,6 +1111,8 @@ def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
     assert u2_utils.json()["plugin"]["enabled_for_project"] is None
     u2_head = api.head("/api/v1/catalog/utils", params={"project_id": p2})
     assert u2_head.status_code == 200 and u2_head.content == b""
+    u2_head_len = u2_head.headers.get("content-length")
+    assert u2_head_len is None or int(u2_head_len) == len(u2_utils.content)
 
 
 # ---------------------------------------------------------------------------

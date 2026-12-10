@@ -33,6 +33,14 @@ class PluginEnableRequest(BaseModel):
     config_json: dict[str, Any] | None = None
 
 
+def _head_json_response() -> Response:
+    """Return an empty-body HEAD response without a misleading Content-Length: 0."""
+    response = Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    if "content-length" in response.headers:
+        del response.headers["content-length"]
+    return response
+
+
 @router.get("/plugins", response_model=list[PluginOut])
 async def list_plugins(
     project_id: int | None = Query(default=None),
@@ -54,7 +62,7 @@ async def head_list_plugins(
     session: Session = Depends(get_session),
 ) -> Response:
     await list_plugins(project_id=project_id, compact=compact, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/plugins/{plugin_slug}", response_model=PluginOut)
@@ -74,7 +82,7 @@ async def head_get_plugin(
     session: Session = Depends(get_session),
 ) -> Response:
     await get_plugin(plugin_slug=plugin_slug, project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/catalog", response_model=CatalogOut)
@@ -92,7 +100,7 @@ async def head_list_catalog(
     session: Session = Depends(get_session),
 ) -> Response:
     await list_catalog(project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/catalog/{plugin_slug}", response_model=PluginCatalogOut)
@@ -115,7 +123,7 @@ async def head_describe_catalog(
     session: Session = Depends(get_session),
 ) -> Response:
     await describe_catalog(plugin_slug=plugin_slug, project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/capabilities", response_model=list[CapabilityOut])
@@ -138,7 +146,7 @@ async def head_list_capabilities(
     session: Session = Depends(get_session),
 ) -> Response:
     await list_capabilities(plugin_slug=plugin_slug, project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/capabilities/{capability_key}", response_model=CapabilityOut)
@@ -168,7 +176,7 @@ async def head_list_providers(
     session: Session = Depends(get_session),
 ) -> Response:
     await list_providers(plugin_slug=plugin_slug, project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/providers/{provider_key}", response_model=ProviderOut)
@@ -198,7 +206,7 @@ async def head_list_actions(
     session: Session = Depends(get_session),
 ) -> Response:
     await list_actions(plugin_slug=plugin_slug, project_id=project_id, session=session)
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.get("/actions/{action_key}", response_model=ActionOut)
@@ -229,7 +237,7 @@ async def head_describe_action(
         project_id=project_id,
         session=session,
     )
-    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+    return _head_json_response()
 
 
 @router.post(
