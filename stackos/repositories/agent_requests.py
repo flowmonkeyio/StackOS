@@ -36,6 +36,7 @@ from stackos.host_mcp.service import (
     owns_request_invocation,
 )
 from stackos.repositories.base import (
+    BaseRepository,
     ConflictError,
     Envelope,
     NotFoundError,
@@ -143,15 +144,12 @@ class AgentRequestExecution:
             AgentRequestRepository(session)._finish_execution(self, call, result)
 
 
-class AgentRequestRepository:
+class AgentRequestRepository(BaseRepository):
     """Generic claimable inbox for agents.
 
     Provider plugins may feed this queue, but the repository intentionally has
     no Telegram, SMTP, IMAP, or webhook-specific behavior.
     """
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def create(
         self,

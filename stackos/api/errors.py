@@ -11,8 +11,6 @@ cached ``response_json`` from the original call (per PLAN.md L724-L727).
 
 from __future__ import annotations
 
-import re
-import uuid
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -20,9 +18,10 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from stackos.execution_context import normalize_trace_id
 from stackos.logging import get_logger, request_id_var
 from stackos.repositories.base import (
     BudgetExceededError,
@@ -32,17 +31,13 @@ from stackos.repositories.base import (
     RepositoryError,
     ValidationError,
 )
-from stackos.validation_errors import safe_validation_errors
+from stackos.validation_errors import (
+    _SAFE_REQUEST_ID,
+    is_safe_request_id,
+    safe_validation_errors,
+)
 
 _log = get_logger(__name__)
-
-# Keep the existing import/export available; logging owns the shared context.
-_SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-
-
-def is_safe_request_id(value: str) -> bool:
-    """Whether a correlation ID is one bounded ASCII token."""
-    return _SAFE_REQUEST_ID.fullmatch(value) is not None
 
 
 class ErrorResponse(BaseModel):
@@ -74,32 +69,57 @@ class ErrorResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Stamp every request/response with a bounded ``X-Request-Id``.
+class RequestIdMiddleware:
+    """Pure ASGI middleware stamping every HTTP request/response with bounded correlation IDs.
 
-    Reads an inbound ``X-Request-Id`` header if present (so an upstream
-    proxy or test harness can inject a known id). Safe ASCII tokens of up to
-    128 characters pass through; other values are replaced with a fresh UUID4
-    without recording the input. The value is stored in a shared ContextVar so
-    structlog's ``_inject_contextvars`` processor binds it to every log
-    line emitted under the request without explicit threading.
+    Reads an inbound ``X-Trace-Id`` header first, then ``X-Request-Id`` (so an
+    upstream proxy, local runtime, or test harness can inject a known id). Safe
+    ASCII tokens of 1..128 characters pass through; other values are replaced
+    with a fresh UUID4 without recording the input. Because this is a pure ASGI
+    middleware rather than ``BaseHTTPMiddleware``, ``request_id_var`` stays
+    bound throughout ``StreamingResponse`` / SSE body iteration and always
+    resets cleanly in ``finally`` on completion, error, or cancellation.
     """
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        """Bind a request-id and propagate it back to the client."""
-        inbound = request.headers.get("x-request-id", "")
-        rid = inbound if is_safe_request_id(inbound) else str(uuid.uuid4())
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Bind a bounded trace/request ID across the full ASGI request lifetime."""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        trace_candidate: str | None = None
+        req_candidate: str | None = None
+        for raw_name, raw_value in scope.get("headers", ()):
+            name = raw_name.lower()
+            if name == b"x-trace-id" and trace_candidate is None:
+                trace_candidate = raw_value.decode("latin-1")
+            elif name == b"x-request-id" and req_candidate is None:
+                req_candidate = raw_value.decode("latin-1")
+
+        rid = normalize_trace_id(trace_candidate, req_candidate)
+        rid_bytes = rid.encode("ascii")
         token = request_id_var.set(rid)
+
+        async def send_with_correlation(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", ()))
+                filtered = [
+                    (k, v)
+                    for k, v in raw_headers
+                    if k.lower() not in {b"x-request-id", b"x-trace-id"}
+                ]
+                filtered.append((b"x-request-id", rid_bytes))
+                filtered.append((b"x-trace-id", rid_bytes))
+                message = {**message, "headers": filtered}
+            await send(message)
+
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, send_with_correlation)
         finally:
             request_id_var.reset(token)
-        response.headers["x-request-id"] = rid
-        return response
 
 
 # ---------------------------------------------------------------------------
@@ -261,8 +281,10 @@ def register_error_handlers(app: FastAPI) -> None:
 
 
 __all__ = [
+    "_SAFE_REQUEST_ID",
     "ErrorResponse",
     "RequestIdMiddleware",
+    "is_safe_request_id",
     "register_error_handlers",
     "request_id_var",
 ]

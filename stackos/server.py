@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session, SQLModel
+from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.types import Scope
@@ -47,6 +48,12 @@ from stackos.crypto import cleanup_old_backup
 from stackos.crypto.aes_gcm import configure_seed_path
 from stackos.db.connection import make_settings_engine
 from stackos.db.migrate import upgrade_to_head
+from stackos.execution_context import (
+    ExecutionContext,
+    SurfaceKind,
+    bind_execution_context,
+    current_execution_context,
+)
 from stackos.install import bundled_patterns_source
 from stackos.integrations.telegram_tdlib.daemon import (
     build_telegram_runtime,
@@ -250,6 +257,20 @@ def _ensure_seed(seed_path: Path) -> None:
     os.chmod(seed_path, _REQUIRED_MODE)
 
 
+def _system_context(
+    settings: Settings,
+    *,
+    purpose: str,
+    surface: SurfaceKind = "system",
+) -> ExecutionContext:
+    return ExecutionContext.for_system(
+        purpose=purpose,
+        process_role=settings.process_role,
+        environment_id=settings.environment_id if settings.process_role == "server" else None,
+        surface=surface,
+    )
+
+
 def _build_lifespan(
     settings: Settings,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
@@ -280,10 +301,14 @@ def _build_lifespan(
         SQLModel.metadata.create_all(engine)
         try:
             with Session(engine) as session:
-                refreshed = PatternRepository(session).refresh_bundle(
-                    bundled_patterns_source().read_text(encoding="utf-8")
-                )
-            log.info("pattern_bundle_refreshed", **refreshed)
+                pattern_ctx = _system_context(
+                    settings, purpose="pattern_bundle_refresh"
+                ).with_session(session)
+                with bind_execution_context(pattern_ctx):
+                    refreshed = PatternRepository(pattern_ctx).refresh_bundle(
+                        bundled_patterns_source().read_text(encoding="utf-8")
+                    )
+                    log.info("pattern_bundle_refreshed", **refreshed)
         except Exception as exc:
             # Invalid/missing package assets must preserve local content and
             # leave the console available for repair. Never log bundle bodies.
@@ -315,16 +340,20 @@ def _build_lifespan(
         }
 
         with Session(engine) as session:
-            if settings.process_role == "server":
-                from stackos.task_delivery import mark_interrupted_connected_deliveries
+            recovery_ctx = _system_context(settings, purpose="startup_recovery").with_session(
+                session
+            )
+            with bind_execution_context(recovery_ctx):
+                if settings.process_role == "server":
+                    from stackos.task_delivery import mark_interrupted_connected_deliveries
 
-                mark_interrupted_connected_deliveries(session)
-            reconciled_actions = ActionRepository(session).reconcile_running_calls()
-            if reconciled_actions:
-                log.info(
-                    "daemon.action_recovery_sweep.reconciled",
-                    count=reconciled_actions,
-                )
+                    mark_interrupted_connected_deliveries(recovery_ctx)
+                reconciled_actions = ActionRepository(recovery_ctx).reconcile_running_calls()
+                if reconciled_actions:
+                    log.info(
+                        "daemon.action_recovery_sweep.reconciled",
+                        count=reconciled_actions,
+                    )
 
         # Build the APScheduler instance + run the crash-recovery
         # sweep BEFORE registering recurring jobs (per audit BLOCKER-13).
@@ -350,12 +379,16 @@ def _build_lifespan(
         # ``error='daemon-restart-orphan'``. Per PLAN.md L1366-L1391
         # we don't auto-resume — we surface the orphan in the UI's
         # RunsView with a "Resumable" badge.
-        with Session(engine) as session:  # type: ignore[name-defined]
-            reaped = RunRepository(session).reap_stale(
-                stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS
+        with Session(engine) as session:
+            reaper_ctx = _system_context(settings, purpose="startup_runs_reaper").with_session(
+                session
             )
-            if reaped:
-                log.info("daemon.recovery_sweep.reaped", count=reaped)
+            with bind_execution_context(reaper_ctx):
+                reaped = RunRepository(reaper_ctx).reap_stale(
+                    stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS
+                )
+                if reaped:
+                    log.info("daemon.recovery_sweep.reaped", count=reaped)
 
         # Register recurring background jobs. The reaper uses the ``memory``
         # jobstore because its body closes over the daemon-local engine +
@@ -363,7 +396,7 @@ def _build_lifespan(
         scheduler.add_job(
             reap_orphaned_runs,
             kwargs={
-                "session_factory": reaper_session_factory(engine),
+                "session_factory": reaper_session_factory(engine, settings=settings),
                 "stale_after_seconds": DEFAULT_STALE_AFTER_SECONDS,
             },
             trigger=IntervalTrigger(minutes=5),
@@ -482,7 +515,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=[f"http://{settings.host}:{settings.port}"],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["authorization", "content-type", "if-match", "x-request-id"],
+        allow_headers=[
+            "authorization",
+            "content-type",
+            "if-match",
+            "x-request-id",
+            "x-trace-id",
+        ],
     )
     app.add_middleware(
         HostHeaderMiddleware,
@@ -500,18 +539,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file_id: int,
         session: Session = Depends(get_session),
     ) -> FileResponse:
-        stored = resolve_file(
-            session,
-            request.app.state.settings,
-            project_id=project_id,
-            source=source,
-            file_id=file_id,
-        )
+        started = time.perf_counter()
+        file_log = get_logger("stackos.files")
+        artifact_id = file_id if source == "artifact" else None
+        try:
+            stored = resolve_file(
+                session,
+                request.app.state.settings,
+                project_id=project_id,
+                source=source,
+                file_id=file_id,
+            )
+            size_bytes = stored.path.stat().st_size
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            file_log.warning(
+                "files.download.rejected",
+                project_id=project_id,
+                source=source,
+                artifact_id=artifact_id,
+                size_bytes=None,
+                duration_ms=duration_ms,
+                error_type=type(exc).__name__,
+            )
+            raise
+        bound_ctx = current_execution_context()
+
+        def _log_download_completed() -> None:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            if bound_ctx is not None:
+                with bind_execution_context(bound_ctx):
+                    file_log.info(
+                        "files.download.completed",
+                        project_id=project_id,
+                        source=source,
+                        artifact_id=artifact_id,
+                        size_bytes=size_bytes,
+                        duration_ms=elapsed_ms,
+                    )
+            else:
+                file_log.info(
+                    "files.download.completed",
+                    project_id=project_id,
+                    source=source,
+                    artifact_id=artifact_id,
+                    size_bytes=size_bytes,
+                    duration_ms=elapsed_ms,
+                )
+
         return FileResponse(
             stored.path,
             media_type=stored.content_type,
             filename=stored.path.name,
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            background=BackgroundTask(_log_download_completed),
         )
 
     @app.post("/api/v1/projects/{project_id}/files/upload")
@@ -520,6 +601,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id: int,
         session: Session = Depends(get_session),
     ) -> JSONResponse:
+        started = time.perf_counter()
+        file_log = get_logger("stackos.files")
         try:
             payload, replayed = await upload_project_file(
                 request,
@@ -528,10 +611,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 project_id=project_id,
             )
         except UploadTooLargeError as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            file_log.warning(
+                "files.upload.rejected",
+                project_id=project_id,
+                artifact_id=None,
+                size_bytes=None,
+                duration_ms=duration_ms,
+                error_type=type(exc).__name__,
+            )
             raise HTTPException(
                 413,
                 {"code": "payload_too_large", "detail": exc.detail, "max_bytes": exc.max_bytes},
             ) from None
+        except Exception as exc:
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            file_log.warning(
+                "files.upload.rejected",
+                project_id=project_id,
+                artifact_id=None,
+                size_bytes=None,
+                duration_ms=duration_ms,
+                error_type=type(exc).__name__,
+            )
+            raise
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        artifact_data = payload.get("data") if isinstance(payload, dict) else None
+        artifact_id = artifact_data.get("artifact_id") if isinstance(artifact_data, dict) else None
+        size_bytes = artifact_data.get("bytes") if isinstance(artifact_data, dict) else None
+        file_log.info(
+            "files.upload.completed",
+            project_id=project_id,
+            artifact_id=artifact_id,
+            size_bytes=size_bytes,
+            replayed=replayed,
+            duration_ms=duration_ms,
+        )
         headers = {"Cache-Control": "no-store"}
         if replayed:
             headers["X-Idempotency-Replay"] = "true"

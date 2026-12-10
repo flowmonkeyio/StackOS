@@ -105,11 +105,12 @@ async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter)
         try:
             if changed:
                 task_delivery.drain_delivery(session_factory=factory, scheduler=scheduler)
-        except Exception:
-            import logging
+        except Exception as exc:
+            from stackos.logging import get_logger
 
-            logging.getLogger(__name__).exception(
-                "Queued task registration failed after capacity save"
+            get_logger("stackos.delivery").error(
+                "delivery.capacity.drain_failed",
+                error_type=type(exc).__name__,
             )
         return DeliveryCapacityOut.model_validate(
             task_delivery.delivery_capacity(ctx.session, scheduler)

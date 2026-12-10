@@ -6,9 +6,26 @@ predictable, and fast.
 ## Expectations
 
 - Read [`../../docs/operations.md`](../../docs/operations.md),
-  [`../../docs/action-executor.md`](../../docs/action-executor.md), and the
+  [`../../docs/action-executor.md`](../../docs/action-executor.md),
+  [`../execution_context.py`](../execution_context.py), and the
   domain docs for the object you are changing before altering repository
   behavior.
+- Repositories accept either a bound [`ExecutionContext`](../execution_context.py)
+  (`ctx`) or a SQLModel `Session` via [`BaseRepository`](base.py) /
+  `resolve_session_and_context`. Prefer passing explicit `ctx` in new callers.
+- Server engines are stamped in [`../db/connection.py`](../db/connection.py) so
+  every `Session(server_engine)` fails closed inside
+  [`project_access.py`](project_access.py) unless bound to a verified
+  environment-matching `UserPrincipal` or an explicit `system_worker`
+  `ExecutionContext` for permitted maintenance sweeps. Never open an unbound
+  `Session(engine)` on a server engine for background or startup work; bind an
+  explicit `ExecutionContext.for_system(...)` or re-verify the owning project's
+  `ExecutionContext.for_verified_user(...)` first, and scope maintenance queries
+  to `environment_id`.
+- Emit bounded structured logs via `stackos.logging.get_logger(...)` (inheriting
+  `trace_id` / `request_id` and active actor/scope fields from `ExecutionContext`)
+  and never log credentials, payloads, or raw multi-line tracebacks into JSONL
+  logs.
 - Preserve operation, REST, MCP, and CLI contracts when optimizing a repository.
   Do not remove an aggregate endpoint from the model just because one UI route
   should not call it during bootstrap.

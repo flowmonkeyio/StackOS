@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy import select as sa_select
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.actions.manifest import ExecutableActionManifest, parse_action_manifest
 from stackos.auth_providers import AuthRepository
@@ -29,7 +29,14 @@ from stackos.generated_inventory import (
     generated_action_public_key,
     generated_action_visible_for_project,
 )
-from stackos.repositories.base import ConflictError, Envelope, NotFoundError, Page, ValidationError
+from stackos.repositories.base import (
+    BaseRepository,
+    ConflictError,
+    Envelope,
+    NotFoundError,
+    Page,
+    ValidationError,
+)
 from stackos.repositories.execution_context_policy import (
     clean_execution_context_object,
     clean_execution_context_string_list,
@@ -58,11 +65,8 @@ def _utcnow() -> datetime:
     return datetime.now(tz=UTC).replace(tzinfo=None)
 
 
-class ExecutionContextRepository:
+class ExecutionContextRepository(BaseRepository):
     """Read and write agent-facing execution contexts."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def create(
         self,

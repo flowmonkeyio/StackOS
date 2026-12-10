@@ -27,11 +27,34 @@ Design notes:
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy.sql import Select
 from sqlmodel import Session
+
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
+
+if TYPE_CHECKING:
+    pass
+
+
+class BaseRepository:
+    """Shared persistence base accepting either a ``Session`` or an ``ExecutionContext``."""
+
+    def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+
+    @property
+    def session(self) -> Session:
+        """Return the underlying SQLModel ``Session``."""
+        return self._s
+
+    @property
+    def execution_context(self) -> ExecutionContext | None:
+        """Return the explicit ``ExecutionContext`` when bound."""
+        return self._ctx
+
 
 # ---------------------------------------------------------------------------
 # Exceptions — JSON-RPC code mapping per PLAN.md L745-L754.
@@ -314,6 +337,7 @@ def validate_transition(
 __all__ = [
     "DEFAULT_PAGE_LIMIT",
     "MAX_PAGE_LIMIT",
+    "BaseRepository",
     "BudgetExceededError",
     "ConflictError",
     "Envelope",

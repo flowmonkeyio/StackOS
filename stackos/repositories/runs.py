@@ -29,6 +29,7 @@ from stackos.db.model_enums import (
 from stackos.db.models import (
     RUN_STATUS_TRANSITIONS,
     IdempotencyKey,
+    Project,
     Run,
     RunKind,
     RunStatus,
@@ -41,7 +42,9 @@ from stackos.db.models import (
     WorkItemOwnership,
 )
 from stackos.events import StackOSEvent, StackOSEventSource
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import (
+    BaseRepository,
     ConflictError,
     Envelope,
     IdempotencyReplayError,
@@ -156,17 +159,17 @@ class OwnershipAttemptOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class RunRepository:
+class RunRepository(BaseRepository):
     """Top-level run audit + crash-recovery sweep."""
 
     def __init__(
         self,
-        session: Session,
+        session_or_ctx: Session | ExecutionContext,
         *,
         audit_run_id: int | None = None,
         owner_commit_guard: Callable[[], None] | None = None,
     ) -> None:
-        self._s = session
+        super().__init__(session_or_ctx)
         self._audit_run_id = audit_run_id
         self._owner_commit_guard = owner_commit_guard
 
@@ -1062,20 +1065,29 @@ class RunRepository:
         Returns the number of rows reaped. Cascade abort is applied to each
         reaped run so live-orphan child chains are cleaned in the same sweep.
         """
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
+        )
         from stackos.repositories.run_plan_lifecycle import (
             STALE_RUN_ERROR,
             RunPlanLifecycleReconciler,
         )
 
-        reconciler = RunPlanLifecycleReconciler(self._s)
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
+        reconciler = RunPlanLifecycleReconciler(self._ctx or self._s)
         reconciler.reconcile_orphaned_run_plans(reason=STALE_RUN_ERROR)
         cutoff = _utcnow() - timedelta(seconds=stale_after_seconds)
-        rows = self._s.exec(
-            select(Run).where(
-                Run.status == RunStatus.RUNNING,
-                Run.heartbeat_at < cutoff,  # type: ignore[operator]
-            )
-        ).all()
+        stmt = select(Run).where(
+            Run.status == RunStatus.RUNNING,
+            Run.heartbeat_at < cutoff,  # type: ignore[operator]
+        )
+        if principal is not None or sys_env is not None:
+            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            stmt = stmt.where(col(Run.project_id).in_(scoped_projects))
+        rows = self._s.exec(stmt).all()
         reaped = 0
         for row in rows:
             if reconciler.should_preserve_live_run_plan(row):
@@ -1137,11 +1149,8 @@ class RunRepository:
 # ---------------------------------------------------------------------------
 
 
-class RunStepRepository:
+class RunStepRepository(BaseRepository):
     """Per-agent/tool audit grain inside a run."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def insert_step(
         self,
@@ -1226,11 +1235,8 @@ class RunStepRepository:
 # ---------------------------------------------------------------------------
 
 
-class RunStepCallRepository:
+class RunStepCallRepository(BaseRepository):
     """Per-MCP-tool grain inside a per-skill step."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def record_call(
         self,
@@ -1300,11 +1306,8 @@ class RunStepCallRepository:
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
-class IdempotencyKeyRepository:
+class IdempotencyKeyRepository(BaseRepository):
     """24-hour dedup keyed on ``(project_id, tool_name, idempotency_key)``."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def check_or_create(
         self,

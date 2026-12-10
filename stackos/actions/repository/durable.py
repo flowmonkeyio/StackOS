@@ -32,6 +32,7 @@ from stackos.db.models import (
     DurableActionItemStatus,
     DurableActionJob,
     DurableActionJobStatus,
+    Project,
     ProjectCredential,
 )
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
@@ -372,10 +373,18 @@ class DurableActionMixin:
         created by ``claim_durable_action_items`` is the durable authority.
         """
 
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
+        )
+
         if limit < 1:
             raise ValidationError("durable action dispatch limit must be positive")
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
         now = _as_naive_utc(now or utcnow())
-        jobs = self._s.exec(
+        stmt = (
             select(DurableActionJob)
             .join(
                 DurableActionItem,
@@ -407,7 +416,12 @@ class DurableActionMixin:
                     col(ActionDeliveryAdmission.quiesced_at).is_(None),
                 ),
             )
-            .order_by(col(DurableActionJob.due_at), col(DurableActionJob.id))
+        )
+        if principal is not None or sys_env is not None:
+            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            stmt = stmt.where(col(DurableActionJob.project_id).in_(scoped_projects))
+        jobs = self._s.exec(
+            stmt.order_by(col(DurableActionJob.due_at), col(DurableActionJob.id))
             .distinct()
             .limit(limit)
         ).all()
@@ -416,15 +430,23 @@ class DurableActionMixin:
     def expire_durable_action_jobs(self, *, now: datetime | None = None) -> int:
         """Persist deadline cancellation for work that never received a provider lease."""
 
-        current = _as_naive_utc(now or utcnow())
-        expired = list(
-            self._s.exec(
-                select(DurableActionJob).where(
-                    DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
-                    DurableActionJob.expires_at <= current,  # type: ignore[operator]
-                )
-            ).all()
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
         )
+
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
+        current = _as_naive_utc(now or utcnow())
+        stmt = select(DurableActionJob).where(
+            DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
+            DurableActionJob.expires_at <= current,  # type: ignore[operator]
+        )
+        if principal is not None or sys_env is not None:
+            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            stmt = stmt.where(col(DurableActionJob.project_id).in_(scoped_projects))
+        expired = list(self._s.exec(stmt).all())
         changed = 0
         for job in expired:
             changed += int(self._expire_durable_action_job(job, now=current))
@@ -1290,23 +1312,41 @@ class DurableActionMixin:
     def reconcile_durable_action_jobs(self, *, now: datetime | None = None) -> DurableRecoveryOut:
         """Hold in-flight leases unknown after a process restart; never resend them."""
 
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
+        )
+
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
+        scoped_projects = (
+            select(Project.id).where(project_owner_filter(self._s))
+            if principal is not None or sys_env is not None
+            else None
+        )
         now = _as_naive_utc(now or utcnow())
-        for job in self._s.exec(
-            select(DurableActionJob).where(
-                DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
-                DurableActionJob.expires_at <= now,  # type: ignore[operator]
+        expiring_stmt = select(DurableActionJob).where(
+            DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
+            DurableActionJob.expires_at <= now,  # type: ignore[operator]
+        )
+        if scoped_projects is not None:
+            expiring_stmt = expiring_stmt.where(
+                col(DurableActionJob.project_id).in_(scoped_projects)
             )
-        ).all():
+        for job in self._s.exec(expiring_stmt).all():
             self._expire_durable_action_job(job, now=now)
         unknown_held = 0
         jobs: dict[int, DurableActionJob] = {}
-        leased = list(
-            self._s.exec(
-                select(DurableActionItem).where(
-                    col(DurableActionItem.state) == DurableActionItemStatus.LEASED
-                )
-            ).all()
+        leased_stmt = select(DurableActionItem).where(
+            col(DurableActionItem.state) == DurableActionItemStatus.LEASED
         )
+        if scoped_projects is not None:
+            scoped_jobs = select(DurableActionJob.id).where(
+                col(DurableActionJob.project_id).in_(scoped_projects)
+            )
+            leased_stmt = leased_stmt.where(col(DurableActionItem.job_id).in_(scoped_jobs))
+        leased = list(self._s.exec(leased_stmt).all())
         for item in leased:
             leased_job = self._s.get(DurableActionJob, item.job_id)
             if leased_job is None:
@@ -1324,13 +1364,16 @@ class DurableActionMixin:
             jobs[_required_id(leased_job.id)] = leased_job
             unknown_held += 1
         resumable = 0
-        for job in self._s.exec(
-            select(DurableActionJob).where(
-                col(DurableActionJob.state).in_(
-                    [DurableActionJobStatus.SCHEDULED, DurableActionJobStatus.RUNNING]
-                )
+        resumable_stmt = select(DurableActionJob).where(
+            col(DurableActionJob.state).in_(
+                [DurableActionJobStatus.SCHEDULED, DurableActionJobStatus.RUNNING]
             )
-        ).all():
+        )
+        if scoped_projects is not None:
+            resumable_stmt = resumable_stmt.where(
+                col(DurableActionJob.project_id).in_(scoped_projects)
+            )
+        for job in self._s.exec(resumable_stmt).all():
             if any(
                 item.state in {DurableActionItemStatus.PENDING, DurableActionItemStatus.DEFERRED}
                 for item in self._job_items(_required_id(job.id))

@@ -88,6 +88,42 @@ grant policy, examples, and agent-facing guidance once. MCP tools, generic REST
 operation calls, and CLI `ops` commands are adapters over the same operation
 spec.
 
+### Explicit ExecutionContext, Fail-Closed Sessions, and Bounded Logging
+
+`stackos/execution_context.py` owns the immutable `ExecutionContext` (`ctx`)
+pairing a bounded correlation ID (`trace_id`) with verified caller/worker
+authority (`ExecutionActor`: `verified_user`, `local_runtime`,
+`standalone_admin`, or `system_worker`), surface, optional `Session`, and
+narrowed `project_id`/`run_id` scope. Correlation never grants authority.
+
+- **Pure ASGI correlation**: `RequestIdMiddleware` (`stackos/api/errors.py`)
+  validates inbound `X-Trace-Id` then `X-Request-Id` (1..128 safe ASCII chars)
+  or mints a UUID4, keeps `request_id_var` bound across the full ASGI call
+  including `StreamingResponse`/SSE iteration, writes `X-Request-Id` and
+  `X-Trace-Id` outbound, and resets in `finally` on completion, error, or
+  cancellation.
+- **Fail-closed server engines**: `make_settings_engine` stamps server-role
+  SQLAlchemy engines with `environment_id`. Every `Session(server_engine)`
+  inherits `server_environment_id` and fails closed inside
+  `stackos/repositories/project_access.py` unless bound to a verified
+  environment-matching `UserPrincipal` or an explicit `system_worker`
+  `ExecutionContext` for environment-scoped maintenance (`reap_stale`,
+  `reconcile_running_calls`, `mark_interrupted_connected_deliveries`).
+  Background durable-action and schedule workers re-verify project ownership
+  and bind `ExecutionContext.for_verified_user` before resolving credentials or
+  executing work; server schedules without a verified owned `connection_id`
+  log `schedule.launch.denied` and fail closed without falling back to
+  standalone host execution.
+- **Cross-process correlation and safe events**: `OutboundWorker` binds a
+  per-exchange `ExecutionContext.for_system(..., process_role="runtime",
+  purpose="outbound_worker", surface="worker")` and forwards `trace_id` on
+  `localRuntime.poll` / `localRuntime.report`; `ServerSession` forwards safe,
+  non-secret `X-Request-Id` / `X-Trace-Id` headers upstream. `stackos/logging.py`
+  projects active `request_id`, `trace_id`, `actor_kind`, `environment_id`,
+  `user_id`, `connection_id`, `project_id`, `run_id`, and `surface` into JSONL
+  logs (attaching nothing outside active contexts) while excluding credentials,
+  raw payloads, and raw exception strings.
+
 ## Optional Task Delivery
 
 `tracker.startDelivery` hands an independently prepared tracker task to the

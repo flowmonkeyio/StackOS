@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from threading import Event, Lock, Thread
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
+from stackos.execution_context import ExecutionContext, bind_execution_context
 from stackos.host_mcp.result import AgentRunResult
 from stackos.local_runtime.connection import (
     LocalBinding,
@@ -24,17 +26,26 @@ from stackos.local_runtime.exchange import (
     NativeResult,
     StopOutcome,
 )
+from stackos.logging import get_logger
+
+_log = get_logger("stackos.local_runtime")
+
+
+class _WorkerFencedError(ValueError):
+    """Internal ``ValueError`` marker indicating ``local_runtime.worker.fenced`` was logged."""
+
+    _stackos_worker_fenced_logged = True
 
 
 class OutboundWorker:
     def __init__(
         self,
-        client,
+        client: Any,
         store: LocalConnectionStore,
         runner: Callable[[dict[str, Any], Path, LocalBinding], AgentRunResult] | None = None,
         *,
         binding: LocalBinding | None = None,
-    ):
+    ) -> None:
         if runner is None:
             from stackos.local_runtime.native import NativeAgentRunner
 
@@ -48,115 +59,220 @@ class OutboundWorker:
         self._acknowledged = False
         self._stop_outcome: StopOutcome | None = None
 
-    def exchange_once(self) -> dict:
+    def _fence(
+        self,
+        binding: LocalBinding,
+        message: str,
+        *,
+        invocation_id: str | None = None,
+        attempt: int | None = None,
+        state: str | None = None,
+    ) -> _WorkerFencedError:
+        fields: dict[str, Any] = {
+            "connection_id": binding.connection_id,
+            "project_id": binding.project_id,
+            "error_type": "ValueError",
+        }
+        if invocation_id is not None:
+            fields["invocation_id"] = invocation_id
+        if attempt is not None:
+            fields["attempt"] = attempt
+        if state is not None:
+            fields["state"] = state
+        _log.warning("local_runtime.worker.fenced", **fields)
+        return _WorkerFencedError(message)
+
+    def exchange_once(self) -> dict[str, Any]:
         """One poll/launch/report, or report retry, without an automatic I/O loop."""
         with self._lock:
             binding = self.binding
             if binding is None:
                 raise ValueError("connect this computer before polling")
-            self.store.require_binding(binding)
-            check_connection(self.client, binding)
-            identity = {"project_id": binding.project_id, "connection_id": binding.connection_id}
-            if self._report is not None and not self._acknowledged:
-                return self._send_report(binding, identity)
-            response = _call(self.client, binding.server_url, "poll", identity, binding.credential)
-            if response.get("needs_attention"):
-                raise ValueError("invocation outcome uncertain; explicit reconciliation required")
-            if response.get("state") != "launch":
-                return response
-            command = InvocationCommand.model_validate(response)
-            invocation_id, scope = command.invocation_id, command.scope
-            if scope.attempt is None or scope.attempt < 1:
-                raise ValueError("an exact invocation attempt is required")
-            if invocation_id == self._last_id or scope.project_id != binding.project_id:
-                raise ValueError("duplicate or foreign invocation; refusing relaunch")
-            self._last_id = invocation_id  # Fence before entering any native runner.
-            self._acknowledged = False
-            self._stop_outcome = None
-            self._report = InvocationReport(
-                invocation_id=invocation_id, attempt=scope.attempt, state="unknown"
+            worker_ctx = ExecutionContext.for_system(
+                purpose="outbound_worker",
+                process_role="runtime",
+                environment_id=binding.environment_id,
+                surface="worker",
+                project_id=binding.project_id,
+            )
+            with bind_execution_context(worker_ctx):
+                try:
+                    return self._exchange_bound(binding, worker_ctx)
+                except (httpx.TransportError, UpstreamUnavailable):
+                    raise
+                except (ValueError, OSError, httpx.HTTPError) as exc:
+                    if not getattr(exc, "_stackos_worker_fenced_logged", False):
+                        _log.warning(
+                            "local_runtime.worker.fenced",
+                            connection_id=binding.connection_id,
+                            project_id=binding.project_id,
+                            environment_id=binding.environment_id,
+                            error_type=type(exc).__name__,
+                        )
+                        with suppress(AttributeError, TypeError):
+                            cast(Any, exc)._stackos_worker_fenced_logged = True
+                    raise
+
+    def _exchange_bound(
+        self, binding: LocalBinding, worker_ctx: ExecutionContext
+    ) -> dict[str, Any]:
+        self.store.require_binding(binding)
+        check_connection(self.client, binding)
+        identity = {
+            "project_id": binding.project_id,
+            "connection_id": binding.connection_id,
+        }
+        if self._report is not None and not self._acknowledged:
+            return self._send_report(binding, identity)
+        response = _call(self.client, binding.server_url, "poll", identity, binding.credential)
+        if response.get("needs_attention"):
+            raise self._fence(
+                binding,
+                "invocation outcome uncertain; explicit reconciliation required",
+                state="needs_attention",
+            )
+        if response.get("state") != "launch":
+            return response
+        command = InvocationCommand.model_validate(response)
+        invocation_id, scope = command.invocation_id, command.scope
+        if scope.attempt is None or scope.attempt < 1:
+            raise self._fence(
+                binding,
+                "an exact invocation attempt is required",
+                invocation_id=invocation_id,
+                state="invalid_attempt",
+            )
+        if invocation_id == self._last_id or scope.project_id != binding.project_id:
+            raise self._fence(
+                binding,
+                "duplicate or foreign invocation; refusing relaunch",
+                invocation_id=invocation_id,
+                attempt=scope.attempt,
+                state="fenced_invocation",
+            )
+        self._last_id = invocation_id  # Fence before entering any native runner.
+        self._acknowledged = False
+        self._stop_outcome = None
+        self._report = InvocationReport(
+            invocation_id=invocation_id, attempt=scope.attempt, state="unknown"
+        )
+        try:
+            root = self.store.require_binding(binding)
+            prepare = getattr(self.runner, "prepare", None)
+            if prepare is not None:
+                prepare(command)
+            # Presence names only this invocation. An explicit matching
+            # stop intent can reach only its locally registered handle.
+            stop_presence = Event()
+            presence = Thread(
+                target=self._presence,
+                args=(binding, identity, invocation_id, stop_presence, worker_ctx),
+                daemon=True,
+                name="stackos-invocation-presence",
+            )
+            presence.start()
+            _log.info(
+                "local_runtime.invocation.launched",
+                connection_id=binding.connection_id,
+                project_id=binding.project_id,
+                invocation_id=invocation_id,
+                attempt=scope.attempt,
             )
             try:
-                root = self.store.require_binding(binding)
-                prepare = getattr(self.runner, "prepare", None)
-                if prepare is not None:
-                    prepare(command)
-                # Presence names only this invocation. An explicit matching
-                # stop intent can reach only its locally registered handle.
-                stop_presence = Event()
-                presence = Thread(
-                    target=self._presence,
-                    args=(binding, identity, invocation_id, stop_presence),
-                    daemon=True,
-                    name="stackos-invocation-presence",
+                result = self.runner(command.model_dump(), root, binding.model_copy(deep=True))
+            finally:
+                stop_presence.set()
+                presence.join(4)
+            if presence.is_alive():
+                raise self._fence(
+                    binding,
+                    "owned stop observation has not retired",
+                    invocation_id=invocation_id,
+                    attempt=scope.attempt,
+                    state="stop_observation_active",
                 )
-                presence.start()
-                try:
-                    result = self.runner(command.model_dump(), root, binding.model_copy(deep=True))
-                finally:
-                    stop_presence.set()
-                    presence.join(4)
-                if presence.is_alive():
-                    raise ValueError("owned stop observation has not retired")
+            self._report = InvocationReport(
+                invocation_id=invocation_id,
+                attempt=scope.attempt,
+                state="unknown"
+                if self._stop_outcome == "unconfirmed"
+                else "stopped"
+                if self._stop_outcome
+                else "completed",
+                stop_outcome=self._stop_outcome,
+                outcome=NativeResult.model_validate(asdict(result)),
+            )
+        except Exception as exc:
+            # No guessed process identity, signals, or second launch. Report
+            # uncertainty without sending exception text or local paths.
+            if self._stop_outcome is not None:
                 self._report = InvocationReport(
                     invocation_id=invocation_id,
                     attempt=scope.attempt,
-                    state="unknown"
-                    if self._stop_outcome == "unconfirmed"
-                    else "stopped"
-                    if self._stop_outcome
-                    else "completed",
+                    state="unknown" if self._stop_outcome == "unconfirmed" else "stopped",
                     stop_outcome=self._stop_outcome,
-                    outcome=NativeResult.model_validate(asdict(result)),
                 )
-            except Exception:
-                # No guessed process identity, signals, or second launch. Report
-                # uncertainty without sending exception text or local paths.
-                if self._stop_outcome is not None:
-                    self._report = InvocationReport(
-                        invocation_id=invocation_id,
-                        attempt=scope.attempt,
-                        state="unknown" if self._stop_outcome == "unconfirmed" else "stopped",
-                        stop_outcome=self._stop_outcome,
-                    )
-                self._send_report(binding, identity)
-                raise
-            return self._send_report(binding, identity)
+            _log.error(
+                "local_runtime.invocation.failed",
+                connection_id=binding.connection_id,
+                project_id=binding.project_id,
+                invocation_id=invocation_id,
+                attempt=scope.attempt,
+                state=self._report.state,
+                error_type=type(exc).__name__,
+            )
+            self._send_report(binding, identity)
+            raise
+        return self._send_report(binding, identity)
 
-    def _presence(self, binding, identity, invocation_id, stop: Event) -> None:
-        while not stop.wait(1):
-            try:
-                response = _call(
-                    self.client,
-                    binding.server_url,
-                    "poll",
-                    identity | {"invocation_id": invocation_id},
-                    binding.credential,
-                )
-                if (
-                    response.get("state") == "stop"
-                    and response.get("invocation_id") == invocation_id
-                ):
-                    command = self._report
-                    if command is None or response.get("attempt") != command.attempt:
+    def _presence(
+        self,
+        binding: LocalBinding,
+        identity: dict[str, Any],
+        invocation_id: str,
+        stop: Event,
+        worker_ctx: ExecutionContext | None = None,
+    ) -> None:
+        def _loop() -> None:
+            while not stop.wait(1):
+                try:
+                    response = _call(
+                        self.client,
+                        binding.server_url,
+                        "poll",
+                        identity | {"invocation_id": invocation_id},
+                        binding.credential,
+                    )
+                    if (
+                        response.get("state") == "stop"
+                        and response.get("invocation_id") == invocation_id
+                    ):
+                        command = self._report
+                        if command is None or response.get("attempt") != command.attempt:
+                            return
+                        cancel = getattr(self.runner, "stop", None)
+                        self._stop_outcome = (
+                            cancel(invocation_id, command.attempt) if cancel else "unconfirmed"
+                        )
                         return
-                    cancel = getattr(self.runner, "stop", None)
-                    self._stop_outcome = (
-                        cancel(invocation_id, command.attempt) if cancel else "unconfirmed"
-                    )
+                    if (
+                        response.get("needs_attention")
+                        or response.get("invocation_id") != invocation_id
+                    ):
+                        return  # Keep native work alone; the result still needs reconciliation.
+                except (httpx.HTTPError, UpstreamUnavailable):
+                    # Presence loss changes server observation, never native lifetime.
+                    continue
+                except (ValueError, OSError):
                     return
-                if (
-                    response.get("needs_attention")
-                    or response.get("invocation_id") != invocation_id
-                ):
-                    return  # Keep native work alone; the result still needs reconciliation.
-            except (httpx.HTTPError, UpstreamUnavailable):
-                # Presence loss changes server observation, never native lifetime.
-                continue
-            except (ValueError, OSError):
-                return
 
-    def _send_report(self, binding, identity) -> dict:
+        if worker_ctx is not None:
+            with bind_execution_context(worker_ctx):
+                _loop()
+        else:
+            _loop()
+
+    def _send_report(self, binding: LocalBinding, identity: dict[str, Any]) -> dict[str, Any]:
         assert self._report is not None
         response = _call(
             self.client,
@@ -169,6 +285,20 @@ class OutboundWorker:
             response.get("invocation_id") != self._report.invocation_id
             or response.get("state") != self._report.state
         ):
-            raise ValueError("invocation report identity/state mismatch; reconciliation required")
+            raise self._fence(
+                binding,
+                "invocation report identity/state mismatch; reconciliation required",
+                invocation_id=self._report.invocation_id,
+                attempt=self._report.attempt,
+                state=self._report.state,
+            )
         self._acknowledged = True
+        _log.info(
+            "local_runtime.invocation.reported",
+            connection_id=binding.connection_id,
+            project_id=binding.project_id,
+            invocation_id=self._report.invocation_id,
+            attempt=self._report.attempt,
+            state=self._report.state,
+        )
         return response

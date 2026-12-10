@@ -16,7 +16,8 @@ from stackos.db.models import (
     CredentialAccount,
     ProviderObjectReference,
 )
-from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
+from stackos.execution_context import ExecutionContext
+from stackos.repositories.base import BaseRepository, ConflictError, NotFoundError, ValidationError
 
 
 @dataclass(frozen=True)
@@ -32,11 +33,11 @@ class ResolvedProviderObject:
     metadata_json: dict[str, Any] | None = None
 
 
-class ProviderObjectReferenceRepository:
+class ProviderObjectReferenceRepository(BaseRepository):
     """Issue and resolve opaque provider refs for one project/account binding."""
 
-    def __init__(self, session: Session, *, project_id: int) -> None:
-        self._s = session
+    def __init__(self, session_or_ctx: Session | ExecutionContext, *, project_id: int) -> None:
+        super().__init__(session_or_ctx)
         self._project_id = project_id
 
     def upsert(

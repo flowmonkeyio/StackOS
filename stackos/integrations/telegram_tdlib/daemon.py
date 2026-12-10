@@ -113,23 +113,39 @@ async def restore_telegram_accounts(
     runtime: TelegramTdlibService,
 ) -> None:
     """Restore only Accounts whose last explicit command was connect."""
+    if settings.process_role == "server":
+        return  # Native Telegram TDLib sessions stay local-only.
+    from stackos.execution_context import ExecutionContext, bind_execution_context
+
     with Session(engine) as session:
-        account_refs = [
-            row.credential_ref
-            for row in session.exec(
-                select(Credential).where(Credential.provider_key == "telegram")
-            ).all()
-            if row.status != "revoked"
-            and (row.config_json or {}).get("telegram_desired_connected") is True
-        ]
+        scan_ctx = ExecutionContext.for_system(
+            purpose="telegram_account_restore",
+            process_role="standalone",
+            surface="system",
+        ).with_session(session)
+        with bind_execution_context(scan_ctx):
+            account_refs = [
+                row.credential_ref
+                for row in session.exec(
+                    select(Credential).where(Credential.provider_key == "telegram")
+                ).all()
+                if row.status != "revoked"
+                and (row.config_json or {}).get("telegram_desired_connected") is True
+            ]
     for account_ref in account_refs:
         try:
             with Session(engine) as session:
-                await AuthRepository(session).resume_telegram_session(
-                    credential_ref=account_ref,
-                    runtime=runtime,
-                    settings=settings,
-                )
+                restore_ctx = ExecutionContext.for_system(
+                    purpose="telegram_account_restore",
+                    process_role="standalone",
+                    surface="system",
+                ).with_session(session)
+                with bind_execution_context(restore_ctx):
+                    await AuthRepository(restore_ctx).resume_telegram_session(
+                        credential_ref=account_ref,
+                        runtime=runtime,
+                        settings=settings,
+                    )
         except Exception as exc:
             # Native payloads and setup answers must never enter daemon logs.
             get_logger(__name__).warning(

@@ -26,6 +26,7 @@ from stackos.db.models import (
     WorkflowTemplateExtension,
     WorkflowTemplateVersion,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.plugins.manifest import plugin_sort_key
 from stackos.repositories.base import ConflictError, Envelope, NotFoundError, ValidationError
 from stackos.repositories.plugins import PluginRepository
@@ -197,8 +198,13 @@ class _Candidate:
 class WorkflowTemplateLoader:
     """Load workflow templates from plugin files, project DB rows, and repo overrides."""
 
-    def __init__(self, session: Session, *, sync_plugins: bool = True) -> None:
-        self._s = session
+    def __init__(
+        self,
+        session_or_ctx: Session | ExecutionContext,
+        *,
+        sync_plugins: bool = True,
+    ) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
         self._sync_plugins = sync_plugins
 
     def list_templates(

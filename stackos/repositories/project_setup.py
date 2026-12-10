@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic import ValidationError as ModelValidationError
 from sqlalchemy import case, or_
 from sqlalchemy import select as sa_select
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.agents.loader import AgentPresetLoader
 from stackos.db.json_expressions import json_kind, json_value
@@ -39,7 +39,12 @@ from stackos.db.models import (
 from stackos.host_mcp.project_agents import AgentSourceRef
 from stackos.operations.tracker.schemas import AgentExecutionRequirements
 from stackos.repositories.agent_requests import AgentRequestRepository, _hash_token
-from stackos.repositories.base import ConflictError, RepositoryError, ValidationError
+from stackos.repositories.base import (
+    BaseRepository,
+    ConflictError,
+    RepositoryError,
+    ValidationError,
+)
 from stackos.repositories.projects import ProjectRepository
 from stackos.skill_presets.loader import SkillPresetLoader
 from stackos.workflows.authoring_guide import PROJECT_SETUP_NOTICES, SETUP_ROLE_MAPPING_RULE
@@ -650,10 +655,7 @@ class ProjectSetupOut(BaseModel):
     next_action: str
 
 
-class ProjectSetupRepository:
-    def __init__(self, session: Session) -> None:
-        self._s = session
-
+class ProjectSetupRepository(BaseRepository):
     def managed_admissions(
         self,
         *,

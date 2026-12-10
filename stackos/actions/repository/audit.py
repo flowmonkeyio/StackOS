@@ -28,6 +28,7 @@ from stackos.db.models import (
     Artifact,
     DurableActionJob,
     IdempotencyKey,
+    Project,
 )
 from stackos.generated_inventory import (
     generated_action_audit_key,
@@ -515,9 +516,17 @@ class ActionAuditMixin:
         already have started.  Its own recovery marks that item unknown-hold;
         the generic background reconciler must not finalize the parent first.
         """
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
+        )
+
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
         self.reconcile_durable_action_jobs()
         durable_action_call_ids = select(DurableActionJob.action_call_id)
-        result = self._s.execute(
+        stmt = (
             update(ActionCall)
             .where(
                 ActionCall.status == ActionCallStatus.RUNNING,  # type: ignore[arg-type]
@@ -530,6 +539,10 @@ class ActionAuditMixin:
                 completed_at=utcnow(),
             )
         )
+        if principal is not None or sys_env is not None:
+            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            stmt = stmt.where(col(ActionCall.project_id).in_(scoped_projects))
+        result = self._s.execute(stmt)
         count = int(result.rowcount or 0)
         self._s.commit()
         return count

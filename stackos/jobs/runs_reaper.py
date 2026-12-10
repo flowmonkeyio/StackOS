@@ -22,6 +22,13 @@ from collections.abc import Callable
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
+from stackos.config import Settings
+from stackos.db.connection import engine_server_environment_id
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    resolve_session_and_context,
+)
 from stackos.logging import get_logger
 from stackos.repositories.runs import RunRepository
 
@@ -44,22 +51,53 @@ async def reap_orphaned_runs(
     each job firing has its own transaction boundary.
     """
     with session_factory() as session:
-        repo = RunRepository(session)
-        reaped = repo.reap_stale(stale_after_seconds=stale_after_seconds)
-    if reaped:
-        _log.info("jobs.reaper.reaped_orphans", count=reaped)
+        _, ctx = resolve_session_and_context(session)
+        if ctx is not None:
+            with bind_execution_context(ctx):
+                repo = RunRepository(ctx)
+                reaped = repo.reap_stale(stale_after_seconds=stale_after_seconds)
+                if reaped:
+                    _log.info("jobs.reaper.reaped_orphans", count=reaped)
+        else:
+            repo = RunRepository(session)
+            reaped = repo.reap_stale(stale_after_seconds=stale_after_seconds)
+            if reaped:
+                _log.info("jobs.reaper.reaped_orphans", count=reaped)
     return {"reaped": reaped}
 
 
-def make_session_factory(engine: Engine) -> Callable[[], Session]:
-    """Return a no-arg callable that opens a fresh session.
+def make_session_factory(
+    engine: Engine,
+    *,
+    settings: Settings | None = None,
+) -> Callable[[], Session]:
+    """Return a no-arg callable that opens a fresh session with explicit system context.
 
     APScheduler can't pickle a ``Session`` so we close over the engine
     instead and open one lazily inside the job body.
     """
 
     def _factory() -> Session:
-        return Session(engine)
+        session = Session(engine)
+        env_id = (
+            settings.environment_id
+            if settings is not None and settings.process_role == "server"
+            else None
+        ) or engine_server_environment_id(engine)
+        if env_id is not None:
+            ExecutionContext.for_system(
+                purpose="runs_reaper",
+                process_role="server",
+                environment_id=env_id,
+                surface="scheduler",
+            ).with_session(session)
+        else:
+            ExecutionContext.for_system(
+                purpose="runs_reaper",
+                process_role="standalone",
+                surface="scheduler",
+            ).with_session(session)
+        return session
 
     return _factory
 

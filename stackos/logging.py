@@ -107,16 +107,68 @@ def _inject_contextvars(
     _name: str,
     event_dict: structlog.types.EventDict,
 ) -> structlog.types.EventDict:
-    """Add request, run and project correlation to every log entry when set."""
+    """Add request/trace, execution context, run and project correlation when active.
+
+    Attaches nothing when invoked outside an active request or execution context.
+    """
+    ec_mod = sys.modules.get("stackos.execution_context")
+    exec_ctx = ec_mod.execution_context_var.get() if ec_mod is not None else None
+    mcp_mod = sys.modules.get("stackos.mcp.context")
+    mcp_ctx = mcp_mod.mcp_context_var.get() if mcp_mod is not None else None
+    if exec_ctx is None and mcp_ctx is not None:
+        exec_ctx = getattr(mcp_ctx, "execution_context", None)
+
     rid = run_id_var.get()
-    pid = project_id_var.get()
+    if rid is None and exec_ctx is not None and exec_ctx.run_id is not None:
+        rid = str(exec_ctx.run_id)
+    elif rid is None and mcp_ctx is not None and mcp_ctx.run_id is not None:
+        rid = str(mcp_ctx.run_id)
     if rid is not None:
         event_dict.setdefault("run_id", rid)
+
+    pid = project_id_var.get()
+    if pid is None and exec_ctx is not None and exec_ctx.project_id is not None:
+        pid = exec_ctx.project_id
+    elif pid is None and mcp_ctx is not None and type(mcp_ctx.project_id) is int:
+        pid = mcp_ctx.project_id
     if pid is not None:
         event_dict.setdefault("project_id", pid)
+
     request_id = request_id_var.get()
+    trace_id: str | None = None
+    if exec_ctx is not None:
+        trace_id = exec_ctx.trace_id
+    elif mcp_ctx is not None:
+        trace_id = mcp_ctx.trace_id
+    if request_id is None:
+        request_id = trace_id
+    if trace_id is None:
+        trace_id = request_id
     if request_id is not None:
         event_dict["request_id"] = request_id
+    if trace_id is not None:
+        event_dict["trace_id"] = trace_id
+
+    if exec_ctx is not None:
+        actor = exec_ctx.actor
+        event_dict.setdefault("actor_kind", actor.kind)
+        if actor.environment_id is not None:
+            event_dict.setdefault("environment_id", actor.environment_id)
+        if actor.user_id is not None:
+            event_dict.setdefault("user_id", actor.user_id)
+        if actor.connection_id is not None:
+            event_dict.setdefault("connection_id", actor.connection_id)
+        event_dict.setdefault("surface", exec_ctx.surface)
+    elif mcp_ctx is not None:
+        principal = getattr(mcp_ctx, "principal", None)
+        if principal is not None:
+            event_dict.setdefault("environment_id", principal.environment_id)
+            event_dict.setdefault("user_id", principal.user_id)
+        extras = getattr(mcp_ctx, "extras", None)
+        surface = extras.get("surface") if isinstance(extras, dict) else None
+        if isinstance(surface, str):
+            event_dict.setdefault("surface", surface)
+
     return event_dict
 
 

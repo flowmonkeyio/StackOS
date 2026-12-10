@@ -364,10 +364,17 @@ def _bound_session_factory(
         return base_factory
 
     def factory() -> Session:
+        from stackos.execution_context import ExecutionContext
+
         bound = base_factory()
         if principal is not None:
-            bound.info["user_principal"] = principal
-        if server_environment_id is not None:
+            env_id = server_environment_id or principal.environment_id
+            ExecutionContext.for_verified_user(
+                user_id=principal.user_id,
+                environment_id=env_id,
+                surface="worker",
+            ).with_session(bound)
+        elif server_environment_id is not None:
             bound.info["server_environment_id"] = server_environment_id
         return bound
 
@@ -413,7 +420,9 @@ def abort_run_plan(
                 for ticket in snapshot.tickets
                 for phase in ("delivery", "review")
                 for receipt in [
-                    (ticket.completion_evidence_json or {}).get("automatic_delivery", {}).get(phase)
+                    (getattr(ticket, "completion_evidence_json", None) or {})
+                    .get("automatic_delivery", {})
+                    .get(phase)
                 ]
             )
             expected = expected or bool(
@@ -608,7 +617,7 @@ def _upgrade_authority_digest(session, task, state):
             for row in session.exec(
                 select(ApprovalRequest)
                 .where(ApprovalRequest.run_plan_id == plan.id)
-                .order_by(ApprovalRequest.id)
+                .order_by(col(ApprovalRequest.id))
             ).all()
         ]
     if state.get("ticket_key"):
@@ -619,7 +628,7 @@ def _upgrade_authority_digest(session, task, state):
         )
         value["ticket_context"] = ticket.context_json
         value["ticket_contract"] = ticket.definition_of_done_json
-        if ticket.run_plan_step_id is not None:
+        if ticket.run_plan_step_id is not None and ticket.run_plan_id is not None:
             plan = RunPlanRepository(session).get(ticket.run_plan_id, project_id=task.project_id)
             step = next(s for s in plan.steps if s.id == ticket.run_plan_step_id)
             if (
@@ -720,7 +729,7 @@ def prepare_managed_upgrade(
                     col(TrackerTask.metadata_json)["delivery"]["status"]
                     .as_string()
                     .in_(("queued", "running")),
-                    TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+                    col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                 )
             ).all()
             if unknown := uncheckpointed_invocations(
@@ -1138,7 +1147,7 @@ def _validate_upgrade_checkpoint(
         if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
             archive_candidate(str(directory), evidence["candidate"])
         role = state.get("agent_assignments", {}).get(checkpoint["ticket_key"], "delivery_agent")
-        if ticket.status != TrackerItemStatus.IN_PROGRESS or ticket.blocked_by:
+        if ticket is None or ticket.status != TrackerItemStatus.IN_PROGRESS or ticket.blocked_by:
             raise ValidationError("Checkpoint ticket prerequisites or lifecycle changed")
         mirror = _workflow_step(RunPlanRepository(session), state, ticket) is not None
         selected_role = role if mirror or phase == "delivery" else "review_agent"
@@ -1351,7 +1360,7 @@ def finish_managed_upgrade(
                             .brief(project_id=task.project_id, ticket_key=checkpoint["ticket_key"])
                             .ticket
                         )
-                        completion = deepcopy(ticket.completion_evidence_json)
+                        completion = deepcopy(ticket.completion_evidence_json or {})
                         completion["automatic_delivery"] = evidence
                         TrackerRepository(session).update_ticket(
                             project_id=task.project_id,
@@ -1975,11 +1984,27 @@ def connection_execution_state(session: Session, connection, exchange) -> dict:
         return observed
 
 
-def mark_interrupted_connected_deliveries(session: Session) -> int:
+def mark_interrupted_connected_deliveries(session_or_ctx: Session | Any) -> int:
     """Startup fences lost controllers; it does not infer or change agent outcomes."""
-    repo = TrackerRepository(session)
+    from stackos.db.models import Project
+    from stackos.execution_context import resolve_session_and_context
+    from stackos.repositories.project_access import (
+        project_owner_filter,
+        system_environment_id,
+        user_principal,
+    )
+
+    session, _ctx = resolve_session_and_context(session_or_ctx)
+    principal = user_principal(session_or_ctx)
+    sys_env = system_environment_id(session_or_ctx)
+    repo = TrackerRepository(session_or_ctx)
+    stmt = select(TrackerTask)
+    if principal is not None or sys_env is not None:
+        stmt = stmt.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
+            project_owner_filter(session_or_ctx)
+        )
     changed = 0
-    for task in session.exec(select(TrackerTask)).all():
+    for task in session.exec(stmt).all():
         state = (task.metadata_json or {}).get("delivery", {})
         if state.get("connection_id") and state.get("status") in {"queued", "running"}:
             _update_delivery(
@@ -3778,7 +3803,7 @@ def continue_delivery(*, session_factory, scheduler):
                 .as_string()
                 .in_(("queued", "running")),
             )
-            .order_by(TrackerTask.id)
+            .order_by(col(TrackerTask.id))
         ).all()
         for task in tasks:
             _continue_delivery_task(session, task, scheduler, event="daemon_start")
@@ -3871,11 +3896,17 @@ def delivery_capacity(
         }
 
 
-def _reserve_delivery(session_factory, scheduler):
+def _reserve_delivery(
+    session_factory: Callable[[], Session], scheduler: BaseScheduler
+) -> tuple[int, str, dict[str, Any], Any] | None:
     """Reserve one slot under the existing launch lock, before job registration."""
     from stackos.auth import UserPrincipal
     from stackos.db.models import Project
-    from stackos.repositories.project_access import project_owner_filter, user_principal
+    from stackos.repositories.project_access import (
+        project_owner_filter,
+        system_environment_id,
+        user_principal,
+    )
     from stackos.repositories.projects import ProjectRepository
 
     with managed_launch_lock, session_factory() as session:
@@ -3887,15 +3918,16 @@ def _reserve_delivery(session_factory, scheduler):
             row["project_id"]: row for row in delivery_capacity(session, scheduler)["projects"]
         }
         principal = user_principal(session)
+        sys_env = system_environment_id(session)
         query = (
             select(TrackerTask)
             .where(
                 col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string() == identity,
                 col(TrackerTask.metadata_json)["delivery"]["status"].as_string() == "queued",
             )
-            .order_by(TrackerTask.id)
+            .order_by(col(TrackerTask.id))
         )
-        if principal is not None:
+        if principal is not None or sys_env is not None:
             query = query.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
                 project_owner_filter(session)
             )
@@ -3939,7 +3971,7 @@ def _reserve_delivery(session_factory, scheduler):
                     )
                     continue
                 owner_principal = UserPrincipal(project.owner_user_id, project.environment_id)
-            changes = {"slot_reserved": True}
+            changes: dict[str, Any] = {"slot_reserved": True}
             checkpoint = state.get("upgrade_checkpoint") or {}
             if checkpoint.get("status") == "consumed" and checkpoint.get(
                 "continuation_handoff_id"
@@ -4053,7 +4085,9 @@ def release_delivery(*, session_factory, scheduler, project_id, task_key, handof
     _request_delivery_drain(session_factory, scheduler)
 
 
-def _request_delivery_drain(session_factory, scheduler):
+def _request_delivery_drain(
+    session_factory: Callable[[], Session], scheduler: BaseScheduler
+) -> None:
     try:
         request = getattr(scheduler, "task_delivery_drain", None)
         if request is not None:
@@ -4062,12 +4096,15 @@ def _request_delivery_drain(session_factory, scheduler):
             request()
         else:
             drain_delivery(session_factory=session_factory, scheduler=scheduler)
-    except Exception:
+    except Exception as exc:
         # Registration failure is already persisted on the waiting task. It
         # cannot invalidate the caller's completed retirement/cancellation.
-        import logging
+        from stackos.logging import get_logger
 
-        logging.getLogger(__name__).exception("Queued task registration failed after retirement")
+        get_logger("stackos.delivery").error(
+            "delivery.drain.registration_failed",
+            error_type=type(exc).__name__,
+        )
 
 
 def missed_delivery_job(event, *, session_factory, scheduler):

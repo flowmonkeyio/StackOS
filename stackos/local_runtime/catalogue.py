@@ -22,6 +22,8 @@ from stackos.cli.server_session import (
     parse_catalogue_artifact_file_path,
 )
 from stackos.config import Settings
+from stackos.logging import request_id_var
+from stackos.validation_errors import is_safe_request_id
 
 CLIENT_MODE = "desktop-catalogue"
 AUTH_PATH = "/api/v1/auth/"
@@ -40,6 +42,18 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _require_single_csrf(request: Request) -> None:
     if len(request.headers.getlist("x-csrf-token")) != 1:
         raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
+
+
+def _inbound_correlation_id(request: Request) -> str | None:
+    csrf = request.headers.get("x-csrf-token")
+    for header_name in ("x-trace-id", "x-request-id"):
+        values = request.headers.getlist(header_name)
+        if len(values) != 1:
+            continue
+        candidate = values[0]
+        if is_safe_request_id(candidate) and (not csrf or csrf not in candidate):
+            return candidate
+    return None
 
 
 def mount_catalogue(app: FastAPI, settings: Settings) -> None:
@@ -119,7 +133,13 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 return denied(403, "caller_credentials_denied")
             if request.url.path != "/api/v1/projects" and request.url.query:
                 return denied(400, "query_not_available")
-        response = await call_next(request)
+        inbound_id = _inbound_correlation_id(request)
+        token = request_id_var.set(inbound_id) if inbound_id is not None else None
+        try:
+            response = await call_next(request)
+        finally:
+            if token is not None:
+                request_id_var.reset(token)
         response.headers.update(headers)
         return response
 

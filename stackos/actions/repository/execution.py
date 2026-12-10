@@ -9,7 +9,7 @@ import json
 import math
 import re
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +28,10 @@ from stackos.actions.manifest import ExecutableActionManifest
 from stackos.artifacts import redact_secret_text
 from stackos.auth_providers import AuthRepository, ResolvedCredential
 from stackos.config import Settings
-from stackos.db.models import ActionCall, ActionCallStatus
+from stackos.db.connection import engine_server_environment_id
+from stackos.db.models import ActionCall, ActionCallStatus, Project
+from stackos.execution_context import ExecutionContext, bind_execution_context
+from stackos.mcp.errors import ToolNotGrantedError
 from stackos.repositories.base import ConflictError, Envelope, ValidationError
 from stackos.repositories.projects import IntegrationBudgetRepository
 from stackos.repositories.provider_refs import ProviderObjectReferenceRepository
@@ -549,6 +552,10 @@ class ActionExecutionMixin:
                 connectors = self._connectors
                 asset_dir = self._asset_dir
                 action_call_id = row.id
+                caller_ctx = getattr(self, "_ctx", None) or self._s.info.get("execution_context")
+                if not isinstance(caller_ctx, ExecutionContext):
+                    caller_ctx = None
+                caller_principal = self._s.info.get("user_principal")
                 BACKGROUND_ACTION_TASKS.start(
                     action_call_id,
                     lambda report: _execute_background_action(
@@ -559,6 +566,8 @@ class ActionExecutionMixin:
                         prepared=prepared,
                         action_call_id=action_call_id,
                         progress_callback=report,
+                        execution_context=caller_ctx,
+                        caller_principal=caller_principal,
                     ),
                 )
             return Envelope(
@@ -1183,39 +1192,77 @@ async def _execute_background_action(
     prepared: _PreparedActionExecution,
     action_call_id: int,
     progress_callback: ActionProgressCallback,
+    execution_context: ExecutionContext | None = None,
+    caller_principal: Any = None,
 ) -> None:
     with Session(bind) as session:
-        repository = repository_type(session, connectors=connectors, asset_dir=asset_dir)
-        try:
-            await repository._execute_prepared(
-                prepared,
-                action_call_id=action_call_id,
-                progress_callback=progress_callback,
+        server_env = engine_server_environment_id(bind)
+        bg_ctx: ExecutionContext | None = None
+        if server_env is not None:
+            principal = (
+                execution_context.actor.principal
+                if execution_context is not None
+                else caller_principal
             )
-        except ConflictError:
-            return
-        except Exception:
-            with suppress(ConflictError):
-                repository._record_call(
-                    project_id=prepared.project_id,
-                    manifest=prepared.manifest,
-                    credential=None,
-                    credential_ref=prepared.credential_ref,
-                    run_id=prepared.run_id,
-                    run_plan_id=prepared.run_plan_id,
-                    run_plan_step_id=prepared.run_plan_step_id,
-                    idempotency_key=prepared.idempotency_key,
-                    request_json=prepared.payload,
-                    provider_context_json=prepared.provider_context_for_audit,
-                    response_json={"outcome_unknown": True, "retry_safe": False},
-                    metadata_json=prepared.metadata_json,
-                    status=ActionCallStatus.FAILED,
-                    dry_run=False,
-                    cost_cents=prepared.estimated_cost_cents,
-                    duration_ms=None,
-                    error="background-action-worker-failed",
+            project = session.get(Project, prepared.project_id)
+            if (
+                principal is None
+                or project is None
+                or project.owner_user_id != principal.user_id
+                or project.environment_id != server_env
+                or principal.environment_id != server_env
+            ):
+                raise ToolNotGrantedError("verified environment principal required")
+            bg_ctx = ExecutionContext.for_verified_user(
+                user_id=principal.user_id,
+                environment_id=server_env,
+                trace_id=execution_context.trace_id if execution_context is not None else None,
+                surface="worker",
+                project_id=prepared.project_id,
+                run_id=prepared.run_id,
+            ).with_session(session)
+        elif execution_context is not None:
+            bg_ctx = execution_context.with_scope(
+                project_id=prepared.project_id,
+                run_id=prepared.run_id,
+            ).with_session(session)
+        repository = repository_type(
+            bg_ctx if bg_ctx is not None else session,
+            connectors=connectors,
+            asset_dir=asset_dir,
+        )
+        context_mgr = bind_execution_context(bg_ctx) if bg_ctx is not None else nullcontext()
+        with context_mgr:
+            try:
+                await repository._execute_prepared(
+                    prepared,
                     action_call_id=action_call_id,
+                    progress_callback=progress_callback,
                 )
+            except ConflictError:
+                return
+            except Exception:
+                with suppress(ConflictError):
+                    repository._record_call(
+                        project_id=prepared.project_id,
+                        manifest=prepared.manifest,
+                        credential=None,
+                        credential_ref=prepared.credential_ref,
+                        run_id=prepared.run_id,
+                        run_plan_id=prepared.run_plan_id,
+                        run_plan_step_id=prepared.run_plan_step_id,
+                        idempotency_key=prepared.idempotency_key,
+                        request_json=prepared.payload,
+                        provider_context_json=prepared.provider_context_for_audit,
+                        response_json={"outcome_unknown": True, "retry_safe": False},
+                        metadata_json=prepared.metadata_json,
+                        status=ActionCallStatus.FAILED,
+                        dry_run=False,
+                        cost_cents=prepared.estimated_cost_cents,
+                        duration_ms=None,
+                        error="background-action-worker-failed",
+                        action_call_id=action_call_id,
+                    )
 
 
 def _effective_durable_pacing(

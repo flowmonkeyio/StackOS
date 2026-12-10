@@ -15,16 +15,27 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy.exc import UnboundExecutionError
 from sqlmodel import Session
 
 from stackos.actions.connectors import ActionConnectorError, ActionConnectorRegistry
 from stackos.actions.repository import ActionRepository
 from stackos.actions.repository.durable_artifacts import validate_durable_action_artifact_pins
 from stackos.artifacts import redact_secret_text
-from stackos.db.models import ActionCall
+from stackos.db.connection import engine_server_environment_id
+from stackos.db.models import ActionCall, Project
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    normalize_trace_id,
+)
+from stackos.logging import get_logger
+from stackos.mcp.errors import ToolNotGrantedError
 from stackos.repositories.base import ConflictError, NotFoundError
 from stackos.repositories.secrets import PayloadSecretRepository
 from stackos.secret_refs import materialize_secret_refs, redact_secret_values
+
+_log = get_logger("stackos.actions.durable")
 
 
 class DurableActionDispatcher:
@@ -75,7 +86,9 @@ class DurableActionDispatcher:
             return
         self._stopped.clear()
         with self._session_factory() as session:
-            self._repo(session).reconcile_durable_action_jobs()
+            ctx = self._bind_system_session(session, purpose="durable_action_reconcile")
+            with bind_execution_context(ctx):
+                self._repo(ctx).reconcile_durable_action_jobs()
         self._task = asyncio.create_task(self._run(), name="stackos-durable-action-dispatch")
 
     async def stop(self) -> None:
@@ -100,7 +113,9 @@ class DurableActionDispatcher:
             # item guard. The durable lease still needs an explicit unknown
             # transition before the daemon reports itself stopped.
             with self._session_factory() as session:
-                self._repo(session).reconcile_durable_action_jobs()
+                ctx = self._bind_system_session(session, purpose="durable_action_cancel")
+                with bind_execution_context(ctx):
+                    self._repo(ctx).reconcile_durable_action_jobs()
 
     async def _run(self) -> None:
         while not self._stopped.is_set():
@@ -114,7 +129,9 @@ class DurableActionDispatcher:
                 # require a daemon restart before the operator can inspect it.
                 await self._cancel_inflight()
                 with suppress(Exception), self._session_factory() as session:
-                    self._repo(session).reconcile_durable_action_jobs()
+                    ctx = self._bind_system_session(session, purpose="durable_action_recover")
+                    with bind_execution_context(ctx):
+                        self._repo(ctx).reconcile_durable_action_jobs()
             try:
                 interval = self._poll_interval_seconds if self._had_due_jobs else 0.5
                 await asyncio.wait_for(self._stopped.wait(), timeout=interval)
@@ -131,21 +148,39 @@ class DurableActionDispatcher:
 
         scan_now = _as_naive_utc(now)
         with self._session_factory() as session:
-            repo = ActionRepository(session, connectors=self._connectors, asset_dir=self._asset_dir)
-            repo.expire_durable_action_jobs(now=scan_now)
-            jobs = repo.list_dispatchable_durable_action_jobs(now=scan_now, limit=self._job_limit)
+            scan_ctx = self._bind_system_session(session, purpose="durable_action_scan")
+            with bind_execution_context(scan_ctx):
+                repo = ActionRepository(
+                    scan_ctx, connectors=self._connectors, asset_dir=self._asset_dir
+                )
+                repo.expire_durable_action_jobs(now=scan_now)
+                jobs = repo.list_dispatchable_durable_action_jobs(
+                    now=scan_now, limit=self._job_limit
+                )
         self._had_due_jobs = bool(jobs)
         attempted = 0
         for job in jobs:
             if len(self._inflight) >= self._max_inflight:
                 break
             claim_now = _transition_now(now)
-            item = self._claim_one(
-                job_id=job.id,
-                project_id=job.project_id,
-                now=claim_now,
-                pacing=job.pacing_json,
-            )
+            item_trace_id = normalize_trace_id(None)
+            try:
+                item = self._claim_one(
+                    job_id=job.id,
+                    project_id=job.project_id,
+                    now=claim_now,
+                    pacing=job.pacing_json,
+                    trace_id=item_trace_id,
+                )
+            except ToolNotGrantedError:
+                _log.warning(
+                    "durable_action.claim.denied",
+                    project_id=job.project_id,
+                    job_id=job.id,
+                    action_call_id=job.action_call_id,
+                    trace_id=item_trace_id,
+                )
+                continue
             if item is None:
                 continue
             attempted += 1
@@ -158,6 +193,7 @@ class DurableActionDispatcher:
                     credential_ref=job.credential_ref,
                     item=item,
                     now=now,
+                    trace_id=item_trace_id,
                 ),
                 name=f"stackos-durable-item-{item.id}",
             )
@@ -168,6 +204,7 @@ class DurableActionDispatcher:
         return attempted
 
     async def _dispatch_with_guard(self, **kwargs: Any) -> None:
+        trace_id: str = kwargs.get("trace_id") or normalize_trace_id(None)
         try:
             await self._dispatch_item(**kwargs)
         except asyncio.CancelledError:
@@ -177,6 +214,7 @@ class DurableActionDispatcher:
                 attempt_ref=_required_attempt_ref(kwargs["item"].attempt_ref),
                 reason="dispatcher-stopped-during-provider-effect",
                 now=_transition_now(kwargs["now"]),
+                trace_id=trace_id,
             )
             raise
         except Exception as exc:
@@ -186,6 +224,7 @@ class DurableActionDispatcher:
                 attempt_ref=_required_attempt_ref(kwargs["item"].attempt_ref),
                 reason=_safe_error(str(exc), ()),
                 now=_transition_now(kwargs["now"]),
+                trace_id=trace_id,
             )
 
     def _claim_one(
@@ -195,20 +234,23 @@ class DurableActionDispatcher:
         job_id: int,
         now: datetime | None,
         pacing: dict[str, float],
+        trace_id: str | None = None,
     ) -> Any | None:
         account_interval = float(pacing.get("account_interval_seconds", 1.0))
         destination_interval = float(pacing.get("destination_interval_seconds", 1.0))
         with self._session_factory() as session:
-            items = self._repo(session).claim_durable_action_items(
-                project_id=project_id,
-                job_id=job_id,
-                now=now,
-                limit=1,
-                lease_seconds=self._lease_seconds,
-                account_interval_seconds=account_interval,
-                destination_interval_seconds=destination_interval,
-                overlap_account_leases=True,
-            )
+            owner_ctx = self._bind_owner_session(session, project_id=project_id, trace_id=trace_id)
+            with bind_execution_context(owner_ctx):
+                items = self._repo(owner_ctx).claim_durable_action_items(
+                    project_id=project_id,
+                    job_id=job_id,
+                    now=now,
+                    limit=1,
+                    lease_seconds=self._lease_seconds,
+                    account_interval_seconds=account_interval,
+                    destination_interval_seconds=destination_interval,
+                    overlap_account_leases=True,
+                )
         return items[0] if items else None
 
     async def _dispatch_item(
@@ -221,89 +263,101 @@ class DurableActionDispatcher:
         credential_ref: str,
         item: Any,
         now: datetime | None,
+        trace_id: str | None = None,
     ) -> None:
         attempt_ref = _required_attempt_ref(item.attempt_ref)
+        item_trace_id = normalize_trace_id(trace_id)
         entered_connector = False
         pause_remaining_reason = None
         sensitive_values: tuple[str, ...] = ()
         try:
             with self._session_factory() as session:
-                repo = self._repo(session)
-                validate_durable_action_artifact_pins(
+                owner_ctx = self._bind_owner_session(
                     session,
                     project_id=project_id,
-                    job_id=job_id,
-                    asset_dir=self._asset_dir,
-                )
-                call = session.get(ActionCall, action_call_id)
-                if call is None or call.project_id != project_id:
-                    raise NotFoundError(
-                        f"action call {action_call_id} not found for project {project_id}"
-                    )
-                manifest, _provider_config = repo._manifest_with_provider_config(
-                    action_ref=action_ref,
-                    plugin_slug=None,
-                    action_key=None,
-                    project_id=project_id,
-                    credential_ref=credential_ref,
-                )
-                credential = await repo._resolve_credential(
-                    project_id=project_id,
-                    manifest=manifest,
-                    credential_ref=credential_ref,
-                )
-                materialized_input, sensitive_values = materialize_secret_refs(
-                    item.input_json,
-                    resolve=lambda secret_ref: PayloadSecretRepository(session).resolve(
-                        project_id=project_id,
-                        secret_ref=secret_ref,
-                    ),
-                )
-
-                def progress_callback(progress_json: dict[str, Any]) -> None:
-                    self._record_progress(
-                        project_id=project_id,
-                        item_id=item.id,
-                        attempt_ref=attempt_ref,
-                        progress_json=redact_secret_values(progress_json, sensitive_values),
-                    )
-
-                connector = self._connectors.get(manifest.connector_key or "")
-                request = repo._connector_request(
-                    project_id=project_id,
-                    manifest=manifest,
-                    input_json=materialized_input,
-                    provider_context_json=dict(call.provider_context_json or {}),
-                    credential=credential,
-                    dry_run=False,
-                    idempotency_key=attempt_ref,
-                    progress_callback=progress_callback,
                     action_call_id=action_call_id,
-                    attempt_ref=attempt_ref,
-                    correlation_ref=item.correlation_ref,
-                    delivery_item_id=item.id,
+                    trace_id=item_trace_id,
                 )
-                # Preparation can yield while controls or the exact claim change.
-                # Keep this fresh check after all preparation, with no await before execute.
-                try:
-                    repo.validate_durable_action_entry(
+                with bind_execution_context(owner_ctx):
+                    repo = self._repo(owner_ctx)
+                    validate_durable_action_artifact_pins(
+                        session,
                         project_id=project_id,
                         job_id=job_id,
-                        item_id=item.id,
-                        attempt_ref=attempt_ref,
-                        now=_transition_now(now),
+                        asset_dir=self._asset_dir,
                     )
-                except (ConflictError, NotFoundError) as exc:
-                    pause_remaining_reason = str(exc)
-                    raise
+                    call = session.get(ActionCall, action_call_id)
+                    if call is None or call.project_id != project_id:
+                        raise NotFoundError(
+                            f"action call {action_call_id} not found for project {project_id}"
+                        )
+                    manifest, _provider_config = repo._manifest_with_provider_config(
+                        action_ref=action_ref,
+                        plugin_slug=None,
+                        action_key=None,
+                        project_id=project_id,
+                        credential_ref=credential_ref,
+                    )
+                    credential = await repo._resolve_credential(
+                        project_id=project_id,
+                        manifest=manifest,
+                        credential_ref=credential_ref,
+                    )
+                    materialized_input, sensitive_values = materialize_secret_refs(
+                        item.input_json,
+                        resolve=lambda secret_ref: PayloadSecretRepository(owner_ctx).resolve(
+                            project_id=project_id,
+                            secret_ref=secret_ref,
+                        ),
+                    )
+
+                    def progress_callback(progress_json: dict[str, Any]) -> None:
+                        self._record_progress(
+                            project_id=project_id,
+                            item_id=item.id,
+                            attempt_ref=attempt_ref,
+                            progress_json=redact_secret_values(progress_json, sensitive_values),
+                            trace_id=item_trace_id,
+                        )
+
+                    connector = self._connectors.get(manifest.connector_key or "")
+                    request = repo._connector_request(
+                        project_id=project_id,
+                        manifest=manifest,
+                        input_json=materialized_input,
+                        provider_context_json=dict(call.provider_context_json or {}),
+                        credential=credential,
+                        dry_run=False,
+                        idempotency_key=attempt_ref,
+                        progress_callback=progress_callback,
+                        action_call_id=action_call_id,
+                        attempt_ref=attempt_ref,
+                        correlation_ref=item.correlation_ref,
+                        delivery_item_id=item.id,
+                    )
+                    # Preparation can yield while controls or the exact claim change.
+                    # Keep this fresh check after all preparation, with no await before execute.
+                    try:
+                        repo.validate_durable_action_entry(
+                            project_id=project_id,
+                            job_id=job_id,
+                            item_id=item.id,
+                            attempt_ref=attempt_ref,
+                            now=_transition_now(now),
+                        )
+                    except (ConflictError, NotFoundError) as exc:
+                        pause_remaining_reason = str(exc)
+                        raise
             entered_connector = True
-            result = await connector.execute(request)
+            with bind_execution_context(owner_ctx):
+                result = await connector.execute(request)
             self._complete(
                 project_id=project_id,
                 item_id=item.id,
                 attempt_ref=attempt_ref,
                 result_json=redact_secret_values(result.output_json, sensitive_values),
                 now=_transition_now(now),
+                trace_id=item_trace_id,
             )
         except ActionConnectorError as exc:
             output = redact_secret_values(exc.output_json, sensitive_values)
@@ -316,6 +370,7 @@ class DurableActionDispatcher:
                     reason=safe_error,
                     result_json=output,
                     now=_transition_now(now),
+                    trace_id=item_trace_id,
                 )
                 return
             retry_after = _retry_after_seconds(output)
@@ -332,6 +387,7 @@ class DurableActionDispatcher:
                     result_json=output,
                     retry_scope=retry_scope,
                     now=transition_now,
+                    trace_id=item_trace_id,
                 )
                 return
             self._fail(
@@ -350,6 +406,7 @@ class DurableActionDispatcher:
                 ),
                 cooldown_scope=retry_scope,
                 now=transition_now,
+                trace_id=item_trace_id,
             )
         except asyncio.CancelledError:
             raise
@@ -361,8 +418,18 @@ class DurableActionDispatcher:
                     attempt_ref=attempt_ref,
                     reason=_safe_error(str(exc), sensitive_values),
                     now=_transition_now(now),
+                    trace_id=item_trace_id,
                 )
                 return
+            if isinstance(exc, ToolNotGrantedError):
+                _log.warning(
+                    "durable_action.dispatch.denied",
+                    project_id=project_id,
+                    job_id=job_id,
+                    action_call_id=action_call_id,
+                    trace_id=item_trace_id,
+                    error_type=type(exc).__name__,
+                )
             self._fail(
                 project_id=project_id,
                 item_id=item.id,
@@ -371,6 +438,7 @@ class DurableActionDispatcher:
                 result_json={"provider_executed": False, "retry_safe": True},
                 pause_remaining_reason=pause_remaining_reason,
                 now=_transition_now(now),
+                trace_id=item_trace_id,
             )
 
     def _record_progress(
@@ -380,30 +448,54 @@ class DurableActionDispatcher:
         item_id: int,
         attempt_ref: str,
         progress_json: dict[str, Any],
+        trace_id: str | None = None,
     ) -> None:
         with self._session_factory() as session:
-            self._repo(session).record_durable_action_item_progress(
+            owner_ctx = self._bind_owner_session(session, project_id=project_id, trace_id=trace_id)
+            self._repo(owner_ctx).record_durable_action_item_progress(
                 project_id=project_id,
                 item_id=item_id,
                 attempt_ref=attempt_ref,
                 progress_json=progress_json,
             )
 
-    def _complete(self, **kwargs: Any) -> None:
+    def _complete(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
         with self._session_factory() as session:
-            self._repo(session).complete_durable_action_item(**kwargs)
+            owner_ctx = self._bind_owner_session(
+                session, project_id=kwargs["project_id"], trace_id=trace_id
+            )
+            self._repo(owner_ctx).complete_durable_action_item(**kwargs)
 
-    def _defer(self, **kwargs: Any) -> None:
+    def _defer(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
         with self._session_factory() as session:
-            self._repo(session).defer_durable_action_item(**kwargs)
+            owner_ctx = self._bind_owner_session(
+                session, project_id=kwargs["project_id"], trace_id=trace_id
+            )
+            self._repo(owner_ctx).defer_durable_action_item(**kwargs)
 
-    def _fail(self, **kwargs: Any) -> None:
+    def _fail(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
         with self._session_factory() as session:
-            self._repo(session).fail_durable_action_item(**kwargs)
+            ctx = self._bind_owner_or_same_env_system_session(
+                session,
+                project_id=kwargs["project_id"],
+                trace_id=trace_id,
+                purpose="durable_action_fail",
+            )
+            if ctx is None:
+                return
+            self._repo(ctx).fail_durable_action_item(**kwargs)
 
-    def _hold_unknown(self, **kwargs: Any) -> None:
+    def _hold_unknown(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
         with self._session_factory() as session:
-            repo = self._repo(session)
+            ctx = self._bind_owner_or_same_env_system_session(
+                session,
+                project_id=kwargs["project_id"],
+                trace_id=trace_id,
+                purpose="durable_action_hold_unknown",
+            )
+            if ctx is None:
+                return
+            repo = self._repo(ctx)
             try:
                 repo.hold_durable_action_item_unknown(**kwargs)
             except (ConflictError, NotFoundError):
@@ -411,8 +503,99 @@ class DurableActionDispatcher:
                 # the authoritative receipt; never overwrite it.
                 return
 
-    def _repo(self, session: Session) -> ActionRepository:
-        return ActionRepository(session, connectors=self._connectors, asset_dir=self._asset_dir)
+    def _server_env_id(self, session: Session) -> str | None:
+        try:
+            bind = session.get_bind()
+        except UnboundExecutionError:
+            bind = None
+        env_id = engine_server_environment_id(bind)
+        if env_id is not None:
+            return env_id
+        raw = session.info.get("server_environment_id")
+        return raw if isinstance(raw, str) and raw else None
+
+    def _bind_system_session(
+        self,
+        session: Session,
+        *,
+        purpose: str,
+        trace_id: str | None = None,
+    ) -> ExecutionContext:
+        env_id = self._server_env_id(session)
+        if env_id is not None:
+            return ExecutionContext.for_system(
+                purpose=purpose,
+                process_role="server",
+                environment_id=env_id,
+                trace_id=trace_id,
+                surface="worker",
+            ).with_session(session)
+        return ExecutionContext.for_system(
+            purpose=purpose,
+            process_role="standalone",
+            trace_id=trace_id,
+            surface="worker",
+        ).with_session(session)
+
+    def _bind_owner_session(
+        self,
+        session: Session,
+        *,
+        project_id: int,
+        action_call_id: int | None = None,
+        trace_id: str | None = None,
+    ) -> ExecutionContext:
+        env_id = self._server_env_id(session)
+        if env_id is None:
+            return ExecutionContext.for_standalone(
+                trace_id=trace_id,
+                surface="worker",
+                project_id=project_id,
+            ).with_session(session)
+        self._bind_system_session(session, purpose="durable_action_load", trace_id=trace_id)
+        run_id: int | None = None
+        if action_call_id is not None:
+            call = session.get(ActionCall, action_call_id)
+            if call is None or call.project_id != project_id:
+                raise NotFoundError(
+                    f"action call {action_call_id} not found for project {project_id}"
+                )
+            run_id = call.run_id
+        project = session.get(Project, project_id)
+        if project is None or not project.owner_user_id or project.environment_id != env_id:
+            raise ToolNotGrantedError("verified environment principal required")
+        return ExecutionContext.for_verified_user(
+            user_id=project.owner_user_id,
+            environment_id=env_id,
+            trace_id=trace_id,
+            surface="worker",
+            project_id=project_id,
+            run_id=run_id,
+        ).with_session(session)
+
+    def _bind_owner_or_same_env_system_session(
+        self,
+        session: Session,
+        *,
+        project_id: int,
+        trace_id: str | None,
+        purpose: str,
+    ) -> ExecutionContext | None:
+        try:
+            return self._bind_owner_session(session, project_id=project_id, trace_id=trace_id)
+        except ToolNotGrantedError:
+            env_id = self._server_env_id(session)
+            if env_id is None:
+                raise
+            project = session.get(Project, project_id)
+            if project is None or project.environment_id != env_id:
+                return None
+            return self._bind_system_session(session, purpose=purpose, trace_id=trace_id)
+
+    def _repo(self, session_or_ctx: Session | ExecutionContext) -> ActionRepository:
+        return ActionRepository(
+            session_or_ctx, connectors=self._connectors, asset_dir=self._asset_dir
+        )
 
 
 def _required_attempt_ref(value: str | None) -> str:

@@ -19,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, col, or_, select
 
 from stackos.db.models import AgentSession, LocalRuntimeConnection, Project, WorkspaceBinding
-from stackos.repositories.base import Envelope, NotFoundError, ValidationError
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.repositories.base import BaseRepository, Envelope, NotFoundError, ValidationError
 from stackos.repositories.project_access import require_project, user_principal
 from stackos.repositories.projects import ProjectOut, ProjectRepository
 from stackos.repositories.workspace_guidance import (
@@ -70,8 +71,8 @@ class LocalRuntimeConnectionRepository:
     is never authority to open a folder on a connected computer.
     """
 
-    def __init__(self, session: Session):
-        self._s = session
+    def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
 
     def authorize(self, project_id: int, server_origin: str) -> dict[str, Any]:
         project = require_project(self._s, project_id)
@@ -360,11 +361,8 @@ class WorkspaceBootstrapOut(BaseModel):
     next_step: dict[str, Any] | None = None
 
 
-class WorkspaceRepository:
+class WorkspaceRepository(BaseRepository):
     """Repo/project bindings owned by the singleton daemon DB."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def connect(
         self,

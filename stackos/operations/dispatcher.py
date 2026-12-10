@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, cast, get_origin
+from typing import Any, Literal, cast, get_origin
 
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
@@ -13,6 +14,8 @@ from sqlmodel import Session
 
 from stackos.config import Settings
 from stackos.db.models import IdempotencyKey
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.logging import get_logger
 from stackos.mcp.context import bind_context, build_context
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
@@ -30,11 +33,17 @@ from stackos.repositories.base import (
 from stackos.repositories.project_access import (
     PLUGIN_ACTIVATION_OPERATIONS,
     authorize_operation,
+    is_system_maintenance,
+    server_environment_id,
     user_principal,
 )
 from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
 from stackos.workflows.run_plan_grants import RUN_PLAN_OWNER_TOOL_NAMES
+
+_log = get_logger("stackos.operations")
+
+DispatchOutcome = Literal["ok", "replayed", "denied", "failed", "aborted"]
 
 
 @dataclass(frozen=True)
@@ -54,162 +63,255 @@ class OperationDispatcher:
         name: str,
         arguments: dict[str, Any] | None,
         *,
-        session: Session,
+        session: Session | ExecutionContext,
         surface: str,
         client_surface: str | None = None,
         settings: Settings | None = None,
         trusted_local_admin: bool = False,
         auth_scope: str | None = None,
     ) -> OperationDispatchResult:
-        if trusted_local_admin and surface != "rest":
-            raise ValueError("trusted local-admin dispatch is REST-only")
-        spec = self._registry.get(name, surface=surface)
-        response_surface = client_surface or surface
-        response_mode = resolve_response_mode(spec, arguments, surface=response_surface)
-        raw_arguments = arguments if isinstance(arguments, dict) else {}
-        if name in PLUGIN_ACTIVATION_OPERATIONS and (
-            (settings is not None and settings.process_role == "server")
-            or session.info.get("user_principal") is not None
-            or session.info.get("server_environment_id") is not None
-        ):
-            if settings is not None and settings.process_role == "server":
-                session.info["server_environment_id"] = settings.environment_id
-            if user_principal(session) is None:
-                raise ToolNotGrantedError("server operations require a verified user principal")
-            if session.info.get("local_runtime_connection_id") is not None:
-                raise ToolNotGrantedError("computer credential cannot access this operation")
-            if raw_arguments.get("run_token") is not None:
-                raise ToolNotGrantedError(
-                    "plugin activation requires direct verified owner authority without a run token"
-                )
-            if raw_arguments.get("project_id") is None:
-                raise ToolNotGrantedError("an owned project scope is required")
-            if isinstance(raw_arguments.get("project_id"), bool):
-                raise ValidationError("invalid project or child identifier")
+        dispatch_started = time.perf_counter()
+        emitted = False
+
+        def emit_terminal(
+            outcome: DispatchOutcome,
+            *,
+            error_code: int | None = None,
+            error_type: str | None = None,
+        ) -> None:
+            nonlocal emitted
+            if emitted:
+                return
+            emitted = True
+            duration_ms = int((time.perf_counter() - dispatch_started) * 1000)
+            fields: dict[str, Any] = {
+                "operation": name,
+                "surface": surface,
+                "outcome": outcome,
+                "duration_ms": duration_ms,
+            }
+            if error_code is not None:
+                fields["error_code"] = error_code
+            if error_type is not None:
+                fields["error_type"] = error_type
+            if outcome in {"ok", "replayed"}:
+                _log.info("operation.dispatch", **fields)
+            elif outcome in {"denied", "aborted"}:
+                _log.warning("operation.dispatch", **fields)
+            else:
+                _log.error("operation.dispatch", **fields)
+
+        db_session, _existing_ctx = resolve_session_and_context(session)
         try:
-            parsed = spec.input_model.model_validate(arguments or {})
-        except PydanticValidationError as exc:
-            raise ValidationError(
-                "operation input validation failed",
-                data={"operation": name, "errors": safe_validation_errors(exc.errors())},
-            ) from exc
-
-        if settings is not None and settings.process_role == "server":
-            session.info["server_environment_id"] = settings.environment_id
-        ctx = build_context(arguments, session)
-        ctx.extras["surface"] = surface
-        ctx.extras["client_surface"] = response_surface
-        ctx.extras["trusted_local_admin"] = trusted_local_admin
-        ctx.extras["auth_scope"] = auth_scope
-        if settings is not None:
-            ctx.extras["settings"] = settings
-            if settings.process_role == "server" and ctx.principal is None:
-                raise ToolNotGrantedError("server operations require a verified user principal")
-        # A permanent-delete handler can purge this very Run. Keep scope as
-        # immutable request data rather than refreshing an expired ORM row later.
-        run_project_id = ctx.run.project_id if ctx.run is not None else None
-        with bind_context(ctx):
-            project_id = authorize_operation(session, spec.name, parsed.model_dump(), run=ctx.run)
-            if project_id is not None:
-                if "project_id" not in type(parsed).model_fields:
-                    raise ToolNotGrantedError("operation input cannot carry an owned project scope")
-                # Carry the verified persisted scope into the actual query, not
-                # just the guard. Global counts and empty pages cannot be made
-                # private by inspecting the handler's response afterward.
-                parsed = parsed.model_copy(update={"project_id": project_id})
-                ctx.project_id = project_id
-            if ctx.principal is not None and trusted_local_admin:
-                raise ToolNotGrantedError("verified users do not have local-admin authority")
-            if (
-                ctx.run is not None
-                and ctx.project_id is not None
-                and ctx.run.project_id is not None
-                and ctx.project_id != ctx.run.project_id
+            if trusted_local_admin and surface != "rest":
+                raise ValueError("trusted local-admin dispatch is REST-only")
+            if is_system_maintenance(session):
+                raise ToolNotGrantedError("system maintenance context cannot invoke operations")
+            spec = self._registry.get(name, surface=surface)
+            response_surface = client_surface or surface
+            response_mode = resolve_response_mode(spec, arguments, surface=response_surface)
+            raw_arguments = arguments if isinstance(arguments, dict) else {}
+            if name in PLUGIN_ACTIVATION_OPERATIONS and (
+                (settings is not None and settings.process_role == "server")
+                or db_session.info.get("user_principal") is not None
+                or server_environment_id(session) is not None
             ):
-                raise ToolNotGrantedError(
-                    "run_token is not scoped to this project",
-                    data={
-                        "operation": spec.name,
-                        "run_id": ctx.run_id,
-                        "run_project_id": ctx.run.project_id,
-                        "requested_project_id": ctx.project_id,
-                    },
-                )
-            if not trusted_local_admin or spec.name in RUN_PLAN_OWNER_TOOL_NAMES:
-                check_call_grant(spec.name, ctx, parsed)
-            if (
-                not spec.read_only
-                and ctx.project_id is not None
-                and name not in {"project.delete", "project.reconcileFileOwnership"}
-            ):
-                from stackos.repositories.projects import ProjectRepository
-
-                ProjectRepository(session).require_available(ctx.project_id)
-            if (
-                spec.idempotency_policy == "dispatcher"
-                and not spec.read_only
-                and ctx.idempotency_key is not None
-                and ctx.project_id is not None
-            ):
-                cached = self._idempotency_check(spec.name, ctx, parsed)
-                if cached is not None:
-                    shaped = shape_operation_response(
-                        spec,
-                        cached,
-                        response_mode=response_mode,
-                        idempotency_replay=True,
+                if settings is not None and settings.process_role == "server":
+                    db_session.info["server_environment_id"] = settings.environment_id
+                if user_principal(session) is None:
+                    raise ToolNotGrantedError("server operations require a verified user principal")
+                if db_session.info.get("local_runtime_connection_id") is not None:
+                    raise ToolNotGrantedError("computer credential cannot access this operation")
+                if raw_arguments.get("run_token") is not None:
+                    raise ToolNotGrantedError(
+                        "plugin activation requires direct verified owner authority "
+                        "without a run token"
                     )
-                    return OperationDispatchResult(payload=shaped, duration_ms=0)
+                if raw_arguments.get("project_id") is None:
+                    raise ToolNotGrantedError("an owned project scope is required")
+                if isinstance(raw_arguments.get("project_id"), bool):
+                    raise ValidationError("invalid project or child identifier")
             try:
-                started = time.perf_counter()
-                result = await spec.handler(parsed, ctx, ProgressEmitter(None, None))
-                duration_ms = int((time.perf_counter() - started) * 1000)
-            except RepositoryError:
-                if (
-                    spec.idempotency_policy == "dispatcher"
-                    and not spec.read_only
-                    and ctx.idempotency_key is not None
-                    and ctx.project_id is not None
-                ):
-                    self._idempotency_forget(spec.name, ctx)
-                raise
-            except Exception as exc:
-                if (
-                    spec.idempotency_policy == "dispatcher"
-                    and not spec.read_only
-                    and ctx.idempotency_key is not None
-                    and ctx.project_id is not None
-                ):
-                    self._idempotency_forget(spec.name, ctx)
-                raise RepositoryError(
-                    "operation handler failed",
-                    data={"operation": name, "error": f"{type(exc).__name__}: {exc}"},
+                parsed = spec.input_model.model_validate(arguments or {})
+            except PydanticValidationError as exc:
+                raise ValidationError(
+                    "operation input validation failed",
+                    data={"operation": name, "errors": safe_validation_errors(exc.errors())},
                 ) from exc
 
-            payload = _result_to_json(result)
-            if run_project_id is not None:
-                seen = _find_mismatched_project_id(payload, run_project_id)
-                if seen is not None:
-                    if ctx.principal is not None:
-                        raise NotFoundError("project or child not found")
-                    raise ToolNotGrantedError(
-                        "run_token cannot access data from another project",
-                        data={
-                            "operation": spec.name,
-                            "run_id": ctx.run_id,
-                            "run_project_id": run_project_id,
-                            "result_project_id": seen,
-                        },
+            if settings is not None and settings.process_role == "server":
+                db_session.info["server_environment_id"] = settings.environment_id
+            ctx = build_context(arguments, session)
+            ctx.extras["surface"] = surface
+            ctx.extras["client_surface"] = response_surface
+            ctx.extras["trusted_local_admin"] = trusted_local_admin
+            ctx.extras["auth_scope"] = auth_scope
+            if settings is not None:
+                ctx.extras["settings"] = settings
+                if settings.process_role == "server" and ctx.principal is None:
+                    raise ToolNotGrantedError("server operations require a verified user principal")
+            # A permanent-delete handler can purge this very Run. Keep scope as
+            # immutable request data rather than refreshing an expired ORM row later.
+            run_project_id = ctx.run.project_id if ctx.run is not None else None
+            with bind_context(ctx):
+                try:
+                    project_id = authorize_operation(
+                        ctx.execution_context or db_session,
+                        spec.name,
+                        parsed.model_dump(),
+                        run=ctx.run,
                     )
-            if (
-                spec.idempotency_policy == "dispatcher"
-                and not spec.read_only
-                and ctx.idempotency_key is not None
-                and ctx.project_id is not None
-            ):
-                self._idempotency_record(spec.name, ctx, parsed, payload)
-            shaped = shape_operation_response(spec, payload, response_mode=response_mode)
-            return OperationDispatchResult(payload=shaped, duration_ms=duration_ms)
+                    if project_id is not None:
+                        if "project_id" not in type(parsed).model_fields:
+                            raise ToolNotGrantedError(
+                                "operation input cannot carry an owned project scope"
+                            )
+                        # Carry the verified persisted scope into the actual query, not
+                        # just the guard. Global counts and empty pages cannot be made
+                        # private by inspecting the handler's response afterward.
+                        parsed = parsed.model_copy(update={"project_id": project_id})
+                        ctx.project_id = project_id
+                        if ctx.execution_context is not None:
+                            ctx.execution_context = ctx.execution_context.with_scope(
+                                project_id=project_id
+                            )
+                    if ctx.principal is not None and trusted_local_admin:
+                        raise ToolNotGrantedError(
+                            "verified users do not have local-admin authority"
+                        )
+                    if (
+                        ctx.run is not None
+                        and ctx.project_id is not None
+                        and ctx.run.project_id is not None
+                        and ctx.project_id != ctx.run.project_id
+                    ):
+                        raise ToolNotGrantedError(
+                            "run_token is not scoped to this project",
+                            data={
+                                "operation": spec.name,
+                                "run_id": ctx.run_id,
+                                "run_project_id": ctx.run.project_id,
+                                "requested_project_id": ctx.project_id,
+                            },
+                        )
+                    if not trusted_local_admin or spec.name in RUN_PLAN_OWNER_TOOL_NAMES:
+                        check_call_grant(spec.name, ctx, parsed)
+                    if (
+                        not spec.read_only
+                        and ctx.project_id is not None
+                        and name not in {"project.delete", "project.reconcileFileOwnership"}
+                    ):
+                        from stackos.repositories.projects import ProjectRepository
+
+                        ProjectRepository(db_session).require_available(ctx.project_id)
+                    if (
+                        spec.idempotency_policy == "dispatcher"
+                        and not spec.read_only
+                        and ctx.idempotency_key is not None
+                        and ctx.project_id is not None
+                    ):
+                        cached = self._idempotency_check(spec.name, ctx, parsed)
+                        if cached is not None:
+                            shaped = shape_operation_response(
+                                spec,
+                                cached,
+                                response_mode=response_mode,
+                                idempotency_replay=True,
+                            )
+                            emit_terminal("replayed")
+                            return OperationDispatchResult(payload=shaped, duration_ms=0)
+                    try:
+                        started = time.perf_counter()
+                        result = await spec.handler(parsed, ctx, ProgressEmitter(None, None))
+                        duration_ms = int((time.perf_counter() - started) * 1000)
+                    except asyncio.CancelledError:
+                        # Cancellation during an awaited handler has an uncertain external
+                        # outcome: roll back unfinished DB mutations on the shared session,
+                        # and retain the idempotency reservation rather than deleting it.
+                        ctx.session.rollback()
+                        emit_terminal("aborted", error_type="CancelledError")
+                        raise
+                    except RepositoryError as exc:
+                        if (
+                            spec.idempotency_policy == "dispatcher"
+                            and not spec.read_only
+                            and ctx.idempotency_key is not None
+                            and ctx.project_id is not None
+                        ):
+                            self._idempotency_forget(spec.name, ctx)
+                        emit_terminal(
+                            "denied" if isinstance(exc, ToolNotGrantedError) else "failed",
+                            error_code=exc.code,
+                            error_type=type(exc).__name__,
+                        )
+                        raise
+                    except Exception as exc:
+                        if (
+                            spec.idempotency_policy == "dispatcher"
+                            and not spec.read_only
+                            and ctx.idempotency_key is not None
+                            and ctx.project_id is not None
+                        ):
+                            self._idempotency_forget(spec.name, ctx)
+                        emit_terminal(
+                            "failed",
+                            error_code=RepositoryError.code,
+                            error_type=type(exc).__name__,
+                        )
+                        raise RepositoryError(
+                            "operation handler failed",
+                            data={"operation": name, "error_type": type(exc).__name__},
+                        ) from exc
+
+                    payload = _result_to_json(result)
+                    if run_project_id is not None:
+                        seen = _find_mismatched_project_id(payload, run_project_id)
+                        if seen is not None:
+                            if ctx.principal is not None:
+                                raise NotFoundError("project or child not found")
+                            raise ToolNotGrantedError(
+                                "run_token cannot access data from another project",
+                                data={
+                                    "operation": spec.name,
+                                    "run_id": ctx.run_id,
+                                    "run_project_id": run_project_id,
+                                    "result_project_id": seen,
+                                },
+                            )
+                    if (
+                        spec.idempotency_policy == "dispatcher"
+                        and not spec.read_only
+                        and ctx.idempotency_key is not None
+                        and ctx.project_id is not None
+                    ):
+                        self._idempotency_record(spec.name, ctx, parsed, payload)
+                    shaped = shape_operation_response(spec, payload, response_mode=response_mode)
+                    emit_terminal("ok")
+                    return OperationDispatchResult(payload=shaped, duration_ms=duration_ms)
+                except asyncio.CancelledError:
+                    emit_terminal("aborted", error_type="CancelledError")
+                    raise
+                except ToolNotGrantedError as exc:
+                    emit_terminal("denied", error_code=exc.code, error_type=type(exc).__name__)
+                    raise
+                except RepositoryError as exc:
+                    emit_terminal("failed", error_code=exc.code, error_type=type(exc).__name__)
+                    raise
+                except Exception as exc:
+                    emit_terminal("failed", error_type=type(exc).__name__)
+                    raise
+        except asyncio.CancelledError:
+            emit_terminal("aborted", error_type="CancelledError")
+            raise
+        except ToolNotGrantedError as exc:
+            emit_terminal("denied", error_code=exc.code, error_type=type(exc).__name__)
+            raise
+        except RepositoryError as exc:
+            emit_terminal("failed", error_code=exc.code, error_type=type(exc).__name__)
+            raise
+        except Exception as exc:
+            emit_terminal("failed", error_type=type(exc).__name__)
+            raise
 
     def _idempotency_check(
         self,
@@ -261,6 +363,7 @@ class OperationDispatcher:
     def _idempotency_forget(self, operation_name: str, ctx: Any) -> None:
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
+        ctx.session.rollback()
         ctx.session.exec(
             delete(IdempotencyKey).where(
                 cast(Any, IdempotencyKey.project_id) == ctx.project_id,

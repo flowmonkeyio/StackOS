@@ -32,6 +32,16 @@ from starlette.responses import Response
 from stackos.config import Settings
 from stackos.crypto import CryptoError, decrypt, encrypt, load_seed
 from stackos.db.model_auth import UserSession
+from stackos.execution_context import (
+    ExecutionContext,
+    SurfaceKind,
+    bind_execution_context,
+    normalize_trace_id,
+    resolve_session_and_context,
+)
+from stackos.logging import get_logger, request_id_var
+
+_log = get_logger("stackos.auth")
 
 # Bearer-token enforcement is scoped to API surfaces only. The browser must
 # be able to load the static UI bundle (`/`, `/assets/*`, `/favicon.ico`)
@@ -333,19 +343,44 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
         header = request.headers.get("authorization", "")
         scheme, _, value = header.partition(" ")
         if scheme.lower() != "bearer" or not value:
+            _log.warning(
+                "auth.denied",
+                reason_code="missing_bearer_token",
+                status_code=401,
+                method=request.method,
+                path=request.url.path,
+            )
             return JSONResponse(
                 {"detail": "missing bearer token"},
                 status_code=401,
                 headers={"www-authenticate": 'Bearer realm="stackos"'},
             )
+        surface: SurfaceKind = "mcp" if request.url.path.startswith("/mcp") else "rest"
         if secrets.compare_digest(value, self._token):
             request.state.auth_scope = "daemon-admin"
-            return await call_next(request)
+            ctx = ExecutionContext.for_standalone(
+                trace_id=normalize_trace_id(
+                    request_id_var.get(),
+                    request.headers.get("x-trace-id"),
+                    request.headers.get("x-request-id"),
+                ),
+                surface=surface,
+                auth_scope="daemon-admin",
+            )
+            with bind_execution_context(ctx):
+                return await call_next(request)
 
         if secrets.compare_digest(value, self._ui_token):
             registry = getattr(request.app.state, "operation_registry", None)
             scope = _ui_scope_for_request(request.url.path, request.method, registry=registry)
             if scope is None:
+                _log.warning(
+                    "auth.denied",
+                    reason_code="ui_scope_denied",
+                    status_code=403,
+                    method=request.method,
+                    path=request.url.path,
+                )
                 return JSONResponse(
                     {
                         "detail": (
@@ -366,13 +401,37 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
                 except (ValueError, UnicodeDecodeError):
                     empty = False
                 if not empty:
+                    _log.warning(
+                        "auth.denied",
+                        reason_code="ui_plugin_enable_body_denied",
+                        status_code=403,
+                        method=request.method,
+                        path=request.url.path,
+                    )
                     return JSONResponse(
                         {"detail": "UI plugin enablement accepts only an absent body or {}"},
                         status_code=403,
                     )
             request.state.auth_scope = scope
-            return await call_next(request)
+            ctx = ExecutionContext.for_standalone(
+                trace_id=normalize_trace_id(
+                    request_id_var.get(),
+                    request.headers.get("x-trace-id"),
+                    request.headers.get("x-request-id"),
+                ),
+                surface=surface,
+                auth_scope=scope,
+            )
+            with bind_execution_context(ctx):
+                return await call_next(request)
 
+        _log.warning(
+            "auth.denied",
+            reason_code="invalid_bearer_token",
+            status_code=401,
+            method=request.method,
+            path=request.url.path,
+        )
         return JSONResponse(
             {"detail": "invalid bearer token"},
             status_code=401,
@@ -401,11 +460,15 @@ def session_cookie_name(settings: Settings) -> str:
 class ServerAuth:
     """Supabase transport and minimal server session ownership."""
 
-    def __init__(self, settings: Settings, session: Session) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        session_or_ctx: Session | ExecutionContext,
+    ) -> None:
         if settings.process_role != "server":
             raise HTTPException(404, "user authentication requires the selected server")
         self.settings = settings
-        self.session = session
+        self.session, self._ctx = resolve_session_and_context(session_or_ctx)
 
     async def call(
         self,
@@ -683,7 +746,20 @@ async def _server_dispatch(
                 )
                 request.state.local_runtime_connection_id = runtime_connection.id
                 request.state.auth_scope = "local-runtime"
-            response = await call_next(request)
+            runtime_ctx = ExecutionContext.for_local_runtime(
+                user_id=runtime_connection.owner_user_id,
+                environment_id=runtime_connection.environment_id,
+                connection_id=runtime_connection.id,
+                trace_id=normalize_trace_id(
+                    request_id_var.get(),
+                    request.headers.get("x-trace-id"),
+                    request.headers.get("x-request-id"),
+                ),
+                surface="mcp" if path.startswith("/mcp") else "rest",
+                auth_scope="local-runtime",
+            )
+            with bind_execution_context(runtime_ctx):
+                response = await call_next(request)
         else:
             if path == "/api/v1/auth/ui-token":
                 raise HTTPException(401, {"code": "sign_in_required"})
@@ -734,7 +810,23 @@ async def _server_dispatch(
                     from stackos.api.project_access import authorize_request
 
                     authorize_request(session, request, settings)
-            response = await call_next(request)
+            verified_principal = getattr(request.state, "principal", None)
+            if verified_principal is not None:
+                user_ctx = ExecutionContext.for_verified_user(
+                    user_id=verified_principal.user_id,
+                    environment_id=verified_principal.environment_id,
+                    trace_id=normalize_trace_id(
+                        request_id_var.get(),
+                        request.headers.get("x-trace-id"),
+                        request.headers.get("x-request-id"),
+                    ),
+                    surface="mcp" if path.startswith("/mcp") else "rest",
+                    auth_scope="verified-user",
+                )
+                with bind_execution_context(user_ctx):
+                    response = await call_next(request)
+            else:
+                response = await call_next(request)
         if path.startswith("/api/v1/"):
             response.headers.update(
                 {
@@ -748,6 +840,18 @@ async def _server_dispatch(
             )
         return response
     except HTTPException as exc:
+        reason_code = (
+            exc.detail.get("code")
+            if isinstance(exc.detail, dict) and isinstance(exc.detail.get("code"), str)
+            else f"http_{exc.status_code}"
+        )
+        _log.warning(
+            "auth.denied",
+            reason_code=reason_code,
+            status_code=exc.status_code,
+            method=method,
+            path=path,
+        )
         return JSONResponse(
             {"detail": exc.detail},
             status_code=exc.status_code,

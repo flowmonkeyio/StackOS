@@ -25,6 +25,7 @@ from stackos.db.models import (
     Provider,
     Resource,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.generated_inventory import (
     generated_action_public_key,
     generated_action_visible_for_project,
@@ -172,8 +173,8 @@ class PluginRepository:
     )
     _builtin_sync_lock: ClassVar[LockType] = threading.Lock()
 
-    def __init__(self, session: Session) -> None:
-        self._s = session
+    def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
         self._builtin_plugins_generation: str | None = None
         self._disabled_plugin_ids_cache: dict[int | None, set[int]] = {}
         self._connector_keys_cache: set[str] | None = None

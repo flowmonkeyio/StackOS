@@ -5,14 +5,15 @@ from __future__ import annotations
 from sqlmodel import Session
 
 from stackos.db.models import ContextSnapshot, Decision, Experiment, Learning, Project
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import NotFoundError
 
 from .support import ContextRepositorySupport
 
 
 class ContextRepositoryBase(ContextRepositorySupport):
-    def __init__(self, session: Session) -> None:
-        self._s = session
+    def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
 
     def _get_learning(self, project_id: int, learning_id: int) -> Learning:
         row = self._s.get(Learning, learning_id)

@@ -9,9 +9,47 @@ from typing import Any
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import UnboundExecutionError
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, create_engine
 
 from stackos.config import Settings
+
+_SERVER_ENV_ATTR = "_stackos_server_environment_id"
+
+
+def stamp_server_engine(engine: Engine, environment_id: str) -> Engine:
+    """Mark an Engine as server-owned so every derived Session fails closed."""
+    if not isinstance(environment_id, str) or not environment_id.strip():
+        raise ValueError("server engine requires a non-empty environment_id")
+    setattr(engine, _SERVER_ENV_ATTR, environment_id)
+    return engine
+
+
+def engine_server_environment_id(bind: Any) -> str | None:
+    """Resolve a stamped server environment ID from an Engine or Connection."""
+    if bind is None:
+        return None
+    env_id = getattr(bind, _SERVER_ENV_ATTR, None)
+    if isinstance(env_id, str) and env_id:
+        return env_id
+    inner = getattr(bind, "engine", None)
+    if inner is not None and inner is not bind:
+        return engine_server_environment_id(inner)
+    return None
+
+
+@event.listens_for(OrmSession, "after_transaction_create")
+def _stamp_server_session_info(session: OrmSession, _transaction: Any) -> None:
+    """Propagate server engine identity onto session.info as transactions start."""
+    try:
+        bind = session.get_bind()
+    except UnboundExecutionError:
+        return
+    env_id = engine_server_environment_id(bind)
+    if env_id is not None:
+        session.info.setdefault("server_environment_id", env_id)
+
 
 # PRAGMAs per PLAN.md "SQLite PRAGMAs (set at every connect)". We set them
 # *every* connect because SQLite scopes most of these per-connection.
@@ -56,7 +94,11 @@ def database_url(settings: Settings) -> str:
 
 def make_settings_engine(settings: Settings, *, echo: bool = False) -> Engine:
     """Use the same selected target for application sessions and migrations."""
-    return make_engine(database_url(settings), echo=echo)
+    engine = make_engine(database_url(settings), echo=echo)
+    if settings.process_role == "server":
+        assert settings.environment_id is not None
+        stamp_server_engine(engine, settings.environment_id)
+    return engine
 
 
 def make_engine(db_path: Path | str, *, echo: bool = False) -> Engine:

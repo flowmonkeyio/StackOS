@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy.orm.attributes import flag_modified
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.db.models import (
     APPROVAL_REQUEST_STATUS_TRANSITIONS,
@@ -17,6 +17,7 @@ from stackos.db.models import (
     RUN_STATUS_TRANSITIONS,
     ApprovalRequest,
     ApprovalRequestStatus,
+    Project,
     Run,
     RunPlan,
     RunPlanStatus,
@@ -26,7 +27,7 @@ from stackos.db.models import (
     TrackerItemStatus,
     TrackerTicket,
 )
-from stackos.repositories.base import ConflictError, validate_transition
+from stackos.repositories.base import BaseRepository, ConflictError, validate_transition
 from stackos.repositories.run_plan_dependencies import incomplete_step_dependencies
 from stackos.repositories.run_plan_state import (
     PLAN_TO_RUN_TERMINAL_STATUS,
@@ -65,11 +66,8 @@ class RunPlanConsistencyOut(BaseModel):
     next_operations: list[str] = Field(default_factory=list)
 
 
-class RunPlanLifecycleReconciler:
+class RunPlanLifecycleReconciler(BaseRepository):
     """Owns cross-model run/run-plan/tracker lifecycle invariants."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def validate_direct_run_finish(self, run: Run, requested_status: RunStatus) -> None:
         plan = self._plan_for_run(run)
@@ -248,10 +246,21 @@ class RunPlanLifecycleReconciler:
         reason: str = STALE_RUN_ERROR,
         actor: str | None = "system",
     ) -> int:
+        from stackos.repositories.project_access import (
+            project_owner_filter,
+            system_environment_id,
+            user_principal,
+        )
+
+        principal = user_principal(self._s)
+        sys_env = system_environment_id(self._s)
         stmt = select(Run).where(
             Run.status == RunStatus.ABORTED,
             Run.error == reason,
         )
+        if principal is not None or sys_env is not None:
+            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            stmt = stmt.where(col(Run.project_id).in_(scoped_projects))
         if project_id is not None:
             stmt = stmt.where(Run.project_id == project_id)
         count = 0

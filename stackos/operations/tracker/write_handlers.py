@@ -117,11 +117,19 @@ async def tracker_start_delivery(
             raise ValidationError("Connection belongs to another server")
         original_factory = session_factory
         principal = ctx.principal
+        trace_id = ctx.trace_id
 
-        def session_factory():
+        def session_factory() -> Any:
+            from stackos.execution_context import ExecutionContext
+
             session = original_factory()
-            session.info["user_principal"] = principal
-            session.info["server_environment_id"] = settings.environment_id
+            ExecutionContext.for_verified_user(
+                user_id=principal.user_id,
+                environment_id=settings.environment_id or principal.environment_id,
+                trace_id=trace_id,
+                surface="worker",
+                project_id=inp.project_id,
+            ).with_session(session)
             return session
     elif inp.connection_id is not None:
         raise ValidationError("Connected delivery requires the selected online server")

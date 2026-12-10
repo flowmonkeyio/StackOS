@@ -30,7 +30,10 @@ from stackos.local_runtime.connection import (
 from stackos.local_runtime.native import NativeAgentRunner
 from stackos.local_runtime.ui import _mount_ui
 from stackos.local_runtime.worker import OutboundWorker
+from stackos.logging import configure_logging, get_logger
 from stackos.operations.desktop import AVAILABILITY_PATH
+
+_log = get_logger("stackos.local_runtime")
 
 
 def consume_invocations(settings: Settings, stop: Event) -> None:
@@ -61,7 +64,15 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                     worker.exchange_once()
                 except (httpx.TransportError, UpstreamUnavailable):
                     pass  # Retain the exact worker, pending report and runner.
-                except (ValueError, OSError, httpx.HTTPError):
+                except (ValueError, OSError, httpx.HTTPError) as exc:
+                    if not getattr(exc, "_stackos_worker_fenced_logged", False):
+                        _log.warning(
+                            "local_runtime.worker.fenced",
+                            connection_id=binding.connection_id,
+                            project_id=binding.project_id,
+                            environment_id=binding.environment_id,
+                            error_type=type(exc).__name__,
+                        )
                     return
                 if retired.wait(1):
                     return
@@ -70,7 +81,12 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
         while not stop.is_set():
             try:
                 bindings = selected_bindings(settings)
-            except (ValueError, OSError):
+            except (ValueError, OSError) as exc:
+                _log.warning(
+                    "local_runtime.supervisor.fenced",
+                    environment_id=settings.environment_id,
+                    error_type=type(exc).__name__,
+                )
                 return  # Whole-store integrity failure fences all admissions.
             for binding, retired, _ in consumers.values():
                 if binding not in bindings:
@@ -91,6 +107,12 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                     name=f"stackos-local-{binding.connection_id}",
                 )
                 consumers[binding.connection_id] = (pinned, retired, thread)
+                _log.info(
+                    "local_runtime.worker.started",
+                    connection_id=pinned.connection_id,
+                    project_id=pinned.project_id,
+                    environment_id=pinned.environment_id,
+                )
                 thread.start()
             stop.wait(1)
     finally:
@@ -188,6 +210,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings.ensure_dirs()
+        configure_logging(log_path=settings.log_path, level=settings.log_level)
         app.state.token = ensure_token(settings.token_path)
         # Presentation can start offline; every execution exchange still
         # requires current upstream authorization and intact local custody.
@@ -212,12 +235,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             daemon=True,
         )
         consumer.start()
+        _log.info(
+            "local_runtime.started",
+            host=settings.host,
+            port=settings.port,
+            environment_id=settings.environment_id,
+            connection_count=len(bindings),
+        )
         try:
             yield
         finally:
             stop.set()
             # Never block app shutdown on an agent or treat a timeout as a stop.
             consumer.join(timeout=0)
+            _log.info(
+                "local_runtime.stopped",
+                environment_id=settings.environment_id,
+            )
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings

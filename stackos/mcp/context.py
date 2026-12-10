@@ -24,17 +24,24 @@ session lifecycle is owned by the dispatch layer, not by this module.
 from __future__ import annotations
 
 import contextvars
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlmodel import Session
 
 from stackos.auth import UserPrincipal
 from stackos.db.models import Run
+from stackos.execution_context import (
+    ExecutionContext,
+    execution_context_var,
+    normalize_trace_id,
+    resolve_session_and_context,
+)
+from stackos.logging import project_id_var, request_id_var, run_id_var
 from stackos.mcp.permissions import resolve_run_token
+from stackos.repositories.project_access import server_environment_id
 
 # ContextVar bound for the lifetime of one tool call. The structlog
 # processor reads this so logs emitted under a tool inherit the
@@ -50,8 +57,8 @@ class MCPContext:
 
     Fields:
 
-    - ``request_id`` — UUID4 stamped at handler entry; mirrors the REST
-      request-id contract (logs join across the two transports on this).
+    - ``request_id`` — correlation ID stamped at handler entry; reuses active
+      ``request_id_var`` / ``ExecutionContext.trace_id`` when present.
     - ``run_token`` — value the caller passed in; ``None`` for
       system/UI calls.
     - ``run`` — the resolved ``Run`` row from
@@ -64,6 +71,8 @@ class MCPContext:
     - ``skill_name`` — resolved by ``resolve_run_token``; ``__system__``
       for direct REST/UI traffic, ``__test__`` for the test harness.
     - ``session`` — the SQLModel session bound to this request.
+    - ``execution_context`` — canonical immutable ``ExecutionContext`` carrying
+      ``trace_id`` and verified ``ExecutionActor``.
     """
 
     session: Session
@@ -77,11 +86,20 @@ class MCPContext:
     expected_etag: str | None = None
     principal: UserPrincipal | None = None
     extras: dict[str, Any] = field(default_factory=dict)
+    execution_context: ExecutionContext | None = None
+
+    @property
+    def trace_id(self) -> str:
+        """Canonical correlation ID shared with HTTP/runtime/worker logs."""
+        if self.execution_context is not None:
+            return self.execution_context.trace_id
+        return self.request_id
 
     def to_log_dict(self) -> dict[str, Any]:
         """Serialise the context for structlog binding."""
         return {
-            "request_id": self.request_id,
+            "request_id": self.trace_id,
+            "trace_id": self.trace_id,
             "run_id": self.run_id,
             "project_id": self.project_id,
             "skill_name": self.skill_name,
@@ -91,7 +109,7 @@ class MCPContext:
 
 def build_context(
     arguments: dict[str, Any] | None,
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
 ) -> MCPContext:
     """Construct an ``MCPContext`` from raw tool arguments.
 
@@ -107,6 +125,7 @@ def build_context(
     re-validates them with strict-extra ``forbid``, so the dispatcher
     leaves them in place.
     """
+    session, existing_ctx = resolve_session_and_context(session_or_ctx)
     args = dict(arguments or {})
     run_token = args.get("run_token")
     project_id = args.get("project_id")
@@ -114,34 +133,107 @@ def build_context(
     expected_etag = args.get("expected_etag")
 
     run, skill_name = resolve_run_token(run_token, session)
+    resolved_run_id = run.id if run is not None else None
+    normalized_project_id = int(project_id) if isinstance(project_id, int) else project_id
+    safe_project_id = (
+        normalized_project_id
+        if type(normalized_project_id) is int and normalized_project_id > 0
+        else None
+    )
+
+    trace_id = normalize_trace_id(
+        existing_ctx.trace_id if existing_ctx is not None else None,
+        request_id_var.get(),
+    )
+    principal = session.info.get("user_principal")
+    exec_ctx: ExecutionContext | None = None
+    if existing_ctx is not None:
+        exec_ctx = existing_ctx.with_scope(project_id=safe_project_id, run_id=resolved_run_id)
+    elif isinstance(principal, UserPrincipal):
+        conn_id = session.info.get("local_runtime_connection_id")
+        if isinstance(conn_id, str) and conn_id:
+            exec_ctx = replace(
+                ExecutionContext.for_local_runtime(
+                    user_id=principal.user_id,
+                    environment_id=principal.environment_id,
+                    connection_id=conn_id,
+                    trace_id=trace_id,
+                    surface="mcp",
+                    project_id=safe_project_id,
+                    run_id=resolved_run_id,
+                ),
+                session=session,
+            )
+        else:
+            exec_ctx = replace(
+                ExecutionContext.for_verified_user(
+                    user_id=principal.user_id,
+                    environment_id=principal.environment_id,
+                    trace_id=trace_id,
+                    surface="mcp",
+                    project_id=safe_project_id,
+                    run_id=resolved_run_id,
+                ),
+                session=session,
+            )
+    else:
+        env_id = server_environment_id(session)
+        if env_id is None:
+            exec_ctx = replace(
+                ExecutionContext.for_standalone(
+                    trace_id=trace_id,
+                    surface="mcp",
+                    project_id=safe_project_id,
+                    run_id=resolved_run_id,
+                ),
+                session=session,
+            )
+
     return MCPContext(
         session=session,
-        request_id=str(uuid.uuid4()),
+        request_id=trace_id,
         run_token=run_token,
         run=run,
-        run_id=run.id if run is not None else None,
-        project_id=int(project_id) if isinstance(project_id, int) else project_id,
+        run_id=resolved_run_id,
+        project_id=normalized_project_id,
         idempotency_key=idempotency_key,
         skill_name=skill_name,
         expected_etag=expected_etag,
-        principal=session.info.get("user_principal"),
+        principal=principal if isinstance(principal, UserPrincipal) else None,
         extras=dict(session.info.get("operation_services", {})),
+        execution_context=exec_ctx,
     )
 
 
 @contextmanager
 def bind_context(ctx: MCPContext) -> Iterator[MCPContext]:
-    """Set the context-var for the duration of a tool handler.
+    """Set MCP + execution correlation context-vars for the duration of a tool handler.
 
-    Restores the prior value on exit so nested calls (used in unit
-    tests that exercise repository methods through the same MCP shim)
-    don't trample each other.
+    Restores all prior tokens on exit (including exceptions and cancellation) so
+    nested calls and concurrent tasks never cross-talk.
     """
-    token = mcp_context_var.set(ctx)
+    mcp_token = mcp_context_var.set(ctx)
+    ec_token: contextvars.Token[ExecutionContext | None] | None = None
+    if ctx.execution_context is not None:
+        ec_token = execution_context_var.set(ctx.execution_context)
+    req_token = request_id_var.set(ctx.trace_id)
+    proj_token: contextvars.Token[int | None] | None = None
+    if type(ctx.project_id) is int and ctx.project_id > 0:
+        proj_token = project_id_var.set(ctx.project_id)
+    run_token_var: contextvars.Token[str | None] | None = None
+    if ctx.run_id is not None:
+        run_token_var = run_id_var.set(str(ctx.run_id))
     try:
         yield ctx
     finally:
-        mcp_context_var.reset(token)
+        if run_token_var is not None:
+            run_id_var.reset(run_token_var)
+        if proj_token is not None:
+            project_id_var.reset(proj_token)
+        request_id_var.reset(req_token)
+        if ec_token is not None:
+            execution_context_var.reset(ec_token)
+        mcp_context_var.reset(mcp_token)
 
 
 def current_context() -> MCPContext | None:

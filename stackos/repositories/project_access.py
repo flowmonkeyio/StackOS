@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy.exc import UnboundExecutionError
 from sqlmodel import Session, col
 
+from stackos.db.connection import engine_server_environment_id
 from stackos.db.models import (
     ActionCall,
     Artifact,
@@ -26,6 +28,7 @@ from stackos.db.models import (
     TrackerTask,
     TrackerTicket,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.repositories.base import NotFoundError, ValidationError
 
@@ -33,43 +36,112 @@ if TYPE_CHECKING:
     from stackos.auth import UserPrincipal
 
 
-def user_principal(session: Session) -> UserPrincipal | None:
-    from stackos.auth import UserPrincipal
+def server_environment_id(session_or_ctx: Session | ExecutionContext) -> str | None:
+    """Resolve the active server environment ID from engine bind, session info, or ctx.
 
-    principal = session.info.get("user_principal")
-    if principal is not None and not isinstance(principal, UserPrincipal):
-        raise ToolNotGrantedError("verified user principal required")
-    if session.info.get("server_environment_id") is not None and (
-        principal is None or principal.environment_id != session.info["server_environment_id"]
+    Fails closed if multiple sources disagree on the environment identity.
+    """
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    try:
+        bind = session.get_bind()
+    except UnboundExecutionError:
+        bind = None
+    bind_env = engine_server_environment_id(bind)
+    raw_info_env = session.info.get("server_environment_id")
+    if raw_info_env is not None and (not isinstance(raw_info_env, str) or not raw_info_env.strip()):
+        raise ToolNotGrantedError("verified environment principal required")
+    info_env: str | None = raw_info_env
+    ctx_env: str | None = (
+        ctx.actor.environment_id if ctx is not None and ctx.actor.process_role == "server" else None
+    )
+    distinct = {env for env in (bind_env, info_env, ctx_env) if env is not None}
+    if len(distinct) > 1:
+        raise ToolNotGrantedError("verified environment principal required")
+    resolved = bind_env or info_env or ctx_env
+    if bind_env is not None:
+        session.info.setdefault("server_environment_id", bind_env)
+    return resolved
+
+
+def is_system_maintenance(session_or_ctx: Session | ExecutionContext) -> bool:
+    """Whether ``session_or_ctx`` carries an explicit ``system_worker`` authority."""
+    _session, ctx = resolve_session_and_context(session_or_ctx)
+    if ctx is None or ctx.actor.kind != "system_worker":
+        return False
+    env_id = server_environment_id(session_or_ctx)
+    if env_id is not None and (
+        ctx.actor.process_role != "server" or ctx.actor.environment_id != env_id
     ):
         raise ToolNotGrantedError("verified environment principal required")
+    return True
+
+
+def system_environment_id(session_or_ctx: Session | ExecutionContext) -> str | None:
+    """Return the server environment ID when running under explicit system maintenance."""
+    if not is_system_maintenance(session_or_ctx):
+        return None
+    return server_environment_id(session_or_ctx)
+
+
+def user_principal(session_or_ctx: Session | ExecutionContext) -> UserPrincipal | None:
+    from stackos.auth import UserPrincipal
+
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    env_id = server_environment_id(session_or_ctx)
+    principal = ctx.actor.principal if ctx is not None else session.info.get("user_principal")
+    if ctx is not None:
+        session_principal = session.info.get("user_principal")
+        if session_principal is not None and session_principal != principal:
+            raise ToolNotGrantedError("verified user principal required")
+    if principal is not None and not isinstance(principal, UserPrincipal):
+        raise ToolNotGrantedError("verified user principal required")
+    if env_id is not None:
+        if is_system_maintenance(session_or_ctx):
+            if principal is not None:
+                raise ToolNotGrantedError("verified environment principal required")
+            return None
+        if principal is None or principal.environment_id != env_id:
+            raise ToolNotGrantedError("verified environment principal required")
     return principal
 
 
-def project_owner_filter(session: Session):
-    principal = user_principal(session)
-    if principal is None:
-        return True  # Existing standalone/local-admin repository usage.
-    return (col(Project.owner_user_id) == principal.user_id) & (
-        col(Project.environment_id) == principal.environment_id
-    )
+def project_owner_filter(session_or_ctx: Session | ExecutionContext) -> Any:
+    principal = user_principal(session_or_ctx)
+    if principal is not None:
+        return (col(Project.owner_user_id) == principal.user_id) & (
+            col(Project.environment_id) == principal.environment_id
+        )
+    sys_env = system_environment_id(session_or_ctx)
+    if sys_env is not None:
+        return col(Project.environment_id) == sys_env
+    return True  # Existing standalone/local-admin repository usage.
 
 
 _MAX_DB_INT32 = 2**31 - 1
 
 
-def require_project(session: Session, project_id: int | None) -> Project:
-    principal = user_principal(session)
+def require_project(
+    session_or_ctx: Session | ExecutionContext,
+    project_id: int | None,
+) -> Project:
+    session, _ctx = resolve_session_and_context(session_or_ctx)
+    principal = user_principal(session_or_ctx)
+    sys_env = system_environment_id(session_or_ctx)
     row = (
         session.get(Project, project_id)
         if type(project_id) is int and 0 < project_id <= _MAX_DB_INT32
         else None
     )
-    if row is None or (
-        principal is not None
-        and (
-            row.owner_user_id != principal.user_id or row.environment_id != principal.environment_id
+    if (
+        row is None
+        or (
+            principal is not None
+            and (
+                row.owner_user_id != principal.user_id
+                or row.environment_id != principal.environment_id
+            )
         )
+        or (sys_env is not None and row.environment_id != sys_env)
     ):
         # Foreign and absent identifiers have the same observable failure.
         raise NotFoundError("project or child not found")
@@ -100,13 +172,17 @@ _CHILD_MODELS: dict[str, type[Any]] = {
 
 
 def authorize_project_refs(
-    session: Session, values: dict[str, Any], *, run: Run | None = None
+    session_or_ctx: Session | ExecutionContext,
+    values: dict[str, Any],
+    *,
+    run: Run | None = None,
 ) -> int:
     """Resolve all admitted control identifiers, including a guessed child alone.
 
     Every supplied child must belong to the selected project even when the same
     user owns both projects. Existing run grants remain an additional boundary.
     """
+    session, _ctx = resolve_session_and_context(session_or_ctx)
     projects: set[int] = set()
     if values.get("project_id") is not None:
         projects.add(_identifier(values["project_id"]))
@@ -156,7 +232,7 @@ def authorize_project_refs(
     if not projects:
         raise ToolNotGrantedError("an owned project scope is required")
     for project_id in projects:
-        require_project(session, project_id)
+        require_project(session_or_ctx, project_id)
     if len(projects) != 1:
         raise NotFoundError("project or child not found")
     return projects.pop()
@@ -301,7 +377,10 @@ _PROJECT_OPERATIONS = PROJECT_PREPARATION_OPERATIONS | {
 
 
 def _authorize_setup_refs(
-    session: Session, name: str, values: dict[str, Any], project_id: int
+    session_or_ctx: Session | ExecutionContext,
+    name: str,
+    values: dict[str, Any],
+    project_id: int,
 ) -> None:
     """Preflight the actual nested control fields, never arbitrary business JSON.
 
@@ -311,7 +390,7 @@ def _authorize_setup_refs(
     """
 
     def check(control: dict[str, Any]) -> None:
-        authorize_project_refs(session, {**control, "project_id": project_id})
+        authorize_project_refs(session_or_ctx, {**control, "project_id": project_id})
 
     def source(record: dict[str, Any]) -> None:
         provenance = record.get("source_json")
@@ -359,13 +438,24 @@ def _authorize_setup_refs(
 
 
 def authorize_operation(
-    session: Session, name: str, values: dict[str, Any], *, run=None
+    session_or_ctx: Session | ExecutionContext,
+    name: str,
+    values: dict[str, Any],
+    *,
+    run: Run | None = None,
 ) -> int | None:
-    if user_principal(session) is None:
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    if is_system_maintenance(session_or_ctx):
+        raise ToolNotGrantedError("system maintenance context cannot invoke operations")
+    if user_principal(session_or_ctx) is None:
         return None
     from stackos.operations.local_runtime import CONNECTION_OPERATIONS, RUNTIME_OPERATIONS
 
-    runtime_id = session.info.get("local_runtime_connection_id")
+    runtime_id = (
+        ctx.actor.connection_id
+        if ctx is not None
+        else session.info.get("local_runtime_connection_id")
+    )
     if runtime_id is not None and name not in RUNTIME_OPERATIONS:
         raise ToolNotGrantedError("computer credential cannot access this operation")
     from stackos.auth_providers.repository.access import ACCOUNT_OPERATIONS
@@ -374,19 +464,21 @@ def authorize_operation(
         project_id = values.get("project_id")
         for field in ("project_id", "attach_project_id"):
             if values.get(field) is not None:
-                require_project(session, values[field])
+                require_project(session_or_ctx, values[field])
         # The auth repository checks the Account independently of the project.
         # Keep run/step grants and project-bound test semantics in the dispatcher.
         if run is not None:
-            return authorize_project_refs(session, values, run=run)
+            return authorize_project_refs(session_or_ctx, values, run=run)
         return project_id
     if name in CONNECTION_OPERATIONS:
         from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
         project_id = _identifier(values.get("project_id"))
-        require_project(session, project_id)
+        require_project(session_or_ctx, project_id)
         if values.get("connection_id") is not None:
-            LocalRuntimeConnectionRepository(session).owned(project_id, values["connection_id"])
+            LocalRuntimeConnectionRepository(session_or_ctx).owned(
+                project_id, values["connection_id"]
+            )
         return project_id
     if name == "tracker.startDelivery":
         from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
@@ -394,16 +486,16 @@ def authorize_operation(
         project_id = _identifier(values.get("project_id"))
         if not values.get("connection_id"):
             raise ToolNotGrantedError("server delivery requires an owned connected computer")
-        LocalRuntimeConnectionRepository(session).owned(project_id, values["connection_id"])
+        LocalRuntimeConnectionRepository(session_or_ctx).owned(project_id, values["connection_id"])
         return authorize_project_refs(
-            session, {k: v for k, v in values.items() if k != "connection_id"}, run=run
+            session_or_ctx, {k: v for k, v in values.items() if k != "connection_id"}, run=run
         )
     if name in PLUGIN_ACTIVATION_OPERATIONS:
         if run is not None or values.get("run_token") is not None:
             raise ToolNotGrantedError(
                 "plugin activation requires direct verified owner authority without a run token"
             )
-        project_id = authorize_project_refs(session, values)
+        project_id = authorize_project_refs(session_or_ctx, values)
         if values.get("repo_root") is not None:
             raise ToolNotGrantedError("repo_root is local-only; use the server project catalog")
         return project_id
@@ -420,26 +512,26 @@ def authorize_operation(
         if name == "project.create" and run is not None:
             raise ToolNotGrantedError("project creation requires direct setup without a run token")
         if values.get("project_id") is not None:
-            require_project(session, values["project_id"])
+            require_project(session_or_ctx, values["project_id"])
         selected_project = None
         if values.get("id_or_slug") is not None:
             from stackos.repositories.projects import ProjectRepository
 
-            selected_project = ProjectRepository(session).get(values["id_or_slug"]).id
+            selected_project = ProjectRepository(session_or_ctx).get(values["id_or_slug"]).id
             if values.get("project_id") is not None and selected_project != values["project_id"]:
                 raise NotFoundError("project or child not found")
         if run is not None:
             project_id = authorize_project_refs(
-                session, {"project_id": values.get("project_id")}, run=run
+                session_or_ctx, {"project_id": values.get("project_id")}, run=run
             )
             if selected_project is not None and selected_project != project_id:
                 raise NotFoundError("project or child not found")
             return project_id
         return None
-    project_id = authorize_project_refs(session, values, run=run)
+    project_id = authorize_project_refs(session_or_ctx, values, run=run)
     # These catalog/setup operations support local repository overlays only in
     # standalone mode. An online caller cannot select a server filesystem root.
     if values.get("repo_root") is not None:
         raise ToolNotGrantedError("repo_root is local-only; use the server project catalog")
-    _authorize_setup_refs(session, name, values, project_id)
+    _authorize_setup_refs(session_or_ctx, name, values, project_id)
     return project_id

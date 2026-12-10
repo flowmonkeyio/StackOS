@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from stackos.logging import request_id_var
+from stackos.validation_errors import is_safe_request_id
+
 
 class LocalBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -239,11 +242,23 @@ class UpstreamUnavailable(ValueError):
 
 
 def _call(
-    client, origin: str, name: str, arguments: dict[str, Any], credential: SecretStr | None = None
-):
+    client: Any,
+    origin: str,
+    name: str,
+    arguments: dict[str, Any],
+    credential: SecretStr | None = None,
+) -> dict[str, Any]:
     headers = {"Origin": origin}
     if credential is not None:
         headers["Authorization"] = f"Bearer {credential.get_secret_value()}"
+    active_trace_id = request_id_var.get()
+    if (
+        isinstance(active_trace_id, str)
+        and is_safe_request_id(active_trace_id)
+        and (credential is None or credential.get_secret_value() not in active_trace_id)
+    ):
+        headers["X-Request-Id"] = active_trace_id
+        headers["X-Trace-Id"] = active_trace_id
     response = client.post(
         f"{origin}/api/v1/operations/localRuntime.{name}/call",
         json={"arguments": arguments | {"response_mode": "raw"}},

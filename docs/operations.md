@@ -2479,3 +2479,44 @@ chooses the workflow or provider action for the agent.
 
 No operation adapter should bypass repository/connector auth, grant, idempotency,
 or audit code.
+
+## ExecutionContext and structured operation logging
+
+Every authenticated REST request, MCP call, background durable-action item,
+workflow schedule occurrence, and runtime worker exchange carries an explicit
+immutable `ExecutionContext` (`stackos/execution_context.py`) separating bounded
+correlation (`trace_id`) from verified execution authority (`ExecutionActor`).
+
+- **Fail-closed server sessions**: Server-role database engines stamp
+  `server_environment_id` on every session. Unbound `Session(server_engine)`
+  calls fail closed in `stackos/repositories/project_access.py`. Repositories
+  accept `ctx` (via `BaseRepository` or `resolve_session_and_context`) while
+  retaining `Session` compatibility. `OperationDispatcher` refuses
+  `system_worker` contexts so maintenance authority cannot invoke operations.
+- **Unified request/MCP correlation**: `RequestIdMiddleware` runs as pure ASGI
+  middleware, reading `X-Trace-Id` then `X-Request-Id` (1..128 safe ASCII
+  characters), preserving correlation across `StreamingResponse`/SSE streams,
+  and resetting on exit/error/cancellation. `MCPContext.build_context` reuses
+  the active `trace_id` instead of minting a disconnected ID.
+- **Terminal structured events**:
+  - `OperationDispatcher` emits one terminal `operation.dispatch` event per call
+    (`operation`, `surface`, `outcome`: `ok | replayed | denied | failed | aborted`,
+    `duration_ms`, and `error_code`/`error_type` on failure). Unhandled handler
+    errors return `data={"operation": name, "error_type": type(exc).__name__}`
+    without exposing raw `str(exc)`.
+  - `MCPDispatcher._dispatch_operation` emits `mcp.dispatch.ok` matching legacy
+    tool dispatch.
+  - Auth middleware and routes emit `auth.denied`, `auth.register`, `auth.login`,
+    `auth.refresh`, and `auth.logout` outcomes without emails, passwords,
+    cookies, or tokens.
+  - Managed file routes emit `files.upload.completed` / `files.upload.rejected`
+    and `files.download.completed` / `files.download.rejected` with
+    `project_id`, `artifact_id`, `size_bytes`, and `duration_ms`.
+  - Local runtime workers emit `local_runtime.started`, `local_runtime.stopped`,
+    `local_runtime.worker.started`, `local_runtime.worker.fenced`,
+    `local_runtime.supervisor.fenced`, `local_runtime.invocation.launched`,
+    `local_runtime.invocation.reported`, and `local_runtime.invocation.failed`
+    under the shared exchange `trace_id`.
+  - Server schedule launches without a verified owned computer connection emit
+    `schedule.launch.denied` and fail closed without falling back to standalone
+    host execution.

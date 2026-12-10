@@ -10,6 +10,7 @@ from fastapi import HTTPException, Request
 from sqlmodel import Session
 
 from stackos.config import Settings
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import RepositoryError
 from stackos.repositories.project_access import (
     PLUGIN_ACTIVATION_OPERATIONS,
@@ -47,13 +48,27 @@ _CATALOG_READ = re.compile(
 )
 
 
-def bind_user_session(session: Session, request: Request, settings: Settings) -> None:
-    session.info["user_principal"] = getattr(request.state, "principal", None)
+def bind_user_session(
+    session_or_ctx: Session | ExecutionContext,
+    request: Request,
+    settings: Settings,
+) -> ExecutionContext | None:
+    """Attach the request's verified ``ExecutionContext`` onto ``session``."""
+    session, _existing = resolve_session_and_context(session_or_ctx)
+    principal = getattr(request.state, "principal", None)
+    if settings.process_role == "server":
+        session.info["server_environment_id"] = settings.environment_id
+    if settings.process_role != "server" or principal is not None:
+        from stackos.api.deps import build_request_execution_context
+
+        return build_request_execution_context(request, session=session, settings=settings)
+    session.info["user_principal"] = None
     session.info["local_runtime_connection_id"] = getattr(
         request.state, "local_runtime_connection_id", None
     )
-    if settings.process_role == "server":
-        session.info["server_environment_id"] = settings.environment_id
+    session.info.pop("execution_context", None)
+    session.info.pop("system_worker_purpose", None)
+    return None
 
 
 def authorize_request(session: Session, request: Request, settings: Settings) -> None:

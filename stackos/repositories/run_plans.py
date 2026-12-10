@@ -7,7 +7,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.db.models import (
     APPROVAL_REQUEST_STATUS_TRANSITIONS,
@@ -27,6 +27,7 @@ from stackos.db.models import (
     RunStatus,
 )
 from stackos.repositories.base import (
+    BaseRepository,
     ConflictError,
     Envelope,
     NotFoundError,
@@ -113,15 +114,12 @@ def _ensure_no_secrets(value: Any, *, label: str, workflow_metadata: bool = Fals
         )
 
 
-class RunPlanRepository:
+class RunPlanRepository(BaseRepository):
     """Concrete run-plan storage and lifecycle.
 
     This repository owns StackOS run-plan rows. It links to ``runs`` when a
     plan starts so execution has a generic audit row.
     """
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def validate_plan(
         self,

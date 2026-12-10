@@ -8,11 +8,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.browser.runtime import BROWSER_PROVIDER, NativeSessionState
 from stackos.db.models import BrowserProfile, BrowserSession
-from stackos.repositories.base import Envelope, NotFoundError, Page, ValidationError
+from stackos.repositories.base import (
+    BaseRepository,
+    Envelope,
+    NotFoundError,
+    Page,
+    ValidationError,
+)
 
 
 def _utcnow() -> datetime:
@@ -78,16 +84,13 @@ class BrowserSessionOut(BaseModel):
     updated_at: datetime
 
 
-class BrowserRepository:
+class BrowserRepository(BaseRepository):
     """The single durable project/profile/session owner.
 
     BrowserActionReceipt and the historic Playwright-only columns remain in the
     database for retention, but this repository intentionally has no active
     receipt, artifact, page, URL, or launch-option writer.
     """
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def require_project(self, project_id: int, *, reserve: bool = False) -> None:
         from stackos.repositories.projects import ProjectRepository

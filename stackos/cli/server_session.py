@@ -26,6 +26,8 @@ from stackos.local_runtime.connection import (
     check_connection,
     server_origin,
 )
+from stackos.logging import request_id_var
+from stackos.validation_errors import is_safe_request_id
 
 CONTENT_PATH: Literal["/api/v1/operations/tracker.updateTaskContent/call"] = (
     "/api/v1/operations/tracker.updateTaskContent/call"
@@ -650,12 +652,32 @@ class ServerSession:
             raise SessionFailure(401, "session_invalid_sign_in_required")
 
     @staticmethod
-    def _headers(saved: NativeSession) -> dict[str, str]:
-        return {
+    def _safe_correlation_id(candidate: str | None, *, secrets: tuple[str, ...] = ()) -> str | None:
+        if (
+            isinstance(candidate, str)
+            and is_safe_request_id(candidate)
+            and not any(secret and secret in candidate for secret in secrets)
+        ):
+            return candidate
+        return None
+
+    @classmethod
+    def _headers(cls, saved: NativeSession, *, request_id: str | None = None) -> dict[str, str]:
+        cookie = saved.cookie.get_secret_value()
+        csrf = saved.csrf_token.get_secret_value()
+        headers = {
             "Origin": saved.server_url,
-            "Cookie": saved.cookie.get_secret_value(),
-            "X-CSRF-Token": saved.csrf_token.get_secret_value(),
+            "Cookie": cookie,
+            "X-CSRF-Token": csrf,
         }
+        candidate = request_id if request_id is not None else request_id_var.get()
+        safe_id = cls._safe_correlation_id(
+            candidate, secrets=(cookie, cookie.partition("=")[2], csrf)
+        )
+        if safe_id is not None:
+            headers["X-Request-Id"] = safe_id
+            headers["X-Trace-Id"] = safe_id
+        return headers
 
     def _response(self, response: httpx.Response) -> dict:
         if response.status_code != 200:
@@ -684,13 +706,25 @@ class ServerSession:
             raise SessionFailure(503, "server_unavailable")
         return body
 
-    def login(self, email: str, password: str) -> dict:
+    def login(self, email: str, password: str, *, request_id: str | None = None) -> dict[str, Any]:
         saved = self.snapshot()
+        secret_values: list[str] = [email, password]
+        if saved is not None:
+            cookie = saved.cookie.get_secret_value()
+            secret_values.extend(
+                (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
+            )
+        headers: dict[str, str] = {"Origin": self.origin}
+        candidate = request_id if request_id is not None else request_id_var.get()
+        safe_id = self._safe_correlation_id(candidate, secrets=tuple(secret_values))
+        if safe_id is not None:
+            headers["X-Request-Id"] = safe_id
+            headers["X-Trace-Id"] = safe_id
         with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
             body = self._response(
                 client.post(
                     self.origin + "/api/v1/auth/login",
-                    headers={"Origin": self.origin},
+                    headers=headers,
                     json={"email": email, "password": password},
                 )
             )
@@ -1792,12 +1826,10 @@ class ServerSession:
             for key in ("server_url", "environment_id", "user_id")
         ):
             raise ValueError("computer binding differs from the signed-in identity")
-        headers = {
-            "Origin": self.origin,
-            "Cookie": saved.cookie.get_secret_value(),
-            "X-CSRF-Token": saved.csrf_token.get_secret_value(),
-        }
-        with httpx.Client(headers=headers, timeout=15, follow_redirects=False) as client:
+        headers = self._headers(saved)
+        with httpx.Client(
+            headers=headers, timeout=15, follow_redirects=False, trust_env=False
+        ) as client:
             response = client.get(f"{self.origin}/api/v1/auth/session")
             if response.status_code != 200:
                 raise ValueError("server session expired or unavailable; sign in explicitly")

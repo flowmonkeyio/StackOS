@@ -16,6 +16,7 @@ from sqlmodel import Session, col, select
 from stackos.db.model_base import _utcnow
 from stackos.db.model_patterns import PatternDeletion
 from stackos.db.models import Pattern
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import (
     ConflictError,
     NotFoundError,
@@ -139,8 +140,8 @@ def _summary(row) -> PatternSummary:
 
 
 class PatternRepository:
-    def __init__(self, session: Session):
-        self._s = session
+    def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
+        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
 
     def get(self, *, pattern_id: int | None = None, key: str | None = None) -> PatternDetail:
         if (pattern_id is None) == (key is None):

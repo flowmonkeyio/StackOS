@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -14,6 +14,7 @@ from sqlalchemy import delete
 from sqlmodel import Session
 
 from stackos.db.models import IdempotencyKey
+from stackos.execution_context import ExecutionContext, bind_execution_context
 from stackos.logging import get_logger
 from stackos.mcp.context import MCPContext, bind_context, build_context
 from stackos.mcp.errors import (
@@ -223,17 +224,33 @@ class MCPDispatcher:
                 settings = self._settings_resolver()
         operation_name = spec.operation_name
         assert operation_name is not None
-        try:
-            result = await OperationDispatcher(self._operation_registry).dispatch(
-                operation_name,
-                arguments,
-                session=session,
-                surface="mcp",
-                settings=settings,
-            )
-        except RepositoryError as exc:
-            return self._repo_error(exc)
-        return _CallResult(payload=result.payload)
+        exec_ctx = session.info.get("execution_context")
+        ctx_mgr = (
+            bind_execution_context(exec_ctx)
+            if isinstance(exec_ctx, ExecutionContext)
+            else nullcontext()
+        )
+        with ctx_mgr:
+            try:
+                result = await OperationDispatcher(self._operation_registry).dispatch(
+                    operation_name,
+                    arguments,
+                    session=session,
+                    surface="mcp",
+                    settings=settings,
+                )
+            except RepositoryError as exc:
+                return self._repo_error(exc)
+            log_fields: dict[str, Any] = {
+                "tool": spec.name,
+                "operation": operation_name,
+                "duration_ms": result.duration_ms,
+                "streaming": spec.streaming,
+            }
+            if isinstance(arguments, dict) and type(arguments.get("project_id")) is int:
+                log_fields["project_id"] = arguments["project_id"]
+            _log.info("mcp.dispatch.ok", **log_fields)
+            return _CallResult(payload=result.payload)
 
     @staticmethod
     def _build_emitter(

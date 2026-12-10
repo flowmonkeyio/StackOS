@@ -11,7 +11,7 @@ from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
 from pydantic import ValidationError as SchemaValidationError
 from sqlalchemy import and_, func, or_, update
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from stackos.db.models import (
     AgentRequest,
@@ -27,6 +27,7 @@ from stackos.db.models import (
 )
 from stackos.operations.tracker.schemas import TaskMcpConfigRef
 from stackos.repositories.base import (
+    BaseRepository,
     BudgetExceededError,
     ConflictError,
     Envelope,
@@ -224,11 +225,8 @@ class ScheduledRunOut(BaseModel):
     usage: dict[str, Any] | None = None
 
 
-class ProjectRepository:
+class ProjectRepository(BaseRepository):
     """CRUD for the project container."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def require_available(self, project_id: int, *, reserve: bool = False) -> Project:
         """Fence admissions against cleanup using the existing SQLite write transaction.
@@ -266,9 +264,13 @@ class ProjectRepository:
         locale: str = "en-US",
         schedule_json: dict[str, Any] | None = None,
     ) -> Envelope[ProjectOut]:
-        from .project_access import user_principal
+        from stackos.mcp.errors import ToolNotGrantedError
+
+        from .project_access import server_environment_id, user_principal
 
         principal = user_principal(self._s)
+        if server_environment_id(self._s) is not None and principal is None:
+            raise ToolNotGrantedError("verified environment principal required")
         name = validate_project_name(name)
         self._lock_order()
         now = _utcnow()
@@ -635,11 +637,8 @@ class ProjectRepository:
         return require_project(self._s, row.id)
 
 
-class IntegrationCredentialRepository:
+class IntegrationCredentialRepository(BaseRepository):
     """Encrypted backing storage for global Accounts."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def list(self) -> list[IntegrationCredentialOut]:
         stmt = select(IntegrationCredential)
@@ -759,11 +758,8 @@ class IntegrationCredentialRepository:
         return row
 
 
-class IntegrationBudgetRepository:
+class IntegrationBudgetRepository(BaseRepository):
     """Project-scoped cost and rate budget rows for tool connectors."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def list(self, project_id: int) -> list[IntegrationBudgetOut]:
         rows = self._s.exec(
@@ -864,11 +860,8 @@ class IntegrationBudgetRepository:
         return row
 
 
-class ScheduledJobRepository:
+class ScheduledJobRepository(BaseRepository):
     """Canonical project schedule configuration and linked execution projection."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def list(self, project_id: int) -> list[ScheduledJobOut]:
         rows = self._s.exec(

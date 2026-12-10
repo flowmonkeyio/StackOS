@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import secrets as stdlib_secrets
 
-from sqlmodel import Session, select
+from sqlmodel import select
 
 from stackos.crypto.aes_gcm import decrypt, encrypt
 from stackos.db.models import PayloadSecret, Project
-from stackos.repositories.base import ValidationError
+from stackos.repositories.base import BaseRepository, ValidationError
 
 _VALUE_TYPE = "string"
 _REF_PREFIX = "secret_"
@@ -18,11 +18,8 @@ def _aad_kind(secret_ref: str) -> str:
     return f"payload-secret:{_VALUE_TYPE}:{secret_ref}"
 
 
-class PayloadSecretRepository:
+class PayloadSecretRepository(BaseRepository):
     """Create opaque refs and resolve them only for the shared action runtime."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def set(self, *, project_id: int, value: str) -> PayloadSecret:
         if self._s.get(Project, project_id) is None:

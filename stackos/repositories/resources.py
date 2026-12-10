@@ -36,6 +36,7 @@ from stackos.plugins.manifest import plugin_sort_key
 from stackos.repositories.base import (
     DEFAULT_PAGE_LIMIT,
     MAX_PAGE_LIMIT,
+    BaseRepository,
     ConflictError,
     Envelope,
     NotFoundError,
@@ -179,11 +180,8 @@ class ArtifactOut(BaseModel):
     updated_at: datetime
 
 
-class ResourceRepository:
+class ResourceRepository(BaseRepository):
     """Read and write plugin-defined generic resource records."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def list_resources(
         self,
@@ -527,11 +525,8 @@ class ResourceRepository:
         ]
 
 
-class ArtifactRepository:
+class ArtifactRepository(BaseRepository):
     """Read and write generic artifact references."""
-
-    def __init__(self, session: Session) -> None:
-        self._s = session
 
     def create_generated_file(
         self,

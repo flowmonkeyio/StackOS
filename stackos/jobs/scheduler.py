@@ -120,11 +120,33 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         job_defaults=job_defaults,
         timezone="UTC",
     )
+    from stackos.db.connection import engine_server_environment_id
+    from stackos.execution_context import ExecutionContext
     from stackos.task_delivery import continue_delivery, drain_delivery, missed_delivery_job
 
-    def started(_event):
+    def _scheduler_session() -> Session:
+        session = Session(engine)
+        env_id = (
+            settings.environment_id if settings.process_role == "server" else None
+        ) or engine_server_environment_id(engine)
+        if env_id is not None:
+            ExecutionContext.for_system(
+                purpose="task_delivery_scheduler",
+                process_role="server",
+                environment_id=env_id,
+                surface="scheduler",
+            ).with_session(session)
+        else:
+            ExecutionContext.for_system(
+                purpose="task_delivery_scheduler",
+                process_role="standalone",
+                surface="scheduler",
+            ).with_session(session)
+        return session
+
+    def started(_event: Any) -> None:
         scheduler.task_delivery_started = True
-        continue_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
+        continue_delivery(session_factory=_scheduler_session, scheduler=scheduler)
 
     scheduler.add_listener(started, EVENT_SCHEDULER_STARTED)
 
@@ -134,12 +156,12 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         loop = None  # Configuration-only callers need no live callback dispatcher.
     if loop is not None:
         scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(
-            lambda: drain_delivery(session_factory=lambda: Session(engine), scheduler=scheduler)
+            lambda: drain_delivery(session_factory=_scheduler_session, scheduler=scheduler)
         )
 
     scheduler.add_listener(
         lambda event: missed_delivery_job(
-            event, session_factory=lambda: Session(engine), scheduler=scheduler
+            event, session_factory=_scheduler_session, scheduler=scheduler
         ),
         EVENT_JOB_MISSED,
     )

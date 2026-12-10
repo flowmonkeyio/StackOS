@@ -48,8 +48,16 @@ from stackos.api.deps import get_session, get_settings
 from stackos.auth import ServerAuth, check_server_origin, session_cookie_name
 from stackos.config import Settings
 from stackos.db.model_auth import UserSession
+from stackos.logging import get_logger
 
+_log = get_logger("stackos.auth")
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+
+def _safe_auth_reason(exc: HTTPException) -> str:
+    if isinstance(exc.detail, dict) and isinstance(exc.detail.get("code"), str):
+        return exc.detail["code"]
+    return f"http_{exc.status_code}"
 
 
 class UiTokenResponse(BaseModel):
@@ -180,9 +188,24 @@ def _password(value: SecretStr) -> str:
 
 
 @router.post("/register")
-async def register(body: LoginInput, auth: Auth) -> dict:
-    await auth.call(
-        "POST", "signup", payload={"email": body.email, "password": _password(body.password)}
+async def register(body: LoginInput, auth: Auth) -> dict[str, Any]:
+    try:
+        await auth.call(
+            "POST", "signup", payload={"email": body.email, "password": _password(body.password)}
+        )
+    except HTTPException as exc:
+        _log.warning(
+            "auth.register",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
+    _log.info(
+        "auth.register",
+        outcome="ok",
+        environment_id=auth.settings.environment_id,
     )
     # Signup never adopts existing StackOS records and never silently signs in,
     # including when an incorrectly configured provider auto-confirms email.
@@ -190,18 +213,40 @@ async def register(body: LoginInput, auth: Auth) -> dict:
 
 
 @router.post("/login")
-async def login(body: LoginInput, request: Request, response: Response, auth: Auth) -> dict:
-    tokens = await auth.call(
-        "POST",
-        "token?grant_type=password",
-        payload={
-            "email": body.email,
-            "password": _password(body.password),
-        },
+async def login(
+    body: LoginInput, request: Request, response: Response, auth: Auth
+) -> dict[str, Any]:
+    try:
+        tokens = await auth.call(
+            "POST",
+            "token?grant_type=password",
+            payload={
+                "email": body.email,
+                "password": _password(body.password),
+            },
+        )
+        result = await auth.create(
+            tokens,
+            response,
+            previous_cookie=request.cookies.get(session_cookie_name(auth.settings)),
+        )
+    except HTTPException as exc:
+        _log.warning(
+            "auth.login",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
+    _log.info(
+        "auth.login",
+        outcome="ok",
+        user_id=result["user_id"],
+        environment_id=result["environment_id"],
+        recovery=result["status"] == "recovery_required",
     )
-    return await auth.create(
-        tokens, response, previous_cookie=request.cookies.get(session_cookie_name(auth.settings))
-    )
+    return result
 
 
 @router.post("/resend")
@@ -311,20 +356,49 @@ async def user_session(request: Request, auth: Auth) -> dict:
 
 
 @router.post("/refresh")
-async def refresh(request: Request, auth: Auth) -> dict:
-    row = auth.resolve(request, lock=True)
-    auth.csrf(request, row)
-    await auth.renew(row)
-    return {"status": "authenticated", "csrf_token": auth.tokens(row)["csrf"]}
+async def refresh(request: Request, auth: Auth) -> dict[str, Any]:
+    try:
+        row = auth.resolve(request, lock=True)
+        auth.csrf(request, row)
+        await auth.renew(row)
+        csrf_token = auth.tokens(row)["csrf"]
+    except HTTPException as exc:
+        _log.warning(
+            "auth.refresh",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
+    _log.info(
+        "auth.refresh",
+        outcome="ok",
+        user_id=row.user_id,
+        environment_id=row.environment_id,
+    )
+    return {"status": "authenticated", "csrf_token": csrf_token}
 
 
 @router.post("/logout")
-async def logout(request: Request, response: Response, auth: Auth) -> dict:
-    row = auth.resolve(request, lock=True)
-    auth.csrf(request, row)
-    saved = auth.tokens(row)
-    auth.session.delete(row)
-    auth.session.commit()
+async def logout(request: Request, response: Response, auth: Auth) -> dict[str, Any]:
+    try:
+        row = auth.resolve(request, lock=True)
+        auth.csrf(request, row)
+        saved = auth.tokens(row)
+        user_id = row.user_id
+        environment_id = row.environment_id
+        auth.session.delete(row)
+        auth.session.commit()
+    except HTTPException as exc:
+        _log.warning(
+            "auth.logout",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
     response.delete_cookie(
         session_cookie_name(auth.settings), path="/", httponly=True, samesite="strict"
     )
@@ -333,6 +407,13 @@ async def logout(request: Request, response: Response, auth: Auth) -> dict:
         await auth.call("POST", "logout?scope=local", access_token=saved["access_token"])
     except HTTPException:
         remote_revoked = False
+    _log.info(
+        "auth.logout",
+        outcome="ok",
+        user_id=user_id,
+        environment_id=environment_id,
+        provider_revoked=remote_revoked,
+    )
     return {"status": "signed_out", "provider_revoked": remote_revoked}
 
 
