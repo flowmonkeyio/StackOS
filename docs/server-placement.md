@@ -68,8 +68,8 @@ actual owner and consumer adapted; widening an allowlist is insufficient.
 | Provider Accounts and Connections | Private server Accounts and project attachments have adapted APIs. Credential custody is explicit, not migration of existing secrets. Server navigation hides Accounts, and some copy assumes a local daemon. Machine-bound auth methods need separate placement. | [Account access](../stackos/auth_providers/repository/access.py), [credentials](../stackos/auth_providers/repository/credentials.py), [auth API](../stackos/api/auth_providers.py), [auth guidance](auth-providers.md) |
 | Connectors and provider actions, including ElevenLabs | The same manifests, connector package and action executor run HTTP calls with admitted Accounts and grants. Current media, Slack, Telegram and durable-file consumers enforce project file custody. Native dependencies and unavailable local input files still need their real execution target. | [Action executor](../stackos/actions/repository/execution.py), [shared files](../stackos/actions/media_artifacts.py), [ElevenLabs](../stackos/actions/elevenlabs.py), [action contract](action-executor.md) |
 | Resources, artifacts, context, learnings and decisions | Admitted operations store private project truth on the server; host adaptations remain local materializations of approved guidance. Catalog mutation/admin operations are not all admitted; read support does not imply every edit path works. | [Operation admission](../stackos/repositories/project_access.py), [resources](../stackos/repositories/resources.py), [context](../stackos/context/repository/queries.py), [run grants](../stackos/workflows/run_plan_grants.py) |
-| Plugins, workflows and presets | Shared definitions ship with the deployed package; project configuration/extensions belong with server state. Mutation/activation operations including `plugin.enable` are not adapted. Local setup must consume the same source identity without a second catalog. | [Registry](../stackos/operations/registry.py), [project admission](../stackos/repositories/project_access.py), [setup contract](workflow-templates.md#agent-workflow-setup-lifecycle) |
-| Finance | Proposed server placement covers private records, originals, reports and request state; native analysis executes locally. Finance currently uses managed local files and trusted-local-admin routes. `finance.status/query/report.render`, plugin activation and request/chat operations are not server-ready although Finance navigation is visible. Preserve the plugin/file owner. | [Finance operations](../stackos/operations/finance.py), [managed files](../stackos/plugins/builtin_finance.py), [Finance contract](../plugins/finance/references/local-workspace-contract.md) |
+| Plugins, workflows and presets | Shared definitions ship with the deployed package and synchronize safely across threads and PostgreSQL processes (`_builtin_sync_lock` + `pg_advisory_xact_lock`). Server-mode project plugin activation (`plugin.enable`, `plugin.disable`) is adapted for direct verified project owners via `POST /api/v1/operations/{plugin.enable,plugin.disable}/call` (server browser REST and CLI `ServerSession`, never MCP, run tokens, local-runtime tokens, or legacy `/api/v1/projects/{id}/plugins/{slug}/{enable,disable}` routes). Verified-user `plugin.enable` rejects any `config_json` key (`403`/`-32007` fail-closed) and preserves pre-existing `config_json` on enable/disable; standalone daemon-admin retains `config_json` authority. Direct opt-out `plugin.disable` on default-enabled plugins (such as `utils`) writes an explicit disabled row governing downstream `AuthRepository` and `ActionRepository` seams, while strict opt-in `finance` retains `409 ConflictError` when disabled without an existing row. Exact project-scoped catalog REST `GET`/`HEAD` reads (`/api/v1/plugins`, `/api/v1/plugins/{slug}`, `/api/v1/catalog`, `/api/v1/catalog/{slug}`, `/api/v1/capabilities`, `/api/v1/providers`, `/api/v1/actions`, `/api/v1/actions/{key}`) require a single owned `project_id`, default compact `plugin.list` retains `enabled_for_project`, and `/projects/{id}/plugins` (`PluginsView.vue`, `stores/plugins.ts`, `useProjectNavigation.ts`) consumes these reads without adding speculative toggles to `PluginsView.vue` or `CatalogueRoot.vue`. `J-patterns` (`pattern.*`), Node I (remaining setup/catalog mutations), and Node K (`finance.*`) remain separate slices; local setup still must consume the same source identity without a second catalog. | [Registry](../stackos/operations/registry.py), [PluginRepository](../stackos/repositories/plugins.py), [plugin API](../stackos/api/plugins.py), [permissions](../stackos/mcp/permissions.py), [project admission](../stackos/repositories/project_access.py), [setup contract](workflow-templates.md#agent-workflow-setup-lifecycle) |
+| Finance | Proposed server placement covers private records, originals, reports and request state; native analysis executes locally. Server-mode `plugin.enable`/`plugin.disable` for `finance` (without `config_json`) and the `FinanceConsole._project` enablement seam are adapted for direct verified owners, while `finance.status/query/report.render` and Finance request/chat operations remain unadapted (Node K, `403`) although Finance navigation is visible. Because `FinanceView.vue` (`/projects/{id}/finance`) calls `finance.status` first to detect `plugin_not_enabled`, Node K (`finance.status`) is still required before the in-view Enable Finance CTA becomes reachable on `/projects/{id}/finance`. Preserve the plugin/file owner. | [Finance operations](../stackos/operations/finance.py), [managed files](../stackos/plugins/builtin_finance.py), [Finance UI](../ui/src/views/FinanceView.vue), [Finance contract](../plugins/finance/references/local-workspace-contract.md) |
 | Schedules | Desktop catalogue selection exposes Automations and Work. Existing list/editor/toggle/confirmed removal and bounded, manually refreshed Runs use server operations. Computer choice is explicit by existing connection ID and status, without a default or inferred replacement. Server timing/request admission and computer execution retain their existing owners; future changes preserve dispatched work. Catalogue omits folder selection, usage streams, abort and graph controls. Standalone retains its controls. | [Schedule runtime](../stackos/jobs/workflow_schedules.py), [editor](../ui/src/views/project-detail/ScheduleEditor.vue), [availability](architecture.md#native-desktop-schedule-admission) |
 | Communications and public ingress | Provider-neutral state, webhook verification and authorized sends should live with the server. `communication.*` is not owner-adapted; server auth does not inherit legacy public webhook exemptions. Native Telegram auth is refused for server-owned Accounts, and daemon startup needs explicit placement. HTTP file tests do not prove a functioning server Telegram account. | [Communications contract](integration-contracts/communications.md), [credentials](../stackos/auth_providers/repository/credentials.py), [startup](../stackos/server.py), [auth middleware](../stackos/auth.py) |
 | Notifications | Task facts belong with the server; presentation belongs with clients. Server desktop mode skips the local notification controller/IPC. Adapt the existing cursor/deduplication owner rather than adding another queue. | [Desktop main](../desktop/src/main.js), [notifications](../desktop/src/notifications.js), [tracker changes](../stackos/repositories/tracker/notification_changes.py) |
@@ -452,3 +452,59 @@ end-to-end local server/runtime flow:
     signed/notarized installed upgrade, mutates launchd or host registrations
     (`~/.codex`, `~/.gemini`), merges the `server` branch into `main`, or
     executes hosted deployment (`workflow-798`).
+
+### Node J-activation coverage and proof boundaries
+
+Node J-activation adapts project-scoped plugin activation and catalog reads for
+server mode through the existing repository, dispatcher, permission, and API
+owners without adding duplicate registries or speculative UI toggles:
+
+- **Verified-owner activation and `config_json` fence.** Direct verified project
+  owners call `plugin.enable` and `plugin.disable` through
+  `POST /api/v1/operations/{plugin.enable,plugin.disable}/call` from server
+  browser REST or CLI `ServerSession` (`stackos ops call plugin.{enable,disable,list}`).
+  Any `config_json` key on verified-user `plugin.enable` fails closed with
+  canonical `403` / `-32007` at both [`stackos/api/operations.py`](../stackos/api/operations.py)
+  and [`stackos/mcp/permissions.py`](../stackos/mcp/permissions.py); existing
+  `config_json` is preserved across verified-user enable/disable, while
+  standalone daemon-admin retains `config_json` authority. MCP `/mcp`, run
+  tokens (with anti-oracle/anti-leak ordering before `authorize_project_refs`),
+  local-runtime credentials, missing `project_id`, and legacy
+  `/api/v1/projects/{id}/plugins/{slug}/{enable,disable}` routes fail closed
+  with zero database mutation.
+- **Direct opt-out disable vs strict opt-in `finance`.** Disabling a
+  default-enabled plugin (such as `utils`) directly on a fresh project persists
+  an explicit disabled `project_plugins` row (`enabled=False`, `enabled_at=None`,
+  `disabled_at=<utc>`), immediately governing downstream `AuthRepository` and
+  `ActionRepository` checks. Disabling un-enabled strict opt-in `finance`
+  continues to return `409 ConflictError` (`-32008`) without creating a row.
+  Concurrent first-time `enable()` and opt-out `disable()` converge cleanly
+  across `IntegrityError` races without clobbering a concurrent winner's
+  `config_json`.
+- **Project-scoped catalog REST reads and UI consumers.** Exact `_CATALOG_READ`
+  `GET`/`HEAD` routes (`/api/v1/plugins`, `/api/v1/plugins/{slug}`,
+  `/api/v1/catalog`, `/api/v1/catalog/{slug}`, `/api/v1/capabilities`,
+  `/api/v1/providers`, `/api/v1/actions`, `/api/v1/actions/{key}`) enforce a
+  single owned `project_id`, serialize built-in manifest sync via
+  `_builtin_sync_lock` + PostgreSQL `pg_advisory_xact_lock`, and feed existing
+  `/projects/{id}/plugins` consumers (`PluginsView.vue`, `stores/plugins.ts`,
+  `useProjectNavigation.ts`) while preserving `ui/src/read-only-ui.spec.ts`.
+  Default compact `plugin.list` retains `enabled_for_project`.
+- **Explicit `FinanceView.vue` and roadmap boundaries.**
+  - `FinanceView.vue` (`/projects/{id}/finance`) still calls `finance.status`
+    first to detect `plugin_not_enabled`; because `finance.status` remains
+    unadapted (`403`, Node K), the in-view **Enable Finance** CTA is not yet
+    reachable on `/projects/{id}/finance` in server mode until Node K lands.
+  - `J-patterns` (`pattern.*`), Node I (remaining setup/catalog mutations),
+    Node K (`finance.*` server operations), Desktop Catalogue plugin activation
+    controls (`CatalogueRoot.vue` remains unchanged), installed app replacement,
+    and hosted deployment (`workflow-798`) remain separate slices.
+- **Layered proof.** Deterministic server, repository, permission, downstream
+  seam, and CLI `ServerSession` coverage lives in
+  [`tests/integration/test_routes/test_private_plugin_activation.py`](../tests/integration/test_routes/test_private_plugin_activation.py)
+  and [`tests/unit/test_client_server_routing.py`](../tests/unit/test_client_server_routing.py).
+  Explicitly gated live PostgreSQL 17 / Supabase + subprocess `stackos serve`
+  E2E coverage lives in
+  [`tests/integration/test_j_activation_live_postgres.py`](../tests/integration/test_j_activation_live_postgres.py)
+  (skipped cleanly when `STACKOS_TEST_POSTGRES_ENV_FILE` is unset; executed on
+  host against a disposable local Supabase fixture during `verify-delivery`).

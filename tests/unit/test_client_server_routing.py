@@ -555,3 +555,153 @@ def test_runtime_bridge_env_file_symlink_alias_completes_initialize(
     assert result.exit_code == 0, result.output
     assert state["forwarded_ids"] == [1]
     assert os.environ.get("STACKOS_ENV_FILE") == str(real_env)
+
+
+def test_cli_ops_call_plugin_activation_and_list_route_via_server_session(
+    selected, tmp_path, monkeypatch
+):
+    """CLI `stackos ops call plugin.{enable,disable,list}` routes via ServerSession only."""
+    from stackos.cli import api_client
+
+    session = save(selected)
+    seen: list[tuple[str, str, dict[str, str], dict | None]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.method, request.url.path, dict(request.headers), body))
+        assert request.url.host == "127.0.0.1" and request.url.port == 18510
+        assert request.headers["cookie"].endswith("=opaque-cookie")
+        assert request.headers["x-csrf-token"] == "csrf"
+        assert request.headers["origin"] == selected.server_url
+        assert "authorization" not in request.headers
+        if request.url.path == "/api/v1/auth/session":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "authenticated",
+                    "environment_id": selected.environment_id,
+                    "user_id": "owner",
+                },
+            )
+        assert request.headers["x-stackos-client-surface"] == "cli"
+        args = (body or {}).get("arguments", {})
+        if args.get("project_id") == 999:
+            return httpx.Response(
+                404,
+                json={"detail": "project or child not found", "code": -32004, "retryable": False},
+            )
+        if request.url.path == "/api/v1/operations/plugin.enable/call":
+            if "config_json" in args:
+                return httpx.Response(
+                    403,
+                    json={
+                        "detail": (
+                            "verified user plugin enablement cannot change plugin configuration"
+                        ),
+                        "code": -32007,
+                        "retryable": False,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "operation": "plugin.enable",
+                    "status": "success",
+                    "project_id": args["project_id"],
+                    "data": {"plugin_slug": args["plugin_slug"], "enabled": True},
+                },
+            )
+        if request.url.path == "/api/v1/operations/plugin.disable/call":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "operation": "plugin.disable",
+                    "status": "success",
+                    "project_id": args["project_id"],
+                    "data": {"plugin_slug": args["plugin_slug"], "enabled": False},
+                },
+            )
+        if request.url.path == "/api/v1/operations/plugin.list/call":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "operation": "plugin.list",
+                    "status": "success",
+                    "count": 2,
+                    "items": [
+                        {"slug": "finance", "enabled_for_project": True},
+                        {"slug": "utils", "enabled_for_project": False},
+                    ],
+                },
+            )
+        raise AssertionError(f"unexpected path: {request.url.path}")
+
+    original = httpx.Client
+    monkeypatch.setattr(api_client, "get_settings", lambda: selected)
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: original(**kw, transport=httpx.MockTransport(respond))
+    )
+    runner = CliRunner()
+
+    enable_res = runner.invoke(
+        app,
+        ["ops", "call", "plugin.enable", "--project", "12", "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert enable_res.exit_code == 0, enable_res.output
+    assert json.loads(enable_res.stdout)["data"] == {"plugin_slug": "finance", "enabled": True}
+
+    disable_input = tmp_path / "disable.json"
+    disable_input.write_text(json.dumps({"plugin_slug": "utils"}), encoding="utf-8")
+    disable_res = runner.invoke(
+        app,
+        ["ops", "call", "plugin.disable", "--project", "12", "--input", str(disable_input)],
+    )
+    assert disable_res.exit_code == 0, disable_res.output
+    assert json.loads(disable_res.stdout)["data"] == {"plugin_slug": "utils", "enabled": False}
+
+    list_res = runner.invoke(app, ["ops", "call", "plugin.list", "--project", "12"])
+    assert list_res.exit_code == 0, list_res.output
+    listed = {
+        item["slug"]: item["enabled_for_project"] for item in json.loads(list_res.stdout)["items"]
+    }
+    assert listed == {"finance": True, "utils": False}
+
+    cfg_res = runner.invoke(
+        app,
+        ["ops", "call", "plugin.enable", "--project", "12", "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance", "config_json": {"tampered": True}}),
+    )
+    assert cfg_res.exit_code == 1
+    assert "daemon API error 403" in cfg_res.stderr
+    assert "-32007" in cfg_res.stderr
+
+    foreign_res = runner.invoke(
+        app,
+        ["ops", "call", "plugin.enable", "--project", "999", "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert foreign_res.exit_code == 1
+    assert "daemon API error 404" in foreign_res.stderr
+
+    assert not selected.token_path.exists()
+    op_calls = [
+        path for _method, path, _headers, _body in seen if path.startswith("/api/v1/operations/")
+    ]
+    assert op_calls == [
+        "/api/v1/operations/plugin.enable/call",
+        "/api/v1/operations/plugin.disable/call",
+        "/api/v1/operations/plugin.list/call",
+        "/api/v1/operations/plugin.enable/call",
+        "/api/v1/operations/plugin.enable/call",
+    ]
+
+    # Removing client-session.json refuses calls before touching upstream.
+    before_unlink = len(seen)
+    session.path.unlink()
+    unauth = runner.invoke(app, ["ops", "call", "plugin.list", "--project", "12"])
+    assert unauth.exit_code == 1
+    assert len(seen) == before_unlink

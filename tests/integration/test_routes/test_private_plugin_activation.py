@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import threading
 import weakref
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -30,10 +32,14 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from sqlmodel import Session, select
+from typer.testing import CliRunner
 
 from stackos.actions import ActionRepository
 from stackos.api.deps import get_settings
 from stackos.auth import UserPrincipal, derive_ui_token
+from stackos.cli import api_client as cli_api_client
+from stackos.cli import app as cli_app
+from stackos.cli.server_session import ServerSession
 from stackos.db.models import Plugin, ProjectPlugin
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import check_call_grant
@@ -1282,3 +1288,310 @@ def test_finance_activation_governs_finance_console_project_seam_while_http_stay
         with pytest.raises(ToolNotGrantedError) as after_exc:
             console._project(p1)
         assert after_exc.value.data["finance_code"] == "plugin_not_enabled"
+
+
+# ---------------------------------------------------------------------------
+# AC-2 / R4 / AC-6 — Real CLI ServerSession proof & PluginsView server reads
+# ---------------------------------------------------------------------------
+
+
+def test_cli_ops_call_plugin_activation_and_compact_list_via_real_server_session(
+    private_api, tmp_path: Path, monkeypatch
+):
+    """Exercise real `stackos ops call plugin.{enable,disable,list}` over ServerSession -> ASGI."""
+    api, selected, _users, login = private_api
+    login("u1")
+    p1 = _create_project(api, "cli-u1-main")
+    p1_fresh = _create_project(api, "cli-u1-fresh")
+    login("u2")
+    p2 = _create_project(api, "cli-u2-foreign")
+
+    # Seed pre-existing config_json on disabled finance row for p1 to prove preservation.
+    preserved_config = {"workspaces": [{"key": "cli-retained", "path": "/synthetic/not-opened"}]}
+    with Session(api.app.state.engine) as session:
+        repo = PluginRepository(session)
+        repo.enable(project_id=p1, plugin_slug="finance", config_json=preserved_config)
+        repo.disable(project_id=p1, plugin_slug="finance")
+
+    # Start a run plan on p1 to verify CLI `--run-token` is rejected without mutation.
+    with Session(api.app.state.engine) as session:
+        plans = RunPlanRepository(session)
+        plan = plans.create(
+            project_id=p1,
+            run_plan_json={
+                "schema_version": "stackos.run-plan.v1",
+                "key": "cli.run-token.guard",
+                "title": "CLI Run Token Guard",
+                "steps": [{"id": "work", "title": "Work"}],
+            },
+        ).data
+        own_run_token = plans.start(plan.id, project_id=p1).data.run_token
+
+    cli_data = (tmp_path / "cli-data").resolve()
+    cli_state = (tmp_path / "cli-state").resolve()
+    cli_data.mkdir(mode=0o700)
+    cli_state.mkdir(mode=0o700)
+    cli_settings = selected.model_copy(
+        update={
+            "process_role": "runtime",
+            "data_dir": cli_data,
+            "state_dir": cli_state,
+            "supabase_url": None,
+            "supabase_anon_key": None,
+            "supabase_service_role_key": None,
+        }
+    )
+
+    recorded: list[tuple[str, str, dict[str, str]]] = []
+    asgi_transport = api._transport
+    assert asgi_transport is not None
+
+    class _RecordingTransport(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            recorded.append((request.method, request.url.path, dict(request.headers)))
+            return asgi_transport.handle_request(request)
+
+    recording_transport = _RecordingTransport()
+    original_client = httpx.Client
+
+    def _patched_client(**kwargs):
+        kwargs = {key: value for key, value in kwargs.items() if key != "transport"}
+        return original_client(transport=recording_transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", _patched_client)
+    monkeypatch.setattr(cli_api_client, "get_settings", lambda: cli_settings)
+
+    # Real ServerSession.login against the ASGI server saves 0600 client-session.json.
+    native = ServerSession(cli_settings)
+    identity = native.login("u1@example.test", "password-123")
+    assert identity["status"] == "authenticated"
+    assert native.path.is_file()
+    assert stat.S_IMODE(native.path.stat().st_mode) == 0o600
+    assert not cli_settings.token_path.exists()
+    recorded.clear()
+
+    runner = CliRunner()
+
+    # 1. Enable finance via stdin (`--input -`) + `--project <p1>`; preserves config_json.
+    enable_res = runner.invoke(
+        cli_app,
+        ["ops", "call", "plugin.enable", "--project", str(p1), "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert enable_res.exit_code == 0, enable_res.output
+    enable_payload = json.loads(enable_res.stdout)
+    assert enable_payload["ok"] is True
+    assert enable_payload["operation"] == "plugin.enable"
+    assert enable_payload["data"]["plugin_slug"] == "finance"
+    assert enable_payload["data"]["enabled"] is True
+    with Session(api.app.state.engine) as session:
+        assert PluginRepository(session).get_project_config(
+            project_id=p1, plugin_slug="finance"
+        ) == (preserved_config)
+
+    # 2. Default compact `plugin.list` retains `enabled_for_project` for every plugin.
+    list_after_enable = runner.invoke(cli_app, ["ops", "call", "plugin.list", "--project", str(p1)])
+    assert list_after_enable.exit_code == 0, list_after_enable.output
+    list_payload = json.loads(list_after_enable.stdout)
+    assert list_payload["ok"] is True
+    assert list_payload["operation"] == "plugin.list"
+    by_slug = {item["slug"]: item for item in list_payload["items"]}
+    assert "enabled_for_project" in by_slug["finance"]
+    assert by_slug["finance"]["enabled_for_project"] is True
+    assert "enabled_for_project" in by_slug["utils"]
+    assert by_slug["utils"]["enabled_for_project"] is None
+    assert "enabled_for_project" in by_slug["seo"]
+    assert by_slug["seo"]["enabled_for_project"] is None
+
+    # 3. Direct opt-out disable of default-enabled `utils` via temp JSON file (`--input <file>`).
+    disable_utils_file = tmp_path / "disable-utils.json"
+    disable_utils_file.write_text(json.dumps({"plugin_slug": "utils"}), encoding="utf-8")
+    disable_utils_res = runner.invoke(
+        cli_app,
+        ["ops", "call", "plugin.disable", "--project", str(p1), "--input", str(disable_utils_file)],
+    )
+    assert disable_utils_res.exit_code == 0, disable_utils_res.output
+    disable_utils_payload = json.loads(disable_utils_res.stdout)
+    assert disable_utils_payload["ok"] is True
+    assert disable_utils_payload["operation"] == "plugin.disable"
+    assert disable_utils_payload["data"]["plugin_slug"] == "utils"
+    assert disable_utils_payload["data"]["enabled"] is False
+
+    list_after_disable_utils = runner.invoke(
+        cli_app, ["ops", "call", "plugin.list", "--project", str(p1)]
+    )
+    assert list_after_disable_utils.exit_code == 0, list_after_disable_utils.output
+    by_slug_2 = {
+        item["slug"]: item for item in json.loads(list_after_disable_utils.stdout)["items"]
+    }
+    assert by_slug_2["finance"]["enabled_for_project"] is True
+    assert by_slug_2["utils"]["enabled_for_project"] is False
+
+    # 4. Disable finance via stdin; preserves pre-existing config_json and updates compact list.
+    disable_fin_res = runner.invoke(
+        cli_app,
+        ["ops", "call", "plugin.disable", "--project", str(p1), "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert disable_fin_res.exit_code == 0, disable_fin_res.output
+    assert json.loads(disable_fin_res.stdout)["data"]["enabled"] is False
+    with Session(api.app.state.engine) as session:
+        assert PluginRepository(session).get_project_config(
+            project_id=p1, plugin_slug="finance"
+        ) == (preserved_config)
+    list_after_disable_fin = runner.invoke(
+        cli_app, ["ops", "call", "plugin.list", "--project", str(p1)]
+    )
+    assert list_after_disable_fin.exit_code == 0, list_after_disable_fin.output
+    by_slug_3 = {item["slug"]: item for item in json.loads(list_after_disable_fin.stdout)["items"]}
+    assert by_slug_3["finance"]["enabled_for_project"] is False
+
+    # 5. Un-enabled strict opt-in finance disable on fresh project -> 409 ConflictError.
+    conflict_res = runner.invoke(
+        cli_app,
+        ["ops", "call", "plugin.disable", "--project", str(p1_fresh), "--input", "-"],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert conflict_res.exit_code == 1
+    assert "daemon API error 409" in conflict_res.stderr
+    assert "-32008" in conflict_res.stderr
+    assert _project_plugin_rows(api.app.state.engine, p1_fresh) == []
+
+    # 6. `config_json` tampering rejected cleanly (both stdin and temp JSON file), zero DB writes.
+    cfg_file = tmp_path / "enable-config.json"
+    cfg_file.write_text(json.dumps({"plugin_slug": "finance", "config_json": {}}), encoding="utf-8")
+    for argv, stdin_data in (
+        (
+            ["ops", "call", "plugin.enable", "--project", str(p1_fresh), "--input", "-"],
+            json.dumps({"plugin_slug": "finance", "config_json": {"tampered": True}}),
+        ),
+        (
+            ["ops", "call", "plugin.enable", "--project", str(p1_fresh), "--input", str(cfg_file)],
+            None,
+        ),
+    ):
+        cfg_denied = runner.invoke(cli_app, argv, input=stdin_data)
+        assert cfg_denied.exit_code == 1
+        assert "daemon API error 403" in cfg_denied.stderr
+        assert "-32007" in cfg_denied.stderr
+        assert "verified user plugin enablement" in cfg_denied.stderr
+    assert _project_plugin_rows(api.app.state.engine, p1_fresh) == []
+
+    # 7. CLI `--run-token` on plugin activation rejected cleanly with 403 / -32007.
+    run_token_denied = runner.invoke(
+        cli_app,
+        [
+            "ops",
+            "call",
+            "plugin.enable",
+            "--project",
+            str(p1_fresh),
+            "--run-token",
+            own_run_token,
+            "--input",
+            "-",
+        ],
+        input=json.dumps({"plugin_slug": "finance"}),
+    )
+    assert run_token_denied.exit_code == 1
+    assert "daemon API error 403" in run_token_denied.stderr
+    assert "-32007" in run_token_denied.stderr
+    assert _project_plugin_rows(api.app.state.engine, p1_fresh) == []
+
+    # 8. Foreign project_id rejected cleanly (404) across enable, disable, and list.
+    for argv, stdin_data in (
+        (
+            ["ops", "call", "plugin.enable", "--project", str(p2), "--input", "-"],
+            json.dumps({"plugin_slug": "finance"}),
+        ),
+        (
+            ["ops", "call", "plugin.disable", "--project", str(p2), "--input", "-"],
+            json.dumps({"plugin_slug": "utils"}),
+        ),
+        (["ops", "call", "plugin.list", "--project", str(p2)], None),
+    ):
+        foreign_denied = runner.invoke(cli_app, argv, input=stdin_data)
+        assert foreign_denied.exit_code == 1
+        assert "daemon API error 404" in foreign_denied.stderr
+    assert _project_plugin_rows(api.app.state.engine, p2) == []
+
+    # 9. Verify every request used ServerSession cookie + CSRF + Origin, never daemon bearer auth.
+    assert recorded, "expected recorded ASGI requests from CLI ServerSession"
+    for method, path, headers in recorded:
+        assert "authorization" not in headers, (method, path, headers)
+        assert headers.get("origin") == ORIGIN
+        assert "cookie" in headers and headers.get("x-csrf-token")
+        if path.startswith("/api/v1/operations/"):
+            assert headers.get("x-stackos-client-surface") == "cli"
+    assert not cli_settings.token_path.exists()
+    assert not (cli_data / "stackos.db").exists()
+
+
+def test_plugins_view_and_navigation_server_read_contract(private_api):
+    """Verify every read endpoint consumed by PluginsView.vue and useProjectNavigation.ts."""
+    api, _selected, _users, login = private_api
+    login("u1")
+    p1 = _create_project(api, "ui-read-u1")
+    login("u2")
+    p2 = _create_project(api, "ui-read-u2")
+    login("u1")
+
+    def read_plugins_view_bundle(project_id: int) -> dict[str, httpx.Response]:
+        return {
+            "plugins_compact": api.get(f"/api/v1/plugins?project_id={project_id}&compact=true"),
+            "capabilities": api.get(f"/api/v1/capabilities?project_id={project_id}"),
+            "providers": api.get(f"/api/v1/providers?project_id={project_id}"),
+            "actions": _call_op(
+                api,
+                "action.list",
+                {
+                    "project_id": project_id,
+                    "include_unavailable_integrations": True,
+                    "response_mode": "raw",
+                },
+            ),
+            "integrations": _call_op(
+                api,
+                "integration.list",
+                {
+                    "project_id": project_id,
+                    "include_unavailable": True,
+                    "response_mode": "raw",
+                },
+            ),
+        }
+
+    # Owned project: all 5 consumer endpoints succeed with 200 and accurate enablement state.
+    initial = read_plugins_view_bundle(p1)
+    for name, resp in initial.items():
+        assert resp.status_code == 200, (name, resp.text)
+    initial_plugins = {item["slug"]: item for item in initial["plugins_compact"].json()}
+    assert initial_plugins["finance"]["enabled_for_project"] is None
+    assert initial_plugins["utils"]["enabled_for_project"] is None
+    assert any(p["plugin_slug"] == "utils" for p in initial["providers"].json())
+    assert initial["integrations"].json()["project_id"] == p1
+
+    # After disabling utils & enabling finance, PluginsView bundle reflects both immediately.
+    assert (
+        _call_op(api, "plugin.disable", {"project_id": p1, "plugin_slug": "utils"}).status_code
+        == 200
+    )
+    assert (
+        _call_op(api, "plugin.enable", {"project_id": p1, "plugin_slug": "finance"}).status_code
+        == 200
+    )
+
+    updated = read_plugins_view_bundle(p1)
+    for name, resp in updated.items():
+        assert resp.status_code == 200, (name, resp.text)
+    updated_plugins = {item["slug"]: item for item in updated["plugins_compact"].json()}
+    assert updated_plugins["finance"]["enabled_for_project"] is True
+    assert updated_plugins["utils"]["enabled_for_project"] is False
+    assert not any(p["plugin_slug"] == "utils" for p in updated["providers"].json())
+    assert not any(a["plugin_slug"] == "utils" for a in updated["actions"].json()["items"])
+    assert not any(i["plugin_slug"] == "utils" for i in updated["integrations"].json()["items"])
+
+    # Foreign project: all 5 consumer endpoints fail closed with 404.
+    foreign = read_plugins_view_bundle(p2)
+    for name, resp in foreign.items():
+        assert resp.status_code == 404, (name, resp.text)
