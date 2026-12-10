@@ -27,7 +27,11 @@ from stackos.repositories.base import (
     RepositoryError,
     ValidationError,
 )
-from stackos.repositories.project_access import authorize_operation
+from stackos.repositories.project_access import (
+    PLUGIN_ACTIVATION_OPERATIONS,
+    authorize_operation,
+    user_principal,
+)
 from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
 from stackos.workflows.run_plan_grants import RUN_PLAN_OWNER_TOOL_NAMES
@@ -62,6 +66,26 @@ class OperationDispatcher:
         spec = self._registry.get(name, surface=surface)
         response_surface = client_surface or surface
         response_mode = resolve_response_mode(spec, arguments, surface=response_surface)
+        raw_arguments = arguments if isinstance(arguments, dict) else {}
+        if name in PLUGIN_ACTIVATION_OPERATIONS and (
+            (settings is not None and settings.process_role == "server")
+            or session.info.get("user_principal") is not None
+            or session.info.get("server_environment_id") is not None
+        ):
+            if settings is not None and settings.process_role == "server":
+                session.info["server_environment_id"] = settings.environment_id
+            if user_principal(session) is None:
+                raise ToolNotGrantedError("server operations require a verified user principal")
+            if session.info.get("local_runtime_connection_id") is not None:
+                raise ToolNotGrantedError("computer credential cannot access this operation")
+            if raw_arguments.get("run_token") is not None:
+                raise ToolNotGrantedError(
+                    "plugin activation requires direct verified owner authority without a run token"
+                )
+            if raw_arguments.get("project_id") is None:
+                raise ToolNotGrantedError("an owned project scope is required")
+            if isinstance(raw_arguments.get("project_id"), bool):
+                raise ValidationError("invalid project or child identifier")
         try:
             parsed = spec.input_model.model_validate(arguments or {})
         except PydanticValidationError as exc:

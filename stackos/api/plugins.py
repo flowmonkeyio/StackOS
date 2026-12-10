@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
@@ -47,6 +47,16 @@ async def list_plugins(
     )
 
 
+@router.head("/plugins", include_in_schema=False)
+async def head_list_plugins(
+    project_id: int | None = Query(default=None),
+    compact: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> Response:
+    await list_plugins(project_id=project_id, compact=compact, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+
+
 @router.get("/plugins/{plugin_slug}", response_model=PluginOut)
 async def get_plugin(
     plugin_slug: str,
@@ -57,6 +67,16 @@ async def get_plugin(
     return PluginRepository(session).get_plugin(plugin_slug, project_id=project_id)
 
 
+@router.head("/plugins/{plugin_slug}", include_in_schema=False)
+async def head_get_plugin(
+    plugin_slug: str,
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await get_plugin(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+
+
 @router.get("/catalog", response_model=CatalogOut)
 async def list_catalog(
     project_id: int | None = Query(default=None),
@@ -64,6 +84,15 @@ async def list_catalog(
 ) -> CatalogOut:
     """Return the full installed plugin catalog."""
     return PluginRepository(session).catalog(project_id=project_id)
+
+
+@router.head("/catalog", include_in_schema=False)
+async def head_list_catalog(
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await list_catalog(project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
 
 
 @router.get("/catalog/{plugin_slug}", response_model=PluginCatalogOut)
@@ -79,6 +108,16 @@ async def describe_catalog(
     return catalog.plugins[0]
 
 
+@router.head("/catalog/{plugin_slug}", include_in_schema=False)
+async def head_describe_catalog(
+    plugin_slug: str,
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await describe_catalog(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+
+
 @router.get("/capabilities", response_model=list[CapabilityOut])
 async def list_capabilities(
     plugin_slug: str | None = Query(default=None),
@@ -90,6 +129,16 @@ async def list_capabilities(
         plugin_slug=plugin_slug,
         project_id=project_id,
     )
+
+
+@router.head("/capabilities", include_in_schema=False)
+async def head_list_capabilities(
+    plugin_slug: str | None = Query(default=None),
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await list_capabilities(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
 
 
 @router.get("/capabilities/{capability_key}", response_model=CapabilityOut)
@@ -112,6 +161,16 @@ async def list_providers(
     return PluginRepository(session).list_providers(plugin_slug=plugin_slug, project_id=project_id)
 
 
+@router.head("/providers", include_in_schema=False)
+async def head_list_providers(
+    plugin_slug: str | None = Query(default=None),
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await list_providers(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+
+
 @router.get("/providers/{provider_key}", response_model=ProviderOut)
 async def describe_provider(
     provider_key: str,
@@ -132,6 +191,16 @@ async def list_actions(
     return PluginRepository(session).list_actions(plugin_slug=plugin_slug, project_id=project_id)
 
 
+@router.head("/actions", include_in_schema=False)
+async def head_list_actions(
+    plugin_slug: str | None = Query(default=None),
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await list_actions(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
+
+
 @router.get("/actions/{action_key}", response_model=ActionOut)
 async def describe_action(
     action_key: str,
@@ -145,6 +214,22 @@ async def describe_action(
         plugin_slug=plugin_slug,
         project_id=project_id,
     )
+
+
+@router.head("/actions/{action_key}", include_in_schema=False)
+async def head_describe_action(
+    action_key: str,
+    plugin_slug: str | None = Query(default=None),
+    project_id: int | None = Query(default=None),
+    session: Session = Depends(get_session),
+) -> Response:
+    await describe_action(
+        action_key=action_key,
+        plugin_slug=plugin_slug,
+        project_id=project_id,
+        session=session,
+    )
+    return Response(status_code=status.HTTP_200_OK, media_type="application/json")
 
 
 @router.post(

@@ -28,14 +28,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import HTTPException
 from pydantic import SecretStr
 from sqlmodel import Session, select
-from starlette.datastructures import QueryParams
 
 from stackos.actions import ActionRepository
 from stackos.api.deps import get_settings
-from stackos.api.project_access import authorize_request
 from stackos.auth import UserPrincipal, derive_ui_token
 from stackos.db.models import Plugin, ProjectPlugin
 from stackos.mcp.errors import ToolNotGrantedError
@@ -594,6 +591,10 @@ def test_standalone_daemon_admin_and_ui_token_plugin_operation_parity(api, proje
         json={"arguments": {"project_id": project_id, "plugin_slug": "finance"}},
     )
     assert ui_disable.status_code == 403, ui_disable.text
+    # Standalone missing project_id retains Pydantic 422 input validation.
+    for op_name in ("plugin.enable", "plugin.disable"):
+        missing_standalone = _call_op(api, op_name, {"plugin_slug": "finance"})
+        assert missing_standalone.status_code == 422, missing_standalone.text
     with Session(api.app.state.engine) as session:
         assert (
             PluginRepository(session)
@@ -639,7 +640,7 @@ async def test_check_call_grant_and_dispatcher_plugin_activation_fail_closed_mat
         principal = _bind_principal(session, users["u1"], selected.environment_id)
 
         # Layer 2 (OperationDispatcher -> check_call_grant) rejects config_json even
-        # when api/operations.py is bypassed.
+        # when api/operations.py is bypassed, and enforces missing project_id -> 403.
         for config in (None, {}, {"x": 1}):
             with pytest.raises(ToolNotGrantedError) as exc_info:
                 await dispatcher.dispatch(
@@ -651,6 +652,21 @@ async def test_check_call_grant_and_dispatcher_plugin_activation_fail_closed_mat
                     auth_scope="verified-user",
                 )
             assert exc_info.value.code == -32007
+        for op_name in ("plugin.enable", "plugin.disable"):
+            for missing_args in (
+                {"plugin_slug": "finance"},
+                {"project_id": None, "plugin_slug": "finance"},
+            ):
+                with pytest.raises(ToolNotGrantedError, match="owned project scope") as missing_exc:
+                    await dispatcher.dispatch(
+                        op_name,
+                        missing_args,
+                        session=session,
+                        surface="rest",
+                        settings=selected,
+                        auth_scope="verified-user",
+                    )
+                assert missing_exc.value.code == -32007
         assert _project_plugin_rows(api.app.state.engine, p1) == []
 
         # Direct check_call_grant parsed_arguments matrix for plugin.enable.
@@ -813,8 +829,22 @@ def test_run_token_anti_oracle_and_anti_leak_on_plugin_activation(private_api):
             assert body["data"] is None
             assert "run_id" not in resp.text
             assert "run_project_id" not in resp.text
-        # Identical status and payload for foreign vs bogus run_token (zero oracle).
+        # Identical status and payload for foreign vs bogus run_token (zero oracle),
+        # both with owned project_id and with missing project_id.
+        missing_foreign = _call_op(
+            api,
+            op_name,
+            {"plugin_slug": "finance", "run_token": foreign_started.run_token},
+        )
+        missing_bogus = _call_op(
+            api,
+            op_name,
+            {"plugin_slug": "finance", "run_token": "tok_bogus_nonexistent"},
+        )
+        assert missing_foreign.status_code == 403, missing_foreign.text
+        assert missing_bogus.status_code == 403, missing_bogus.text
         assert foreign_resp.json() == bogus_resp.json()
+        assert missing_foreign.json() == missing_bogus.json() == foreign_resp.json()
         assert foreign_resp.json() == {
             "detail": (
                 "plugin activation requires direct verified owner authority without a run token"
@@ -854,11 +884,20 @@ def test_plugin_activation_strict_denials_with_zero_db_mutation(private_api):
         foreign = _call_op(api, op_name, {"project_id": p1, "plugin_slug": "finance"})
         assert foreign.status_code == 404, foreign.text
 
-    # 2. Missing project_id -> 422 on operation input validation.
+    # 2. Missing or null project_id -> 403 (ToolNotGrantedError -32007); invalid -> 422.
     login("u1")
     for op_name in ("plugin.enable", "plugin.disable"):
-        missing = _call_op(api, op_name, {"plugin_slug": "finance"})
-        assert missing.status_code == 422, missing.text
+        for missing_args in (
+            {"plugin_slug": "finance"},
+            {"project_id": None, "plugin_slug": "finance"},
+            {},
+        ):
+            missing = _call_op(api, op_name, missing_args)
+            assert missing.status_code == 403, (op_name, missing_args, missing.text)
+            assert missing.json()["code"] == -32007
+        for invalid_pid in ("abc", 0, -1, True):
+            invalid = _call_op(api, op_name, {"project_id": invalid_pid, "plugin_slug": "finance"})
+            assert invalid.status_code == 422, (op_name, invalid_pid, invalid.text)
 
     # 3. MCP calling plugin.enable / plugin.disable as verified owner -> -32007.
     init = api.post(
@@ -877,23 +916,24 @@ def test_plugin_activation_strict_denials_with_zero_db_mutation(private_api):
     )
     assert init.status_code == 200, init.text
     for op_name in ("plugin.enable", "plugin.disable"):
-        mcp_resp = api.post(
-            "/mcp",
-            headers={"Accept": "application/json, text/event-stream"},
-            json={
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": op_name,
-                    "arguments": {"project_id": p1, "plugin_slug": "finance"},
+        for mcp_args in (
+            {"project_id": p1, "plugin_slug": "finance"},
+            {"plugin_slug": "finance"},
+        ):
+            mcp_resp = api.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": op_name, "arguments": mcp_args},
                 },
-            },
-        )
-        assert mcp_resp.status_code == 200, mcp_resp.text
-        result = mcp_resp.json()["result"]
-        assert result["isError"] is True, result
-        assert result["structuredContent"]["code"] == -32007
+            )
+            assert mcp_resp.status_code == 200, mcp_resp.text
+            result = mcp_resp.json()["result"]
+            assert result["isError"] is True, result
+            assert result["structuredContent"]["code"] == -32007
 
     # 4. Legacy direct server REST routes -> 403.
     for action in ("enable", "disable"):
@@ -956,7 +996,7 @@ def test_plugin_activation_strict_denials_with_zero_db_mutation(private_api):
 
 
 def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
-    api, selected, users, login = private_api
+    api, _selected, _users, login = private_api
     login("u1")
     p1 = _create_project(api, "cat-u1")
     with Session(api.app.state.engine) as session:
@@ -988,78 +1028,55 @@ def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
     ]
 
     for path, extra in admitted_routes:
-        ok = api.get(path, params={"project_id": str(p1), **extra})
-        assert ok.status_code == 200, (path, ok.text)
+        for method in ("GET", "HEAD"):
+            ok = api.request(method, path, params={"project_id": str(p1), **extra})
+            assert ok.status_code == 200, (method, path, ok.text)
+            if method == "HEAD":
+                assert ok.content == b"", (path, ok.content)
 
-        missing = api.get(path, params=extra)
-        assert missing.status_code == 403, (path, missing.text)
+            missing = api.request(method, path, params=extra)
+            assert missing.status_code == 403, (method, path, missing.text)
 
-        # Child-only run_id without project_id must NOT bypass project_id scoping.
-        child_only = api.get(path, params={"run_id": str(owned_run_id), **extra})
-        assert child_only.status_code == 403, (path, child_only.text)
+            # Child-only run_id without project_id must NOT bypass project_id scoping.
+            child_only = api.request(method, path, params={"run_id": str(owned_run_id), **extra})
+            assert child_only.status_code == 403, (method, path, child_only.text)
 
-        foreign = api.get(path, params={"project_id": str(p2), **extra})
-        assert foreign.status_code == 404, (path, foreign.text)
+            foreign = api.request(method, path, params={"project_id": str(p2), **extra})
+            assert foreign.status_code == 404, (method, path, foreign.text)
 
-        nonexistent = api.get(path, params={"project_id": "999999", **extra})
-        assert nonexistent.status_code == 404, (path, nonexistent.text)
+            nonexistent = api.request(method, path, params={"project_id": "999999", **extra})
+            assert nonexistent.status_code == 404, (method, path, nonexistent.text)
 
-        dup_same = api.get(f"{path}?project_id={p1}&project_id={p1}")
-        assert dup_same.status_code == 422, (path, dup_same.text)
+            dup_same = api.request(method, f"{path}?project_id={p1}&project_id={p1}")
+            assert dup_same.status_code == 422, (method, path, dup_same.text)
 
-        dup_diff = api.get(f"{path}?project_id={p1}&project_id={p2}")
-        assert dup_diff.status_code == 422, (path, dup_diff.text)
+            dup_diff = api.request(method, f"{path}?project_id={p1}&project_id={p2}")
+            assert dup_diff.status_code == 422, (method, path, dup_diff.text)
 
-        for invalid_id in ("abc", "0", "-1", ""):
-            invalid = api.get(path, params={"project_id": invalid_id, **extra})
-            assert invalid.status_code == 422, (path, invalid_id, invalid.text)
+            for invalid_id in ("abc", "0", "-1", ""):
+                invalid = api.request(method, path, params={"project_id": invalid_id, **extra})
+                assert invalid.status_code == 422, (method, path, invalid_id, invalid.text)
 
-        unknown_id = api.get(path, params={"project_id": str(p1), "unknown_id": "1", **extra})
-        assert unknown_id.status_code == 403, (path, unknown_id.text)
-
-    # Verify HEAD admission directly through authorize_request as well.
-    with Session(api.app.state.engine) as session:
-        principal = UserPrincipal(users["u1"], selected.environment_id)
-
-        def fake_head(path: str, query: str):
-            return SimpleNamespace(
-                url=SimpleNamespace(path=path),
-                method="HEAD",
-                query_params=QueryParams(query),
-                state=SimpleNamespace(principal=principal, local_runtime_connection_id=None),
-                app=api.app,
+            unknown_id = api.request(
+                method, path, params={"project_id": str(p1), "unknown_id": "1", **extra}
             )
-
-        for path, _extra in admitted_routes:
-            authorize_request(session, fake_head(path, f"project_id={p1}"), selected)
-            with pytest.raises(HTTPException) as missing_exc:
-                authorize_request(session, fake_head(path, ""), selected)
-            assert missing_exc.value.status_code == 403
-            with pytest.raises(HTTPException) as foreign_exc:
-                authorize_request(session, fake_head(path, f"project_id={p2}"), selected)
-            assert foreign_exc.value.status_code == 404
-            with pytest.raises(HTTPException) as dup_exc:
-                authorize_request(
-                    session, fake_head(path, f"project_id={p1}&project_id={p2}"), selected
-                )
-            assert dup_exc.value.status_code == 422
-            with pytest.raises(HTTPException) as unknown_exc:
-                authorize_request(
-                    session, fake_head(path, f"project_id={p1}&unknown_id=1"), selected
-                )
-            assert unknown_exc.value.status_code == 403
+            assert unknown_id.status_code == 403, (method, path, unknown_id.text)
 
     # Unadmitted sibling routes and non-GET/HEAD methods stay closed (403).
     for method, path in (
         ("GET", f"/api/v1/capabilities/seo-content?project_id={p1}"),
+        ("HEAD", f"/api/v1/capabilities/seo-content?project_id={p1}"),
         ("GET", f"/api/v1/providers/openai-images?project_id={p1}"),
+        ("HEAD", f"/api/v1/providers/openai-images?project_id={p1}"),
         ("GET", f"/api/v1/plugins/finance/extra?project_id={p1}"),
+        ("HEAD", f"/api/v1/plugins/finance/extra?project_id={p1}"),
         ("POST", f"/api/v1/plugins?project_id={p1}"),
     ):
         denied = api.request(method, path)
         assert denied.status_code == 403, (method, path, denied.text)
 
-    # Enabling/disabling updates project-scoped catalog reads without affecting foreign projects.
+    # Enabling/disabling updates project-scoped GET and HEAD catalog reads without
+    # affecting foreign projects.
     assert (
         _call_op(api, "plugin.enable", {"project_id": p1, "plugin_slug": "finance"}).status_code
         == 200
@@ -1072,12 +1089,17 @@ def test_server_catalog_rest_reads_enforce_single_owned_project_id(private_api):
     finance_cat = api.get("/api/v1/catalog/finance", params={"project_id": p1})
     assert finance_cat.status_code == 200, finance_cat.text
     assert finance_cat.json()["plugin"]["enabled_for_project"] is True
+    finance_head = api.head("/api/v1/catalog/finance", params={"project_id": p1})
+    assert finance_head.status_code == 200 and finance_head.content == b""
     assert api.get("/api/v1/catalog/utils", params={"project_id": p1}).status_code == 404
+    assert api.head("/api/v1/catalog/utils", params={"project_id": p1}).status_code == 404
 
     login("u2")
     u2_utils = api.get("/api/v1/catalog/utils", params={"project_id": p2})
     assert u2_utils.status_code == 200, u2_utils.text
     assert u2_utils.json()["plugin"]["enabled_for_project"] is None
+    u2_head = api.head("/api/v1/catalog/utils", params={"project_id": p2})
+    assert u2_head.status_code == 200 and u2_head.content == b""
 
 
 # ---------------------------------------------------------------------------
