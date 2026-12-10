@@ -10,6 +10,7 @@ export type MessageTone = 'success' | 'danger' | 'warning' | 'info'
 export type OAuthReturnStatus = 'connected' | 'denied' | 'expired' | 'repair-required' | 'error'
 export type ConnectionSection =
   | 'services'
+  | 'computers'
   | 'bots'
   | 'channels'
   | 'destinations'

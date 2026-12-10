@@ -41,6 +41,7 @@ import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import { callOperation } from '@/lib/operations'
 import { ApiError } from '@/lib/client'
+import { useAuthStore } from '@/stores/auth'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import {
   contentBlob,
@@ -59,8 +60,10 @@ import {
 const route = useRoute(),
   router = useRouter()
 const { projectId } = useProjectRouteScope(route)
+const auth = useAuthStore()
 const catalog = useStackOsCatalogStore()
 const pluginDisabled = ref(false),
+  serverUnsupported = ref(false),
   enabling = ref(false)
 const section = ref('overview'),
   loading = ref(false),
@@ -225,6 +228,7 @@ function clearScope() {
   message.value = ''
   loading.value = false
   pluginDisabled.value = false
+  serverUnsupported.value = false
   enabling.value = false
 }
 function financeStatusMessage(code: string): string {
@@ -305,6 +309,7 @@ async function loadStatus() {
   error.value = ''
   authorityReady.value = false
   pluginDisabled.value = false
+  serverUnsupported.value = false
   try {
     const response = await callOperation<{ data: SchemaFinanceStatusOut }>('finance.status', {
       project_id: id,
@@ -351,11 +356,15 @@ async function loadStatus() {
   } catch (cause) {
     if (active && sequence === scopeSequence) {
       const code = cause instanceof ApiError ? text(object(cause.data).finance_code) : ''
+      const unsupportedOnServer =
+        auth.mode === 'server' && cause instanceof ApiError && cause.status === 403 && !code
       if (code || (cause instanceof ApiError && [401, 403, 404].includes(cause.status)))
         clearScope()
       authorityReady.value = false
-      pluginDisabled.value = code === 'plugin_not_enabled'
-      error.value = pluginDisabled.value ? '' : financeStatusMessage(code)
+      serverUnsupported.value = unsupportedOnServer
+      pluginDisabled.value = !unsupportedOnServer && code === 'plugin_not_enabled'
+      error.value =
+        unsupportedOnServer || pluginDisabled.value ? '' : financeStatusMessage(code)
     }
   } finally {
     if (active && sequence === scopeSequence) loading.value = false
@@ -778,6 +787,13 @@ onBeforeUnmount(() => {
     >
       {{ error }}
     </UiCallout>
+    <UiCallout
+      v-if="serverUnsupported"
+      data-test="finance-server-unsupported"
+      tone="info"
+    >
+      Finance server operations are not yet enabled in this server environment.
+    </UiCallout>
     <UiEmptyState
       v-if="pluginDisabled"
       data-test="finance-setup"
@@ -790,10 +806,10 @@ onBeforeUnmount(() => {
           data-test="enable-finance"
           variant="primary"
           :loading="enabling"
-          :disabled="enabling || loading"
+          :disabled="loading"
           @click="enableFinance"
         >
-          {{ enabling ? 'Enabling Finance…' : 'Enable Finance' }}
+          Enable Finance
         </UiButton>
       </template>
     </UiEmptyState>

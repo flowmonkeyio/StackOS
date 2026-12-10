@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { apiFetch } from '@/lib/client'
+import { ApiError, apiFetch } from '@/lib/client'
 import { useAuthStore } from '@/stores/auth'
 import { callOperation } from '@/lib/operations'
 import { parseStackOsDate } from '@/lib/stackos/time'
@@ -12,10 +12,37 @@ import type { SchemaWriteEnvelopeProjectCleanupResult, SchemaWriteResponseProjec
 
 export type Project = components['schemas']['ProjectOut']
 export type ProjectCleanupResult = components['schemas']['ProjectCleanupResult']
+export interface CreateServerProjectInput {
+  name: string
+  slug: string
+  domain: string
+  locale?: string
+  niche?: string | null
+}
 type ProjectsPage = components['schemas']['PageResponse_ProjectOut_']
 type ProjectMetadata = Pick<Project, 'id' | 'name' | 'domain' | 'is_active' | 'updated_at'>
 
 const DEFAULT_LIMIT = 50
+
+export function deriveProjectSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80)
+}
+
+function currentAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
+  if (auth.mode !== 'server') return `mode:${auth.mode}`
+  return JSON.stringify([
+    auth.mode,
+    auth.clientMode,
+    auth.environmentId,
+    auth.userId,
+    auth.csrfToken,
+  ])
+}
 
 function isNewerMetadata(incoming: string, current: string): boolean {
   const nextTime = parseStackOsDate(incoming).getTime()
@@ -46,7 +73,9 @@ export const useProjectsStore = defineStore('projects', () => {
   // before cleanup. IDs are never reused; this stores no deleted project data.
   const removedIds = ref(new Set<number>())
   const incompleteCleanups = new Map<number, Project['cleanup_json']>()
-  let refreshRequest: { key: string; promise: Promise<boolean> } | null = null
+  let refreshRequest: { key: string; authorityKey: string; promise: Promise<boolean> } | null = null
+  let loadedAuthorityKey: string | null = null
+  let catalogGeneration = 0
 
   function isProjectDeleted(id: number): boolean { return removedIds.value.has(id) }
 
@@ -78,35 +107,63 @@ export const useProjectsStore = defineStore('projects', () => {
   const catalogueLoaded = ref(false)
   function clearCatalogue(): void {
     catalogueGeneration++
+    catalogGeneration++
+    loadedAuthorityKey = null
+    refreshRequest = null
     items.value = []
     totalEstimate.value = 0
     nextCursor.value = activeProjectId.value = null
     loading.value = false
     error.value = null
     catalogueLoaded.value = false
+    catalogComplete.value = false
   }
 
   async function readCataloguePage(append = false): Promise<void> {
     const auth = useAuthStore()
     if (!auth.ready || auth.clientMode !== 'desktop-catalogue' || loading.value || (append && nextCursor.value === null)) return
+    const authorityKey = currentAuthorityKey(auth)
+    const authorityChanged = loadedAuthorityKey !== null && loadedAuthorityKey !== authorityKey
     const identity = auth.csrfToken
     const generation = ++catalogueGeneration
-    const current = () => generation === catalogueGeneration && auth.ready && identity === auth.csrfToken
+    const current = () =>
+      generation === catalogueGeneration &&
+      auth.ready &&
+      identity === auth.csrfToken &&
+      currentAuthorityKey(auth) === authorityKey
     loading.value = true
     error.value = null
-    // Clear stale rows immediately on a retry, so an outage cannot present
-    // previously fetched data as the current server catalogue.
-    const cursor = nextCursor.value
-    if (!append) { items.value = []; catalogueLoaded.value = false }
+    // Only clear rows synchronously when the authority/scope changes; same-authority
+    // refreshes retain compatible content while loading (pattern:6).
+    const cursor = authorityChanged ? null : nextCursor.value
+    if (authorityChanged) {
+      items.value = []
+      totalEstimate.value = 0
+      nextCursor.value = null
+      catalogueLoaded.value = false
+      loadedAuthorityKey = null
+    }
     try {
       const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT) })
-      if (append && cursor !== null) params.set('after', String(cursor))
+      if (append && !authorityChanged && cursor !== null) params.set('after', String(cursor))
       const page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params}`)
-      if (current()) { _ingestPage(page, append, false); catalogueLoaded.value = true }
+      if (current()) {
+        _ingestPage(page, append && !authorityChanged, false)
+        catalogueLoaded.value = true
+        loadedAuthorityKey = authorityKey
+      }
     } catch (err) {
       if (generation === catalogueGeneration) {
-        items.value = []
-        nextCursor.value = null
+        const authLost =
+          !auth.ready ||
+          currentAuthorityKey(auth) !== authorityKey ||
+          (err instanceof ApiError && [401, 403].includes(err.status))
+        if (authLost) {
+          items.value = []
+          totalEstimate.value = 0
+          nextCursor.value = null
+          loadedAuthorityKey = null
+        }
         catalogueLoaded.value = false
         error.value = err instanceof Error ? err.message : 'Could not load projects.'
       }
@@ -128,9 +185,26 @@ export const useProjectsStore = defineStore('projects', () => {
   }
 
   async function readCatalog(activeOnly = false, allPages = false): Promise<boolean> {
+    const auth = useAuthStore()
+    const authorityKey = currentAuthorityKey(auth)
+    const authorityChanged = loadedAuthorityKey !== null && loadedAuthorityKey !== authorityKey
+    if (authorityChanged) {
+      catalogGeneration++
+      refreshRequest = null
+      items.value = []
+      totalEstimate.value = 0
+      nextCursor.value = null
+      activeProjectId.value = null
+      catalogComplete.value = false
+      loadedAuthorityKey = null
+      loading.value = false
+    }
+
     const key = `${activeOnly}:${allPages}`
-    if (refreshRequest?.key === key) return refreshRequest.promise
-    if (refreshRequest) {
+    if (refreshRequest?.key === key && refreshRequest.authorityKey === authorityKey) {
+      return refreshRequest.promise
+    }
+    if (refreshRequest && refreshRequest.authorityKey === authorityKey) {
       await refreshRequest.promise
       return readCatalog(activeOnly, allPages)
     }
@@ -138,8 +212,15 @@ export const useProjectsStore = defineStore('projects', () => {
     // catalog replacement that could discard its just-created row.
     if (loading.value) return false
 
-    const request: { key: string; promise: Promise<boolean> } = {
+    const readGeneration = ++catalogGeneration
+    const stillCurrent = () =>
+      readGeneration === catalogGeneration &&
+      currentAuthorityKey(auth) === authorityKey &&
+      (auth.mode !== 'server' || auth.ready)
+
+    const request: { key: string; authorityKey: string; promise: Promise<boolean> } = {
       key,
+      authorityKey,
       promise: Promise.resolve(false),
     }
     const promise = (async () => {
@@ -150,6 +231,7 @@ export const useProjectsStore = defineStore('projects', () => {
         const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT) })
         if (activeOnly) params.set('active_only', 'true')
         let page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
+        if (!stillCurrent()) return false
         const rows = [...page.items]
         const seenCursors = new Set<number>()
         while (allPages && page.next_cursor != null) {
@@ -157,6 +239,7 @@ export const useProjectsStore = defineStore('projects', () => {
           seenCursors.add(page.next_cursor)
           params.set('after', String(page.next_cursor))
           page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
+          if (!stillCurrent()) return false
           rows.push(...page.items)
         }
         // Publish complete reads atomically; a failed later page must not
@@ -164,13 +247,28 @@ export const useProjectsStore = defineStore('projects', () => {
         page = { ...page, items: rows }
         _ingestPage(page, false)
         catalogComplete.value = !activeOnly && page.next_cursor == null
+        loadedAuthorityKey = authorityKey
         return true
       } catch (err) {
-        error.value = err instanceof Error ? err.message : 'failed to load projects'
+        if (readGeneration === catalogGeneration) {
+          if (
+            (err instanceof ApiError && [401, 403].includes(err.status)) ||
+            currentAuthorityKey(auth) !== authorityKey ||
+            (auth.mode === 'server' && !auth.ready)
+          ) {
+            items.value = []
+            totalEstimate.value = 0
+            nextCursor.value = null
+            activeProjectId.value = null
+            catalogComplete.value = false
+            loadedAuthorityKey = null
+          }
+          error.value = err instanceof Error ? err.message : 'failed to load projects'
+        }
         return false
       } finally {
         if (refreshRequest === request) refreshRequest = null
-        loading.value = false
+        if (readGeneration === catalogGeneration) loading.value = false
       }
     })()
     request.promise = promise
@@ -189,26 +287,102 @@ export const useProjectsStore = defineStore('projects', () => {
 
   async function loadMore(): Promise<void> {
     if (nextCursor.value === null || loading.value || managementPending.value) return
-    const request = { key: `more:${nextCursor.value}`, promise: Promise.resolve(false) }
+    const auth = useAuthStore()
+    const authorityKey = currentAuthorityKey(auth)
+    const readGeneration = ++catalogGeneration
+    const request = { key: `more:${nextCursor.value}`, authorityKey, promise: Promise.resolve(false) }
     request.promise = (async () => {
       loading.value = true
       error.value = null
       try {
         const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT), after: String(nextCursor.value) })
         const page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
+        if (readGeneration !== catalogGeneration || currentAuthorityKey(auth) !== authorityKey) return false
         _ingestPage(page, true)
         catalogComplete.value = page.next_cursor == null
+        loadedAuthorityKey = authorityKey
         return true
       } catch (err) {
-        error.value = err instanceof Error ? err.message : 'failed to load more projects'
+        if (readGeneration === catalogGeneration) {
+          if (err instanceof ApiError && [401, 403].includes(err.status)) {
+            items.value = []
+            totalEstimate.value = 0
+            nextCursor.value = null
+            activeProjectId.value = null
+            catalogComplete.value = false
+            loadedAuthorityKey = null
+          }
+          error.value = err instanceof Error ? err.message : 'failed to load more projects'
+        }
         return false
       } finally {
         if (refreshRequest === request) refreshRequest = null
-        loading.value = false
+        if (readGeneration === catalogGeneration) loading.value = false
       }
     })()
     refreshRequest = request
     await request.promise
+  }
+
+  async function createServerProject(input: CreateServerProjectInput): Promise<Project> {
+    const auth = useAuthStore()
+    if (auth.mode !== 'server') {
+      throw new Error('Project creation is available only in server mode.')
+    }
+    if (!auth.ready) {
+      throw new Error('Sign in before creating a project.')
+    }
+    const name = input.name.trim()
+    if (!name) throw new Error('Enter a project name.')
+    if (Array.from(name).length > 200) throw new Error('Use 200 characters or fewer.')
+    const slug = input.slug.trim().toLowerCase()
+    if (!slug) throw new Error('Enter a project slug.')
+    if (slug.length > 80 || /\s/.test(slug)) {
+      throw new Error('Use a slug without spaces (80 characters or fewer).')
+    }
+    const domain = input.domain.trim()
+    if (!domain) throw new Error('Enter a project domain.')
+    if (domain.length > 255) throw new Error('Use 255 characters or fewer for the domain.')
+    const locale = (input.locale ?? 'en-US').trim() || 'en-US'
+    if (locale.length > 16) throw new Error('Use 16 characters or fewer for the locale.')
+    const niche = input.niche?.trim() || null
+    if (managementPending.value || loading.value) {
+      throw new Error('Wait for the current project update.')
+    }
+    const authorityKey = currentAuthorityKey(auth)
+    const generation = catalogGeneration
+    managementPending.value = true
+    try {
+      const response = await callOperation<SchemaWriteResponseProjectOut>('project.create', {
+        name,
+        slug,
+        domain,
+        locale,
+        ...(niche ? { niche } : {}),
+      })
+      const created = response.data
+      if (
+        generation === catalogGeneration &&
+        currentAuthorityKey(auth) === authorityKey &&
+        auth.ready &&
+        !isProjectDeleted(created.id)
+      ) {
+        const existed = items.value.some((project) => project.id === created.id)
+        const next = existed
+          ? items.value.map((project) => (project.id === created.id ? created : project))
+          : [...items.value, created]
+        items.value = next.sort(
+          (left, right) => left.order_index - right.order_index || left.id - right.id,
+        )
+        if (!existed) {
+          totalEstimate.value = Math.max(items.value.length, totalEstimate.value + 1)
+        }
+        loadedAuthorityKey = authorityKey
+      }
+      return created
+    } finally {
+      managementPending.value = false
+    }
   }
 
   async function renameProject(id: number, draft: string): Promise<Project> {
@@ -322,6 +496,7 @@ export const useProjectsStore = defineStore('projects', () => {
     refresh,
     loadMore,
     loadAll,
+    createServerProject,
     renameProject,
     deleteProject,
     isProjectDeleted,

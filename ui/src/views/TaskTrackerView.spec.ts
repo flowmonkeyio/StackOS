@@ -2514,6 +2514,130 @@ describe('Work board navigation', () => {
       }
     }
   })
+
+  it('gives browser auth.mode=server parity: hides capacity/contexts, enables inline agents, stops ordinary delivery via tracker.rejectTask, and retires on 403', async () => {
+    const connId = '11111111-1111-4111-8111-111111111111'
+    const freshTask = trackerTask({
+      id: 1,
+      key: 'browser-fresh',
+      title: 'Browser fresh task',
+      status: 'not-started',
+      board_column: 'todo',
+      source_kind: 'manual',
+      metadata_json: null,
+    })
+    const activeTask = trackerTask({
+      id: 2,
+      key: 'browser-running',
+      title: 'Browser running task',
+      status: 'in-progress',
+      board_column: 'in-progress',
+      source_kind: 'manual',
+      delivery: { status: TaskDeliveryStateOutStatus.running, needs_attention: false } as TrackerTask['delivery'],
+    })
+    let forceForbidden = false
+    mocks.callOperation.mockReset()
+    mocks.callOperation.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'tracker.get') {
+        if (forceForbidden) throw new ApiError('Forbidden', 403, null)
+        if (args.task_key === 'browser-fresh') return trackerSnapshot([freshTask], [])
+        if (args.task_key === 'browser-running') return trackerSnapshot([activeTask], [])
+        return trackerSnapshot([freshTask, activeTask], [])
+      }
+      if (name === 'localRuntime.list') {
+        return {
+          items: [{ project_id: 7, connection_id: connId, status: 'authorized', connection_state: 'connected', unresolved_tasks: [] }],
+        }
+      }
+      if (name === 'tracker.taskResults' || name === 'tracker.taskActivity') {
+        return { project_id: 7, task_key: args.task_key, items: [], next_cursor: null, warnings: [], coverage: 'Recorded sources' }
+      }
+      if (name === 'tracker.startDelivery') {
+        return { data: { status: 'queued', message: 'Browser delivery started.' }, project_id: 7, run_id: null }
+      }
+      if (name === 'tracker.rejectTask') {
+        return { data: { task: { ...activeTask, status: 'aborted' } }, project_id: 7, run_id: null }
+      }
+      throw new Error(`Unexpected operation in server browser Work: ${name}`)
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.clientMode = null
+    auth.environmentId = 'env-1'
+    auth.userId = 'user-a'
+    auth.csrfToken = 'csrf-a'
+    auth.state = { kind: 'ready' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/tasks', component: TaskTrackerView }],
+    })
+    await router.push('/projects/7/tasks?detail=browser-fresh')
+    await router.isReady()
+
+    const wrapper = mount(TaskTrackerView, {
+      attachTo: document.body,
+      global: { plugins: [pinia, router], stubs: { teleport: true } },
+    })
+    await flushPromises()
+    const popup = () => new DOMWrapper(document.body)
+    try {
+      // Zero tracker.deliveryCapacity or executionContext.list calls.
+      expect(mocks.callOperation.mock.calls.map(([name]) => name)).not.toContain('tracker.deliveryCapacity')
+      expect(mocks.callOperation.mock.calls.map(([name]) => name)).not.toContain('executionContext.list')
+      expect(popup().text()).not.toContain('Task context')
+
+      // Inline Codex agent fields are available in browser server mode (catalogueMode=false).
+      expect(popup().find('[data-inline-delivery-agents]').exists()).toBe(true)
+      await popup().get('[aria-label="Connected delivery"] button[aria-haspopup="listbox"]').trigger('click')
+      await flushPromises()
+      await popup().findAll('[role="option"]').find((option) => option.text().includes(connId))!.trigger('click')
+      await popup().get('[data-delivery-agent-name]').setValue('browser-dev')
+      await popup().get('[data-delivery-agent-instructions]').setValue('Implement')
+      await popup().get('[data-review-agent-name]').setValue('browser-rev')
+      await popup().get('[data-review-agent-instructions]').setValue('Review')
+      await popup().get('[data-start-delivery]').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.startDelivery',
+        expect.objectContaining({
+          project_id: 7,
+          task_key: 'browser-fresh',
+          connection_id: connId,
+          delivery_agent: { name: 'browser-dev', instructions: 'Implement', host_key: 'codex' },
+          review_agent: { name: 'browser-rev', instructions: 'Review', host_key: 'codex' },
+        }),
+        expect.anything(),
+      )
+
+      // Active ordinary task exposes Stop delivery and calls tracker.rejectTask without actor.
+      await router.push('/projects/7/tasks?detail=browser-running')
+      await flushPromises()
+      await popup().get('[data-stop-delivery]').trigger('click')
+      await flushPromises()
+      const confirmBtn = popup()
+        .findAll('[role="alertdialog"] button, [role="dialog"] button')
+        .find((b) => b.text() === 'Stop delivery' && b.attributes('data-stop-delivery') === undefined)!
+      await confirmBtn.trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation).toHaveBeenCalledWith(
+        'tracker.rejectTask',
+        { project_id: 7, task_key: 'browser-running', reason: 'Aborted by operator.' },
+        expect.anything(),
+      )
+
+      // 403 retires private board/detail state in browser server mode too.
+      forceForbidden = true
+      await wrapper.findAll('button').find((b) => b.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Browser fresh task')
+      expect(wrapper.text()).not.toContain('Browser running task')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })
 
 function trackerTask(overrides: Partial<TrackerTask> = {}): TrackerTask {

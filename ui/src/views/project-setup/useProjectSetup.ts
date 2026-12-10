@@ -37,9 +37,13 @@ function setupReady(value: SchemaProjectSetupOut | null): boolean {
     && (!value.current_attempt || (value.current_attempt.status === 'success' && value.current_attempt.requested_scope === 'ready_to_use'))
 }
 
-export function useProjectSetup(projectId: Ref<number>, options: { retainReminder?: boolean; summaryOnly?: boolean } = {}) {
+export function useProjectSetup(
+  projectId: Ref<number>,
+  options: { retainReminder?: boolean; summaryOnly?: boolean; enabled?: boolean } = {},
+) {
+  const enabled = options.enabled !== false
   const app = getCurrentInstance()?.appContext.app
-  const previous = app && options.retainReminder ? retainedReminders.get(app) : null
+  const previous = enabled && app && options.retainReminder ? retainedReminders.get(app) : null
   const initialReminder = computed(() => previous?.projectId === projectId.value ? previous : null)
   // Home retains only public reminder geometry/copy. Setup state, attempts and
   // launch readiness still require the current authoritative read.
@@ -56,7 +60,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   let disposed = false
 
   async function load(): Promise<void> {
-    if (writing.value) return
+    if (!enabled || writing.value) return
     const current = revision
     const id = projectId.value
     try {
@@ -68,10 +72,10 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
       if (!disposed && current === revision && id === projectId.value) readError.value = setupErrorMessage(cause, 'Project setup could not be loaded.')
     }
   }
-  const { refresh, running } = usePolling(load)
+  const { refresh, running } = usePolling(load, { enabled })
   onBeforeUnmount(() => {
     const last = receivedState.value
-    if (app && last) retainedReminders.set(app, {
+    if (enabled && app && last) retainedReminders.set(app, {
       projectId: last.project_id, reminder: projectReminder(last, setupReady(last)), updateCount: last.update_count,
     })
     disposed = true; revision++

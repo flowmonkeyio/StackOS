@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useProjectNavigation } from '@/composables/useProjectNavigation'
 import { useRunAbort } from '@/composables/useRunAbort'
-import { UiButton, UiFormField, UiInput } from '@/components/ui'
+import { UiButton, UiFormField, UiInput, UiToast } from '@/components/ui'
 import { parseCatalogueWorkQuery } from '@/lib/task-tracker/catalogueQuery'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
 import { useSchedulesStore } from '@/stores/schedules'
+import { useToastsStore } from '@/stores/toasts'
 
 const auth = useAuthStore()
 const projects = useProjectsStore()
+const toasts = useToastsStore()
+const { items: toastItems } = storeToRefs(toasts)
 const route = useRoute()
 const router = useRouter()
 const navigation = useProjectNavigation()
@@ -73,6 +77,26 @@ async function signOut(): Promise<void> {
   catch { error.value = 'Sign-out was not confirmed. Check the server connection and try again.' }
   finally { busy.value = false }
 }
+async function openAccount(flow: 'register' | 'recover'): Promise<void> {
+  if (busy.value) return
+  error.value = ''
+  const open =
+    typeof window !== 'undefined'
+      ? (window as { stackosDesktop?: { openAccount?: (target: 'register' | 'recover') => Promise<void> } }).stackosDesktop?.openAccount
+      : undefined
+  if (typeof open !== 'function') {
+    error.value = 'Could not open your browser. Open StackOS in your browser to continue.'
+    return
+  }
+  try {
+    await open(flow)
+  } catch {
+    error.value = 'Could not open your browser. Open StackOS in your browser to continue.'
+  }
+}
+function dismissToast(id: number): void {
+  toasts.dismiss(id)
+}
 onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
 </script>
 
@@ -81,6 +105,27 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
     class="mx-auto min-h-screen space-y-5 bg-bg-app px-5 py-8 text-fg-default"
     :class="selectedProject ? 'max-w-none' : 'max-w-3xl'"
   >
+    <ul
+      v-if="toastItems.length > 0"
+      class="focus-ring pointer-events-auto fixed inset-x-4 top-3 z-toast mx-auto flex max-h-[calc(100dvh-1.5rem)] w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain rounded-lg sm:left-auto sm:right-4 sm:mx-0"
+      aria-label="Notifications"
+      tabindex="0"
+    >
+      <li
+        v-for="t in toastItems"
+        :key="t.id"
+        class="shrink-0"
+      >
+        <UiToast
+          :tone="t.kind === 'error' ? 'danger' : t.kind"
+          :title="t.title"
+          :description="t.detail"
+          :action-label="t.actionLabel"
+          @action="t.onAction?.()"
+          @dismiss="dismissToast(t.id)"
+        />
+      </li>
+    </ul>
     <header class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="t-h1">
         {{ selectedProject ? selectedProject.name : 'StackOS projects' }}
@@ -143,6 +188,16 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
         label="Password"
         input-id="catalogue-password"
       >
+        <template #label-actions>
+          <UiButton
+            variant="link"
+            size="sm"
+            :disabled="busy"
+            @click="openAccount('recover')"
+          >
+            Forgot password?
+          </UiButton>
+        </template>
         <UiInput
           id="catalogue-password"
           v-model="password"
@@ -155,10 +210,21 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       <UiButton
         type="submit"
         variant="primary"
-        :disabled="busy"
+        :loading="busy"
       >
-        {{ busy ? 'Signing in…' : 'Sign in' }}
+        Sign in
       </UiButton>
+      <p class="text-sm text-fg-muted">
+        New to StackOS?
+        <UiButton
+          variant="link"
+          size="sm"
+          :disabled="busy"
+          @click="openAccount('register')"
+        >
+          Create an account
+        </UiButton>
+      </p>
     </form>
     <section
       v-else-if="selectedProject"

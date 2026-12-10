@@ -43,6 +43,9 @@ CONTENT_PATH: Literal["/api/v1/operations/tracker.updateTaskContent/call"] = (
 RUN_PLAN_ABORT_PATH: Literal["/api/v1/operations/runPlan.abort/call"] = (
     "/api/v1/operations/runPlan.abort/call"
 )
+TRACKER_REJECT_TASK_PATH: Literal["/api/v1/operations/tracker.rejectTask/call"] = (
+    "/api/v1/operations/tracker.rejectTask/call"
+)
 DATA_REQUEST_TIMEOUT = 15.0
 ABORT_REQUEST_TIMEOUT = 30.0
 FILE_REQUEST_TIMEOUT = 30.0
@@ -85,6 +88,7 @@ WORK_OPERATION_PATHS = {
         "tracker.taskActivity",
         "tracker.taskResults",
         "tracker.startDelivery",
+        "tracker.rejectTask",
         "runPlan.abort",
         "localRuntime.reconcile",
     )
@@ -97,6 +101,29 @@ _SAFE_CANCELLATION_STATUSES = frozenset({"stop_unconfirmed", "managed_stopped", 
 _SAFE_LAST_KNOWN_STATES = frozenset(
     {None, "pending", "dispatched", "completed", "stopped", "unknown"}
 )
+
+
+def _project_cancellation(cancellation: object) -> dict[str, Any] | None:
+    if (
+        isinstance(cancellation, dict)
+        and set(cancellation)
+        == {
+            "status",
+            "invocation_count",
+            "stopped_count",
+            "prevented_count",
+            "external_sessions_terminated",
+        }
+        and isinstance(cancellation["status"], str)
+        and cancellation["status"] in _SAFE_CANCELLATION_STATUSES
+        and all(
+            type(cancellation[k]) is int and cancellation[k] >= 0
+            for k in ("invocation_count", "stopped_count", "prevented_count")
+        )
+        and type(cancellation["external_sessions_terminated"]) is bool
+    ):
+        return dict(cancellation)
+    return None
 
 
 def _is_safe_positive_int(value: object) -> bool:
@@ -345,6 +372,7 @@ def catalogue_work_operation_arguments(path: str, body: object) -> dict[str, Any
     from stackos.operations.tracker.schemas import (
         TrackerCreateTaskInput,
         TrackerPlaceTaskInput,
+        TrackerRejectTaskInput,
         TrackerReorderTaskInput,
         TrackerStartDeliveryInput,
         TrackerTaskActivityInput,
@@ -519,6 +547,23 @@ def catalogue_work_operation_arguments(path: str, body: object) -> dict[str, Any
         ):
             raise ValueError("invalid abort reason")
         RunPlanAbortInput.model_validate(args)
+        return args
+    if name == "tracker.rejectTask":
+        from stackos.operations.tracker.write_handlers import _workflow_run_plan_id_from_task_key
+
+        required = {"project_id", "task_key", "reason", "response_mode"}
+        if set(args) != required:
+            raise ValueError("invalid rejectTask arguments")
+        if not _is_nonempty_str(args["task_key"], max_length=180) or not _is_nonempty_str(
+            args["reason"], max_length=4000
+        ):
+            raise ValueError("invalid rejectTask target")
+        if (
+            _workflow_run_plan_id_from_task_key(args["task_key"]) is not None
+            or _workflow_run_plan_id_from_task_key(args["task_key"].strip()) is not None
+        ):
+            raise ValueError("workflow tasks must be aborted through runPlan.abort")
+        TrackerRejectTaskInput.model_validate(args)
         return args
     if name == "localRuntime.reconcile":
         exact = {
@@ -785,7 +830,11 @@ class ServerSession:
         saved = self.load()
         if not compare_digest((csrf or "").encode(), saved.csrf_token.get_secret_value().encode()):
             raise SessionFailure(401, "session_invalid_sign_in_required")
-        timeout = ABORT_REQUEST_TIMEOUT if path == RUN_PLAN_ABORT_PATH else DATA_REQUEST_TIMEOUT
+        timeout = (
+            ABORT_REQUEST_TIMEOUT
+            if path in {RUN_PLAN_ABORT_PATH, TRACKER_REJECT_TASK_PATH}
+            else DATA_REQUEST_TIMEOUT
+        )
         with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             try:
                 headers = self._headers(saved)
@@ -1025,6 +1074,15 @@ class ServerSession:
                 "External sessions were not terminated.",
                 "terminal run plans cannot be aborted",
             },
+            "tracker.rejectTask": {
+                "Task rejected, but managed process termination could not be confirmed. "
+                "External sessions were not terminated.",
+                "completed or failed workflow run plans cannot be rejected through tracker state",
+                "workflow task rejection is controlled by runPlan.*",
+                "workflow run plan must be aborted before its tracker mirror is rejected",
+                "reason is required to reject a task",
+                "task_key or run_plan_id is required to reject a task",
+            },
             "localRuntime.reconcile": {
                 "Task outcome/identity changed or controller still active",
                 "Invocation still owned or identity changed; wait for retirement",
@@ -1132,28 +1190,28 @@ class ServerSession:
                     "failed",
                 }:
                     projected["status"] = abort_status
-                cancellation = data.get("cancellation")
-                if (
-                    isinstance(cancellation, dict)
-                    and set(cancellation)
-                    == {
-                        "status",
-                        "invocation_count",
-                        "stopped_count",
-                        "prevented_count",
-                        "external_sessions_terminated",
-                    }
-                    and isinstance(cancellation["status"], str)
-                    and cancellation["status"] in _SAFE_CANCELLATION_STATUSES
-                    and all(
-                        type(cancellation[k]) is int and cancellation[k] >= 0
-                        for k in ("invocation_count", "stopped_count", "prevented_count")
-                    )
-                    and type(cancellation["external_sessions_terminated"]) is bool
-                ):
-                    projected["cancellation"] = dict(cancellation)
+                safe_cancel = _project_cancellation(data.get("cancellation"))
+                if safe_cancel is not None:
+                    projected["cancellation"] = safe_cancel
                 if data.get("next_operations") == ["runPlan.get", "runPlan.abort"]:
                     projected["next_operations"] = ["runPlan.get", "runPlan.abort"]
+            elif work_op_name == "tracker.rejectTask":
+                if isinstance(data.get("task_key"), str) and data["task_key"] == (params or {}).get(
+                    "task_key"
+                ):
+                    projected["task_key"] = data["task_key"]
+                reject_status = data.get("status")
+                if isinstance(reject_status, str) and reject_status in {
+                    "aborted",
+                    "complete",
+                    "failed",
+                }:
+                    projected["status"] = reject_status
+                safe_cancel = _project_cancellation(data.get("cancellation"))
+                if safe_cancel is not None:
+                    projected["cancellation"] = safe_cancel
+                if data.get("next_operations") == ["tracker.get", "tracker.rejectTask"]:
+                    projected["next_operations"] = ["tracker.get", "tracker.rejectTask"]
         if (
             path != CONTENT_PATH
             and path not in WORK_OPERATION_PATHS
@@ -1710,6 +1768,33 @@ class ServerSession:
                         for k in ("invocation_count", "stopped_count", "prevented_count")
                     )
                     or type(cancellation["external_sessions_terminated"]) is not bool
+                ):
+                    raise ValueError
+                return finish(body)
+            if name == "tracker.rejectTask":
+                if set(body) != {"data", "run_id", "project_id"}:
+                    raise ValueError
+                if (
+                    body["run_id"] is not None
+                    or type(body["project_id"]) is not int
+                    or body["project_id"] != params["project_id"]
+                ):
+                    raise ValueError
+                WriteEnvelope[TrackerMutationOut].model_validate(body)
+                data = body["data"]
+                task = data.get("task")
+                tracker = data.get("tracker")
+                if (
+                    not isinstance(task, dict)
+                    or not isinstance(tracker, dict)
+                    or task.get("project_id") != params["project_id"]
+                    or task.get("key") != params["task_key"]
+                    or task.get("status") != "aborted"
+                    or tracker.get("project_id") != params["project_id"]
+                    or any(
+                        ticket.get("project_id") != params["project_id"]
+                        for ticket in (data.get("tickets") or [])
+                    )
                 ):
                     raise ValueError
                 return finish(body)

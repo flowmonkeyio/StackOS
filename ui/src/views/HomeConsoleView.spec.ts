@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { apiFetch } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import { useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
 import HomeConsoleView from './HomeConsoleView.vue'
 import { portfolioFixture } from './home/overviewFixtures'
@@ -225,5 +226,38 @@ describe('project Home active work', () => {
       await flushPromises()
       expect(wrapper.get('h1').text()).toContain('Renamed canonical project')
     } finally { wrapper.unmount() }
+  })
+
+  it('skips standalone setup, capacity, and active-task calls on server project Home mount', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    const baseOp = vi.mocked(callOperation).getMockImplementation()!
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'localRuntime.list') return { items: [] } as never
+      return baseOp(name, args)
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id', component: HomeConsoleView }],
+    })
+    await router.push('/projects/1')
+    await router.isReady()
+    const wrapper = mount({ template: '<RouterView :key="$route.params.id" />' }, {
+      global: { plugins: [router, pinia], stubs: { AgentActivityChart: true, DeliveryTrendChart: true, teleport: true } },
+    })
+    await flushPromises()
+    try {
+      const ops = vi.mocked(callOperation).mock.calls.map(([name]) => name)
+      expect(ops).not.toContain('projectSetup.get')
+      expect(ops).not.toContain('tracker.activeTasks')
+      expect(ops).not.toContain('tracker.deliveryCapacity')
+      expect(ops).toContain('localRuntime.list')
+      expect(wrapper.find('[aria-label="Local computer"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

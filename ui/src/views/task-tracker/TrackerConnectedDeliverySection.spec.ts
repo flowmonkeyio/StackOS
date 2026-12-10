@@ -294,6 +294,57 @@ describe('TrackerConnectedDeliverySection inline Codex agent entry', () => {
     expect(source).not.toMatch(/\b(?:watch|watchEffect|watchPostEffect|watchSyncEffect)\s*\(/)
     wrapper.unmount()
   })
+
+  it('enables inline agents in serverMode, keeps Refresh computers label stable while loading, and confirms Stop delivery for active ordinary tasks', async () => {
+    const runningTask = makeTask({
+      status: 'in-progress',
+      delivery: {
+        status: TaskDeliveryStateOutStatus.running,
+        needs_attention: false,
+      } as TrackerTask['delivery'],
+    })
+    const wrapper = mountSection({
+      task: makeTask({ metadata_json: null }),
+      catalogueMode: false,
+      serverMode: true,
+      computersLoading: true,
+    })
+
+    // Server browser mode (serverMode=true, catalogueMode=false) enables inline Codex agents.
+    expect(wrapper.find('[data-inline-delivery-agents]').exists()).toBe(true)
+    // Refresh computers keeps stable label while :loading=true (pattern:5).
+    const refreshBtn = wrapper.findAll('button').find((b) => b.text() === 'Refresh computers')
+    expect(refreshBtn).toBeDefined()
+    expect(refreshBtn!.attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).not.toContain('Refreshing computers')
+
+    // Active ordinary connected task renders Stop delivery with UiConfirmDialog confirmation.
+    await wrapper.setProps({ task: runningTask, computersLoading: false })
+    const stopBtn = wrapper.get('[data-stop-delivery]')
+    expect(stopBtn.text()).toBe('Stop delivery')
+    await stopBtn.trigger('click')
+
+    const confirmDialog = document.querySelector('[role="alertdialog"], [role="dialog"]')
+    expect(confirmDialog?.textContent).toContain('Stop connected delivery?')
+    const confirmBtn = Array.from(confirmDialog!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent?.trim() === 'Stop delivery',
+    )!
+    confirmBtn.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('stopDelivery')).toHaveLength(1)
+
+    // Workflow tasks do not render the ordinary Stop delivery button (they use RunAbortAction).
+    await wrapper.setProps({
+      task: makeTask({
+        status: 'in-progress',
+        source_kind: 'workflow',
+        source_json: { run_plan_id: 99 },
+        delivery: { status: TaskDeliveryStateOutStatus.running } as TrackerTask['delivery'],
+      }),
+    })
+    expect(wrapper.find('[data-stop-delivery]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 function awaitableEmitCheck(wrapper: ReturnType<typeof mountSection>) {

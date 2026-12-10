@@ -10,18 +10,28 @@ import UiReorderHandle from '@/components/ui/UiReorderHandle.vue'
 import type { ReorderHandleBindings, ReorderMove } from '@/components/ui/verticalReorder'
 import type { Project } from '@/stores/projects'
 
-const props = defineProps<{
-  items: Project[]
-  selectedProject: Project | null
-  loading?: boolean
-  managementPending?: boolean
-  managementOpen?: boolean
-  orderReady?: boolean
-  error?: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    items: Project[]
+    selectedProject: Project | null
+    loading?: boolean
+    managementPending?: boolean
+    managementOpen?: boolean
+    orderReady?: boolean
+    error?: string | null
+    allowManage?: boolean
+    allowCreate?: boolean
+  }>(),
+  {
+    error: null,
+    allowManage: true,
+    allowCreate: false,
+  },
+)
 const emit = defineEmits<{
   select: [projectId: number]
   opened: []
+  create: []
   rename: [projectId: number]
   delete: [projectId: number]
   move: [move: ReorderMove]
@@ -31,7 +41,10 @@ const open = ref(false)
 const menuId = useId()
 const rootEl = ref<HTMLDivElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
-defineExpose({ focusTrigger: () => trigger.value?.focus({ preventScroll: true }) })
+defineExpose({
+  focusTrigger: () => trigger.value?.focus({ preventScroll: true }),
+  getTrigger: () => trigger.value,
+})
 const menuPanel = ref<HTMLElement>()
 const menuStyle = ref<Record<string, string>>({})
 const liveItems = computed(() => props.items.filter((p) => p.is_active))
@@ -82,6 +95,11 @@ function projectInitials(name: string): string {
 function pick(id: number): void {
   close()
   emit('select', id)
+}
+
+function createProject(): void {
+  close()
+  emit('create')
 }
 
 function onClickOutside(e: MouseEvent): void {
@@ -193,7 +211,7 @@ onBeforeUnmount(() => {
         :item-label="(p: Project) => p.name"
         :item-version="(p: Project) => String(p.is_active)"
         scope-key="project-catalog"
-        :disabled="disabled || !orderReady"
+        :disabled="disabled || !orderReady || !allowManage"
         class="min-h-0 overflow-x-hidden overflow-y-auto"
         style="--reorder-gap: 0px"
         @move="emit('move', $event)"
@@ -204,6 +222,7 @@ onBeforeUnmount(() => {
             :class="p.id === selectedProject?.id ? 'bg-sb-active' : ''"
           >
             <UiReorderHandle
+              v-if="allowManage"
               v-bind="handle"
               :portal-target="menuPanel"
               class="text-sb-muted"
@@ -230,6 +249,7 @@ onBeforeUnmount(() => {
               />
             </button>
             <UiDropdownMenu
+              v-if="allowManage"
               :items="actions(p, handle)"
               :portal-target="menuPanel"
               placement="bottom-end"
@@ -277,6 +297,7 @@ onBeforeUnmount(() => {
             <span class="block truncate text-2xs text-sb-muted">{{ p.slug }} · {{ p.domain }} · {{ p.cleanup_json ? 'Cleanup incomplete' : 'archived' }}</span>
           </button>
           <UiDropdownMenu
+            v-if="allowManage"
             :items="actions(p)"
             :portal-target="menuPanel"
             placement="bottom-end"
@@ -303,10 +324,29 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div
-        v-if="items.length === 0 && !loading"
+        v-if="items.length === 0 && !loading && !error"
         class="px-2 py-1.5 text-sm text-sb-muted"
       >
         No projects yet.
+      </div>
+      <div
+        v-if="allowCreate"
+        class="mt-1 border-t border-sb-border pt-1"
+      >
+        <button
+          type="button"
+          class="focus-ring-sb flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm font-medium text-sb-strong transition-colors duration-fast hover:bg-sb-hover"
+          :disabled="disabled"
+          data-create-project
+          @click="createProject"
+        >
+          <UiIcon
+            name="plus"
+            class="h-4 w-4 shrink-0 text-sb-accent"
+            aria-hidden="true"
+          />
+          <span>New project</span>
+        </button>
       </div>
     </div>
   </div>

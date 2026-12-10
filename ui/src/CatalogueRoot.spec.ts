@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import CatalogueRoot from './CatalogueRoot.vue'
 import { useAuthStore, registerAuthStoreWithClient } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
+import { useToastsStore } from '@/stores/toasts'
 import { clearAuthStore } from '@/lib/client'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import TaskTrackerView from '@/views/TaskTrackerView.vue'
@@ -445,4 +446,47 @@ it.each(['account-success', 'account-error', 'logout-success', 'logout-error'])(
   expect(projects.items).toEqual([])
   expect(wrapper.find('[aria-label="Project work"]').exists()).toBe(false)
   wrapper.unmount()
+})
+
+it('mounts UiToast, wires desktop openAccount links, and keeps Sign in label stable while busy', async () => {
+  let resolveLogin!: (response: Response) => void
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path.endsWith('ui-token')) return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
+    if (path.endsWith('session')) return json({ status: 'signed_out' }, 401)
+    if (path.endsWith('login')) return new Promise<Response>((resolve) => { resolveLogin = resolve })
+    return json({ items: [], next_cursor: null, total_estimate: 0 })
+  }))
+  const openAccount = vi.fn(async () => {})
+  ;(window as unknown as { stackosDesktop?: { openAccount: typeof openAccount } }).stackosDesktop = {
+    openAccount,
+  }
+  const { wrapper } = await setup()
+  try {
+    // Mounted UiToast renders store notifications in CatalogueRoot.
+    const toasts = useToastsStore()
+    toasts.success('Desktop toast ready')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Notifications"]').text()).toContain('Desktop toast ready')
+
+    // Register & Forgot-password links call window.stackosDesktop.openAccount.
+    await wrapper.findAll('button').find((b) => b.text() === 'Forgot password?')!.trigger('click')
+    await wrapper.findAll('button').find((b) => b.text() === 'Create an account')!.trigger('click')
+    expect(openAccount).toHaveBeenNthCalledWith(1, 'recover')
+    expect(openAccount).toHaveBeenNthCalledWith(2, 'register')
+
+    // Sign in button keeps stable accessible label while loading (pattern:5).
+    await wrapper.get('#catalogue-email').setValue('operator@example.test')
+    await wrapper.get('#catalogue-password').setValue('secret-password')
+    const submitBtn = () => wrapper.get('button[type="submit"]')
+    expect(submitBtn().text()).toBe('Sign in')
+    await wrapper.get('form').trigger('submit')
+    expect(submitBtn().text()).toBe('Sign in')
+    expect(submitBtn().attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).not.toContain('Signing in…')
+    resolveLogin(json({ detail: { code: 'sign_in_failed_or_email_unverified' } }, 401))
+    await flushPromises()
+  } finally {
+    delete (window as unknown as { stackosDesktop?: unknown }).stackosDesktop
+    wrapper.unmount()
+  }
 })

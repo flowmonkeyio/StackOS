@@ -47,7 +47,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     if (homeAccountsRead) return homeAccountsRead
     homeAccountsLoading.value = true
     homeAccountsRead = apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts?summary_only=true').then(status => {
-      homeAccounts.value = status.accounts
+      homeAccounts.value = Array.isArray(status?.accounts) ? status.accounts : []
       homeAccountsLoaded.value = true
       homeAccountsError.value = null
     }).catch(cause => {
@@ -113,7 +113,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   }
 
   const enabledPlugins = computed(() =>
-    plugins.value.filter(isProjectPluginEnabled),
+    (Array.isArray(plugins.value) ? plugins.value : []).filter(isProjectPluginEnabled),
   )
 
   function refreshPlugins(
@@ -154,7 +154,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
       const compactQuery = `${pluginQuery}&compact=true`
       const pluginRows = await apiFetch<SchemaPluginOut[]>(`/api/v1/plugins${compactQuery}`)
       if (!request.isCurrent()) return false
-      plugins.value = pluginRows
+      plugins.value = Array.isArray(pluginRows) ? pluginRows : []
       pluginProjectId.value = projectId
       return true
     } catch (err) {
@@ -200,12 +200,12 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         ])
       if (!request.isCurrent()) return
       if (!pluginsReady) throw new Error(pluginError.value ?? 'failed to load StackOS plugins')
-      if (!Array.isArray(actionInventory.items) || actionInventory.count !== actionInventory.items.length) {
+      if (!Array.isArray(actionInventory?.items) || actionInventory.count !== actionInventory.items.length) {
         throw new Error('Incomplete StackOS action inventory')
       }
-      capabilities.value = capabilityRows
-      providers.value = providerRows
-      actions.value = actionInventory.items
+      capabilities.value = Array.isArray(capabilityRows) ? capabilityRows : []
+      providers.value = Array.isArray(providerRows) ? providerRows : []
+      actions.value = Array.isArray(actionInventory.items) ? actionInventory.items : []
       catalogLoaded.value = true
     } catch (err) {
       if (request.isCurrent()) {
@@ -214,6 +214,49 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     } finally {
       if (request.isCurrent()) catalogLoading.value = false
       request.finish()
+    }
+  }
+
+  async function setPluginEnabled(
+    projectId: number,
+    pluginSlug: string,
+    enabled: boolean,
+  ): Promise<boolean> {
+    const slug = pluginSlug.trim()
+    if (!slug) throw new Error('Plugin slug is required.')
+    if (!enabled && slug === 'core') {
+      throw new Error('Core plugin cannot be disabled.')
+    }
+    const capturedScope = projectRequests.captureScope(projectId)
+    const hadScope = pluginProjectId.value === projectId || capturedScope()
+    const isCurrentScope = hadScope
+      ? capturedScope
+      : () => pluginProjectId.value === null || pluginProjectId.value === projectId
+
+    const reconcile = async () => {
+      if (!isCurrentScope()) return
+      await refreshPlugins(projectId, { silent: true, force: true })
+      if (isCurrentScope()) {
+        await refresh(projectId)
+      }
+    }
+
+    try {
+      await callOperation(enabled ? 'plugin.enable' : 'plugin.disable', {
+        project_id: projectId,
+        plugin_slug: slug,
+      })
+      await reconcile()
+      return true
+    } catch (err) {
+      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+        if (hadScope ? capturedScope() : pluginProjectId.value === projectId) {
+          invalidateDeniedCatalog(err)
+        }
+      } else if (err instanceof ApiError && err.status === 409) {
+        await reconcile()
+      }
+      throw err
     }
   }
 
@@ -251,7 +294,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     try {
       const status = await apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts')
       if (requestSequence !== accountRefreshSequence) return
-      authProviders.value = status.providers
+      authProviders.value = Array.isArray(status?.providers) ? status.providers : []
       globalAccountsStatus.value = status
       accountsError.value = null
     } catch (err) {
@@ -505,15 +548,21 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   }
 
   function actionsFor(pluginSlug: string): SchemaActionListItemOut[] {
-    return actions.value.filter((action) => action.plugin_slug === pluginSlug)
+    return (Array.isArray(actions.value) ? actions.value : []).filter(
+      (action) => action.plugin_slug === pluginSlug,
+    )
   }
 
   function capabilitiesFor(pluginSlug: string): SchemaCapabilityOut[] {
-    return capabilities.value.filter((capability) => capability.plugin_slug === pluginSlug)
+    return (Array.isArray(capabilities.value) ? capabilities.value : []).filter(
+      (capability) => capability.plugin_slug === pluginSlug,
+    )
   }
 
   function providersFor(pluginSlug: string): SchemaProviderOut[] {
-    return providers.value.filter((provider) => provider.plugin_slug === pluginSlug)
+    return (Array.isArray(providers.value) ? providers.value : []).filter(
+      (provider) => provider.plugin_slug === pluginSlug,
+    )
   }
 
   return {
@@ -542,6 +591,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     enabledPlugins,
     refreshPlugins,
     capturePluginScope: projectRequests.captureScope,
+    setPluginEnabled,
     refresh,
     refreshAuth,
     refreshAccounts,

@@ -976,4 +976,104 @@ describe('useServerWorkControls', () => {
     ])
     wrapper.unmount()
   })
+
+  it('supports inline Codex agents via serverMode (browser server UI) and stops ordinary connected delivery via tracker.rejectTask', async () => {
+    callOperation.mockReset()
+    const projectId = ref(7)
+    const refreshBoard = vi.fn(async () => true)
+    const refreshTaskDetail = vi.fn(async () => {})
+    let controls!: ReturnType<typeof useServerWorkControls>
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          controls = useServerWorkControls({
+            projectId,
+            enabled: () => true,
+            serverMode: () => true,
+            catalogueMode: () => false,
+            currentScope: () => true,
+            refreshBoard,
+            refreshTaskDetail,
+            hasTaskKey: () => true,
+          })
+          return () => null
+        },
+      }),
+    )
+
+    const computer: ConnectedComputer = {
+      project_id: 7,
+      connection_id: CONN_ID,
+      status: 'authorized',
+      connection_state: 'connected',
+      unresolved_tasks: [],
+    }
+    callOperation.mockResolvedValueOnce({ items: [computer] })
+    await controls.refreshComputers()
+
+    const freshTask = makeTask({ key: 'browser-manual-1', metadata_json: null })
+    controls.syncTask(freshTask.key)
+    controls.selectedConnectionId.value = CONN_ID
+    callOperation
+      .mockResolvedValueOnce({ data: { status: 'queued', message: 'Started.' } })
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(
+      await controls.startDelivery(freshTask, [], {
+        deliveryName: 'builder',
+        deliveryInstructions: 'Ship it',
+        reviewName: 'reviewer',
+        reviewInstructions: 'Verify it',
+      }),
+    ).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.startDelivery',
+      {
+        project_id: 7,
+        task_key: 'browser-manual-1',
+        connection_id: CONN_ID,
+        delivery_agent: { name: 'builder', instructions: 'Ship it', host_key: 'codex' },
+        review_agent: { name: 'reviewer', instructions: 'Verify it', host_key: 'codex' },
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+
+    // Workflow tasks cannot be stopped via stopDelivery (they use runPlan.abort).
+    const workflowTask = makeTask({
+      key: 'workflow-55',
+      source_kind: 'workflow',
+      source_json: { run_plan_id: 55 },
+    })
+    controls.syncTask(workflowTask.key)
+    expect(await controls.stopDelivery(workflowTask)).toBe(false)
+    expect(controls.stopError.value).toContain('run plan')
+
+    // Ordinary task calls tracker.rejectTask without actor and refreshes on success.
+    controls.syncTask(freshTask.key)
+    callOperation
+      .mockResolvedValueOnce({ data: { task: { key: freshTask.key, status: 'aborted' } } })
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(await controls.stopDelivery(freshTask)).toBe(true)
+    expect(callOperation).toHaveBeenCalledWith(
+      'tracker.rejectTask',
+      {
+        project_id: 7,
+        task_key: 'browser-manual-1',
+        reason: 'Aborted by operator.',
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(controls.stopNotice.value).toContain('stopped')
+
+    // 409 stop-unconfirmed refreshes board, detail, and computers and surfaces the detail.
+    refreshBoard.mockClear()
+    refreshTaskDetail.mockClear()
+    callOperation
+      .mockRejectedValueOnce(new ApiError('Managed process termination could not be confirmed.', 409, null))
+      .mockResolvedValueOnce({ items: [computer] })
+    expect(await controls.stopDelivery(freshTask)).toBe(false)
+    expect(controls.stopError.value).toContain('could not be confirmed')
+    expect(refreshBoard).toHaveBeenCalledTimes(1)
+    expect(refreshTaskDetail).toHaveBeenCalledWith('browser-manual-1')
+    wrapper.unmount()
+  })
 })

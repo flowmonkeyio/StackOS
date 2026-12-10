@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
+import { useAuthStore } from './auth'
 import { useProjectsStore } from './projects'
 
 const ORIG_FETCH = globalThis.fetch
@@ -439,8 +440,89 @@ describe('projects store', () => {
     store.reconcileProjectMetadata([{ ...PAGE.items[0], updated_at: '2026-01-01T00:00:00Z' }])
     expect(store.getById(1)).toMatchObject({ is_active: false, cleanup_json: { status: 'incomplete', operation_id: 'same-op' } })
   })
+
+  it('retains existing projects during same-authority refresh and clears synchronously on authority change or 401/403', async () => {
+    const auth = useAuthStore()
+    auth.mode = 'server'
+    auth.clientMode = 'desktop-catalogue'
+    auth.environmentId = 'env-1'
+    auth.userId = 'user-a'
+    auth.csrfToken = 'csrf-a'
+    auth.state = { kind: 'ready' }
+    const store = useProjectsStore()
+
+    globalThis.fetch = vi.fn(async () => json(PAGE)) as typeof fetch
+    await store.readCataloguePage()
+    expect(store.items.map((p) => p.id)).toEqual([1])
+
+    // Same-authority refresh keeps items visible while loading (pattern:6).
+    let finishSame!: (response: Response) => void
+    globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => { finishSame = resolve })) as typeof fetch
+    const sameRefresh = store.readCataloguePage()
+    expect(store.loading).toBe(true)
+    expect(store.items.map((p) => p.id)).toEqual([1])
+    finishSame(json({ ...PAGE, items: [{ ...PAGE.items[0], name: 'Alpha Refreshed' }] }))
+    await sameRefresh
+    expect(store.items[0].name).toBe('Alpha Refreshed')
+
+    // Authority change clears previous account items synchronously before fetch resolves.
+    auth.userId = 'user-b'
+    auth.csrfToken = 'csrf-b'
+    let finishNext!: (response: Response) => void
+    globalThis.fetch = vi.fn(() => new Promise<Response>((resolve) => { finishNext = resolve })) as typeof fetch
+    const switchedRefresh = store.readCataloguePage()
+    expect(store.loading).toBe(true)
+    expect(store.items).toEqual([])
+    finishNext(json({ items: [{ ...PAGE.items[0], id: 2, name: 'Beta' }], next_cursor: null, total_estimate: 1 }))
+    await switchedRefresh
+    expect(store.items.map((p) => p.id)).toEqual([2])
+
+    // 403 clears items immediately in browser server refresh too.
+    auth.clientMode = null
+    globalThis.fetch = vi.fn(async () => json({ detail: 'Forbidden' }, 403)) as typeof fetch
+    await store.refresh()
+    expect(store.items).toEqual([])
+    expect(store.error).toContain('Forbidden')
+  })
+
+  it('creates a project via project.create only in server mode and merges it into the catalog', async () => {
+    const auth = useAuthStore()
+    const store = useProjectsStore()
+    globalThis.fetch = vi.fn() as typeof fetch
+
+    await expect(
+      store.createServerProject({ name: 'Local', slug: 'local', domain: 'local.test' }),
+    ).rejects.toThrow('server mode')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    const created = { ...PAGE.items[0], id: 9, slug: 'beta', name: 'Beta', order_index: 2, domain: 'beta.test' }
+    globalThis.fetch = vi.fn(async () => json({ data: created, project_id: 9, run_id: null })) as typeof fetch
+    store.items = PAGE.items
+    store.totalEstimate = 1
+
+    const result = await store.createServerProject({
+      name: '  Beta  ',
+      slug: 'Beta',
+      domain: 'beta.test',
+      locale: 'en-US',
+    })
+    expect(result).toEqual(created)
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+      arguments: {
+        response_mode: 'raw',
+        name: 'Beta',
+        slug: 'beta',
+        domain: 'beta.test',
+        locale: 'en-US',
+      },
+    })
+    expect(store.items.map((p) => p.id)).toEqual([1, 9])
+    expect(store.totalEstimate).toBe(2)
+  })
 })
 
-function json(value: unknown): Response {
-  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } })
+function json(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
 }

@@ -39,7 +39,7 @@ function parseStackosDeepLink(candidate) {
     return null;
   }
 
-  const taskKey = parsed.searchParams.get("task");
+  const taskKey = parsed.searchParams.get("detail") ?? parsed.searchParams.get("task");
   if (taskKey && !TASK_KEY_PATTERN.test(taskKey)) {
     return null;
   }
@@ -50,7 +50,7 @@ function parseStackosDeepLink(candidate) {
   }
 
   const path = taskKey
-    ? `/projects/${projectId}/tasks?view=graph&task=${encodeURIComponent(taskKey)}`
+    ? `/projects/${projectId}/tasks?detail=${encodeURIComponent(taskKey)}`
     : `/projects/${projectId}/tasks`;
   return {
     projectId,

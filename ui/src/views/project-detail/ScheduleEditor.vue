@@ -3,9 +3,9 @@ import { computed, inject, onBeforeUnmount, ref, toRef } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, routerKey } from 'vue-router'
 import type { SchemaWorkflowTemplateListOut } from '@/api'
 import { UiButton, UiCallout, UiCheckbox, UiConfirmDialog, UiDialog, UiFormField, UiInput, UiLoadingState, UiRadioGroup, UiSelect, UiTextarea } from '@/components/ui'
+import { useConnectedComputers } from '@/composables/useConnectedComputers'
 import { useProjectFolder } from '@/composables/useProjectFolder'
 import { formatApiError } from '@/lib/client'
-import type { ConnectedComputer, LocalRuntimeListResponse } from '@/lib/localRuntime'
 import { callOperation } from '@/lib/operations'
 import { useAuthStore } from '@/stores/auth'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
@@ -13,11 +13,12 @@ import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from
 const props = defineProps<{ projectId: number; job: ScheduledJob | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const store = useSchedulesStore()
-const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
+const auth = useAuthStore()
+const isServerMode = auth.mode === 'server' || auth.clientMode === 'desktop-catalogue'
 const current = store.capture(props.projectId)
 const editorProjectId = props.projectId
 const scopeChanged = computed(() => editorProjectId !== props.projectId || props.job !== job || !current())
-const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = catalogue
+const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = isServerMode
   ? { projectDir: ref(''), folderIssue: ref(''), folderLoading: ref(false), refreshFolder: async () => {} }
   : useProjectFolder(toRef(props, 'projectId'), undefined, cause => { if (current()) store.retireAuthority(cause) })
 const job = props.job
@@ -47,27 +48,21 @@ function changeMode(value: string | number) {
 }
 const executionOptions = { ...job?.execution_json }
 delete executionOptions.project_dir
-if (catalogue) { delete executionOptions.connection_id; delete executionOptions.mcp_config_ref }
-const computers = ref<ConnectedComputer[]>([])
-const computerError = ref<string | null>(null)
-const computersLoading = ref(false)
-let computerGeneration = 0
-const computerOptions = computed(() => {
-  const options = computers.value.map(item => ({ value: item.connection_id, label: `${item.connection_id} · ${item.status === 'authorized' ? item.connection_state === 'connected' ? 'Connected' : item.connection_state === 'needs_attention' ? 'Needs attention' : 'Offline' : item.status}`, disabled: item.status !== 'authorized' }))
-  if (connectionId.value && !options.some(item => item.value === connectionId.value)) options.push({ value: connectionId.value, label: `${connectionId.value} · Unavailable`, disabled: true })
-  return [{ value: '', label: 'Choose a computer', disabled: false }, ...options]
+if (isServerMode) { delete executionOptions.connection_id; delete executionOptions.mcp_config_ref }
+let disposed = false
+const {
+  computers,
+  loading: computersLoading,
+  error: computerError,
+  computerOptions,
+  refresh: refreshComputers,
+} = useConnectedComputers({
+  projectId: computed(() => editorProjectId),
+  enabled: () => isServerMode,
+  isCurrentScope: () => !disposed && !scopeChanged.value && current(),
+  selectedConnectionId: connectionId,
+  onAuthorityLost: cause => store.retireAuthority(cause),
 })
-async function refreshComputers() {
-  const request = ++computerGeneration
-  computersLoading.value = true
-  computerError.value = null
-  try {
-    const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', { project_id: editorProjectId })
-    if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computers.value = result.items
-  } catch (cause) {
-    if (!disposed && request === computerGeneration && !scopeChanged.value && current() && !store.retireAuthority(cause)) computerError.value = formatApiError(cause)
-  } finally { if (!disposed && request === computerGeneration && !scopeChanged.value && current()) computersLoading.value = false }
-}
 const error = ref<string | null>(null)
 const workflows = ref<SchemaWorkflowTemplateListOut['templates']>([])
 const workflowError = ref<string | null>(null)
@@ -77,7 +72,6 @@ const workflowOptions = computed(() => {
   return options
 })
 const workflowsLoading = ref(false)
-let disposed = false
 let workflowGeneration = 0
 onBeforeUnmount(() => { disposed = true })
 async function refreshWorkflows() {
@@ -92,7 +86,7 @@ async function refreshWorkflows() {
   } finally { if (!disposed && request === workflowGeneration && !scopeChanged.value && current()) workflowsLoading.value = false }
 }
 void refreshWorkflows()
-if (catalogue) void refreshComputers()
+if (isServerMode) void refreshComputers()
 const goalError = computed(() => submitted.value && enabled.value && !goal.value.trim() ? 'Enter a goal before enabling this automation.' : undefined)
 const templateError = computed(() => submitted.value && mode.value === 'workflow' && !templateKey.value ? 'Choose a workflow or switch to Prompt.' : undefined)
 
@@ -137,10 +131,10 @@ async function save(): Promise<void> {
   submitted.value = true
   try {
     if (scopeChanged.value || disposed || !current()) throw new Error('Project changed. Reopen this automation from the current project.')
-    if (catalogue && enabled.value && !computers.value.some(item => item.connection_id === connectionId.value && item.status === 'authorized')) throw new Error('Choose an authorized computer before enabling this automation.')
-    if (!catalogue && enabled.value && !connectionId.value && folderLoading.value) throw new Error('Wait for the project folder to load.')
-    if (!catalogue && enabled.value && !connectionId.value && folderIssue.value) throw new Error(folderIssue.value)
-    if (!catalogue && enabled.value && !connectionId.value && !projectDir.value) throw new Error(folderIssue.value || 'Set the project folder once in project setup before enabling this automation.')
+    if (isServerMode && enabled.value && !computers.value.some(item => item.connection_id === connectionId.value && item.status === 'authorized')) throw new Error('Choose an authorized computer before enabling this automation.')
+    if (!isServerMode && enabled.value && !connectionId.value && folderLoading.value) throw new Error('Wait for the project folder to load.')
+    if (!isServerMode && enabled.value && !connectionId.value && folderIssue.value) throw new Error(folderIssue.value)
+    if (!isServerMode && enabled.value && !connectionId.value && !projectDir.value) throw new Error(folderIssue.value || 'Set the project folder once in project setup before enabling this automation.')
     if (goalError.value || templateError.value) return
     const configuration: ScheduleConfiguration = {
       kind,
@@ -149,7 +143,7 @@ async function save(): Promise<void> {
       goal: goal.value.trim() || null,
       cron_expr: cron.value.trim(), timezone: timezone.value.trim(), enabled: enabled.value,
       inputs_json: inputs,
-      execution_json: catalogue ? { ...executionOptions, ...(connectionId.value ? { connection_id: connectionId.value } : {}) } : savedTarget.value || Object.keys(executionOptions).length ? {
+      execution_json: isServerMode ? { ...executionOptions, ...(connectionId.value ? { connection_id: connectionId.value } : {}) } : savedTarget.value || Object.keys(executionOptions).length ? {
         ...executionOptions, ...(savedTarget.value ? { project_dir: savedTarget.value } : {}),
       } : null,
     }
@@ -163,7 +157,7 @@ async function save(): Promise<void> {
   <UiDialog
     :model-value="true"
     :title="job ? 'Edit automation' : 'New automation'"
-    :description="catalogue ? 'Changes apply to future runs.' : 'Runs only while StackOS is open. Missed runs are skipped.'"
+    :description="isServerMode ? 'Changes apply to future runs.' : 'Runs only while StackOS is open. Missed runs are skipped.'"
     size="lg"
     layout="detail"
     @update:model-value="!$event && requestClose()"
@@ -183,7 +177,7 @@ async function save(): Promise<void> {
       @submit.prevent="save"
     >
       <p
-        v-if="catalogue"
+        v-if="isServerMode"
         class="text-sm text-fg-muted"
       >
         The server manages this schedule. Runs start when the selected computer is connected and StackOS is open. Missed runs are skipped.
@@ -275,7 +269,7 @@ async function save(): Promise<void> {
         </UiFormField>
       </div>
       <UiFormField
-        v-if="catalogue"
+        v-if="isServerMode"
         label="Computer"
         help="Changes apply to future runs. Existing runs keep their original computer."
       >
@@ -300,7 +294,8 @@ async function save(): Promise<void> {
           {{ computerError }}
         </UiCallout>
         <UiButton
-          :disabled="store.saving || computersLoading"
+          :loading="computersLoading"
+          :disabled="store.saving"
           @click="refreshComputers"
         >
           Refresh computers

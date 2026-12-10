@@ -7,6 +7,7 @@ import HomeView from './HomeView.vue'
 import { activeTasksFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectsStore } from '@/stores/projects'
 
 const ORIG_FETCH = globalThis.fetch
 enableAutoUnmount(afterEach)
@@ -379,14 +380,98 @@ describe('HomeView', () => {
   })
 })
 
-it('opens online projects without manual creation or local readiness requests', async () => {
+it('mounts server overview with zero standalone 403 calls and opens New project dialog', async () => {
   globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
   const wrapper = await mountHome(true)
   expect(wrapper.find('[aria-label="System status"]').exists()).toBe(false)
-  expect(vi.mocked(fetch).mock.calls.every(([url]) => !String(url).includes('hostMcp') && !String(url).includes('StatsAll') && !String(url).includes('CountsAll'))).toBe(true)
-  expect(wrapper.text()).not.toContain('Create project')
+  const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+  expect(
+    urls.every(
+      (url) =>
+        !url.includes('hostMcp') &&
+        !url.includes('StatsAll') &&
+        !url.includes('CountsAll') &&
+        !url.includes('activeTasksAll') &&
+        !url.includes('deliveryCapacity') &&
+        !url.includes('timeline/stream'),
+    ),
+  ).toBe(true)
+  expect(wrapper.text()).toContain('New project')
+  expect(wrapper.text()).toContain('Create project')
   expect(wrapper.find('input[pattern]').exists()).toBe(false)
   wrapper.unmount()
+})
+
+it('shows an error callout with Retry instead of No projects yet when initial project load fails', async () => {
+  let failProjects = true
+  let projectsPayload: unknown[] = []
+  globalThis.fetch = vi.fn(async (input, init) => {
+    const url = String(input)
+    if (url.startsWith('/api/v1/projects?')) {
+      if (failProjects) {
+        return json({ detail: 'Projects service unavailable' }, 503)
+      }
+      return json({ items: projectsPayload, next_cursor: null, total_estimate: projectsPayload.length })
+    }
+    return defaultFetch(url, init)
+  }) as typeof fetch
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore(pinia)
+  auth.mode = 'server'
+  auth.state = { kind: 'ready' }
+  const projects = useProjectsStore(pinia)
+  await projects.refresh()
+  expect(projects.error).toContain('Projects service unavailable')
+  expect(projects.items).toEqual([])
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: HomeView },
+      { path: '/projects/:id', component: { template: '<p>Opened private project</p>' } },
+    ],
+  })
+  await router.push('/')
+  await router.isReady()
+  const wrapper = mount(
+    { template: '<RouterView />' },
+    {
+      global: {
+        plugins: [router, pinia],
+        stubs: { teleport: true, TicketStatusChart: true, AgentActivityChart: true, DeliveryTrendChart: true },
+      },
+    },
+  )
+  await flushPromises()
+  try {
+    expect(wrapper.text()).toContain('Could not load projects')
+    expect(wrapper.text()).toContain('Projects service unavailable')
+    expect(wrapper.text()).not.toContain('No projects yet')
+
+    // Clicking Retry recovers and renders the empty state only after a successful zero-item load.
+    failProjects = false
+    const retryBtn = wrapper.findAll('button').find((button) => button.text().trim() === 'Retry')
+    expect(retryBtn).toBeDefined()
+    await retryBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Could not load projects')
+    expect(wrapper.text()).toContain('No projects yet')
+
+    // If a subsequent load returns projects, the project card renders.
+    projectsPayload = [{
+      id: 9, name: 'Recovered Project', slug: 'recovered', domain: 'recovered.test',
+      locale: 'en-US', niche: null, is_active: true, order_index: 1, schedule_json: null,
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    }]
+    await projects.loadAll()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Recovered Project')
+    expect(wrapper.text()).not.toContain('No projects yet')
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 async function mountHome(server = false) {

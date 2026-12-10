@@ -2,11 +2,14 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
+import ComputerConnection from '@/components/domain/ComputerConnection.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import SubNav from '@/components/SubNav.vue'
 import { UiButton, UiCallout, UiConfirmDialog, UiPageShell, UiSkeleton } from '@/components/ui'
+import { useConnectedComputers } from '@/composables/useConnectedComputers'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
+import { useAuthStore } from '@/stores/auth'
 import AddAccountPanel from './accounts/AddAccountPanel.vue'
 import { useAccountCredentials } from './accounts/useAccountCredentials'
 import AttachAccountPanel from './connections/AttachAccountPanel.vue'
@@ -31,6 +34,7 @@ import type {
 
 const SECTION_KEYS: ConnectionSection[] = [
   'services',
+  'computers',
   'bots',
   'channels',
   'destinations',
@@ -38,6 +42,7 @@ const SECTION_KEYS: ConnectionSection[] = [
   'connectivity',
   'diagnostics',
 ]
+const SERVER_SECTION_KEYS: ConnectionSection[] = ['services', 'computers']
 const OAUTH_RETURN_STATUSES = new Set<OAuthReturnStatus>([
   'connected',
   'denied',
@@ -46,11 +51,21 @@ const OAUTH_RETURN_STATUSES = new Set<OAuthReturnStatus>([
   'error',
 ])
 
+const auth = useAuthStore()
+const isServerMode = computed(() => auth.mode === 'server')
 const route = useRoute()
 const router = useRouter()
 
 const { projectId, changesProjectScope } = useProjectRouteScope(route)
 const accountAttachProjectId = computed<number | null>(() => projectId.value)
+const computersState = useConnectedComputers({
+  projectId,
+  enabled: () => isServerMode.value,
+  fallbackError: 'Computer status unavailable.',
+})
+const authorizedComputerCount = computed(
+  () => computersState.computers.value.filter((item) => item.status === 'authorized').length,
+)
 const initialLoadComplete = ref(false)
 const {
   authStatus,
@@ -179,56 +194,76 @@ const {
   reload: loadCommunicationSetup,
 })
 
-const subNavGroups = computed(() => [
-  {
-    label: 'Service setup',
-    items: [
-      { key: 'services', label: 'Services', icon: 'plug', count: authStatus.value ? activeConnections.value.length : undefined },
-    ],
-  },
-  {
-    label: 'Messaging setup',
-    items: [
-      { key: 'bots', label: 'Bots', icon: 'chat', count: topologyReads.value.profiles.loaded ? communicationProfiles.value.length : undefined },
+const subNavGroups = computed(() => {
+  if (isServerMode.value) {
+    return [
       {
-        key: 'channels',
-        label: 'Channels',
-        icon: 'megaphone',
-        count: topologyReads.value.surfaces.loaded ? communicationSurfaces.value.length : undefined,
+        label: 'Connections',
+        items: [
+          { key: 'services', label: 'Services', icon: 'plug', count: authStatus.value ? activeConnections.value.length : undefined },
+          {
+            key: 'computers',
+            label: 'Computers',
+            icon: 'chip',
+            count: computersState.loaded.value ? authorizedComputerCount.value : undefined,
+          },
+        ],
       },
-      {
-        key: 'destinations',
-        label: 'Destinations',
-        icon: 'arrow-right',
-        count: topologyReads.value.targets.loaded ? communicationTargets.value.length : undefined,
-      },
-      {
-        key: 'handoff-rules',
-        label: 'Handoff rules',
-        icon: 'git-branch',
-        count: topologyReads.value.routes.loaded ? communicationRoutes.value.length : undefined,
-      },
-    ],
-  },
-  {
-    label: 'Inbound',
-    items: [
-      {
-        key: 'connectivity',
-        label: 'Connectivity',
-        icon: 'globe',
-        count: ingressStatus.value?.routes?.length,
-      },
-    ],
-  },
-  {
-    label: 'Advanced',
-    items: [{ key: 'diagnostics', label: 'Technical diagnostics', icon: 'lifebuoy' }],
-  },
-])
+    ]
+  }
+  return [
+    {
+      label: 'Service setup',
+      items: [
+        { key: 'services', label: 'Services', icon: 'plug', count: authStatus.value ? activeConnections.value.length : undefined },
+      ],
+    },
+    {
+      label: 'Messaging setup',
+      items: [
+        { key: 'bots', label: 'Bots', icon: 'chat', count: topologyReads.value.profiles.loaded ? communicationProfiles.value.length : undefined },
+        {
+          key: 'channels',
+          label: 'Channels',
+          icon: 'megaphone',
+          count: topologyReads.value.surfaces.loaded ? communicationSurfaces.value.length : undefined,
+        },
+        {
+          key: 'destinations',
+          label: 'Destinations',
+          icon: 'arrow-right',
+          count: topologyReads.value.targets.loaded ? communicationTargets.value.length : undefined,
+        },
+        {
+          key: 'handoff-rules',
+          label: 'Handoff rules',
+          icon: 'git-branch',
+          count: topologyReads.value.routes.loaded ? communicationRoutes.value.length : undefined,
+        },
+      ],
+    },
+    {
+      label: 'Inbound',
+      items: [
+        {
+          key: 'connectivity',
+          label: 'Connectivity',
+          icon: 'globe',
+          count: ingressStatus.value?.routes?.length,
+        },
+      ],
+    },
+    {
+      label: 'Advanced',
+      items: [{ key: 'diagnostics', label: 'Technical diagnostics', icon: 'lifebuoy' }],
+    },
+  ]
+})
 
 function isConnectionSection(value: unknown): value is ConnectionSection {
-  return typeof value === 'string' && SECTION_KEYS.includes(value as ConnectionSection)
+  if (typeof value !== 'string') return false
+  const allowed = isServerMode.value ? SERVER_SECTION_KEYS : SECTION_KEYS.filter((key) => key !== 'computers')
+  return allowed.includes(value as ConnectionSection)
 }
 
 function setActiveSection(value: string): void {
@@ -239,6 +274,7 @@ function setActiveSection(value: string): void {
 
 function applySectionFromQuery(value: unknown): void {
   if (isConnectionSection(value)) activeSection.value = value
+  else if (!isConnectionSection(activeSection.value)) activeSection.value = 'services'
 }
 
 let retired = false
@@ -248,7 +284,10 @@ async function load(): Promise<void> {
   const requestedProjectId = projectId.value
   try {
     applySectionFromQuery(route.query.section)
-    await Promise.all([loadCredentials(), loadCommunicationSetup()])
+    await Promise.all([
+      loadCredentials(),
+      isServerMode.value ? computersState.refresh() : loadCommunicationSetup(),
+    ])
     if (retired || requestedProjectId !== projectId.value) return
     if (!handleOAuthReturnQuery(route.query.oauth_status, route.query.provider_key)) {
       const providerKey =
@@ -261,6 +300,7 @@ async function load(): Promise<void> {
 }
 
 async function loadCommunicationSetup(): Promise<void> {
+  if (isServerMode.value) return
   await Promise.all([loadCommunicationTopology(), loadIngressStatus()])
 }
 
@@ -374,7 +414,11 @@ onBeforeRouteUpdate((to) => {
     <ProjectPageHeader
       :project-id="projectId"
       title="Connections"
-      description="Choose which reusable Accounts this project can use. Messaging profiles reference explicit Account bindings, while Telegram bot and user sessions run through TDLib."
+      :description="
+        isServerMode
+          ? 'Choose which reusable Accounts and connected computers this project can use. Credentials stay stored on the StackOS server.'
+          : 'Choose which reusable Accounts this project can use. Messaging profiles reference explicit Account bindings, while Telegram bot and user sessions run through TDLib.'
+      "
       :breadcrumbs="[{ label: 'Connections' }]"
     >
       <template #actions>
@@ -382,7 +426,7 @@ onBeforeRouteUpdate((to) => {
           variant="secondary"
           size="sm"
           icon-left="refresh"
-          :loading="loading || communicationSetupLoading"
+          :loading="loading || (isServerMode ? computersState.loading.value : communicationSetupLoading)"
           @click="load"
         >
           Refresh
@@ -424,6 +468,10 @@ onBeforeRouteUpdate((to) => {
               Review these Accounts and their verification guidance before an agent depends on them.
               Other connected services remain available.
             </template>
+            <template v-else-if="isServerMode">
+              Secrets remain stored on the StackOS server. Connected agents and runtimes receive
+              only safe credential references.
+            </template>
             <template v-else>
               Secrets remain in the local daemon. Connected agents receive only safe credential
               references.
@@ -434,7 +482,45 @@ onBeforeRouteUpdate((to) => {
           <UiButton @click="setActiveSection('services')"> Review services </UiButton>
         </div>
       </div>
-      <div class="grid border-t border-border-subtle bg-bg-surface-alt sm:grid-cols-4">
+      <div
+        v-if="isServerMode"
+        class="grid border-t border-border-subtle bg-bg-surface-alt sm:grid-cols-2"
+      >
+        <button
+          type="button"
+          class="focus-ring-inset border-b border-border-subtle px-4 py-3 text-left transition hover:bg-bg-surface sm:border-b-0 sm:border-r"
+          @click="setActiveSection('services')"
+        >
+          <span class="block text-2xs font-medium uppercase tracking-wide text-fg-subtle"
+            >Services</span
+          >
+          <span class="mt-1 block text-sm font-semibold text-fg-strong"
+            >{{ connectedServiceCount }} connected</span
+          >
+        </button>
+        <button
+          type="button"
+          class="focus-ring-inset px-4 py-3 text-left transition hover:bg-bg-surface"
+          @click="setActiveSection('computers')"
+        >
+          <span class="block text-2xs font-medium uppercase tracking-wide text-fg-subtle"
+            >Computers</span
+          >
+          <span class="mt-1 block text-sm font-semibold text-fg-strong">
+            {{
+              computersState.loaded.value
+                ? `${authorizedComputerCount} authorized`
+                : computersState.error.value
+                  ? 'Unavailable'
+                  : 'Checking…'
+            }}
+          </span>
+        </button>
+      </div>
+      <div
+        v-else
+        class="grid border-t border-border-subtle bg-bg-surface-alt sm:grid-cols-4"
+      >
         <button
           type="button"
           class="focus-ring-inset border-b border-border-subtle px-4 py-3 text-left transition hover:bg-bg-surface sm:border-b-0 sm:border-r"
@@ -529,86 +615,100 @@ onBeforeRouteUpdate((to) => {
           />
         </div>
 
-        <div role="tabpanel" aria-labelledby="cs-subnav-bots" :hidden="activeSection !== 'bots'">
-          <BotsPanel
-            :bots="communicationProfiles"
-            :slack-connections="slackConnections"
-            :loading="topologyReads.profiles.loading"
-            :loaded="topologyReads.profiles.loaded"
-            :credentials-loaded="authStatus !== null"
-            :message="slackProfileMessage ?? topologyReads.profiles.message"
-            @add-connection="openAddConnection"
-            @add-bot="openAddBot"
-            @edit-bot="editBot"
+        <div
+          v-if="isServerMode"
+          role="tabpanel"
+          aria-labelledby="cs-subnav-computers"
+          :hidden="activeSection !== 'computers'"
+        >
+          <ComputerConnection
+            :project-id="projectId"
+            :state="computersState"
           />
         </div>
 
-        <div
-          role="tabpanel"
-          aria-labelledby="cs-subnav-channels"
-          :hidden="activeSection !== 'channels'"
-        >
-          <ChannelsPanel
-            :channels="communicationSurfaces"
-            :loading="topologyReads.surfaces.loading"
-            :loaded="topologyReads.surfaces.loaded"
-            :message="topologyReads.surfaces.message"
-            @refresh="loadCommunicationTopology('surfaces')"
-          />
-        </div>
+        <template v-if="!isServerMode">
+          <div role="tabpanel" aria-labelledby="cs-subnav-bots" :hidden="activeSection !== 'bots'">
+            <BotsPanel
+              :bots="communicationProfiles"
+              :slack-connections="slackConnections"
+              :loading="topologyReads.profiles.loading"
+              :loaded="topologyReads.profiles.loaded"
+              :credentials-loaded="authStatus !== null"
+              :message="slackProfileMessage ?? topologyReads.profiles.message"
+              @add-connection="openAddConnection"
+              @add-bot="openAddBot"
+              @edit-bot="editBot"
+            />
+          </div>
 
-        <div
-          role="tabpanel"
-          aria-labelledby="cs-subnav-destinations"
-          :hidden="activeSection !== 'destinations'"
-        >
-          <DestinationsPanel
-            :destinations="communicationTargets"
-            :loading="topologyReads.targets.loading"
-            :loaded="topologyReads.targets.loaded"
-            :message="topologyReads.targets.message"
-            @refresh="loadCommunicationTopology('targets')"
-          />
-        </div>
+          <div
+            role="tabpanel"
+            aria-labelledby="cs-subnav-channels"
+            :hidden="activeSection !== 'channels'"
+          >
+            <ChannelsPanel
+              :channels="communicationSurfaces"
+              :loading="topologyReads.surfaces.loading"
+              :loaded="topologyReads.surfaces.loaded"
+              :message="topologyReads.surfaces.message"
+              @refresh="loadCommunicationTopology('surfaces')"
+            />
+          </div>
 
-        <div
-          role="tabpanel"
-          aria-labelledby="cs-subnav-handoff-rules"
-          :hidden="activeSection !== 'handoff-rules'"
-        >
-          <HandoffRulesPanel
-            :routes="communicationRoutes"
-            :loading="topologyReads.routes.loading"
-            :loaded="topologyReads.routes.loaded"
-            :message="topologyReads.routes.message"
-            @refresh="loadCommunicationTopology('routes')"
-          />
-        </div>
+          <div
+            role="tabpanel"
+            aria-labelledby="cs-subnav-destinations"
+            :hidden="activeSection !== 'destinations'"
+          >
+            <DestinationsPanel
+              :destinations="communicationTargets"
+              :loading="topologyReads.targets.loading"
+              :loaded="topologyReads.targets.loaded"
+              :message="topologyReads.targets.message"
+              @refresh="loadCommunicationTopology('targets')"
+            />
+          </div>
 
-        <div
-          role="tabpanel"
-          aria-labelledby="cs-subnav-connectivity"
-          :hidden="activeSection !== 'connectivity'"
-        >
-          <ConnectivityPanel
-            :ingress-status="ingressStatus ?? null"
-            :loading="ingressLoading"
-            :syncing="busyAction === 'ingress:sync'"
-            :message="ingressMessage"
-            @refresh="loadIngressStatus"
-            @configure="openIngressSetup"
-            @sync="syncIngress"
-            @confirm-manual="syncIngress"
-          />
-        </div>
+          <div
+            role="tabpanel"
+            aria-labelledby="cs-subnav-handoff-rules"
+            :hidden="activeSection !== 'handoff-rules'"
+          >
+            <HandoffRulesPanel
+              :routes="communicationRoutes"
+              :loading="topologyReads.routes.loading"
+              :loaded="topologyReads.routes.loaded"
+              :message="topologyReads.routes.message"
+              @refresh="loadCommunicationTopology('routes')"
+            />
+          </div>
 
-        <div
-          role="tabpanel"
-          aria-labelledby="cs-subnav-diagnostics"
-          :hidden="activeSection !== 'diagnostics'"
-        >
-          <ConnectionDiagnosticsPanel :auth-status="authStatus" />
-        </div>
+          <div
+            role="tabpanel"
+            aria-labelledby="cs-subnav-connectivity"
+            :hidden="activeSection !== 'connectivity'"
+          >
+            <ConnectivityPanel
+              :ingress-status="ingressStatus ?? null"
+              :loading="ingressLoading"
+              :syncing="busyAction === 'ingress:sync'"
+              :message="ingressMessage"
+              @refresh="loadIngressStatus"
+              @configure="openIngressSetup"
+              @sync="syncIngress"
+              @confirm-manual="syncIngress"
+            />
+          </div>
+
+          <div
+            role="tabpanel"
+            aria-labelledby="cs-subnav-diagnostics"
+            :hidden="activeSection !== 'diagnostics'"
+          >
+            <ConnectionDiagnosticsPanel :auth-status="authStatus" />
+          </div>
+        </template>
       </div>
     </div>
 
@@ -678,6 +778,7 @@ onBeforeRouteUpdate((to) => {
     />
 
     <SlackBotSidePanel
+      v-if="!isServerMode"
       v-model="slackProfilePanelOpen"
       v-model:form="slackProfileForm"
       :is-new="isNewSlackProfile"
@@ -689,6 +790,7 @@ onBeforeRouteUpdate((to) => {
     />
 
     <ConnectivitySetupPanel
+      v-if="!isServerMode"
       v-model="ingressSetupOpen"
       v-model:form="ingressForm"
       :busy-action="busyAction"

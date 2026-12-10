@@ -4,6 +4,7 @@ import {
   UiButton,
   UiCallout,
   UiCheckbox,
+  UiConfirmDialog,
   UiFormField,
   UiInput,
   UiSelect,
@@ -33,15 +34,23 @@ const props = withDefaults(
     startingDelivery: boolean
     deliveryError: string | null
     deliveryNotice: string | null
+    stoppingDelivery?: boolean
+    stopError?: string | null
+    stopNotice?: string | null
     unresolvedTargets: UnresolvedDeliveryTarget[]
     reconciling: boolean
     reconcileError: string | null
     reconcileNotice: string | null
     catalogueMode?: boolean
+    serverMode?: boolean
     sessionKey?: string
   }>(),
   {
+    stoppingDelivery: false,
+    stopError: null,
+    stopNotice: null,
     catalogueMode: false,
+    serverMode: undefined,
     sessionKey: '',
   },
 )
@@ -50,11 +59,13 @@ const emit = defineEmits<{
   (e: 'update:selectedConnectionId', value: string): void
   (e: 'refreshComputers'): void
   (e: 'startDelivery', inlineAgents?: InlineDeliveryAgentsDraft): void
+  (e: 'stopDelivery'): void
   (e: 'reconcile', payload: { target: UnresolvedDeliveryTarget; confirmedStopped: boolean; outcomeNote: string }): void
 }>()
 
 const confirmedStopped = ref(false)
 const outcomeNote = ref('')
+const confirmStopOpen = ref(false)
 const deliveryAgentName = ref('')
 const deliveryAgentInstructions = ref('')
 const reviewAgentName = ref('')
@@ -67,7 +78,8 @@ function resetInlineAgents(): void {
   reviewAgentInstructions.value = ''
 }
 
-const showInlineAgents = computed(() => allowsInlineDeliveryAgents(props.task, props.catalogueMode))
+const isServerMode = computed(() => props.serverMode ?? props.catalogueMode)
+const showInlineAgents = computed(() => allowsInlineDeliveryAgents(props.task, isServerMode.value))
 const inlineAgentsDraft = computed<InlineDeliveryAgentsDraft>(() => ({
   deliveryName: deliveryAgentName.value,
   deliveryInstructions: deliveryAgentInstructions.value,
@@ -107,6 +119,18 @@ const reviewInstructionsError = computed(() =>
     : null,
 )
 
+const delivery = computed(() => taskDeliveryState(props.task))
+const terminal = computed(() => isTerminalTrackerStatus(props.task.status))
+const deliveryActive = computed(
+  () => delivery.value?.status === 'queued' || delivery.value?.status === 'running',
+)
+const isWorkflowTask = computed(
+  () => props.task.source_kind === 'workflow' || typeof props.task.source_json?.run_plan_id === 'number',
+)
+const canStopDelivery = computed(
+  () => !terminal.value && deliveryActive.value && !isWorkflowTask.value,
+)
+
 const primaryUnresolved = computed(() => props.unresolvedTargets[0] ?? null)
 const targetIdentity = () =>
   JSON.stringify([
@@ -122,11 +146,22 @@ const inlineAgentsIdentity = () =>
     props.task.project_id,
     props.task.key,
     props.sessionKey,
-    props.catalogueMode,
+    isServerMode.value,
     showInlineAgents.value,
+  ])
+const stopDialogIdentity = () =>
+  JSON.stringify([
+    props.task.project_id,
+    props.task.key,
+    props.sessionKey,
+    canStopDelivery.value,
+    Boolean(props.stopNotice),
   ])
 let currentIdentity = targetIdentity()
 let currentInlineAgentsIdentity = inlineAgentsIdentity()
+let currentStopDialogIdentity = stopDialogIdentity()
+let lastStopTaskKey = props.task.key
+let lastStopSessionKey = props.sessionKey
 
 onBeforeUpdate(() => {
   const nextIdentity = targetIdentity()
@@ -140,13 +175,22 @@ onBeforeUpdate(() => {
     currentInlineAgentsIdentity = nextInlineIdentity
     resetInlineAgents()
   }
+  const nextStopIdentity = stopDialogIdentity()
+  if (nextStopIdentity !== currentStopDialogIdentity) {
+    currentStopDialogIdentity = nextStopIdentity
+    if (
+      !canStopDelivery.value ||
+      props.stopNotice ||
+      props.task.key !== lastStopTaskKey ||
+      props.sessionKey !== lastStopSessionKey
+    ) {
+      confirmStopOpen.value = false
+    }
+    lastStopTaskKey = props.task.key
+    lastStopSessionKey = props.sessionKey
+  }
 })
 
-const delivery = computed(() => taskDeliveryState(props.task))
-const terminal = computed(() => isTerminalTrackerStatus(props.task.status))
-const deliveryActive = computed(
-  () => delivery.value?.status === 'queued' || delivery.value?.status === 'running',
-)
 const inBacklog = computed(
   () => props.task.board_column === 'backlog' && delivery.value?.status !== 'stopped',
 )
@@ -169,6 +213,7 @@ const canStartDelivery = computed(
     !inBacklog.value &&
     !hasUnresolved.value &&
     !props.startingDelivery &&
+    !props.stoppingDelivery &&
     !props.reconciling &&
     Boolean(selectedComputer.value && selectedComputer.value.status === 'authorized') &&
     inlineAgentsValidation.value.valid,
@@ -177,6 +222,11 @@ const canStartDelivery = computed(
 function submitStartDelivery(): void {
   if (!canStartDelivery.value) return
   emit('startDelivery', showInlineAgents.value ? { ...inlineAgentsDraft.value } : undefined)
+}
+
+function submitStopDelivery(): void {
+  if (!canStopDelivery.value || props.stoppingDelivery || props.startingDelivery || props.reconciling) return
+  emit('stopDelivery')
 }
 
 const canReconcile = computed(() => {
@@ -189,7 +239,8 @@ const canReconcile = computed(() => {
       confirmedStopped.value &&
       outcomeNote.value.trim().length > 0 &&
       !props.reconciling &&
-      !props.startingDelivery,
+      !props.startingDelivery &&
+      !props.stoppingDelivery,
   )
 })
 
@@ -216,10 +267,11 @@ function submitReconcile(): void {
       <UiButton
         variant="secondary"
         size="sm"
-        :disabled="computersLoading || startingDelivery || reconciling"
+        :loading="computersLoading"
+        :disabled="startingDelivery || stoppingDelivery || reconciling"
         @click="$emit('refreshComputers')"
       >
-        {{ computersLoading ? 'Refreshing computers…' : 'Refresh computers' }}
+        Refresh computers
       </UiButton>
     </div>
 
@@ -316,6 +368,23 @@ function submitReconcile(): void {
       class="text-xs text-success-fg"
     >
       {{ deliveryNotice }}
+    </p>
+
+    <UiCallout
+      v-if="stopError && !confirmStopOpen"
+      tone="danger"
+      density="compact"
+      title="Stop not confirmed"
+    >
+      {{ stopError }}
+    </UiCallout>
+
+    <p
+      v-if="stopNotice"
+      role="status"
+      class="text-xs text-success-fg"
+    >
+      {{ stopNotice }}
     </p>
 
     <div
@@ -476,17 +545,49 @@ function submitReconcile(): void {
       </div>
     </div>
 
-    <p
+    <div
       v-else-if="deliveryActive"
-      class="text-xs text-fg-muted"
+      class="flex flex-wrap items-center justify-between gap-2"
     >
-      Connected delivery is currently {{ delivery?.status }}.
-    </p>
+      <p class="text-xs text-fg-muted">
+        Connected delivery is currently {{ delivery?.status }}.
+      </p>
+      <UiButton
+        v-if="canStopDelivery"
+        variant="danger"
+        size="sm"
+        data-stop-delivery
+        :loading="stoppingDelivery"
+        :disabled="startingDelivery || reconciling"
+        @click="confirmStopOpen = true"
+      >
+        Stop delivery
+      </UiButton>
+    </div>
     <p
       v-else
       class="text-xs text-fg-muted"
     >
       Completed or closed tasks cannot start connected delivery.
     </p>
+    <UiConfirmDialog
+      :model-value="confirmStopOpen && canStopDelivery"
+      title="Stop connected delivery?"
+      description="Stops StackOS-owned connected delivery for this task and rejects the task. External agent sessions stay open. Completed work is kept."
+      confirm-label="Stop delivery"
+      tone="danger"
+      :loading="stoppingDelivery"
+      @update:model-value="!$event && !stoppingDelivery && (confirmStopOpen = false)"
+      @confirm="submitStopDelivery"
+    >
+      <UiCallout
+        v-if="stopError"
+        tone="danger"
+        density="compact"
+        title="Stop not confirmed"
+      >
+        {{ stopError }}
+      </UiCallout>
+    </UiConfirmDialog>
   </section>
 </template>

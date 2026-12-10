@@ -45,7 +45,8 @@ const auth = useAuthStore()
 const runAbort = useRunAbort()
 const isReadOnly = computed(() => Boolean(props.readOnlyBoard))
 const isCatalogue = computed(() => Boolean(props.catalogueMode || props.readOnlyBoard || auth.clientMode === 'desktop-catalogue'))
-const serverWorkEnabled = computed(() => !isReadOnly.value && (auth.mode === 'server' || Boolean(props.catalogueMode)))
+const isServerMode = computed(() => auth.mode === 'server' || isCatalogue.value)
+const serverWorkEnabled = computed(() => !isReadOnly.value && isServerMode.value)
 const sessionIdentity = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken])
 const currentSessionKey = computed(() => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready]))
 const route = useRoute()
@@ -99,6 +100,7 @@ const boardEdits = useTaskBoardEdits({ rows: taskRows, projectId, currentScope: 
 const serverWork = useServerWorkControls({
   projectId,
   enabled: () => serverWorkEnabled.value,
+  serverMode: () => serverWorkEnabled.value,
   catalogueMode: () => isCatalogue.value,
   currentScope,
   refreshBoard: () => load({ restartStream: false, quiet: false }),
@@ -108,7 +110,7 @@ const serverWork = useServerWorkControls({
   hasTaskKey: (taskKey) => tasks.value.some((task) => task.key === taskKey),
 })
 const unsubscribeAuth = auth.$subscribe(() => {
-  if (isCatalogue.value && !currentScope()) serverWork.reset()
+  if (isServerMode.value && !currentScope()) serverWork.reset()
 }, { flush: 'sync' })
 const detailUnresolvedTargets = computed(() => serverWork.unresolvedForTask(detailTask.value))
 function openCreateTask(): void {
@@ -125,6 +127,10 @@ async function refreshUncertainCreate(taskKey: string): Promise<void> {
 async function startConnectedDelivery(inlineAgents?: InlineDeliveryAgentsDraft): Promise<void> {
   if (!detailTask.value) return
   await serverWork.startDelivery(detailTask.value, detailTickets.value, inlineAgents)
+}
+async function stopConnectedDelivery(): Promise<void> {
+  if (!detailTask.value) return
+  await serverWork.stopDelivery(detailTask.value)
 }
 async function reconcileConnectedOutcome(payload: {
   target: UnresolvedDeliveryTarget
@@ -182,7 +188,7 @@ const graphPending = computed(() => graphLoading.value && !graphDataAvailable.va
 const contexts = useTrackerExecutionContexts({ projectId })
 let contextExpanded = false
 function setContextDemand(open: boolean): void {
-  if (isCatalogue.value) return
+  if (isServerMode.value) return
   contextExpanded = open
   if (open && detailTask.value) void contexts.load(detailTask.value, true)
 }
@@ -291,7 +297,7 @@ function refreshUsage(next?: UsageProjection): void {
 
 function currentScope(): boolean {
   return alive && projectId.value === viewProjectId && route.path === viewPath
-    && (!isCatalogue.value || (auth.ready && JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken]) === sessionIdentity))
+    && (!isServerMode.value || (auth.ready && JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken]) === sessionIdentity))
 }
 
 function load(options: LoadOptions = {}): Promise<boolean> {
@@ -413,7 +419,7 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     return currentScope() && sequence === loadSequence
   } catch (cause) {
     if (currentScope() && sequence === loadSequence) {
-      if (isCatalogue.value && cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+      if (isServerMode.value && cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
         snapshot.value = null
         detailSequence++
         detailSnapshot.value = null
@@ -556,23 +562,28 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
     if (detailTaskKey.value === taskKey) {
       taskDialog.value?.syncTask?.(task)
       serverWork.syncTask(task.key)
-      void contexts.load(task, contextExpanded)
+      if (!isServerMode.value) void contexts.load(task, contextExpanded)
       void results.refresh()
       void activity.refresh()
       if (serverWorkEnabled.value) void serverWork.refreshComputers()
     }
   } catch (cause) {
     if (currentScope() && sequence === detailSequence && currentDetailTaskKey() === taskKey) {
+      const refused = isServerMode.value && cause instanceof ApiError && [401, 403, 404].includes(cause.status)
+      if (refused) {
+        detailSnapshot.value = null
+        retainedDetail = null
+        results.reset()
+        activity.reset()
+        serverWork.syncTask('')
+      }
       if (isCatalogue.value) {
-        const refused = cause instanceof ApiError && [401, 403, 404].includes(cause.status)
-        if (refused) {
-          detailSnapshot.value = null
-          results.reset()
-          activity.reset()
-        }
         detailError.value = refused ? 'The selected task is unavailable. Use Refresh to retry.'
           : 'Task details are unavailable. Any displayed snapshot is stale. Use Refresh to retry.'
-      } else detailError.value = cause instanceof Error ? cause.message : 'Could not load task details.'
+      } else {
+        detailError.value = refused ? 'The selected task is unavailable. Use Refresh to retry.'
+          : cause instanceof Error ? cause.message : 'Could not load task details.'
+      }
     }
   } finally {
     if (currentScope() && sequence === detailSequence) detailLoading.value = false
@@ -794,7 +805,7 @@ useProjectScopedLoader({
     results.reset()
     activity.reset()
     serverWork.reset()
-    if (isCatalogue.value && runAbort.selected.value?.projectId === viewProjectId) runAbort.reset()
+    if (isServerMode.value && runAbort.selected.value?.projectId === viewProjectId) runAbort.reset()
     void contexts.load(null)
     graph.stopStatusStream()
     unsubscribeAuth()
@@ -818,7 +829,7 @@ useProjectScopedLoader({
     >
       <template #actions>
         <DeliveryCapacityControl
-          v-if="!isCatalogue"
+          v-if="!isServerMode"
           :key="projectId"
           :project-id="projectId"
         />
@@ -1023,6 +1034,9 @@ useProjectScopedLoader({
       :starting-delivery="serverWork.startingDelivery.value"
       :delivery-error="serverWork.deliveryError.value"
       :delivery-notice="serverWork.deliveryNotice.value"
+      :stopping-delivery="serverWork.stoppingDelivery.value"
+      :stop-error="serverWork.stopError.value"
+      :stop-notice="serverWork.stopNotice.value"
       :unresolved-targets="detailUnresolvedTargets"
       :reconciling="serverWork.reconciling.value"
       :reconcile-error="serverWork.reconcileError.value"
@@ -1042,6 +1056,7 @@ useProjectScopedLoader({
       @update:selected-connection-id="serverWork.selectedConnectionId.value = $event"
       @refresh-computers="serverWork.refreshComputers()"
       @start-delivery="startConnectedDelivery"
+      @stop-delivery="stopConnectedDelivery"
       @reconcile-outcome="reconcileConnectedOutcome"
     />
     <TrackerTicketDetailPanel

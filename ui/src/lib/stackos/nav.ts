@@ -43,8 +43,24 @@ const PLUGIN_LABELS: Record<string, string> = {
   utils: 'Utilities',
 }
 
-export function coreNavSections(projectId: number): StackOsNavSection[] {
+export function coreNavSections(
+  projectId: number,
+  options: { serverMode?: boolean } = {},
+): StackOsNavSection[] {
   const base = `/projects/${projectId}`
+  const setupItems: StackOsNavItem[] = [
+    { key: 'connections', label: 'Connections', to: `${base}/connections`, icon: 'link' },
+    { key: 'cost-budget', label: 'Spend', to: `${base}/cost-budget`, icon: 'database' },
+  ]
+  if (!options.serverMode) {
+    setupItems.push({
+      key: 'agents',
+      label: 'Agents',
+      to: `${base}/agents`,
+      icon: 'user',
+    })
+  }
+  setupItems.push({ key: 'plugins', label: 'Plugins', to: `${base}/plugins`, icon: 'puzzle' })
   return [
     {
       key: 'project',
@@ -60,17 +76,7 @@ export function coreNavSections(projectId: number): StackOsNavSection[] {
     {
       key: 'setup',
       label: 'Setup',
-      items: [
-        { key: 'connections', label: 'Connections', to: `${base}/connections`, icon: 'link' },
-        { key: 'cost-budget', label: 'Spend', to: `${base}/cost-budget`, icon: 'database' },
-        {
-          key: 'agents',
-          label: 'Agents',
-          to: `${base}/agents`,
-          icon: 'user',
-        },
-        { key: 'plugins', label: 'Plugins', to: `${base}/plugins`, icon: 'puzzle' },
-      ],
+      items: setupItems,
     },
   ]
 }
@@ -97,8 +103,9 @@ export function pluginSectionIcon(slug: string): string {
 export function projectNavSections(
   projectId: number,
   plugins: SchemaPluginOut[],
+  options: { serverMode?: boolean } = {},
 ): StackOsNavSection[] {
-  return [...coreNavSections(projectId), ...pluginContributionSections(projectId, plugins)]
+  return [...coreNavSections(projectId, options), ...pluginContributionSections(projectId, plugins)]
 }
 
 export function pluginContributionSections(

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import ProviderMark from '@/components/domain/ProviderMark.vue'
 import { UiBadge, UiButton, UiCard, UiIcon, UiMedallion } from '@/components/ui'
 import { resolveStatus } from '@/design/status'
@@ -16,11 +16,34 @@ const props = defineProps<{
   availabilityLoading?: boolean
   availabilityError?: boolean
   connectionsHref: string
+  serverMode?: boolean
+  toggling?: boolean
+  togglingAction?: 'enable' | 'disable'
 }>()
-defineEmits<{ showProviders: [] }>()
+const emit = defineEmits<{
+  showProviders: []
+  toggleEnabled: [enabled: boolean]
+}>()
 
 const repair = resolveStatus('integration', 'repair_required')
 const enabled = computed(() => isProjectPluginEnabled(props.item.plugin))
+const clickedAction = ref<'enable' | 'disable' | null>(null)
+const busy = computed(() => Boolean(props.toggling || props.togglingAction))
+const toggleAction = computed<'enable' | 'disable'>(() => {
+  if (props.togglingAction) return props.togglingAction
+  if (props.toggling && clickedAction.value) return clickedAction.value
+  return enabled.value ? 'disable' : 'enable'
+})
+const toggleActionLabel = computed(() => (toggleAction.value === 'disable' ? 'Disable' : 'Enable'))
+const canToggle = computed(() =>
+  Boolean(props.serverMode && props.projectId && !(toggleAction.value === 'disable' && props.item.plugin.slug === 'core')),
+)
+function onToggleClick(): void {
+  if (busy.value) return
+  const nextEnabled = !enabled.value
+  clickedAction.value = nextEnabled ? 'enable' : 'disable'
+  emit('toggleEnabled', nextEnabled)
+}
 const enablement = computed(() => resolveStatus('plugin', enabled.value ? 'enabled' : props.item.plugin.enabled_for_project === false ? 'disabled' : 'setup_required'))
 </script>
 
@@ -112,9 +135,20 @@ const enablement = computed(() => resolveStatus('plugin', enabled.value ? 'enabl
 
     <div class="mt-auto pt-4">
       <div
-        v-if="item.providers.length || (item.plugin.slug === 'finance' && projectId)"
+        v-if="canToggle || item.providers.length || (item.plugin.slug === 'finance' && projectId)"
         class="mb-4 flex flex-wrap items-center gap-2"
       >
+        <UiButton
+          v-if="canToggle"
+          :variant="toggleAction === 'disable' ? 'secondary' : 'primary'"
+          size="sm"
+          :loading="busy"
+          :aria-label="`${toggleActionLabel} ${item.plugin.name}`"
+          data-plugin-toggle
+          @click="onToggleClick"
+        >
+          {{ toggleActionLabel }}
+        </UiButton>
         <UiButton
           v-if="item.providers.length"
           icon-right="arrow-right"

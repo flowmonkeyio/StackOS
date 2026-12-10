@@ -15,6 +15,8 @@ export interface UsePollingOptions {
   intervalMs?: number
   /** Run once immediately during setup. Default true. */
   immediate?: boolean
+  /** When false, polling is completely inactive (no immediate run, timer, or visibility listener). */
+  enabled?: boolean
 }
 
 export interface UsePollingHandle {
@@ -36,13 +38,14 @@ export function usePolling(
 ): UsePollingHandle {
   const intervalMs = options.intervalMs ?? 20_000
   const immediate = options.immediate ?? true
+  const enabled = options.enabled ?? true
 
   const lastRunAt = ref<Date | null>(null)
   const running = ref(false)
   let timer: ReturnType<typeof setInterval> | null = null
 
   async function refresh(): Promise<void> {
-    if (running.value) return
+    if (!enabled || running.value) return
     running.value = true
     try {
       await task()
@@ -53,7 +56,7 @@ export function usePolling(
   }
 
   function startTimer(): void {
-    if (timer !== null) return
+    if (!enabled || timer !== null) return
     timer = setInterval(() => {
       void refresh()
     }, intervalMs)
@@ -87,9 +90,10 @@ export function usePolling(
 
   // Run before the first render. Project-keyed route remounts can otherwise
   // expose retained store data until Vue reaches the mounted hook.
-  if (immediate) void refresh()
+  if (enabled && immediate) void refresh()
 
   onMounted(() => {
+    if (!enabled) return
     startTimer()
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)

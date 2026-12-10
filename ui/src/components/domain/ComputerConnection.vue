@@ -1,36 +1,36 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { UiButton, UiCallout, UiCard, UiSectionHeader } from '@/components/ui'
-import { callOperation } from '@/lib/operations'
-import type { ConnectedComputer, LocalRuntimeListResponse } from '@/lib/localRuntime'
-import { formatApiError } from '@/lib/client'
+import { useConnectedComputers, type ConnectedComputersState } from '@/composables/useConnectedComputers'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 
-const props = defineProps<{ projectId: number }>()
-const items = ref<Pick<ConnectedComputer, 'connection_id' | 'status'>[]>([])
-const error = ref('')
-const loading = ref(false)
+const props = defineProps<{
+  projectId: number
+  state?: ConnectedComputersState
+}>()
 const setup = ref(false)
-let generation = 0
+const ownState = props.state
+  ? null
+  : useConnectedComputers({
+      projectId: computed(() => props.projectId),
+      fallbackError: 'Computer status unavailable.',
+    })
+const activeState = computed(() => props.state ?? ownState!)
+const items = computed(() => activeState.value.computers.value)
+const error = computed(() => activeState.value.error.value ?? '')
+const loading = computed(() => activeState.value.loading.value)
 
-async function load(): Promise<void> {
-  const current = ++generation
-  loading.value = true
-  error.value = ''
-  try {
-    const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', { project_id: props.projectId })
-    if (current === generation) items.value = result.items
-  } catch (err) {
-    if (current === generation) error.value = formatApiError(err, 'Computer status unavailable.')
-  } finally {
-    if (current === generation) loading.value = false
-  }
+function load(): Promise<void> {
+  return activeState.value.refresh()
 }
-useProjectScopedLoader({
-  projectId: computed(() => props.projectId),
-  load,
-  onScopeExit: () => { generation++ },
-})
+
+if (ownState) {
+  useProjectScopedLoader({
+    projectId: computed(() => props.projectId),
+    load: () => ownState.refresh(),
+    onScopeExit: () => ownState.reset(),
+  })
+}
 </script>
 
 <template>

@@ -3,6 +3,7 @@ import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-u
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
+import { useAuthStore } from '@/stores/auth'
 import PluginsView from './PluginsView.vue'
 
 const ORIGINAL_FETCH = globalThis.fetch
@@ -343,6 +344,117 @@ describe('PluginsView directory', () => {
     expect(wrapper.get('section[aria-label="Utilities"]').element).toBe(card)
     expect(search.element.value).toBe('operation.30')
     expect(document.activeElement).toBe(search.element)
+    wrapper.unmount()
+  })
+
+  it('exposes server-mode Enable/Disable toggles with stable labels while loading and protects core', async () => {
+    let seoEnabled = false
+    let resolveToggle!: (response: Response) => void
+    let holdIntegrationRefresh = false
+    let resolveIntegrationRefresh!: (response: Response) => void
+    const calls: { url: string; body: unknown }[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
+      if (url.endsWith('/operations/plugin.enable/call')) {
+        seoEnabled = true
+        holdIntegrationRefresh = true
+        return new Promise<Response>((resolve) => { resolveToggle = resolve })
+      }
+      if (url.endsWith('/operations/plugin.disable/call')) {
+        return json({ detail: 'Cannot disable while active workflow depends on SEO' }, 409)
+      }
+      if (url.includes('/api/v1/plugins?')) {
+        return json([
+          {
+            id: 1,
+            slug: 'core',
+            name: 'Core',
+            version: '1.0.0',
+            description: 'Core platform',
+            source: 'builtin',
+            manifest_json: {},
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            enabled_for_project: true,
+          },
+          {
+            id: 2,
+            slug: 'seo',
+            name: 'SEO',
+            version: '1.0.0',
+            description: 'Search engine optimization',
+            source: 'builtin',
+            manifest_json: {},
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+            enabled_for_project: seoEnabled,
+          },
+        ])
+      }
+      if (url.includes('/api/v1/operations/action.list/call')) return json({ items: [], count: 0 })
+      if (url.includes('/api/v1/operations/integration.list/call')) {
+        if (holdIntegrationRefresh) {
+          holdIntegrationRefresh = false
+          return new Promise<Response>((resolve) => { resolveIntegrationRefresh = resolve })
+        }
+        return json({ items: [], count: 0 })
+      }
+      return json([])
+    }) as typeof fetch
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/plugins', component: PluginsView }],
+    })
+    await router.push('/projects/7/plugins')
+    await router.isReady()
+
+    const wrapper = mount(PluginsView, {
+      global: { plugins: [pinia, router] },
+    })
+    await flushPromises()
+
+    const coreCard = wrapper.get('section[aria-label="Core"]')
+    expect(coreCard.find('[data-plugin-toggle]').exists()).toBe(false)
+
+    const seoCard = wrapper.get('section[aria-label="SEO"]')
+    const toggleBtn = seoCard.get('[data-plugin-toggle]')
+    expect(toggleBtn.text()).toBe('Enable')
+    expect(toggleBtn.attributes('aria-label')).toBe('Enable SEO')
+
+    await toggleBtn.trigger('click')
+    // Label remains stable while loading (pattern:5).
+    expect(seoCard.get('[data-plugin-toggle]').text()).toBe('Enable')
+    expect(seoCard.get('[data-plugin-toggle]').attributes('aria-busy')).toBe('true')
+
+    resolveToggle(json({ data: { project_id: 7, plugin_slug: 'seo', enabled: true }, project_id: 7, run_id: null }))
+    await flushPromises()
+
+    // Even after catalog refresh marks the plugin enabled, the toggle button label stays frozen
+    // as "Enable" while the post-toggle integration refresh is still busy (pattern:5).
+    expect(seoCard.get('[data-plugin-toggle]').attributes('aria-busy')).toBe('true')
+    expect(seoCard.get('[data-plugin-toggle]').text()).toBe('Enable')
+    expect(seoCard.get('[data-plugin-toggle]').attributes('aria-label')).toBe('Enable SEO')
+
+    resolveIntegrationRefresh(json({ items: [], count: 0 }))
+    await flushPromises()
+
+    expect(calls.find((c) => c.url.endsWith('/operations/plugin.enable/call'))?.body).toEqual({
+      arguments: { response_mode: 'raw', project_id: 7, plugin_slug: 'seo' },
+    })
+    expect(seoCard.get('[data-plugin-toggle]').attributes('aria-busy')).toBeUndefined()
+    expect(seoCard.get('[data-plugin-toggle]').text()).toBe('Disable')
+    expect(seoCard.get('[data-plugin-toggle]').attributes('aria-label')).toBe('Disable SEO')
+
+    await seoCard.get('[data-plugin-toggle]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Cannot disable while active workflow depends on SEO')
     wrapper.unmount()
   })
 })

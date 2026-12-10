@@ -59,7 +59,9 @@ export function useProjectNavigation() {
     if (projectId === null) return []
     const scopedPlugins =
       pluginProjectId.value === projectId ? enabledPlugins.value : []
-    return buildProjectNavSections(projectId, scopedPlugins)
+    return buildProjectNavSections(projectId, scopedPlugins, {
+      serverMode: auth.mode === 'server',
+    })
   })
   async function refreshNavigationCatalog(projectId: number): Promise<boolean> {
     if (auth.clientMode === 'desktop-catalogue') return true

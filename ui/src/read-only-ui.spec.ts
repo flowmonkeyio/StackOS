@@ -97,18 +97,29 @@ describe('restricted UI write contract', () => {
     ])
   })
 
-  it('keeps plugin enablement confined to explicit Finance setup in the selected project', () => {
+  it('keeps plugin enablement confined to explicit Finance setup and the catalog store owner', () => {
     const finance = join(ROOT, 'views', 'FinanceView.vue')
+    const allowedOwners = new Set([finance, AUTH_SETUP_STORE])
+    const found: string[] = []
     for (const scope of SCOPES) {
       for (const file of filesUnder(join(ROOT, scope))) {
         const source = readFileSync(file, 'utf8')
-        if (source.includes("'plugin.enable'")) {
-          expect(file).toBe(finance)
-          expect(source).toContain("callOperation('plugin.enable', { project_id: id, plugin_slug: 'finance' })")
-          expect(source).toContain('if (!pluginDisabled.value || enabling.value || loading.value) return')
+        if (source.includes("'plugin.enable'") || source.includes("'plugin.disable'")) {
+          expect(allowedOwners.has(file)).toBe(true)
+          found.push(file)
+          if (file === finance) {
+            expect(source).toContain("callOperation('plugin.enable', { project_id: id, plugin_slug: 'finance' })")
+            expect(source).toContain('if (!pluginDisabled.value || enabling.value || loading.value) return')
+            expect(source).not.toContain("'plugin.disable'")
+          }
+          if (file === AUTH_SETUP_STORE) {
+            expect(source).toContain("callOperation(enabled ? 'plugin.enable' : 'plugin.disable', {")
+            expect(source).not.toContain('config_json')
+          }
         }
       }
     }
+    expect(found.sort()).toEqual([...allowedOwners].sort())
   })
 
   it('limits shared user-auth writes to the selected server auth endpoints', () => {
@@ -129,11 +140,17 @@ describe('restricted UI write contract', () => {
     expect([...text.matchAll(/method:\s*['"`](POST|PATCH|PUT|DELETE)['"`]/g)]).toHaveLength(writes.length)
   })
 
-  it('keeps project creation agent-owned and management operations within the bounded contracts', () => {
+  it('keeps server project creation and management operations within the bounded projects store contracts', () => {
     const text = readFileSync(PROJECTS_STORE, 'utf8')
 
     expect([...text.matchAll(/method:\s*['"`](POST|PATCH|PUT|DELETE)['"`]/g)]).toHaveLength(0)
-    expect([...text.matchAll(/callOperation<[^\n]+>\('([^']+)'/g)].map((match) => match[1])).toEqual(['project.update', 'project.delete', 'project.move'])
+    expect([...text.matchAll(/callOperation<[^\n]+>\('([^']+)'/g)].map((match) => match[1])).toEqual([
+      'project.create',
+      'project.update',
+      'project.delete',
+      'project.move',
+    ])
+    expect(text).toContain("if (auth.mode !== 'server')")
     expect(text).toContain("project_id: id, patch: { name }, scope: 'catalog'")
     expect(text).toContain("placement: move.placement, scope: 'catalog'")
     expect(text).toContain("project_id: target.id, scope: 'catalog'")
@@ -151,7 +168,7 @@ describe('restricted UI write contract', () => {
   it('keeps tracker calls limited to the bounded task content, Board and capacity owners', () => {
     const allowedOperations = new Map([
       [TASK_CONTENT_CONTROLLER, ['tracker.updateTaskContent']],
-      [SERVER_WORK_CONTROLS, ['tracker.createTask', 'tracker.startDelivery']],
+      [SERVER_WORK_CONTROLS, ['tracker.createTask', 'tracker.startDelivery', 'tracker.rejectTask']],
       [TASK_BOARD_CLIENT, ['tracker.updateTaskPriority', 'tracker.reorderTask', 'tracker.placeTask']],
       [CAPACITY_CONTROL, ['tracker.deliveryCapacity', 'tracker.setDeliveryCapacity']],
       [join(ROOT, 'views', 'agents', 'useRoleSettings.ts'), ['tracker.configureDelivery', 'tracker.configureDelivery']],

@@ -10,6 +10,7 @@ import { storeToRefs } from 'pinia'
 import { RouterView, useRoute } from 'vue-router'
 
 import DesktopUpdatePrompt from '@/components/DesktopUpdatePrompt.vue'
+import ProjectCreateDialog from '@/components/ProjectCreateDialog.vue'
 import ProjectSwitcher from '@/components/ProjectSwitcher.vue'
 import ProjectRenameDialog from '@/components/ProjectRenameDialog.vue'
 import ProjectDeleteDialog from '@/components/ProjectDeleteDialog.vue'
@@ -21,6 +22,7 @@ import { UiButton } from '@/components/ui'
 import SignInView from '@/views/SignInView.vue'
 import { useProjectNavigation } from '@/composables/useProjectNavigation'
 import { useAuthStore } from '@/stores/auth'
+import type { Project } from '@/stores/projects'
 import { useToastsStore } from '@/stores/toasts'
 
 const auth = useAuthStore()
@@ -53,7 +55,49 @@ const {
 
 const theme = ref<'light' | 'dark'>('light')
 const drawerOpen = ref(false)
+const createProjectOpen = ref(false)
 const projectSwitcher = ref<InstanceType<typeof ProjectSwitcher> | null>(null)
+const mobileNavTrigger = ref<HTMLButtonElement | null>(null)
+let createProjectOpenedFromDrawer = false
+function openCreateProject(): void {
+  if (auth.mode !== 'server') return
+  createProjectOpenedFromDrawer = drawerOpen.value
+  closeDrawer()
+  createProjectOpen.value = true
+}
+function restoreProjectTriggerFocus(preferMobileOnClosedDrawer = false): void {
+  const mobileBtn = mobileNavTrigger.value
+  const switcherTrigger = projectSwitcher.value?.getTrigger() ?? null
+  const mobileVisible = Boolean(mobileBtn?.isConnected && mobileBtn.offsetParent !== null)
+  const switcherVisible = Boolean(switcherTrigger?.isConnected && switcherTrigger.offsetParent !== null)
+
+  // At < md viewports with the drawer closed, the sidebar is translated off-screen
+  // while the mobile top bar (md:hidden) is visible.
+  if (!drawerOpen.value && (mobileVisible || (preferMobileOnClosedDrawer && !switcherVisible))) {
+    mobileBtn?.focus({ preventScroll: true })
+    return
+  }
+  if (switcherVisible || !mobileVisible) {
+    projectSwitcher.value?.focusTrigger()
+    return
+  }
+  mobileBtn?.focus({ preventScroll: true })
+}
+async function onProjectCreateClosed(): Promise<void> {
+  if (!createProjectOpen.value) return
+  const openedFromDrawer = createProjectOpenedFromDrawer
+  createProjectOpenedFromDrawer = false
+  createProjectOpen.value = false
+  await nextTick()
+  if (!createProjectOpen.value) {
+    restoreProjectTriggerFocus(openedFromDrawer)
+  }
+}
+function onProjectCreated(project: Project): void {
+  createProjectOpenedFromDrawer = false
+  createProjectOpen.value = false
+  void selectProject(project.id)
+}
 async function onProjectDeleteClosed(): Promise<void> {
   closeProjectDelete()
   await nextTick()
@@ -83,7 +127,7 @@ function onDrawerKeydown(event: KeyboardEvent): void {
   // Nested menus consume Escape before window; management dialogs register
   // their window listener after the shell, so retain their canonical target.
   if (event.key === 'Escape' && !event.defaultPrevented && drawerOpen.value
-    && !renameProjectTarget.value && !deleteProjectTarget.value) closeDrawer()
+    && !renameProjectTarget.value && !deleteProjectTarget.value && !createProjectOpen.value) closeDrawer()
 }
 
 onMounted(() => {
@@ -136,7 +180,12 @@ async function signOut(): Promise<void> {
 
     <!-- Mobile top bar -->
     <div class="sticky top-0 z-sticky flex h-14 items-center justify-between gap-3 border-b border-sb-border bg-sb-bg px-3 md:hidden">
-      <div class="flex min-w-0 items-center gap-2.5">
+      <RouterLink
+        to="/"
+        class="focus-ring-sb flex min-w-0 items-center gap-2.5 rounded-md px-1 py-1 transition-colors duration-fast hover:bg-sb-hover"
+        aria-label="StackOS overview and projects"
+        @click="closeDrawer"
+      >
         <img
           src="/favicon.png"
           alt=""
@@ -151,21 +200,32 @@ async function signOut(): Promise<void> {
             {{ currentProject?.name ?? 'Projects' }}
           </div>
         </div>
+      </RouterLink>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <RouterLink
+          v-if="route.path !== '/'"
+          to="/"
+          class="focus-ring-sb inline-flex h-8 items-center rounded-sm px-2 text-xs font-medium text-sb-fg transition-colors duration-fast hover:bg-sb-hover hover:text-sb-strong"
+          @click="closeDrawer"
+        >
+          Overview
+        </RouterLink>
+        <button
+          ref="mobileNavTrigger"
+          type="button"
+          class="focus-ring-sb inline-flex h-9 w-9 items-center justify-center rounded-sm text-sb-fg transition-colors duration-fast hover:bg-sb-hover"
+          :aria-expanded="drawerOpen"
+          aria-controls="cs-sidebar"
+          aria-label="Toggle navigation"
+          @click="drawerOpen = !drawerOpen"
+        >
+          <UiIcon
+            :name="drawerOpen ? 'close' : 'menu'"
+            class="h-5 w-5"
+            aria-hidden="true"
+          />
+        </button>
       </div>
-      <button
-        type="button"
-        class="focus-ring-sb inline-flex h-9 w-9 items-center justify-center rounded-sm text-sb-fg transition-colors duration-fast hover:bg-sb-hover"
-        :aria-expanded="drawerOpen"
-        aria-controls="cs-sidebar"
-        aria-label="Toggle navigation"
-        @click="drawerOpen = !drawerOpen"
-      >
-        <UiIcon
-          :name="drawerOpen ? 'close' : 'menu'"
-          class="h-5 w-5"
-          aria-hidden="true"
-        />
-      </button>
     </div>
 
     <!-- Mobile drawer scrim -->
@@ -219,25 +279,33 @@ async function signOut(): Promise<void> {
             :selected-project="currentProject"
             :loading="projectManagementLoading"
             :management-pending="projectManagementPending"
-            :management-open="Boolean(renameProjectTarget || deleteProjectTarget)"
+            :management-open="Boolean(renameProjectTarget || deleteProjectTarget || createProjectOpen)"
             :order-ready="projectOrderReady"
             :error="projectManagementError"
+            :allow-manage="auth.mode !== 'server'"
+            :allow-create="auth.mode === 'server'"
             @select="selectProject"
             @opened="loadProjectCatalog"
+            @create="openCreateProject"
             @move="moveProject"
             @rename="requestProjectRename"
             @delete="requestProjectDelete"
           />
         </div>
 
+        <ProjectCreateDialog
+          v-if="auth.mode === 'server' && createProjectOpen"
+          @close="onProjectCreateClosed"
+          @created="onProjectCreated"
+        />
         <ProjectRenameDialog
-          v-if="renameProjectTarget"
+          v-if="auth.mode !== 'server' && renameProjectTarget"
           :key="renameProjectTarget.id"
           :project="renameProjectTarget"
           @close="closeProjectRename"
         />
         <ProjectDeleteDialog
-          v-if="deleteProjectTarget"
+          v-if="auth.mode !== 'server' && deleteProjectTarget"
           :key="deleteProjectTarget.id"
           :project="deleteProjectTarget"
           :finish="finishProjectDeletion"

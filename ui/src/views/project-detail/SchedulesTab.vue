@@ -19,7 +19,9 @@ import ScheduledRuns from './ScheduledRuns.vue'
 import { readableSchedule } from './schedulePresentation'
 
 const store = useSchedulesStore()
-const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
+const auth = useAuthStore()
+const catalogue = auth.clientMode === 'desktop-catalogue'
+const isServerMode = auth.mode === 'server' || catalogue
 const { projectId } = useProjectRouteScope()
 const { items, loading, error, saving } = storeToRefs(store)
 const activeTab = ref('automations')
@@ -128,7 +130,7 @@ async function remove(): Promise<void> {
     >
       <div class="flex min-h-8 items-center justify-between gap-4">
         <p class="text-sm text-fg-muted">
-          {{ catalogue ? 'The server manages this schedule. Runs start when the selected computer is connected and StackOS is open. Missed runs are skipped.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
+          {{ isServerMode ? 'The server manages this schedule. Runs start when the selected computer is connected and StackOS is open. Missed runs are skipped.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
         </p>
         <div class="flex shrink-0 items-center gap-2">
           <UiIconButton

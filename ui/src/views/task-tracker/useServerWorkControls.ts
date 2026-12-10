@@ -1,15 +1,19 @@
-import { computed, onScopeDispose, ref, type Ref } from 'vue'
+import { onScopeDispose, ref, type Ref } from 'vue'
+import {
+  computerStatusLabel,
+  useConnectedComputers,
+} from '@/composables/useConnectedComputers'
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type {
   ConnectedComputer,
-  LocalRuntimeListResponse,
   UnresolvedDeliveryTask,
 } from '@/lib/localRuntime'
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import type { TaskPriority } from './taskPriority'
 
+export { computerStatusLabel }
 export type { ConnectedComputer, UnresolvedDeliveryTask }
 
 export interface UnresolvedDeliveryTarget {
@@ -85,8 +89,8 @@ export function hasRetainedDeliveryAgents(task: TrackerTask): boolean {
   return taskDeliveryState(task) !== null
 }
 
-export function allowsInlineDeliveryAgents(task: TrackerTask, catalogueMode: boolean): boolean {
-  return catalogueMode && task.source_kind !== 'workflow' && !hasRetainedDeliveryAgents(task)
+export function allowsInlineDeliveryAgents(task: TrackerTask, serverMode: boolean): boolean {
+  return serverMode && task.source_kind !== 'workflow' && !hasRetainedDeliveryAgents(task)
 }
 
 export function validateInlineDeliveryAgents(
@@ -320,27 +324,31 @@ function isClientRejection(cause: unknown): boolean {
   return cause instanceof ApiError && cause.status >= 400 && cause.status < 500 && cause.status !== 408
 }
 
-export function computerStatusLabel(item: ConnectedComputer): string {
-  if (item.status !== 'authorized') return item.status
-  if (item.connection_state === 'connected') return 'Connected'
-  if (item.connection_state === 'needs_attention') return 'Needs attention'
-  return 'Offline'
-}
-
 export function useServerWorkControls(options: {
   projectId: Readonly<Ref<number>>
   enabled: () => boolean
+  serverMode?: () => boolean
   catalogueMode?: () => boolean
   currentScope: () => boolean
   refreshBoard: () => Promise<boolean>
   refreshTaskDetail: (taskKey: string) => Promise<void>
   hasTaskKey: (taskKey: string) => boolean
 }) {
-  const computers = ref<ConnectedComputer[]>([])
-  const computersLoading = ref(false)
-  const computersLoaded = ref(false)
-  const computersError = ref<string | null>(null)
-  const selectedConnectionId = ref('')
+  const computerState = useConnectedComputers({
+    projectId: options.projectId,
+    enabled: options.enabled,
+    isCurrentScope: () => options.currentScope(),
+    fallbackError: 'Could not load connected computers.',
+  })
+  const {
+    computers,
+    loading: computersLoading,
+    loaded: computersLoaded,
+    error: computersError,
+    computerOptions,
+    selectedConnectionId,
+    refresh: refreshComputers,
+  } = computerState
 
   const creating = ref(false)
   const createError = ref<string | null>(null)
@@ -350,36 +358,25 @@ export function useServerWorkControls(options: {
   const deliveryError = ref<string | null>(null)
   const deliveryNotice = ref<string | null>(null)
 
+  const stoppingDelivery = ref(false)
+  const stopError = ref<string | null>(null)
+  const stopNotice = ref<string | null>(null)
+
   const reconciling = ref(false)
   const reconcileError = ref<string | null>(null)
   const reconcileNotice = ref<string | null>(null)
 
   let scopeGeneration = 0
-  let computerGeneration = 0
   let taskActionGeneration = 0
   let activeTaskKey = ''
   let createController: AbortController | null = null
   let deliveryController: AbortController | null = null
+  let stopController: AbortController | null = null
   let reconcileController: AbortController | null = null
 
-  const computerOptions = computed(() => {
-    const list = computers.value.map((item) => ({
-      value: item.connection_id,
-      label: `${item.connection_id} · ${computerStatusLabel(item)}`,
-      disabled: item.status !== 'authorized',
-    }))
-    if (
-      selectedConnectionId.value &&
-      !list.some((item) => item.value === selectedConnectionId.value)
-    ) {
-      list.push({
-        value: selectedConnectionId.value,
-        label: `${selectedConnectionId.value} · Unavailable`,
-        disabled: true,
-      })
-    }
-    return [{ value: '', label: 'Choose a computer', disabled: false }, ...list]
-  })
+  function isServerMode(): boolean {
+    return Boolean(options.serverMode ? options.serverMode() : options.catalogueMode?.())
+  }
 
   function stillInScope(gen: number, projectId: number): boolean {
     return gen === scopeGeneration && options.enabled() && options.currentScope() && options.projectId.value === projectId
@@ -396,12 +393,17 @@ export function useServerWorkControls(options: {
     taskActionGeneration += 1
     deliveryController?.abort()
     deliveryController = null
+    stopController?.abort()
+    stopController = null
     reconcileController?.abort()
     reconcileController = null
     selectedConnectionId.value = ''
     startingDelivery.value = false
     deliveryError.value = null
     deliveryNotice.value = null
+    stoppingDelivery.value = false
+    stopError.value = null
+    stopNotice.value = null
     reconciling.value = false
     reconcileError.value = null
     reconcileNotice.value = null
@@ -409,63 +411,29 @@ export function useServerWorkControls(options: {
 
   function reset(): void {
     scopeGeneration += 1
-    computerGeneration += 1
     taskActionGeneration += 1
     activeTaskKey = ''
     createController?.abort()
     createController = null
     deliveryController?.abort()
     deliveryController = null
+    stopController?.abort()
+    stopController = null
     reconcileController?.abort()
     reconcileController = null
-    computers.value = []
-    computersLoading.value = false
-    computersLoaded.value = false
-    computersError.value = null
-    selectedConnectionId.value = ''
+    computerState.reset()
     creating.value = false
     createError.value = null
     createUncertain.value = false
     startingDelivery.value = false
     deliveryError.value = null
     deliveryNotice.value = null
+    stoppingDelivery.value = false
+    stopError.value = null
+    stopNotice.value = null
     reconciling.value = false
     reconcileError.value = null
     reconcileNotice.value = null
-  }
-
-  async function refreshComputers(): Promise<void> {
-    if (!options.enabled() || !options.currentScope()) return
-    const projectId = options.projectId.value
-    if (!isPositiveSafeInt(projectId)) return
-    const gen = scopeGeneration
-    const request = ++computerGeneration
-    computersLoading.value = true
-    computersError.value = null
-    try {
-      const result = await callOperation<LocalRuntimeListResponse>('localRuntime.list', {
-        project_id: projectId,
-      })
-      if (!stillInScope(gen, projectId) || request !== computerGeneration) return
-      const items = Array.isArray(result.items) ? result.items : []
-      if (items.some((item) => item.project_id !== undefined && item.project_id !== projectId)) {
-        throw new Error('Computer list scope did not match the requested project.')
-      }
-      computers.value = items
-      computersLoaded.value = true
-    } catch (cause) {
-      if (!stillInScope(gen, projectId) || request !== computerGeneration) return
-      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
-        computers.value = []
-        computersLoaded.value = false
-        selectedConnectionId.value = ''
-      }
-      computersError.value = formatApiError(cause, 'Could not load connected computers.')
-    } finally {
-      if (stillInScope(gen, projectId) && request === computerGeneration) {
-        computersLoading.value = false
-      }
-    }
   }
 
   function unresolvedForTask(task: TrackerTask | null): UnresolvedDeliveryTarget[] {
@@ -625,7 +593,13 @@ export function useServerWorkControls(options: {
     tickets: TrackerTicket[],
     inlineAgents?: InlineDeliveryAgentsDraft,
   ): Promise<boolean> {
-    if (!options.enabled() || !options.currentScope() || startingDelivery.value || reconciling.value) {
+    if (
+      !options.enabled() ||
+      !options.currentScope() ||
+      startingDelivery.value ||
+      stoppingDelivery.value ||
+      reconciling.value
+    ) {
       return false
     }
     const projectId = options.projectId.value
@@ -658,7 +632,7 @@ export function useServerWorkControls(options: {
       }
       args.run_plan_id = workflowScope.run_plan_id
       args.step_id = workflowScope.step_id
-    } else if (inlineAgents && allowsInlineDeliveryAgents(task, Boolean(options.catalogueMode?.()))) {
+    } else if (inlineAgents && allowsInlineDeliveryAgents(task, isServerMode())) {
       const inlineValidation = validateInlineDeliveryAgents(inlineAgents)
       if (!inlineValidation.valid) {
         deliveryError.value = inlineValidation.error
@@ -710,13 +684,91 @@ export function useServerWorkControls(options: {
     }
   }
 
+  async function stopDelivery(
+    task: TrackerTask,
+    reason = 'Aborted by operator.',
+  ): Promise<boolean> {
+    if (
+      !options.enabled() ||
+      !options.currentScope() ||
+      stoppingDelivery.value ||
+      startingDelivery.value ||
+      reconciling.value
+    ) {
+      return false
+    }
+    const projectId = options.projectId.value
+    if (!isPositiveSafeInt(projectId) || task.project_id !== projectId) return false
+    if (task.source_kind === 'workflow' || typeof task.source_json?.run_plan_id === 'number') {
+      stopError.value = 'Workflow-managed tasks must be aborted through their linked run plan.'
+      return false
+    }
+    const trimmedReason = reason.trim() || 'Aborted by operator.'
+    const gen = scopeGeneration
+    const taskGen = taskActionGeneration
+    const taskKey = task.key
+    const sameTask = () =>
+      stillInScope(gen, projectId) && taskGen === taskActionGeneration && activeTaskKey === taskKey
+    const controller = new AbortController()
+    stopController = controller
+    const timeout = window.setTimeout(
+      () => controller.abort(new DOMException('Stop delivery timed out', 'TimeoutError')),
+      30000,
+    )
+    stoppingDelivery.value = true
+    stopError.value = null
+    stopNotice.value = null
+    try {
+      await callOperation(
+        'tracker.rejectTask',
+        {
+          project_id: projectId,
+          task_key: taskKey,
+          reason: trimmedReason,
+        },
+        { signal: controller.signal },
+      )
+      if (!sameTask()) return false
+      stopNotice.value = 'Connected delivery stopped and task rejected.'
+      await Promise.all([
+        options.refreshBoard(),
+        options.refreshTaskDetail(taskKey),
+        refreshComputers(),
+      ])
+      return sameTask()
+    } catch (cause) {
+      if (!sameTask()) return false
+      stopError.value = formatApiError(
+        cause,
+        'Could not confirm that connected delivery stopped. Refresh to check task status.',
+      )
+      // Canonical state may already be aborted after an unconfirmed stop (409).
+      await Promise.all([
+        options.refreshBoard(),
+        options.refreshTaskDetail(taskKey),
+        refreshComputers(),
+      ])
+      return false
+    } finally {
+      window.clearTimeout(timeout)
+      if (stopController === controller) stopController = null
+      if (sameTask()) stoppingDelivery.value = false
+    }
+  }
+
   async function reconcileOutcome(
     task: TrackerTask,
     target: UnresolvedDeliveryTarget,
     confirmedStopped: boolean,
     outcomeNote: string,
   ): Promise<boolean> {
-    if (!options.enabled() || !options.currentScope() || reconciling.value || startingDelivery.value) {
+    if (
+      !options.enabled() ||
+      !options.currentScope() ||
+      reconciling.value ||
+      startingDelivery.value ||
+      stoppingDelivery.value
+    ) {
       return false
     }
     const projectId = options.projectId.value
@@ -804,6 +856,9 @@ export function useServerWorkControls(options: {
     startingDelivery,
     deliveryError,
     deliveryNotice,
+    stoppingDelivery,
+    stopError,
+    stopNotice,
     reconciling,
     reconcileError,
     reconcileNotice,
@@ -813,6 +868,7 @@ export function useServerWorkControls(options: {
     refreshUncertainCreate,
     clearCreateFeedback,
     startDelivery,
+    stopDelivery,
     reconcileOutcome,
     syncTask,
     reset,

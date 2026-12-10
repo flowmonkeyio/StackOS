@@ -428,6 +428,35 @@ describe('ArtifactRenderer managed CSRF Blob downloads and previews', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps Download file and Preview image accessible labels stable while loading (pattern:5)', async () => {
+    const pendingDownload = deferred<Blob>()
+    const pendingPreview = deferred<Blob>()
+    clientMocks.apiBlob
+      .mockImplementationOnce(() => pendingDownload.promise)
+      .mockImplementationOnce(() => pendingPreview.promise)
+    const wrapper = mount(ArtifactRenderer, {
+      props: { artifact: artifact('/generated-assets/projects/1/uploads/stable.png', { id: 12, project_id: 1 }) },
+    })
+
+    const downloadBtn = wrapper.get('[data-download-artifact]')
+    const previewBtn = wrapper.get('[data-preview-artifact]')
+    expect(downloadBtn.text()).toBe('Download file')
+    expect(previewBtn.text()).toBe('Preview image')
+
+    await downloadBtn.trigger('click')
+    expect(downloadBtn.text()).toBe('Download file')
+    expect(downloadBtn.attributes('aria-busy')).toBe('true')
+
+    await previewBtn.trigger('click')
+    expect(previewBtn.text()).toBe('Preview image')
+    expect(previewBtn.attributes('aria-busy')).toBe('true')
+
+    pendingDownload.reject(new Error('cancelled'))
+    pendingPreview.reject(new Error('cancelled'))
+    await flushPromises()
+    wrapper.unmount()
+  })
+
   it('uses apiBlob without useAuthStore, raw fetch, or Vue watchers', () => {
     const sourcePath = join(dirname(fileURLToPath(import.meta.url)), 'ArtifactRenderer.vue')
     const source = readFileSync(sourcePath, 'utf8')

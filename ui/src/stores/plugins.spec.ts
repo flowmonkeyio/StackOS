@@ -456,6 +456,149 @@ describe('StackOS catalog store auth controls', () => {
     await store.refresh(1)
     expect(store.catalogError).toContain('Incomplete StackOS action inventory')
   })
+
+  it('toggles project plugin enablement without config_json, blocks disabling core, and reconciles 409 conflicts', async () => {
+    const calls: { url: string; body: unknown }[] = []
+    let seoEnabled = false
+    let conflictDisable = false
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      calls.push({ url, body })
+      if (url.endsWith('/operations/plugin.enable/call')) {
+        seoEnabled = true
+        return json({ data: { project_id: 1, plugin_slug: 'seo', enabled: true }, project_id: 1, run_id: null })
+      }
+      if (url.endsWith('/operations/plugin.disable/call')) {
+        if (conflictDisable) return json({ detail: 'Plugin is already disabled' }, 409)
+        seoEnabled = false
+        return json({ data: { project_id: 1, plugin_slug: 'seo', enabled: false }, project_id: 1, run_id: null })
+      }
+      if (url.includes('/plugins?')) return json([plugin('core', true), plugin('seo', seoEnabled)])
+      if (url.endsWith('action.list/call')) return json({ items: [], count: 0 })
+      return json([])
+    }) as typeof fetch
+
+    const store = useStackOsCatalogStore()
+    await store.refresh(1)
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core'])
+
+    await expect(store.setPluginEnabled(1, 'core', false)).rejects.toThrow('Core plugin cannot be disabled')
+    expect(calls.some((c) => c.url.includes('plugin.disable'))).toBe(false)
+
+    await store.setPluginEnabled(1, 'seo', true)
+    const enableCall = calls.find((c) => c.url.endsWith('/operations/plugin.enable/call'))
+    expect(enableCall?.body).toEqual({
+      arguments: { response_mode: 'raw', project_id: 1, plugin_slug: 'seo' },
+    })
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core', 'seo'])
+
+    await store.setPluginEnabled(1, 'seo', false)
+    const disableCall = calls.find((c) => c.url.endsWith('/operations/plugin.disable/call'))
+    expect(disableCall?.body).toEqual({
+      arguments: { response_mode: 'raw', project_id: 1, plugin_slug: 'seo' },
+    })
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core'])
+
+    // 409 conflict reconciles catalog before rethrowing.
+    conflictDisable = true
+    seoEnabled = true
+    const pluginReadsBefore = calls.filter((c) => c.url.includes('/plugins?')).length
+    await expect(store.setPluginEnabled(1, 'seo', false)).rejects.toThrow('Plugin is already disabled')
+    expect(calls.filter((c) => c.url.includes('/plugins?')).length).toBeGreaterThan(pluginReadsBefore)
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core', 'seo'])
+  })
+
+  it.each([401, 403, 404])('clears cached private plugin catalog on %i denial during setPluginEnabled', async (status) => {
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/operations/plugin.enable/call')) {
+        return json({ detail: `Denied (${status})` }, status)
+      }
+      if (url === '/api/v1/plugins?project_id=1&compact=true') {
+        return json([plugin('core', true), plugin('seo', false)])
+      }
+      if (url === '/api/v1/capabilities?project_id=1') {
+        return json([{ plugin_slug: 'core', key: 'cap' }])
+      }
+      if (url === '/api/v1/providers?project_id=1') {
+        return json([{ plugin_slug: 'core', key: 'prov' }])
+      }
+      if (url.endsWith('action.list/call')) {
+        return json({ items: [{ plugin_slug: 'core', key: 'act' }], count: 1 })
+      }
+      return json([])
+    }) as typeof fetch
+
+    const store = useStackOsCatalogStore()
+    await store.refresh(1)
+    expect(store.plugins).toHaveLength(2)
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core'])
+    expect(store.capabilities).toHaveLength(1)
+    expect(store.providers).toHaveLength(1)
+    expect(store.actions).toHaveLength(1)
+    expect(store.catalogLoaded).toBe(true)
+
+    await expect(store.setPluginEnabled(1, 'seo', true)).rejects.toThrow(`Denied (${status})`)
+    expect(store.plugins).toEqual([])
+    expect(store.enabledPlugins).toEqual([])
+    expect(store.capabilities).toEqual([])
+    expect(store.providers).toEqual([])
+    expect(store.actions).toEqual([])
+    expect(store.pluginProjectId).toBeNull()
+    expect(store.catalogLoaded).toBe(false)
+    expect(store.pluginErrorStatus).toBe(status)
+    expect(store.catalogError).toContain(`Denied (${status})`)
+  })
+
+  it('does not wipe a replacement project catalog when an earlier project toggle fails with 403', async () => {
+    const projectOneToggle = deferred<Response>()
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/operations/plugin.enable/call')) {
+        return projectOneToggle.promise
+      }
+      if (url === '/api/v1/plugins?project_id=1&compact=true') {
+        return json([plugin('core', true), plugin('seo', false)])
+      }
+      if (url === '/api/v1/plugins?project_id=2&compact=true') {
+        return json([plugin('core', true), plugin('finance', true)])
+      }
+      if (url === '/api/v1/capabilities?project_id=2') {
+        return json([{ plugin_slug: 'finance', key: 'ledger' }])
+      }
+      if (url === '/api/v1/providers?project_id=2') {
+        return json([{ plugin_slug: 'finance', key: 'bank' }])
+      }
+      if (url.endsWith('action.list/call')) {
+        return json({ items: [{ plugin_slug: 'finance', key: 'ledger.read' }], count: 1 })
+      }
+      return json([])
+    }) as typeof fetch
+
+    const store = useStackOsCatalogStore()
+    await store.refresh(1)
+    expect(store.pluginProjectId).toBe(1)
+
+    const staleToggle = store.setPluginEnabled(1, 'seo', true)
+    // User switches to project 2 before project 1's toggle settles.
+    await store.refresh(2)
+    expect(store.pluginProjectId).toBe(2)
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core', 'finance'])
+
+    projectOneToggle.resolve(json({ detail: 'Project 1 access revoked' }, 403))
+    await expect(staleToggle).rejects.toThrow('Project 1 access revoked')
+
+    // Project 2's catalog and enabled nav remain intact.
+    expect(store.pluginProjectId).toBe(2)
+    expect(store.catalogLoaded).toBe(true)
+    expect(store.enabledPlugins.map((p) => p.slug)).toEqual(['core', 'finance'])
+    expect(store.capabilities).toHaveLength(1)
+    expect(store.providers).toHaveLength(1)
+    expect(store.actions).toHaveLength(1)
+    expect(store.pluginErrorStatus).toBeNull()
+    expect(store.catalogError).toBeNull()
+  })
 })
 
 function plugin(slug: string, enabledForProject: boolean) {

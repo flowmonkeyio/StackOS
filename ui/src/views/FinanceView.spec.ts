@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import FinanceView from './FinanceView.vue'
 import { insightFixture } from './finance/insightsFixtures'
 import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
+import { useAuthStore } from '@/stores/auth'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import { projectNavSections } from '@/lib/stackos/nav'
 
@@ -2298,6 +2299,28 @@ describe('Finance management', () => {
     await flushPromises()
     expect(statuses).toBe(1)
     expect(wrapper.text()).toContain('USD 5,000.00')
+    wrapper.unmount()
+  })
+  it('shows an informational callout instead of a local-storage error when finance.status returns 403 in server mode', async () => {
+    vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Operation not enabled in server mode', 403, null))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/finance', component: FinanceView }],
+    })
+    await router.push('/projects/1/finance')
+    await router.isReady()
+    const wrapper = mount(FinanceView, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-test="finance-server-unsupported"]').text()).toContain(
+      'Finance server operations are not yet enabled in this server environment.',
+    )
+    expect(wrapper.text()).not.toContain('local storage')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

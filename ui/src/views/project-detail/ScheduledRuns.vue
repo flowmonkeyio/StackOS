@@ -17,7 +17,9 @@ import { useAuthStore } from '@/stores/auth'
 defineProps<{ projectId: number }>()
 defineEmits<{ refresh: [] }>()
 const store = useSchedulesStore()
-const catalogue = useAuthStore().clientMode === 'desktop-catalogue'
+const auth = useAuthStore()
+const catalogue = auth.clientMode === 'desktop-catalogue'
+const isServerMode = auth.mode === 'server' || catalogue
 const { runs, runsLoading, runsError, nextCursor } = storeToRefs(store)
 const search = ref('')
 const rows = computed(() => runs.value.filter(row => `${row.schedule_name} ${row.workflow_title ?? row.template_key ?? 'Prompt'} ${row.summary ?? ''} ${row.error ?? ''}`.toLowerCase().includes(search.value.trim().toLowerCase())).map(row => ({ ...row, id: row.request_id })))
@@ -55,7 +57,7 @@ const columns: DataTableColumn<Row>[] = [
     <RunAbortDialog v-if="!catalogue" />
     <div class="flex min-h-8 items-center justify-between gap-4">
       <p class="text-sm text-fg-muted">
-        {{ catalogue ? 'History from the server. Refresh to read the latest runs.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
+        {{ isServerMode ? 'History from the server. Refresh to read the latest runs.' : 'Runs only while StackOS is open. Missed runs are skipped.' }}
       </p>
       <div class="flex shrink-0 items-center gap-2">
         <UiIconButton

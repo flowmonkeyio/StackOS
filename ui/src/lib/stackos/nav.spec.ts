@@ -33,6 +33,11 @@ describe('project navigation', () => {
       [['Connections', '/projects/7/connections'], ['Spend', '/projects/7/cost-budget'], ['Agents', '/projects/7/agents'], ['Plugins', '/projects/7/plugins']],
     ])
   })
+  it('omits standalone-only Agents navigation in server mode', () => {
+    const sections = projectNavSections(7, [plugin('seo')], { serverMode: true })
+    const setupItems = sections.find(section => section.key === 'setup')!.items
+    expect(setupItems.map(item => item.key)).toEqual(['connections', 'cost-budget', 'plugins'])
+  })
   it('normalizes enabled legacy contributions to direct domains without duplicating Finance', () => {
     const sections = projectNavSections(7, [plugin('agency', 19), plugin('support', 15), plugin('finance', 18), plugin('engineering'), plugin('seo', 60, false)])
     expect(sections.map(section => section.key)).toEqual(['project', 'setup', 'domains'])

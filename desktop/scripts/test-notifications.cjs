@@ -45,10 +45,13 @@ function setup(overrides = {}) {
 
 async function unitTests() {
   assert.deepEqual(parseStackosDeepLink("stackos://projects/7/tasks?task=launch-check"), {
-    projectId: 7, taskKey: "launch-check", path: "/projects/7/tasks?view=graph&task=launch-check"
+    projectId: 7, taskKey: "launch-check", path: "/projects/7/tasks?detail=launch-check"
+  });
+  assert.deepEqual(parseStackosDeepLink("stackos://projects/7/tasks?detail=launch-check"), {
+    projectId: 7, taskKey: "launch-check", path: "/projects/7/tasks?detail=launch-check"
   });
   assert.equal(resolveStackosDeepLink("stackos://projects/7/tasks?task=launch-check", "http://127.0.0.1:5180/"),
-    "http://127.0.0.1:5180/projects/7/tasks?view=graph&task=launch-check");
+    "http://127.0.0.1:5180/projects/7/tasks?detail=launch-check");
   assert.equal(stackosTaskDeepLink(7, "launch-check"), "stackos://projects/7/tasks?task=launch-check");
   for (const link of ["https://example.com/projects/7/tasks?task=x", "stackos://projects/7/connections",
     "stackos://projects/7/tasks?task=../bad"]) assert.equal(parseStackosDeepLink(link), null);

@@ -260,4 +260,63 @@ describe('simple automation setup', () => {
     const leave = router.push('/other'); await flushPromises(); confirmation('Discard automation edits?').vm.$emit('confirm'); await leave; await flushPromises()
     expect(router.currentRoute.value.path).toBe('/other'); expect(rows).toHaveLength(0)
   })
+  it('renders Computer selector, skips project folder lookup, and saves connection_id in server browser mode', async () => {
+    const auth = useAuthStore()
+    auth.mode = 'server'
+    auth.clientMode = null
+    auth.state = { kind: 'ready' }
+    const base = vi.mocked(callOperation).getMockImplementation()!
+    vi.mocked(callOperation).mockImplementation(async (operation, args) => {
+      if (operation === 'localRuntime.list') {
+        return {
+          items: [
+            {
+              project_id: 1,
+              connection_id: '11111111-1111-4111-8111-111111111111',
+              status: 'authorized',
+              connection_state: 'connected',
+            },
+          ],
+        }
+      }
+      return base(operation, args)
+    })
+
+    mountEditor({
+      ...saved(),
+      template_key: null,
+      enabled: true,
+      execution_json: { host_key: 'codex' },
+    })
+    await flushPromises()
+
+    expect(vi.mocked(callOperation)).not.toHaveBeenCalledWith('project.get', expect.anything())
+    expect(wrapper!.text()).not.toContain('Project folder needs setup')
+    expect(wrapper!.text()).toContain('The server manages this schedule.')
+
+    const computerField = field('Computer')
+    const select = computerField.getComponent(UiSelect)
+    expect(select.props('options')).toEqual([
+      { value: '', label: 'Choose a computer', disabled: false },
+      {
+        value: '11111111-1111-4111-8111-111111111111',
+        label: '11111111-1111-4111-8111-111111111111 · Connected',
+        disabled: false,
+      },
+    ])
+
+    await submit()
+    expect(wrapper!.text()).toContain('Choose an authorized computer before enabling this automation.')
+
+    select.vm.$emit('update:modelValue', '11111111-1111-4111-8111-111111111111')
+    await flushPromises()
+    await submit()
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0].execution_json).toEqual({
+      host_key: 'codex',
+      connection_id: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(wrapper!.emitted('saved')).toHaveLength(1)
+  })
 })

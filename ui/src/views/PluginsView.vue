@@ -16,7 +16,10 @@ import {
 } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
+import { formatApiError } from '@/lib/client'
+import { useAuthStore } from '@/stores/auth'
 import { useStackOsCatalogStore } from '@/stores/plugins'
+import { useToastsStore } from '@/stores/toasts'
 
 import PluginDirectoryCard from './plugins/PluginDirectoryCard.vue'
 import ProviderDirectoryCard from './plugins/ProviderDirectoryCard.vue'
@@ -31,16 +34,21 @@ import { useIntegrationAvailability } from './plugins/useIntegrationAvailability
 
 type CatalogView = 'plugins' | 'providers'
 
+const auth = useAuthStore()
+const toasts = useToastsStore()
 const catalogStore = useStackOsCatalogStore()
 const {
   plugins, providers, actions, capabilities,
   catalogLoading: loading, catalogError: error, catalogLoaded,
 } = storeToRefs(catalogStore)
 
+const isServerMode = computed(() => auth.mode === 'server')
 const { projectId } = useProjectRouteScope()
 const connectionsHref = computed(() => `/projects/${projectId.value}/connections?section=services`)
 const inventory = useIntegrationAvailability()
 const { items: integrations, loading: availabilityLoading, error: availabilityError } = inventory
+const togglingSlugs = ref<Record<string, 'enable' | 'disable'>>({})
+const toggleError = ref<string | null>(null)
 const search = ref('')
 const view = ref<CatalogView>('plugins')
 const sort = ref<CatalogSort>('name')
@@ -109,10 +117,39 @@ function clearFilters(): void {
   search.value = ''
 }
 
+async function togglePlugin(pluginSlug: string, pluginName: string, nextEnabled: boolean): Promise<void> {
+  if (!isServerMode.value || togglingSlugs.value[pluginSlug]) return
+  const targetProjectId = projectId.value
+  togglingSlugs.value = { ...togglingSlugs.value, [pluginSlug]: nextEnabled ? 'enable' : 'disable' }
+  toggleError.value = null
+  try {
+    await catalogStore.setPluginEnabled(targetProjectId, pluginSlug, nextEnabled)
+    if (projectId.value === targetProjectId) {
+      await inventory.refresh(targetProjectId)
+      toasts.success(nextEnabled ? `${pluginName} enabled` : `${pluginName} disabled`)
+    }
+  } catch (err) {
+    if (projectId.value === targetProjectId) {
+      toggleError.value = formatApiError(
+        err,
+        nextEnabled ? `Could not enable ${pluginName}.` : `Could not disable ${pluginName}.`,
+      )
+    }
+  } finally {
+    const rest = { ...togglingSlugs.value }
+    delete rest[pluginSlug]
+    togglingSlugs.value = rest
+  }
+}
+
 const { refresh } = useProjectScopedLoader({
   projectId,
   load: ({ projectId }) => Promise.all([catalogStore.refresh(projectId), inventory.refresh(projectId)]),
-  onScopeExit: inventory.reset,
+  onScopeExit: () => {
+    inventory.reset()
+    togglingSlugs.value = {}
+    toggleError.value = null
+  },
 })
 </script>
 
@@ -153,6 +190,13 @@ const { refresh } = useProjectScopedLoader({
       tone="danger"
     >
       {{ error }}
+    </UiCallout>
+
+    <UiCallout
+      v-if="toggleError && toggleError !== error"
+      tone="danger"
+    >
+      {{ toggleError }}
     </UiCallout>
 
     <UiCallout v-if="availabilityError" tone="warning">
@@ -233,7 +277,11 @@ const { refresh } = useProjectScopedLoader({
           :availability-loading="availabilityLoading"
           :availability-error="availabilityError"
           :connections-href="connectionsHref"
+          :server-mode="isServerMode"
+          :toggling="Boolean(togglingSlugs[item.plugin.slug])"
+          :toggling-action="togglingSlugs[item.plugin.slug]"
           @show-providers="showProviders(item.plugin.slug)"
+          @toggle-enabled="togglePlugin(item.plugin.slug, item.plugin.name, $event)"
         />
       </div>
 

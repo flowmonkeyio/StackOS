@@ -19,8 +19,13 @@ import ProjectSetupLaunchDialog from './project-setup/ProjectSetupLaunchDialog.v
 
 const { projectId } = useProjectRouteScope()
 const auth = useAuthStore()
+const isServerMode = computed(() => auth.mode === 'server')
 const router = useRouter()
-const setup = useProjectSetup(projectId, { retainReminder: true, summaryOnly: true })
+const setup = useProjectSetup(projectId, {
+  retainReminder: true,
+  summaryOnly: true,
+  enabled: auth.mode !== 'server',
+})
 const { state: setupState, error: setupError, writing: setupWriting, actionLabel, reminder, reminderUpdateCount } = setup
 const launchOpen = ref(false)
 function openSetup(): void {
@@ -48,7 +53,13 @@ const refreshing = ref(false)
 async function refreshAll(): Promise<void> {
   refreshing.value = true
   try {
-    await Promise.all([overview.load(true), setup.refresh(), agents.load(), activeTasks.value?.refresh(), capacityControl.value?.refresh()])
+    await Promise.all([
+      overview.load(true),
+      agents.load(),
+      ...(isServerMode.value
+        ? []
+        : [setup.refresh(), activeTasks.value?.refresh(), capacityControl.value?.refresh()]),
+    ])
   } finally { refreshing.value = false }
 }
 </script>
@@ -62,7 +73,10 @@ async function refreshAll(): Promise<void> {
       :description="description"
     >
       <template #actions>
-        <div class="home-header-actions">
+        <div
+          v-if="!isServerMode"
+          class="home-header-actions"
+        >
           <div class="home-setup-action">
             <UiButton
               v-if="setupState?.eligible"
@@ -95,13 +109,26 @@ async function refreshAll(): Promise<void> {
             Refresh
           </UiButton>
         </div>
+        <UiButton
+          v-else
+          variant="secondary"
+          size="sm"
+          icon-left="refresh"
+          :loading="refreshing"
+          @click="refreshAll"
+        >
+          Refresh
+        </UiButton>
       </template>
     </ProjectPageHeader>
     <ComputerConnection
-      v-if="auth.mode === 'server'"
+      v-if="isServerMode"
       :project-id="projectId"
     />
-    <div class="home-setup-slot">
+    <div
+      v-if="!isServerMode"
+      class="home-setup-slot"
+    >
       <UiCard
         v-if="!setupState && !reminder && !setupError"
         aria-label="Loading project setup"
@@ -167,6 +194,7 @@ async function refreshAll(): Promise<void> {
       </div>
     </div>
     <ActiveTaskList
+      v-if="!isServerMode"
       :key="projectId"
       ref="activeTasks"
       :project-id="projectId"
@@ -186,7 +214,7 @@ async function refreshAll(): Promise<void> {
       :project-id="projectId"
     />
     <ProjectSetupLaunchDialog
-      v-if="launchOpen && setupState"
+      v-if="!isServerMode && launchOpen && setupState"
       :key="projectId"
       :state="setupState"
       :pending="setupWriting"

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { UiButton, UiConfirmDialog, UiPageHeader, UiPageShell, UiSegmentedControl } from '@/components/ui'
+import { useRouter } from 'vue-router'
+import ProjectCreateDialog from '@/components/ProjectCreateDialog.vue'
+import { UiButton, UiCallout, UiCard, UiConfirmDialog, UiEmptyState, UiPageHeader, UiPageShell, UiSectionHeader, UiSegmentedControl } from '@/components/ui'
 import { useAuthStore } from '@/stores/auth'
 import { isDesktopShell } from '@/lib/desktop'
 import { GETTING_STARTED_URL } from '@/lib/externalLinks'
 import { useStackOsCatalogStore } from '@/stores/plugins'
-import { useProjectsStore } from '@/stores/projects'
+import { useProjectsStore, type Project } from '@/stores/projects'
 import ActiveTaskList from './home/ActiveTaskList.vue'
 import DeliveryCapacityControl from './home/DeliveryCapacityControl.vue'
 import HomeConnectionsSection from './home/HomeConnectionsSection.vue'
@@ -18,13 +20,16 @@ import { useAgentStats } from './home/useAgentStats'
 
 const isShell = isDesktopShell()
 const auth = useAuthStore()
+const router = useRouter()
+const isServerMode = computed(() => auth.mode === 'server')
 const repairOpen = ref(false)
+const createProjectOpen = ref(false)
 const activeTasks = ref<InstanceType<typeof ActiveTaskList> | null>(null)
 const capacityControl = ref<InstanceType<typeof DeliveryCapacityControl> | null>(null)
 const catalog = useStackOsCatalogStore()
 const projects = useProjectsStore()
 const accounts = computed(() => catalog.homeAccounts)
-const agents = useAgentStats()
+const agents = useAgentStats(undefined, { enabled: auth.mode !== 'server' })
 const usageVisibility = ref<boolean | null>(true)
 function setUsageVisibility(value: string | number): void {
   usageVisibility.value = value === 'all' ? null : value === 'active'
@@ -63,8 +68,19 @@ const refreshing = ref(false)
 async function refresh(): Promise<void> {
   refreshing.value = true
   try {
-    await Promise.all([projects.loadAll(), activeTasks.value?.refresh(), capacityControl.value?.refresh(), catalog.refreshHomeAccounts(), ...(auth.mode === 'server' ? [] : [agents.load(), loadHealth(), refreshHostPanel()])])
+    await Promise.all([
+      projects.loadAll(),
+      catalog.refreshHomeAccounts(),
+      ...(isServerMode.value
+        ? []
+        : [activeTasks.value?.refresh(), capacityControl.value?.refresh(), agents.load(), loadHealth(), refreshHostPanel()]),
+    ])
   } finally { refreshing.value = false }
+}
+function onProjectCreated(project: Project): void {
+  createProjectOpen.value = false
+  projects.setActiveProjectId(project.id)
+  void router.push(`/projects/${project.id}`)
 }
 function confirmRepair(): void {
   repairOpen.value = false
@@ -79,7 +95,19 @@ function confirmRepair(): void {
       :description="auth.mode === 'server' ? 'Your private projects' : 'Your local runtime and projects'"
     >
       <template #actions>
-        <DeliveryCapacityControl ref="capacityControl" />
+        <DeliveryCapacityControl
+          v-if="!isServerMode"
+          ref="capacityControl"
+        />
+        <UiButton
+          v-if="isServerMode"
+          variant="primary"
+          size="sm"
+          icon-left="plus"
+          @click="createProjectOpen = true"
+        >
+          New project
+        </UiButton>
         <UiButton
           variant="secondary"
           size="sm"
@@ -102,8 +130,77 @@ function confirmRepair(): void {
         </UiButton>
       </template>
     </UiPageHeader>
+    <UiCallout
+      v-if="isServerMode && projects.error"
+      tone="danger"
+      title="Could not load projects"
+    >
+      {{ projects.error }}
+      <template #actions>
+        <UiButton
+          variant="secondary"
+          size="sm"
+          :loading="projects.loading"
+          @click="projects.loadAll()"
+        >
+          Retry
+        </UiButton>
+      </template>
+    </UiCallout>
+    <UiCard
+      v-if="isServerMode && projects.items.length"
+      section
+      aria-label="Your projects"
+    >
+      <UiSectionHeader
+        title="Projects"
+        description="Open a project to inspect work, automations, and connected services."
+      />
+      <ul class="mt-3 divide-y divide-border-subtle">
+        <li
+          v-for="project in projects.items"
+          :key="project.id"
+          class="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+        >
+          <div class="min-w-0">
+            <p class="truncate text-sm font-medium text-fg-strong">
+              {{ project.name }}
+            </p>
+            <p class="truncate text-xs text-fg-muted">
+              {{ project.slug }} · {{ project.domain }}
+            </p>
+          </div>
+          <UiButton
+            :href="`/projects/${project.id}`"
+            size="sm"
+            variant="secondary"
+            icon-right="arrow-right"
+          >
+            Open
+          </UiButton>
+        </li>
+      </ul>
+    </UiCard>
+    <UiEmptyState
+      v-else-if="isServerMode && !projects.loading && !projects.error"
+      title="No projects yet"
+      description="Create your first project to organize work, connections, and automations."
+      icon="folder"
+      framed
+    >
+      <template #actions>
+        <UiButton
+          variant="primary"
+          size="sm"
+          icon-left="plus"
+          @click="createProjectOpen = true"
+        >
+          Create project
+        </UiButton>
+      </template>
+    </UiEmptyState>
     <HomeSystemStatusCard
-      v-if="auth.mode !== 'server'"
+      v-if="!isServerMode"
       :health="health"
       :is-shell="isShell"
       :status-tone="statusTone"
@@ -118,9 +215,12 @@ function confirmRepair(): void {
       @repair="repairOpen = true"
       @refresh-hosts="refreshHostPanel"
     />
-    <ActiveTaskList ref="activeTasks" />
+    <ActiveTaskList
+      v-if="!isServerMode"
+      ref="activeTasks"
+    />
     <AgentActivitySection
-      v-if="auth.mode !== 'server'"
+      v-if="!isServerMode"
       :summary="agentSummary"
       :loading="agentsLoading"
       :error="agentsError"
@@ -145,6 +245,11 @@ function confirmRepair(): void {
       :loading="catalog.homeAccountsLoading"
       :error="catalog.homeAccountsError"
       :loaded="catalog.homeAccountsLoaded"
+    />
+    <ProjectCreateDialog
+      v-if="isServerMode && createProjectOpen"
+      @close="createProjectOpen = false"
+      @created="onProjectCreated"
     />
     <UiConfirmDialog
       v-model="repairOpen"

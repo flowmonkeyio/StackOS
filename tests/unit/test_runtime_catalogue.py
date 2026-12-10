@@ -1697,6 +1697,17 @@ def test_all_catalogue_json_post_routes_reject_duplicate_keys_before_load(
             {"arguments": {"project_id": 1, "run_plan_id": 42, "response_mode": "raw"}},
         ),
         (
+            "/api/v1/operations/tracker.rejectTask/call",
+            {
+                "arguments": {
+                    "project_id": 1,
+                    "task_key": "manual-1",
+                    "reason": "Aborted by operator.",
+                    "response_mode": "raw",
+                }
+            },
+        ),
+        (
             "/api/v1/operations/localRuntime.reconcile/call",
             {
                 "arguments": {
@@ -2350,6 +2361,118 @@ def test_run_plan_abort_catalogue_timeout_and_stop_unconfirmed_projection(catalo
         assert (
             client.post(
                 "/api/v1/operations/runPlan.abort/call",
+                headers=_work_headers(client),
+                json={"arguments": bad},
+            ).status_code
+            == 400
+        )
+    assert state["calls"] == []
+
+
+def test_tracker_reject_task_catalogue_success_conflict_and_validation(catalogue, monkeypatch):
+    from stackos.api.errors import ErrorResponse
+
+    client, _native, state, save = catalogue
+    save("a")
+    reject_args = {
+        "project_id": 1,
+        "task_key": "manual-1",
+        "reason": "Aborted by operator.",
+        "response_mode": "raw",
+    }
+    reject_success = {
+        "data": {
+            "tracker": _sample_tracker(),
+            "task": {**_sample_task(key="manual-1", lane_key="done"), "status": "aborted"},
+            "ticket": None,
+            "tickets": [],
+            "rev": 3,
+        },
+        "run_id": None,
+        "project_id": 1,
+    }
+    state["data_response"] = httpx.Response(200, json=reject_success)
+    ok_resp = client.post(
+        "/api/v1/operations/tracker.rejectTask/call",
+        headers=_work_headers(client),
+        json={"arguments": reject_args},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    assert ok_resp.json()["data"]["task"]["status"] == "aborted"
+    assert state["timeouts"][-1] == ABORT_REQUEST_TIMEOUT
+
+    cancellation = {
+        "status": "stop_unconfirmed",
+        "invocation_count": 1,
+        "stopped_count": 0,
+        "prevented_count": 0,
+        "external_sessions_terminated": False,
+    }
+    unconfirmed = ErrorResponse(
+        detail=(
+            "Task rejected, but managed process termination could not be confirmed. "
+            "External sessions were not terminated."
+        ),
+        code=-32008,
+        data={
+            "task_key": "manual-1",
+            "status": "aborted",
+            "cancellation": cancellation,
+            "next_operations": ["tracker.get", "tracker.rejectTask"],
+            "private": "never-disclose",
+        },
+    )
+    state["data_response"] = httpx.Response(409, json=unconfirmed.model_dump(mode="json"))
+    conflict = client.post(
+        "/api/v1/operations/tracker.rejectTask/call",
+        headers=_work_headers(client),
+        json={"arguments": reject_args},
+    )
+    assert conflict.status_code == 409
+    assert state["timeouts"][-1] == ABORT_REQUEST_TIMEOUT
+    assert conflict.json()["detail"] == unconfirmed.detail
+    assert conflict.json()["data"] == {
+        "task_key": "manual-1",
+        "status": "aborted",
+        "cancellation": cancellation,
+        "next_operations": ["tracker.get", "tracker.rejectTask"],
+    }
+    assert "never-disclose" not in conflict.text
+
+    # Mismatched task key or non-aborted status fails closed to 503.
+    bad_success = json.loads(json.dumps(reject_success))
+    bad_success["data"]["task"]["status"] = "in-progress"
+    state["data_response"] = httpx.Response(200, json=bad_success)
+    assert (
+        client.post(
+            "/api/v1/operations/tracker.rejectTask/call",
+            headers=_work_headers(client),
+            json={"arguments": reject_args},
+        ).status_code
+        == 503
+    )
+
+    # Invalid inputs (including workflow task key aliases) reject before load.
+    state["calls"].clear()
+    monkeypatch.setattr(
+        ServerSession, "load", lambda self: pytest.fail("invalid rejectTask opened session")
+    )
+    for bad in (
+        {**reject_args, "actor": "local-console"},
+        {**reject_args, "run_plan_id": 42},
+        {**reject_args, "task_key": "workflow-42"},
+        {**reject_args, "task_key": "workflow-01"},
+        {**reject_args, "task_key": "workflow-007"},
+        {**reject_args, "task_key": "workflow-0"},
+        {**reject_args, "task_key": "workflow-+1"},
+        {**reject_args, "task_key": "workflow-1_0"},
+        {**reject_args, "task_key": " workflow-01 "},
+        {**reject_args, "reason": "   "},
+        {k: v for k, v in reject_args.items() if k != "reason"},
+    ):
+        assert (
+            client.post(
+                "/api/v1/operations/tracker.rejectTask/call",
                 headers=_work_headers(client),
                 json={"arguments": bad},
             ).status_code

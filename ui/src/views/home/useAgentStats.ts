@@ -10,7 +10,8 @@ import { createUsageReadOwner } from '@/lib/usageReads'
 type RetainedStats = { scope: string; data: SchemaTrackerAgentStatsOut }
 const retained = new WeakMap<App, Map<'global' | 'project', RetainedStats>>()
 
-export function useAgentStats(projectId?: Ref<number>) {
+export function useAgentStats(projectId?: Ref<number>, options: { enabled?: boolean } = {}) {
+  const enabled = options.enabled !== false
   const transport = ref<UsageFeedState>({ status: 'connecting', receivedAt: null })
   const snapshotCurrent = ref(false)
   const feed = computed<UsageFeedState>(() => ({ ...transport.value,
@@ -27,9 +28,9 @@ export function useAgentStats(projectId?: Ref<number>) {
   retained.set(app, snapshots)
   const slot = projectId ? 'project' : 'global'
   const previous = snapshots.get(slot)
-  const loaded = ref<RetainedStats | null>(previous?.scope === scope.value ? previous : null)
+  const loaded = ref<RetainedStats | null>(enabled && previous?.scope === scope.value ? previous : null)
   const failure = ref<{ scope: string; message: string } | null>(null)
-  const loading = ref(true)
+  const loading = ref(enabled)
   const summary = computed(() => loaded.value?.scope === scope.value ? loaded.value.data : null)
   const error = computed(() => failure.value?.scope === scope.value ? failure.value.message : null)
   let generation = 0
@@ -40,6 +41,7 @@ export function useAgentStats(projectId?: Ref<number>) {
   let requestedKey = ''
   let acceptedSnapshot: { checkpoint: ReturnType<typeof usageSnapshotCheckpoint>; token?: string | null } | null = null
   function connect(): void {
+    if (!enabled) return
     const project = projectId?.value ?? null
     if (disposed || connectedProject === project) return
     unsubscribe?.()
@@ -63,7 +65,7 @@ export function useAgentStats(projectId?: Ref<number>) {
   onBeforeUnmount(() => { disposed = true; unsubscribe?.(); reads.stop(); generation += 1 })
 
   function load(invalidate = false): Promise<void> {
-    if (disposed) return Promise.resolve()
+    if (!enabled || disposed) return Promise.resolve()
     connect()
     const key = JSON.stringify([scope.value, filters.value.group_by])
     if (key !== requestedKey) { generation += 1; requestedKey = key; acceptedSnapshot = null }

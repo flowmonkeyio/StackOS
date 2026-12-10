@@ -66,6 +66,38 @@ describe('PluginDirectoryCard', () => {
     expect(visibleRepair[0]?.attributes('href')).toBe(connectionsHref)
     expect(wrapper.findAll('.ui-badge').filter((badge) => !badge.element.closest('details')).map((badge) => badge.text())).toContain('Account repair required')
   })
+
+  it('freezes the toggle button label while busy even when plugin enablement updates mid-refresh', async () => {
+    const disabledItem = directoryItem(0)
+    disabledItem.plugin.enabled_for_project = false
+    const wrapper = mount(PluginDirectoryCard, {
+      props: {
+        item: disabledItem,
+        projectId: 7,
+        connectionsHref,
+        serverMode: true,
+        toggling: false,
+      },
+    })
+    const btn = () => wrapper.get('[data-plugin-toggle]')
+    expect(btn().text()).toBe('Enable')
+    expect(btn().attributes('aria-label')).toBe('Enable SEO')
+
+    await btn().trigger('click')
+    expect(wrapper.emitted('toggleEnabled')).toEqual([[true]])
+
+    const enabledItem = directoryItem(0)
+    enabledItem.plugin.enabled_for_project = true
+    await wrapper.setProps({ item: enabledItem, toggling: true, togglingAction: 'enable' })
+    expect(btn().attributes('aria-busy')).toBe('true')
+    expect(btn().text()).toBe('Enable')
+    expect(btn().attributes('aria-label')).toBe('Enable SEO')
+
+    await wrapper.setProps({ item: enabledItem, toggling: false, togglingAction: undefined })
+    expect(btn().attributes('aria-busy')).toBeUndefined()
+    expect(btn().text()).toBe('Disable')
+    expect(btn().attributes('aria-label')).toBe('Disable SEO')
+  })
 })
 
 function directoryItem(providerCount: number): PluginDirectoryItem {

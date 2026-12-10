@@ -100,6 +100,20 @@ describe('ProjectSwitcher', () => {
     expect(wrapper.text()).toContain('No projects yet.')
   })
 
+  it('shows the error and Try again instead of No projects yet when loading projects failed', async () => {
+    const wrapper = mount(ProjectSwitcher, {
+      props: {
+        items: [],
+        selectedProject: null,
+        error: 'Projects service unavailable',
+      },
+    })
+    await wrapper.find('button').trigger('click')
+    expect(wrapper.text()).toContain('Projects service unavailable')
+    expect(wrapper.text()).toContain('Try again')
+    expect(wrapper.text()).not.toContain('No projects yet.')
+  })
+
   it('retains the closed geometry and widens only the opened, clamped menu', async () => {
     const wrapper = renderSwitcher()
     const trigger = wrapper.get('button')
@@ -159,6 +173,27 @@ describe('ProjectSwitcher', () => {
     await wrapper.get('button').trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('[aria-label="Projects"]').exists()).toBe(false)
     expect(wrapper.emitted('move')).toBeUndefined()
+  })
+
+  it('hides Rename/Move/Delete controls and exposes New project when allowManage is false and allowCreate is true', async () => {
+    const wrapper = mount(ProjectSwitcher, {
+      props: {
+        items: sample,
+        selectedProject: sample[0],
+        orderReady: true,
+        allowManage: false,
+        allowCreate: true,
+      },
+    })
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.find('[data-reorder-handle]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Actions for Alpha"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="Actions for Beta"]').exists()).toBe(false)
+    const createBtn = wrapper.get('[data-create-project]')
+    expect(createBtn.text()).toContain('New project')
+    await createBtn.trigger('click')
+    expect(wrapper.emitted('create')).toHaveLength(1)
+    expect(wrapper.find('[aria-label="Projects"]').exists()).toBe(false)
   })
 })
 

@@ -274,11 +274,10 @@ onBeforeUnmount(() => {
         <UiButton
           v-if="reference.managed"
           :loading="downloading"
-          :disabled="downloading"
           data-download-artifact
           @click="downloadManaged"
         >
-          {{ downloading ? 'Downloading…' : 'Download file' }}
+          Download file
         </UiButton>
         <a
           v-else
@@ -293,7 +292,7 @@ onBeforeUnmount(() => {
           data-preview-artifact
           @click="togglePreview"
         >
-          {{ previewLoading ? 'Loading preview…' : previewing ? 'Hide preview' : 'Preview image' }}
+          {{ previewing && !previewLoading ? 'Hide preview' : 'Preview image' }}
         </UiButton>
       </div>
       <p

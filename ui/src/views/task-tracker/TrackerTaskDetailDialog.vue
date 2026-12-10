@@ -81,6 +81,9 @@ const props = withDefaults(
     startingDelivery?: boolean
     deliveryError?: string | null
     deliveryNotice?: string | null
+    stoppingDelivery?: boolean
+    stopError?: string | null
+    stopNotice?: string | null
     unresolvedTargets?: UnresolvedDeliveryTarget[]
     reconciling?: boolean
     reconcileError?: string | null
@@ -119,6 +122,9 @@ const props = withDefaults(
     startingDelivery: false,
     deliveryError: null,
     deliveryNotice: null,
+    stoppingDelivery: false,
+    stopError: null,
+    stopNotice: null,
     unresolvedTargets: () => [],
     reconciling: false,
     reconcileError: null,
@@ -142,6 +148,7 @@ defineEmits<{
   (e: 'update:selectedConnectionId', value: string): void
   (e: 'refreshComputers'): void
   (e: 'startDelivery', inlineAgents?: InlineDeliveryAgentsDraft): void
+  (e: 'stopDelivery'): void
   (e: 'reconcileOutcome', payload: { target: UnresolvedDeliveryTarget; confirmedStopped: boolean; outcomeNote: string }): void
 }>()
 
@@ -692,21 +699,26 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           :starting-delivery="startingDelivery"
           :delivery-error="deliveryError"
           :delivery-notice="deliveryNotice"
+          :stopping-delivery="stoppingDelivery"
+          :stop-error="stopError"
+          :stop-notice="stopNotice"
           :unresolved-targets="unresolvedTargets"
           :reconciling="reconciling"
           :reconcile-error="reconcileError"
           :reconcile-notice="reconcileNotice"
           :catalogue-mode="catalogueMode"
+          :server-mode="serverDeliveryEnabled"
           :session-key="sessionKey"
           @update:selected-connection-id="$emit('update:selectedConnectionId', $event)"
           @refresh-computers="$emit('refreshComputers')"
           @start-delivery="$emit('startDelivery', $event)"
+          @stop-delivery="$emit('stopDelivery')"
           @reconcile="$emit('reconcileOutcome', $event)"
         />
         <details
           v-if="!readOnly"
           class="border-t border-subtle pt-4"
-          @toggle="!catalogueMode && $emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
+          @toggle="!catalogueMode && !serverDeliveryEnabled && $emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
         >
           <summary class="focus-ring cursor-pointer rounded-xs text-sm font-medium text-fg-muted">
             More details
@@ -823,7 +835,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             </section>
 
             <section
-              v-if="!catalogueMode"
+              v-if="!catalogueMode && !serverDeliveryEnabled"
               class="space-y-3 border-t border-subtle pt-4"
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1156,10 +1168,11 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         v-if="readOnly || (catalogueMode && !ticketKey && !selectedResult)"
         variant="secondary"
         size="sm"
-        :disabled="loading || content.saving"
+        :loading="loading"
+        :disabled="content.saving"
         @click="$emit('retry')"
       >
-        {{ loading ? 'Refreshing…' : 'Refresh' }}
+        Refresh
       </UiButton>
       <UiButton
         variant="secondary"
