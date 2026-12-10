@@ -49,7 +49,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -368,6 +368,60 @@ def _snapshot_project_plugins(engine: Any, project_ids: list[int]) -> list[dict[
         ]
 
 
+def _run_cold_start_sync_with_advisory_lock(
+    *,
+    acquire_lock: Callable[[], Any],
+    release_lock: Callable[[], Any],
+    wait_for_waiters: Callable[[], Any],
+    cold_tasks: Sequence[Callable[[threading.Barrier], Any]],
+    result_timeout: float = 30.0,
+) -> list[Any]:
+    """Run concurrent cold-start catalog/sync tasks while holding the PG advisory lock.
+
+    Always aborts the start barrier and releases/closes the held advisory lock
+    inside the executor lifetime BEFORE ``ThreadPoolExecutor.__exit__`` waits
+    for workers, so a failed waiter observation or early worker error never
+    deadlocks teardown.
+    """
+    assert cold_tasks, "cold_tasks must be non-empty"
+    start_barrier = threading.Barrier(len(cold_tasks))
+    lock_acquired = False
+    lock_released = False
+
+    def _release_once(*, suppress_errors: bool = False) -> None:
+        nonlocal lock_released
+        if lock_acquired and not lock_released:
+            lock_released = True
+            if suppress_errors:
+                with suppress(Exception):
+                    release_lock()
+            else:
+                release_lock()
+
+    acquire_lock()
+    lock_acquired = True
+    primary_exc: BaseException | None = None
+    try:
+        with ThreadPoolExecutor(max_workers=len(cold_tasks)) as pool:
+            try:
+                futures = [pool.submit(task, start_barrier) for task in cold_tasks]
+                wait_for_waiters()
+            except BaseException as exc:
+                primary_exc = exc
+                raise
+            finally:
+                start_barrier.abort()
+                _release_once(suppress_errors=primary_exc is not None)
+            return [fut.result(timeout=result_timeout) for fut in futures]
+    except BaseException as exc:
+        if primary_exc is None:
+            primary_exc = exc
+        raise
+    finally:
+        start_barrier.abort()
+        _release_once(suppress_errors=primary_exc is not None)
+
+
 def _run_pg_race_convergence(
     engine: Any,
     *,
@@ -595,101 +649,121 @@ def test_j_activation_live_postgres_end_to_end(
         lock_classid = (_BUILTIN_SYNC_ADVISORY_LOCK_KEY >> 32) & 0xFFFFFFFF
         lock_objid = _BUILTIN_SYNC_ADVISORY_LOCK_KEY & 0xFFFFFFFF
 
-        start_barrier = threading.Barrier(6)
-        lock_conn = engine.connect()
-        lock_tx = lock_conn.begin()
-        lock_released = False
-        try:
-            lock_conn.exec_driver_sql(
-                f"SELECT pg_advisory_xact_lock({_BUILTIN_SYNC_ADVISORY_LOCK_KEY})"
-            )
+        lock_conn: Any | None = None
+        lock_tx: Any | None = None
 
-            def _cold_get(path: str) -> tuple[int, Any]:
+        def _acquire_pg_advisory_lock() -> None:
+            nonlocal lock_conn, lock_tx
+            conn = engine.connect()
+            try:
+                tx = conn.begin()
+                conn.exec_driver_sql(
+                    f"SELECT pg_advisory_xact_lock({_BUILTIN_SYNC_ADVISORY_LOCK_KEY})"
+                )
+            except BaseException:
+                with suppress(Exception):
+                    conn.close()
+                raise
+            lock_conn = conn
+            lock_tx = tx
+
+        def _release_pg_advisory_lock() -> None:
+            nonlocal lock_conn, lock_tx
+            tx, conn = lock_tx, lock_conn
+            lock_tx = None
+            lock_conn = None
+            try:
+                if tx is not None:
+                    tx.rollback()
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        def _make_cold_get(path: str) -> Callable[[threading.Barrier], tuple[int, Any]]:
+            def _run(barrier: threading.Barrier) -> tuple[int, Any]:
                 with _clone_auth_client(owner_client, server_url, u1_csrf) as client:
-                    start_barrier.wait(timeout=15.0)
+                    barrier.wait(timeout=15.0)
                     resp = client.get(path)
                     return resp.status_code, resp.json() if resp.status_code == 200 else resp.text
 
-            def _cold_op(op_name: str, args: dict[str, Any]) -> tuple[int, Any]:
+            return _run
+
+        def _make_cold_op(
+            op_name: str, args: dict[str, Any]
+        ) -> Callable[[threading.Barrier], tuple[int, Any]]:
+            def _run(barrier: threading.Barrier) -> tuple[int, Any]:
                 with _clone_auth_client(owner_client, server_url, u1_csrf) as client:
-                    start_barrier.wait(timeout=15.0)
+                    barrier.wait(timeout=15.0)
                     resp = _call_op(client, op_name, args)
                     return resp.status_code, resp.json() if resp.status_code == 200 else resp.text
 
-            def _external_process_sync() -> str:
-                with Session(engine) as session:
-                    start_barrier.wait(timeout=15.0)
-                    PluginRepository(session).sync_builtin_plugins()
-                    return "synced"
+            return _run
 
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                fut_plugins = pool.submit(
-                    _cold_get, f"/api/v1/plugins?project_id={p1}&compact=true"
-                )
-                fut_caps = pool.submit(_cold_get, f"/api/v1/capabilities?project_id={p1}")
-                fut_provs = pool.submit(_cold_get, f"/api/v1/providers?project_id={p1}")
-                fut_actions = pool.submit(
-                    _cold_op,
+        def _external_process_sync(barrier: threading.Barrier) -> str:
+            with Session(engine) as session:
+                barrier.wait(timeout=15.0)
+                PluginRepository(session).sync_builtin_plugins()
+                return "synced"
+
+        def _both_processes_waiting_on_advisory_lock() -> bool:
+            with engine.connect() as probe_conn:
+                waiters = probe_conn.execute(
+                    text(
+                        "SELECT count(*) FROM pg_catalog.pg_locks "
+                        "WHERE locktype = 'advisory' "
+                        "AND database = ("
+                        "  SELECT oid FROM pg_catalog.pg_database "
+                        "  WHERE datname = current_database()"
+                        ") "
+                        "AND classid = CAST(:classid AS oid) "
+                        "AND objid = CAST(:objid AS oid) "
+                        "AND objsubid = 1 "
+                        "AND NOT granted"
+                    ),
+                    {"classid": lock_classid, "objid": lock_objid},
+                ).scalar_one()
+            return int(waiters) >= 2
+
+        cold_results = _run_cold_start_sync_with_advisory_lock(
+            acquire_lock=_acquire_pg_advisory_lock,
+            release_lock=_release_pg_advisory_lock,
+            wait_for_waiters=lambda: _wait_until(
+                "both stackos serve and external Session waiting on pg_advisory_xact_lock",
+                _both_processes_waiting_on_advisory_lock,
+                timeout=10.0,
+                interval=0.05,
+                server=server,
+            ),
+            cold_tasks=[
+                _make_cold_get(f"/api/v1/plugins?project_id={p1}&compact=true"),
+                _make_cold_get(f"/api/v1/capabilities?project_id={p1}"),
+                _make_cold_get(f"/api/v1/providers?project_id={p1}"),
+                _make_cold_op(
                     "action.list",
                     {
                         "project_id": p1,
                         "include_unavailable_integrations": True,
                         "response_mode": "raw",
                     },
-                )
-                fut_integrations = pool.submit(
-                    _cold_op,
+                ),
+                _make_cold_op(
                     "integration.list",
                     {
                         "project_id": p1,
                         "include_unavailable": True,
                         "response_mode": "raw",
                     },
-                )
-                fut_ext_sync = pool.submit(_external_process_sync)
-
-                def _both_processes_waiting_on_advisory_lock() -> bool:
-                    with engine.connect() as probe_conn:
-                        waiters = probe_conn.execute(
-                            text(
-                                "SELECT count(*) FROM pg_catalog.pg_locks "
-                                "WHERE locktype = 'advisory' "
-                                "AND database = ("
-                                "  SELECT oid FROM pg_catalog.pg_database "
-                                "  WHERE datname = current_database()"
-                                ") "
-                                "AND classid = CAST(:classid AS oid) "
-                                "AND objid = CAST(:objid AS oid) "
-                                "AND objsubid = 1 "
-                                "AND NOT granted"
-                            ),
-                            {"classid": lock_classid, "objid": lock_objid},
-                        ).scalar_one()
-                    return int(waiters) >= 2
-
-                _wait_until(
-                    "both stackos serve and external Session waiting on pg_advisory_xact_lock",
-                    _both_processes_waiting_on_advisory_lock,
-                    timeout=10.0,
-                    interval=0.05,
-                    server=server,
-                )
-
-                lock_tx.rollback()
-                lock_released = True
-
-                plugins_status, plugins_body = fut_plugins.result(timeout=30.0)
-                caps_status, caps_body = fut_caps.result(timeout=30.0)
-                provs_status, provs_body = fut_provs.result(timeout=30.0)
-                actions_status, actions_body = fut_actions.result(timeout=30.0)
-                integrations_status, integrations_body = fut_integrations.result(timeout=30.0)
-                assert fut_ext_sync.result(timeout=30.0) == "synced"
-        finally:
-            if not lock_released:
-                with suppress(Exception):
-                    lock_tx.rollback()
-            with suppress(Exception):
-                lock_conn.close()
+                ),
+                _external_process_sync,
+            ],
+            result_timeout=30.0,
+        )
+        plugins_status, plugins_body = cold_results[0]
+        caps_status, caps_body = cold_results[1]
+        provs_status, provs_body = cold_results[2]
+        actions_status, actions_body = cold_results[3]
+        integrations_status, integrations_body = cold_results[4]
+        assert cold_results[5] == "synced"
 
         assert plugins_status == 200, plugins_body
         assert caps_status == 200, caps_body
@@ -1430,3 +1504,176 @@ def test_j_activation_live_postgres_end_to_end(
             if primary_error is not None:
                 raise AssertionError(summary) from primary_error
             raise AssertionError(summary)
+
+
+def test_cold_start_advisory_lock_releases_before_executor_join_on_failure() -> None:
+    """Prove failed waiter observation releases the advisory lock before executor shutdown.
+
+    Regression for F1: if ``wait_for_waiters`` fails while workers are blocked
+    waiting on the held PostgreSQL advisory lock (which has no statement/lock
+    timeout), ``_run_cold_start_sync_with_advisory_lock`` MUST release/close
+    the lock BEFORE ``ThreadPoolExecutor.__exit__`` joins workers so the
+    original assertion reaches teardown without external rescue.
+    """
+    # 1. Failure path: waiter check raises while workers are unconditionally blocked on lock.
+    events_lock = threading.Lock()
+    events: list[str] = []
+    lock_released_event = threading.Event()
+    worker_blocked = threading.Event()
+    release_count = 0
+
+    def record(name: str) -> None:
+        with events_lock:
+            events.append(name)
+
+    def acquire_lock() -> None:
+        lock_released_event.clear()
+        record("lock_acquired")
+
+    def release_lock() -> None:
+        nonlocal release_count
+        release_count += 1
+        record("lock_released")
+        lock_released_event.set()
+
+    def blocked_external_sync(barrier: threading.Barrier) -> str:
+        barrier.wait(timeout=2.0)
+        record("worker_waiting")
+        worker_blocked.set()
+        # No timeout: models PostgreSQL pg_advisory_xact_lock with no lock_timeout.
+        lock_released_event.wait()
+        record("worker_unblocked")
+        return "synced"
+
+    def blocked_catalog_read(barrier: threading.Barrier) -> str:
+        barrier.wait(timeout=2.0)
+        lock_released_event.wait()
+        return "catalog_ok"
+
+    def failing_wait_for_waiters() -> None:
+        assert worker_blocked.wait(timeout=2.0), "worker did not reach advisory lock wait"
+        raise AssertionError("simulated waiter observation failure")
+
+    caught: list[BaseException] = []
+
+    def run_failure_case() -> None:
+        try:
+            _run_cold_start_sync_with_advisory_lock(
+                acquire_lock=acquire_lock,
+                release_lock=release_lock,
+                wait_for_waiters=failing_wait_for_waiters,
+                cold_tasks=[blocked_external_sync, blocked_catalog_read],
+            )
+        except BaseException as exc:
+            caught.append(exc)
+
+    runner = threading.Thread(target=run_failure_case, daemon=True)
+    runner.start()
+    runner.join(timeout=5.0)
+    if runner.is_alive():
+        # Clean up thread ONLY after recording failure so pytest does not hang on regression.
+        lock_released_event.set()
+        runner.join(timeout=2.0)
+        pytest.fail(
+            f"Deadlocked waiting for executor join before releasing advisory lock; events={events}"
+        )
+
+    assert len(caught) == 1 and isinstance(caught[0], AssertionError)
+    assert str(caught[0]) == "simulated waiter observation failure"
+    assert release_count == 1
+    assert events.index("lock_acquired") < events.index("worker_waiting")
+    assert events.index("worker_waiting") < events.index("lock_released")
+    assert events.index("lock_released") < events.index("worker_unblocked")
+
+    # 2. Happy path: lock released once after waiters observed; all worker results returned.
+    happy_events: list[str] = []
+    happy_released = threading.Event()
+    happy_both_waiting = threading.Barrier(3)
+    happy_release_count = 0
+
+    def happy_acquire() -> None:
+        happy_released.clear()
+        happy_events.append("acquired")
+
+    def happy_release() -> None:
+        nonlocal happy_release_count
+        happy_release_count += 1
+        happy_events.append("released")
+        happy_released.set()
+
+    def make_happy_worker(result_value: str) -> Callable[[threading.Barrier], str]:
+        def _worker(barrier: threading.Barrier) -> str:
+            barrier.wait(timeout=2.0)
+            happy_both_waiting.wait(timeout=2.0)
+            happy_released.wait(timeout=5.0)
+            assert happy_released.is_set()
+            return result_value
+
+        return _worker
+
+    results = _run_cold_start_sync_with_advisory_lock(
+        acquire_lock=happy_acquire,
+        release_lock=happy_release,
+        wait_for_waiters=lambda: happy_both_waiting.wait(timeout=2.0),
+        cold_tasks=[make_happy_worker("catalog_ok"), make_happy_worker("synced")],
+    )
+    assert results == ["catalog_ok", "synced"]
+    assert happy_release_count == 1
+    assert happy_events == ["acquired", "released"]
+
+    # 3. Early waiter failure while a worker is parked at start_barrier aborts promptly.
+    early_released = threading.Event()
+    first_at_barrier = threading.Event()
+    second_failed = threading.Event()
+    early_release_count = 0
+
+    def early_release() -> None:
+        nonlocal early_release_count
+        early_release_count += 1
+        early_released.set()
+
+    def worker_reaches_barrier(barrier: threading.Barrier) -> str:
+        first_at_barrier.set()
+        barrier.wait(timeout=15.0)
+        return "never"
+
+    def worker_fails_before_barrier(_barrier: threading.Barrier) -> str:
+        second_failed.set()
+        raise RuntimeError("worker failed before reaching start_barrier")
+
+    def early_fail() -> None:
+        assert first_at_barrier.wait(timeout=2.0)
+        assert second_failed.wait(timeout=2.0)
+        raise AssertionError("server exited before cold tasks reached barrier")
+
+    started_at = time.monotonic()
+    with pytest.raises(AssertionError, match="server exited before cold tasks reached barrier"):
+        _run_cold_start_sync_with_advisory_lock(
+            acquire_lock=early_released.clear,
+            release_lock=early_release,
+            wait_for_waiters=early_fail,
+            cold_tasks=[worker_reaches_barrier, worker_fails_before_barrier],
+        )
+    elapsed = time.monotonic() - started_at
+    assert early_release_count == 1
+    assert early_released.is_set()
+    assert elapsed < 3.0, f"expected prompt barrier abort (<3s), took {elapsed:.2f}s"
+
+    # 4. Secondary release error on failure path preserves the original waiter AssertionError.
+    secondary_released = threading.Event()
+
+    def flaky_release() -> None:
+        secondary_released.set()
+        raise RuntimeError("secondary rollback transport error")
+
+    def raise_primary_failure() -> None:
+        raise AssertionError("primary waiter failure")
+
+    with pytest.raises(AssertionError, match="primary waiter failure"):
+        _run_cold_start_sync_with_advisory_lock(
+            acquire_lock=secondary_released.clear,
+            release_lock=flaky_release,
+            wait_for_waiters=raise_primary_failure,
+            cold_tasks=[lambda barrier: barrier.wait(timeout=15.0)],
+        )
+    assert secondary_released.is_set()
