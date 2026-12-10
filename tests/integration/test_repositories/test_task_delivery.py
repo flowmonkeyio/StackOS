@@ -1296,8 +1296,9 @@ def test_taskwide_dispatch_cannot_complete_with_pending_actions(
     assert state["status"] == "stopped" and "action" in state["reason"]
 
 
+@pytest.mark.parametrize("approval_status", ["pending", "rejected"])
 def test_taskwide_dispatch_preserves_pending_approval_gate(
-    session, project_id, tmp_path, monkeypatch
+    session, project_id, tmp_path, monkeypatch, approval_status
 ):
     from stackos import task_delivery
 
@@ -1320,6 +1321,15 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
             ],
         },
     ).data
+    if approval_status == "rejected":
+        from stackos.db.models import ApprovalRequestStatus
+
+        plans.update(
+            run_plan_id=plan.id,
+            approval_key="operator-review",
+            approval_status=ApprovalRequestStatus.REJECTED,
+            decided_by="operator",
+        )
     started = plans.start(plan.id, project_id=project_id)
     plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="read-local")
     calls = []
@@ -1344,7 +1354,7 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
     final = plans.get(plan.id)
     assert calls == ["read-local"]
     assert [s.status for s in final.steps] == ["success", "pending"]
-    assert final.approval_requests[0].status == "pending"
+    assert final.approval_requests[0].status == approval_status
     state = (
         TrackerRepository(session)
         .get(project_id=project_id, task_key=f"workflow-{plan.id}")
@@ -1352,6 +1362,84 @@ def test_taskwide_dispatch_preserves_pending_approval_gate(
         .metadata_json["delivery"]
     )
     assert state["status"] == "stopped" and "approval" in state["reason"]
+
+
+def test_native_step_dispatch_and_resume_reuse_exact_approval_context(
+    session, project_id, tmp_path, monkeypatch
+):
+    from stackos import task_delivery
+    from stackos.db.models import ApprovalRequestStatus
+
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        run_plan_json={
+            "key": "approval-handoff",
+            "title": "Approval handoff",
+            "approvals": [
+                {"key": "fixture-check", "title": "Fixture check", "step_id": "check"},
+                {"key": "unrelated", "title": "Unrelated"},
+            ],
+            "steps": [{"id": "check", "title": "Check"}],
+        },
+    ).data
+    decision = {
+        "source_ref": "operator:original-message",
+        "accepted_scope": ["criterion-1"],
+        "target": "fixture:local",
+        "permitted_effects": ["read-fixture"],
+        "test_allowance": {"attempt_limit": 3, "attempts_used": 1, "seconds_used": 10},
+        "time_budget_seconds": 90,
+        "stop_conditions": ["scope changes", "allowance exhausted"],
+    }
+    approved = (
+        plans.update(
+            run_plan_id=plan.id,
+            approval_key="fixture-check",
+            approval_status=ApprovalRequestStatus.APPROVED,
+            decided_by="operator",
+            decision_json=decision,
+        )
+        .data.approval_requests[0]
+        .model_dump(mode="json")
+    )
+    started = plans.start(plan.id, project_id=project_id)
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="check")
+    calls = []
+
+    def launch(*args, **kwargs):
+        packet = json.loads(args[3])
+        calls.append(packet)
+        assert packet["workflow_step"]["approval_requests"] == [approved]
+        assert kwargs.get("resume_thread_id") == ("approval-session" if len(calls) > 1 else None)
+        return AgentRunResult(
+            0,
+            thread_id="approval-session",
+            result=generic_result("blocked" if len(calls) == 1 else "success"),
+        )
+
+    monkeypatch.setattr(task_delivery, "run_agent", launch)
+    scheduler = QueuedScheduler()
+    scope = {"task_key": f"workflow-{plan.id}", "run_plan_id": plan.id, "step_id": "check"}
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+    assert plans.get_step(plan.id, "check").status == "blocked"
+    # Explicit fixture recovery; the existing approval is neither reset nor re-requested.
+    plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="check")
+    submit(session, project_id, tmp_path, scheduler, **scope)
+    scheduler.run()
+    session.expire_all()
+    assert len(calls) == 2
+    assert plans.get(plan.id).status == "completed"
+    assert plans.get(plan.id).approval_requests[0].model_dump(mode="json") == approved
+    automatic = (
+        TrackerRepository(session)
+        .brief(project_id=project_id, ticket_key=f"workflow-{plan.id}-check")
+        .ticket.completion_evidence_json["automatic_delivery"]
+    )
+    assert automatic.get("repair_count", 0) == 0
+    assert automatic["attempts"][0]["delivery"]["result"]["status"] == "blocked"
 
 
 @pytest.mark.parametrize(
