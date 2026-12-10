@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import threading
 import weakref
+from _thread import LockType
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, ClassVar, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import null
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from sqlmodel import Session, col, select
 
@@ -17,7 +21,6 @@ from stackos.db.models import (
     Capability,
     Plugin,
     PluginSource,
-    Project,
     ProjectPlugin,
     Provider,
     Resource,
@@ -33,7 +36,12 @@ from stackos.plugins.manifest import (
 )
 from stackos.repositories.base import ConflictError, Envelope, NotFoundError
 from stackos.repositories.plugin_manifest_sync import sync_plugin_manifest
+from stackos.repositories.project_access import require_project
 from stackos.repositories.resources import ResourceOut
+
+# Fixed signed int64 key ("STKOSPLG") for cross-process PostgreSQL manifest sync.
+_BUILTIN_SYNC_ADVISORY_LOCK_KEY = 6004547380886096967
+_STRICT_OPT_IN_PLUGINS = frozenset({"finance"})
 
 
 def _utcnow() -> datetime:
@@ -162,6 +170,7 @@ class PluginRepository:
     _builtin_sync_generations: ClassVar[weakref.WeakKeyDictionary[Any, str]] = (
         weakref.WeakKeyDictionary()
     )
+    _builtin_sync_lock: ClassVar[LockType] = threading.Lock()
 
     def __init__(self, session: Session) -> None:
         self._s = session
@@ -172,18 +181,28 @@ class PluginRepository:
     def sync_builtin_plugins(self) -> None:
         """Idempotently upsert built-in plugin manifests into catalog tables."""
         snapshot = get_builtin_plugin_manifest_snapshot()
-        engine = self._s.get_bind()
-        if (
-            self._builtin_plugins_generation == snapshot.generation
-            or self._builtin_sync_generations.get(engine) == snapshot.generation
-        ):
-            self._builtin_plugins_generation = snapshot.generation
+        if self._builtin_plugins_generation == snapshot.generation:
             return
-        for manifest in snapshot.manifests:
-            self._sync_manifest(manifest)
-        self._s.commit()
-        self._builtin_plugins_generation = snapshot.generation
-        self._builtin_sync_generations[engine] = snapshot.generation
+        bind = self._s.get_bind()
+        engine = getattr(bind, "engine", bind)
+        with self._builtin_sync_lock:
+            if self._builtin_sync_generations.get(engine) == snapshot.generation:
+                self._builtin_plugins_generation = snapshot.generation
+                return
+            try:
+                connection = self._s.connection()
+                if connection.dialect.name == "postgresql":
+                    connection.exec_driver_sql(
+                        f"SELECT pg_advisory_xact_lock({_BUILTIN_SYNC_ADVISORY_LOCK_KEY})"
+                    )
+                for manifest in snapshot.manifests:
+                    self._sync_manifest(manifest)
+                self._s.commit()
+            except Exception:
+                self._s.rollback()
+                raise
+            self._builtin_plugins_generation = snapshot.generation
+            self._builtin_sync_generations[engine] = snapshot.generation
 
     def _sync_manifest(self, manifest: PluginManifest) -> None:
         sync_plugin_manifest(self._s, manifest)
@@ -194,6 +213,8 @@ class PluginRepository:
         project_id: int | None = None,
         compact: bool = False,
     ) -> list[PluginOut]:
+        if project_id is not None:
+            self._require_project(project_id)
         self.sync_builtin_plugins()
         enabled_by_plugin = self._enabled_map(project_id)
         rows = list(self._s.exec(select(Plugin)).all())
@@ -208,6 +229,8 @@ class PluginRepository:
         ]
 
     def get_plugin(self, slug: str, *, project_id: int | None = None) -> PluginOut:
+        if project_id is not None:
+            self._require_project(project_id)
         self.sync_builtin_plugins()
         row = self._get_plugin_row(slug)
         enabled = self._enabled_map(project_id).get(_required_id(row.id))
@@ -220,24 +243,48 @@ class PluginRepository:
         plugin_slug: str,
         config_json: dict[str, Any] | None = None,
     ) -> Envelope[ProjectPluginOut]:
-        self.sync_builtin_plugins()
         self._require_project(project_id)
+        self.sync_builtin_plugins()
         plugin = self._get_plugin_row(plugin_slug)
+        plugin_id = _required_id(plugin.id)
         row = self._s.exec(
             select(ProjectPlugin).where(
                 ProjectPlugin.project_id == project_id,
-                ProjectPlugin.plugin_id == plugin.id,
+                ProjectPlugin.plugin_id == plugin_id,
             )
         ).first()
         now = _utcnow()
         if row is None:
             row = ProjectPlugin(
                 project_id=project_id,
-                plugin_id=_required_id(plugin.id),
+                plugin_id=plugin_id,
                 enabled=True,
                 config_json=config_json,
                 enabled_at=now,
             )
+            self._s.add(row)
+            try:
+                self._s.commit()
+            except IntegrityError:
+                self._s.rollback()
+                self._require_project(project_id)
+                plugin = self._get_plugin_row(plugin_slug)
+                row = self._s.exec(
+                    select(ProjectPlugin).where(
+                        ProjectPlugin.project_id == project_id,
+                        ProjectPlugin.plugin_id == plugin_id,
+                    )
+                ).first()
+                if row is None:
+                    raise
+                row.enabled = True
+                if config_json is not None:
+                    row.config_json = {**(row.config_json or {}), **config_json}
+                row.enabled_at = now
+                row.disabled_at = None
+                row.updated_at = now
+                self._s.add(row)
+                self._s.commit()
         else:
             row.enabled = True
             if config_json is not None:
@@ -245,8 +292,8 @@ class PluginRepository:
             row.enabled_at = now
             row.disabled_at = None
             row.updated_at = now
-        self._s.add(row)
-        self._s.commit()
+            self._s.add(row)
+            self._s.commit()
         self._s.refresh(row)
         self._disabled_plugin_ids_cache.clear()
         return Envelope(data=self._project_plugin_out(row, plugin), project_id=project_id)
@@ -262,26 +309,59 @@ class PluginRepository:
         return dict(row.config_json or {}) if row else {}
 
     def disable(self, *, project_id: int, plugin_slug: str) -> Envelope[ProjectPluginOut]:
-        self.sync_builtin_plugins()
         self._require_project(project_id)
+        self.sync_builtin_plugins()
         plugin = self._get_plugin_row(plugin_slug)
+        plugin_id = _required_id(plugin.id)
         row = self._s.exec(
             select(ProjectPlugin).where(
                 ProjectPlugin.project_id == project_id,
-                ProjectPlugin.plugin_id == plugin.id,
+                ProjectPlugin.plugin_id == plugin_id,
             )
         ).first()
-        if row is None:
-            raise ConflictError(
-                "plugin is not enabled for project",
-                data={"project_id": project_id, "plugin_slug": plugin_slug},
-            )
         now = _utcnow()
-        row.enabled = False
-        row.disabled_at = now
-        row.updated_at = now
-        self._s.add(row)
-        self._s.commit()
+        if row is None:
+            if plugin.slug in _STRICT_OPT_IN_PLUGINS:
+                raise ConflictError(
+                    "plugin is not enabled for project",
+                    data={"project_id": project_id, "plugin_slug": plugin_slug},
+                )
+            row = ProjectPlugin(
+                project_id=project_id,
+                plugin_id=plugin_id,
+                enabled=False,
+                config_json=None,
+                enabled_at=None,
+                disabled_at=now,
+            )
+            # Bypass the column's Python-side default=_utcnow so INSERT stores NULL.
+            row.enabled_at = cast(Any, null())
+            self._s.add(row)
+            try:
+                self._s.commit()
+            except IntegrityError:
+                self._s.rollback()
+                self._require_project(project_id)
+                plugin = self._get_plugin_row(plugin_slug)
+                row = self._s.exec(
+                    select(ProjectPlugin).where(
+                        ProjectPlugin.project_id == project_id,
+                        ProjectPlugin.plugin_id == plugin_id,
+                    )
+                ).first()
+                if row is None:
+                    raise
+                row.enabled = False
+                row.disabled_at = now
+                row.updated_at = now
+                self._s.add(row)
+                self._s.commit()
+        else:
+            row.enabled = False
+            row.disabled_at = now
+            row.updated_at = now
+            self._s.add(row)
+            self._s.commit()
         self._s.refresh(row)
         self._disabled_plugin_ids_cache.clear()
         return Envelope(data=self._project_plugin_out(row, plugin), project_id=project_id)
@@ -461,8 +541,14 @@ class PluginRepository:
         plugin_slug: str | None = None,
         project_id: int | None = None,
     ) -> CatalogOut:
+        if project_id is not None:
+            self._require_project(project_id)
         self.sync_builtin_plugins()
-        plugins = [self.get_plugin(plugin_slug)] if plugin_slug else self.list_plugins()
+        plugins = (
+            [self.get_plugin(plugin_slug, project_id=project_id)]
+            if plugin_slug
+            else self.list_plugins(project_id=project_id)
+        )
         disabled_plugin_ids = self._disabled_plugin_ids(project_id)
         if disabled_plugin_ids:
             plugins = [plugin for plugin in plugins if plugin.id not in disabled_plugin_ids]
@@ -491,8 +577,7 @@ class PluginRepository:
         return CatalogOut(plugins=catalogs)
 
     def _require_project(self, project_id: int) -> None:
-        if self._s.get(Project, project_id) is None:
-            raise NotFoundError(f"project {project_id} not found")
+        require_project(self._s, project_id)
 
     def _get_plugin_row(self, slug: str) -> Plugin:
         row = self._s.exec(select(Plugin).where(Plugin.slug == slug)).first()
@@ -510,6 +595,7 @@ class PluginRepository:
     def _enabled_map(self, project_id: int | None) -> dict[int, bool | None]:
         if project_id is None:
             return {}
+        self._require_project(project_id)
         rows = self._s.exec(
             select(ProjectPlugin).where(ProjectPlugin.project_id == project_id)
         ).all()
@@ -518,6 +604,7 @@ class PluginRepository:
     def _disabled_plugin_ids(self, project_id: int | None) -> set[int]:
         if project_id is None:
             return set()
+        self._require_project(project_id)
         cached = self._disabled_plugin_ids_cache.get(project_id)
         if cached is not None:
             return cached

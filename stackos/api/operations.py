@@ -14,6 +14,7 @@ from sqlmodel import Session
 from stackos.api.deps import get_operation_registry, get_session, get_settings
 from stackos.config import Settings
 from stackos.logging import get_logger
+from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations.dispatcher import OperationDispatcher
 from stackos.operations.registry import OperationRegistry
 from stackos.operations.spec import OperationDescribeOut, OperationListOut
@@ -77,15 +78,17 @@ async def call_operation(
     if normalized_client_surface not in {"cli"}:
         normalized_client_surface = None
     auth_scope = getattr(request.state, "auth_scope", None)
-    if (
-        operation_name == "plugin.enable"
-        and str(auth_scope).startswith("ui-")
-        and "config_json" in payload.arguments
-    ):
-        return JSONResponse(
-            {"detail": "UI plugin enablement cannot change plugin configuration"},
-            status_code=403,
-        )
+    if operation_name == "plugin.enable" and "config_json" in payload.arguments:
+        if str(auth_scope).startswith("ui-"):
+            raise ToolNotGrantedError(
+                "UI plugin enablement cannot change plugin configuration",
+                data={"operation": operation_name, "auth_scope": auth_scope},
+            )
+        if auth_scope == "verified-user":
+            raise ToolNotGrantedError(
+                "verified user plugin enablement cannot change plugin configuration",
+                data={"operation": operation_name, "auth_scope": auth_scope},
+            )
     if operation_name == "localAgentChat.createMessage" and str(auth_scope).startswith("ui-"):
         # Validate the browser-owned intent before a possible generic replay.
         from stackos.operations.communications import (
@@ -142,9 +145,17 @@ async def call_operation(
                 and auth_scope == "daemon-admin"
             )
             or (
-                spec.name == "plugin.enable"
+                settings.process_role == "standalone"
+                and spec.name == "plugin.enable"
                 and spec.grant_policy == "local-admin-plugin-write"
                 and spec.surfaces.rest.browser_safe
+            )
+            or (
+                settings.process_role == "standalone"
+                and spec.name == "plugin.disable"
+                and spec.grant_policy == "local-admin-plugin-write"
+                and not spec.surfaces.rest.browser_safe
+                and auth_scope == "daemon-admin"
             )
             or (
                 spec.name == "project.reconcileFileOwnership"

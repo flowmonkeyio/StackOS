@@ -164,6 +164,7 @@ _SCALAR_KEEP_FIELDS = frozenset(
         "body_preview",
         "cron_expr",
         "enabled",
+        "enabled_for_project",
         "grant_policy",
         "kind",
         "monthly_budget_usd",

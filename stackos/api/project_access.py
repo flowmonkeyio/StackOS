@@ -12,6 +12,7 @@ from sqlmodel import Session
 from stackos.config import Settings
 from stackos.repositories.base import RepositoryError
 from stackos.repositories.project_access import (
+    PLUGIN_ACTIVATION_OPERATIONS,
     PROJECT_PREPARATION_OPERATIONS,
     authorize_project_refs,
     require_project,
@@ -41,6 +42,9 @@ _FILE_READ = re.compile(
 )
 _FILE_UPLOAD = re.compile(r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)/files/upload")
 _ARTIFACT_READ = re.compile(r"/api/v1/artifacts(?:/(?P<artifact_id>[1-9][0-9]*))?")
+_CATALOG_READ = re.compile(
+    r"/api/v1/(?:plugins(?:/[^/]+)?|catalog(?:/[^/]+)?|capabilities|providers|actions(?:/[^/]+)?)"
+)
 
 
 def bind_user_session(session: Session, request: Request, settings: Settings) -> None:
@@ -109,6 +113,11 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         # Existing setup and direct/step action policies, with no admin bypass.
         # secret.set remains MCP-only and computer credentials remain restricted.
         return
+    if method == "POST" and path in {
+        f"/api/v1/operations/{name}/call" for name in PLUGIN_ACTIVATION_OPERATIONS
+    }:
+        # Verified-owner plugin activation; dispatcher/permissions own grants and config_json fence.
+        return
     # The dispatcher checks the exact operation and its persisted identifiers;
     # verified login never creates local-admin or general mutation authority.
     if (
@@ -119,12 +128,14 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         is not None
     ):
         return
+    catalog_match = _CATALOG_READ.fullmatch(path) if method in {"GET", "HEAD"} else None
     match = (
         (
             _PROJECT_READ.fullmatch(path)
             or _CHILD_READ.fullmatch(path)
             or _FILE_READ.fullmatch(path)
             or _ARTIFACT_READ.fullmatch(path)
+            or catalog_match
         )
         if method in {"GET", "HEAD"}
         else None
@@ -138,6 +149,8 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         for key in request.query_params:
             if key.endswith("_id") and len(request.query_params.getlist(key)) != 1:
                 raise HTTPException(422, {"code": "ambiguous_identifier"})
+        if catalog_match is not None and "project_id" not in request.query_params:
+            raise HTTPException(403, {"code": "project_access_denied"})
         values.update({key: value for key, value in match.groupdict().items() if value is not None})
         authorize_project_refs(session, values)
     except RepositoryError as exc:

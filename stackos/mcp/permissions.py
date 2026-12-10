@@ -792,6 +792,32 @@ def _check_run_plan_dynamic_grant(tool_name: str, ctx: Any, parsed_arguments: An
         )
 
 
+def _reject_plugin_enable_config_json(parsed_arguments: Any) -> None:
+    if parsed_arguments is None:
+        raise ToolNotGrantedError(
+            "verified user plugin enablement requires validated arguments without config_json"
+        )
+    if isinstance(parsed_arguments, dict):
+        if "config_json" in parsed_arguments:
+            raise ToolNotGrantedError(
+                "verified user plugin enablement cannot change plugin configuration"
+            )
+        return
+    model_fields_set = getattr(parsed_arguments, "model_fields_set", None)
+    if isinstance(model_fields_set, set | frozenset):
+        if (
+            "config_json" in model_fields_set
+            or getattr(parsed_arguments, "config_json", None) is not None
+        ):
+            raise ToolNotGrantedError(
+                "verified user plugin enablement cannot change plugin configuration"
+            )
+        return
+    raise ToolNotGrantedError(
+        "verified user plugin enablement requires validated arguments without config_json"
+    )
+
+
 def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = None) -> None:
     """Context-aware grant check used by the MCP dispatcher.
 
@@ -799,9 +825,28 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     generic mutation tools so a stored run plan, not agent discretion, defines
     what can be called.
     """
-    if tool_name == "tracker.updateTaskContent":
-        from stackos.repositories.project_access import user_principal
+    from stackos.repositories.project_access import PLUGIN_ACTIVATION_OPERATIONS, user_principal
 
+    if tool_name in PLUGIN_ACTIVATION_OPERATIONS and ctx.principal is not None:
+        settings = ctx.extras.get("settings")
+        principal = user_principal(ctx.session)
+        if (
+            principal is None
+            or ctx.principal != principal
+            or settings is None
+            or settings.process_role != "server"
+            or settings.environment_id != principal.environment_id
+            or ctx.extras.get("surface") != "rest"
+            or ctx.extras.get("auth_scope") != "verified-user"
+            or ctx.run_token is not None
+            or getattr(ctx, "run", None) is not None
+            or ctx.session.info.get("local_runtime_connection_id") is not None
+        ):
+            raise ToolNotGrantedError("plugin activation requires direct verified owner authority")
+        if tool_name == "plugin.enable":
+            _reject_plugin_enable_config_json(parsed_arguments)
+        return
+    if tool_name == "tracker.updateTaskContent":
         settings = ctx.extras.get("settings")
         principal = user_principal(ctx.session)
         if (

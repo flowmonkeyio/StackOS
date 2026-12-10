@@ -500,6 +500,9 @@ class ResourceRepository:
     def _disabled_plugin_ids(self, project_id: int | None) -> set[int]:
         if project_id is None:
             return set()
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._s, project_id)
         return {
             row.plugin_id
             for row in self._s.exec(

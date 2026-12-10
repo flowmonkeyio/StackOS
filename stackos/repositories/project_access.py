@@ -202,6 +202,7 @@ PROJECT_PREPARATION_OPERATIONS = frozenset(
         "action.execute",
     }
 )
+PLUGIN_ACTIVATION_OPERATIONS = frozenset({"plugin.enable", "plugin.disable"})
 _PROJECT_OPERATIONS = PROJECT_PREPARATION_OPERATIONS | {
     "tracker.updateTaskContent",
     "tracker.updateTaskPriority",
@@ -397,6 +398,15 @@ def authorize_operation(
         return authorize_project_refs(
             session, {k: v for k, v in values.items() if k != "connection_id"}, run=run
         )
+    if name in PLUGIN_ACTIVATION_OPERATIONS:
+        if run is not None or values.get("run_token") is not None:
+            raise ToolNotGrantedError(
+                "plugin activation requires direct verified owner authority without a run token"
+            )
+        project_id = authorize_project_refs(session, values)
+        if values.get("repo_root") is not None:
+            raise ToolNotGrantedError("repo_root is local-only; use the server project catalog")
+        return project_id
     if name in {
         "operation.list",
         "operation.describe",
