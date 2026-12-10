@@ -378,10 +378,10 @@ def _run_cold_start_sync_with_advisory_lock(
 ) -> list[Any]:
     """Run concurrent cold-start catalog/sync tasks while holding the PG advisory lock.
 
-    Always aborts the start barrier and releases/closes the held advisory lock
-    inside the executor lifetime BEFORE ``ThreadPoolExecutor.__exit__`` waits
-    for workers, so a failed waiter observation or early worker error never
-    deadlocks teardown.
+    Always releases/closes the held advisory lock inside the executor lifetime
+    BEFORE ``ThreadPoolExecutor.__exit__`` waits for workers, and aborts the
+    start barrier on failure paths only so a draining barrier on a valid
+    success schedule never raises ``BrokenBarrierError``.
     """
     assert cold_tasks, "cold_tasks must be non-empty"
     start_barrier = threading.Barrier(len(cold_tasks))
@@ -404,21 +404,26 @@ def _run_cold_start_sync_with_advisory_lock(
     try:
         with ThreadPoolExecutor(max_workers=len(cold_tasks)) as pool:
             try:
-                futures = [pool.submit(task, start_barrier) for task in cold_tasks]
-                wait_for_waiters()
+                try:
+                    futures = [pool.submit(task, start_barrier) for task in cold_tasks]
+                    wait_for_waiters()
+                except BaseException as exc:
+                    primary_exc = exc
+                    start_barrier.abort()
+                    raise
+                finally:
+                    _release_once(suppress_errors=primary_exc is not None)
+                return [fut.result(timeout=result_timeout) for fut in futures]
             except BaseException as exc:
-                primary_exc = exc
-                raise
-            finally:
+                if primary_exc is None:
+                    primary_exc = exc
                 start_barrier.abort()
-                _release_once(suppress_errors=primary_exc is not None)
-            return [fut.result(timeout=result_timeout) for fut in futures]
+                raise
     except BaseException as exc:
         if primary_exc is None:
             primary_exc = exc
         raise
     finally:
-        start_barrier.abort()
         _release_once(suppress_errors=primary_exc is not None)
 
 
@@ -1677,3 +1682,108 @@ def test_cold_start_advisory_lock_releases_before_executor_join_on_failure() -> 
             cold_tasks=[lambda barrier: barrier.wait(timeout=15.0)],
         )
     assert secondary_released.is_set()
+
+
+def test_cold_start_advisory_lock_does_not_abort_draining_barrier_on_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression for F2: successful waiter observation must never break a draining barrier.
+
+    Reproduces the valid scheduling window where two workers have already passed
+    ``start_barrier.wait()`` and reached the PostgreSQL advisory lock (so
+    ``wait_for_waiters`` succeeds), while a third notified barrier waiter has
+    not yet reacquired ``Barrier._cond`` to check ``_state < 0``.
+    """
+    lock_released = threading.Event()
+    delayed_in_barrier = threading.Event()
+    delayed_notified = threading.Event()
+    allow_delayed_resume = threading.Event()
+    delayed_tid_box: list[int | None] = [None]
+    barrier_box: list[threading.Barrier] = []
+    ready_lock = threading.Lock()
+    lock_waiters = 0
+    two_waiters_ready = threading.Event()
+    release_count = 0
+
+    class _DelayedNotifiedBarrier(threading.Barrier):
+        def __init__(self, parties: int, action: Any = None, timeout: float | None = None) -> None:
+            super().__init__(parties, action=action, timeout=timeout)
+            barrier_box.append(self)
+
+        def _wait(self, timeout: float | None) -> None:
+            if threading.current_thread().ident == delayed_tid_box[0]:
+                delayed_in_barrier.set()
+                cond: Any = self._cond  # type: ignore[attr-defined]
+                if not cond.wait_for(lambda: self._state != 0, timeout):  # type: ignore[attr-defined]
+                    self._break()  # type: ignore[attr-defined]
+                    raise threading.BrokenBarrierError
+                # Park between notify_all() wake and the post-wait _state < 0 check.
+                cond.release()
+                try:
+                    delayed_notified.set()
+                    assert allow_delayed_resume.wait(timeout=5.0), (
+                        "delayed barrier waiter was not resumed"
+                    )
+                finally:
+                    cond.acquire()
+                if self._state < 0:  # type: ignore[attr-defined]
+                    raise threading.BrokenBarrierError
+                assert self._state == 1  # type: ignore[attr-defined]
+                return
+            super()._wait(timeout)  # type: ignore[misc]
+
+    monkeypatch.setattr(threading, "Barrier", _DelayedNotifiedBarrier)
+
+    def acquire_lock() -> None:
+        lock_released.clear()
+
+    def release_lock() -> None:
+        nonlocal release_count
+        release_count += 1
+        lock_released.set()
+        allow_delayed_resume.set()
+
+    def make_fast_worker(value: str) -> Callable[[threading.Barrier], str]:
+        def _worker(barrier: threading.Barrier) -> str:
+            assert delayed_in_barrier.wait(timeout=5.0)
+            barrier.wait(timeout=5.0)
+            nonlocal lock_waiters
+            with ready_lock:
+                lock_waiters += 1
+                if lock_waiters >= 2:
+                    two_waiters_ready.set()
+            assert lock_released.wait(timeout=5.0)
+            return value
+
+        return _worker
+
+    def delayed_worker(barrier: threading.Barrier) -> str:
+        delayed_tid_box[0] = threading.current_thread().ident
+        barrier.wait(timeout=5.0)
+        assert lock_released.wait(timeout=5.0)
+        return "delayed_ok"
+
+    def wait_for_waiters() -> None:
+        assert two_waiters_ready.wait(timeout=5.0)
+        assert delayed_notified.wait(timeout=5.0)
+
+    try:
+        results = _run_cold_start_sync_with_advisory_lock(
+            acquire_lock=acquire_lock,
+            release_lock=release_lock,
+            wait_for_waiters=wait_for_waiters,
+            cold_tasks=[
+                delayed_worker,
+                make_fast_worker("catalog_ok"),
+                make_fast_worker("synced"),
+            ],
+            result_timeout=10.0,
+        )
+    finally:
+        allow_delayed_resume.set()
+        lock_released.set()
+
+    assert results == ["delayed_ok", "catalog_ok", "synced"]
+    assert release_count == 1
+    assert len(barrier_box) == 1
+    assert not barrier_box[0].broken
