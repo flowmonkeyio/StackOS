@@ -17,6 +17,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.browser_contracts import (
     BrowserProfileCreateInput,
     BrowserProfileListInput,
@@ -359,6 +360,7 @@ def operation_specs():
                 "Server calls return profile/session metadata only; native state is unavailable.",
                 "Connected native clients inspect and execute locally; no server browser fallback.",
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         )
         for name, summary, input_model, output_model, handler, mutating in definitions
     ]

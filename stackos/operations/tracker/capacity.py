@@ -11,6 +11,7 @@ from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -129,6 +130,7 @@ def operation_specs() -> list[OperationSpec]:
             handler=handler,
             mutating=mutating,
             grant_policy="local-admin-console-write" if mutating else "local-admin-console-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=False),
                 rest=OperationSurface(

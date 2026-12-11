@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel import col, select
 
@@ -187,8 +187,38 @@ def board_request_sha256(
     return hashlib.sha256(json.dumps(intent, sort_keys=True).encode()).hexdigest()
 
 
+_TRACKER_PROJECT_LOCK_NAMESPACE = 0x53544B54  # "STKT"
+
+
+def _tracker_project_lock_key(project_id: int) -> int:
+    return int.from_bytes(
+        hashlib.blake2b(f"tracker-project:{project_id}".encode(), digest_size=4).digest(),
+        "big",
+        signed=True,
+    )
+
+
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
+
+    def _lock_project_write(self, project_id: int) -> None:
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._target, project_id)
+        if self._s.in_transaction():
+            self._s.rollback()
+        connection = self._s.connection()
+        if connection.dialect.name == "postgresql":
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:key AS integer))"),
+                {
+                    "ns": _TRACKER_PROJECT_LOCK_NAMESPACE,
+                    "key": _tracker_project_lock_key(project_id),
+                },
+            )
+        else:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        self._s.expire_all()
 
     def create_task(
         self,
@@ -565,13 +595,8 @@ class TrackerMutationMixin:
             else "tracker.reorderTask"
         )
         try:
-            # Reserve the writer before reading status, anchors or retry receipts.
-            connection = self._s.connection()
-            if connection.dialect.name == "postgresql":
-                connection.exec_driver_sql("LOCK TABLE tracker_tasks IN SHARE ROW EXCLUSIVE MODE")
-            else:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-            self._s.expire_all()
+            # Reserve the writer per project before reading status, anchors or retry receipts.
+            self._lock_project_write(project_id)
             ProjectRepository(self._target).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:
@@ -800,14 +825,9 @@ class TrackerMutationMixin:
         )
         operation = "tracker.updateTaskContent"
         try:
-            # Reserve before reading the task, revision or receipt, including
+            # Reserve per project before reading the task, revision or receipt, including
             # absent intent keys. Release with the existing commit/rollback.
-            connection = self._s.connection()
-            if connection.dialect.name == "postgresql":
-                connection.exec_driver_sql("LOCK TABLE tracker_tasks IN SHARE ROW EXCLUSIVE MODE")
-            else:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-            self._s.expire_all()
+            self._lock_project_write(project_id)
             ProjectRepository(self._target).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:

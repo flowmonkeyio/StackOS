@@ -6,6 +6,7 @@ from typing import Any
 
 from stackos.mcp.contract import WriteEnvelope
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -159,6 +160,7 @@ def operation_specs() -> list[OperationSpec]:
                     "Global scope is local-admin only over active projects without pending cleanup."
                 ),
                 examples=(OperationExample(title="Read active tasks", arguments=args),),
+                server_access=ServerAccessPolicy(mode="standalone_only"),
             )
             for name, model, handler, grant, args in (
                 (
@@ -225,6 +227,7 @@ def operation_specs() -> list[OperationSpec]:
                         },
                     ),
                 ),
+                server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
             )
             for name, summary, model, handler, example in (
                 (
@@ -337,6 +340,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="tracker.startDelivery",
@@ -530,6 +534,12 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(
+                mode="direct_owner_only",
+                forbid_run_token=True,
+                require_direct_rest=True,
+                require_connection_id=True,
+            ),
         ),
         operation_spec(
             name="tracker.agentStats",
@@ -569,6 +579,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="tracker.agentStatsAll",
@@ -607,6 +618,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="tracker.ticketCounts",
@@ -623,6 +635,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(
                 OperationExample(title="Count project tickets", arguments={"project_id": 1}),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="tracker.ticketCountsAll",
@@ -641,6 +654,7 @@ def operation_specs() -> list[OperationSpec]:
                     title="Count active-project tickets", arguments={"is_active": True}
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _read_spec(
             name="tracker.status",
@@ -650,6 +664,7 @@ def operation_specs() -> list[OperationSpec]:
             handler=tracker_status,
             purpose="Use this as the cheapest tracker health and progress check.",
             examples=(OperationExample(title="Get tracker status", arguments={"project_id": 1}),),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.get",
@@ -732,6 +747,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.next",
@@ -741,6 +757,7 @@ def operation_specs() -> list[OperationSpec]:
             handler=tracker_next,
             purpose="Use this before picking work so the agent does not invent the next ticket.",
             examples=(OperationExample(title="List next work", arguments={"project_id": 1}),),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.blockers",
@@ -755,6 +772,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "response_mode": "compact"},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.brief",
@@ -776,6 +794,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.why",
@@ -790,6 +809,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "ticket_key": "workflow-7-deliver"},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.execute",
@@ -807,6 +827,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "ticket_key": "manual-comms-send"},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _read_spec(
             name="tracker.verify",
@@ -821,6 +842,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "ticket_key": "manual-comms-send"},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _read_spec(
             name="tracker.history",
@@ -835,6 +857,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "limit": 20, "response_mode": "compact"},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.taskActivity",
@@ -852,6 +875,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "task_key": "manual-work", "limit": 50},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.taskResults",
@@ -874,6 +898,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.changed",
@@ -893,6 +918,7 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "since_rev": 120, "limit": 50},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _read_spec(
             name="tracker.search",
@@ -911,6 +937,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.createTask",
@@ -930,6 +957,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.createTicket",
@@ -978,6 +1006,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.updateTask",
@@ -998,6 +1027,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="tracker.updateTaskContent",
@@ -1046,6 +1076,13 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(
+                mode="direct_owner_only",
+                forbid_run_token=True,
+                require_direct_rest=True,
+                server_only_direct_owner=True,
+                direct_owner_subject="task content",
+            ),
         ),
         _write_spec(
             name="tracker.rejectTask",
@@ -1080,6 +1117,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.reopen",
@@ -1113,6 +1151,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _write_spec(
             name="tracker.updateTicket",
@@ -1212,6 +1251,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.patch",
@@ -1231,6 +1271,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         _write_spec(
             name="tracker.pick",
@@ -1248,6 +1289,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _write_spec(
             name="tracker.release",
@@ -1264,6 +1306,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         _write_spec(
             name="tracker.linkRunPlan",
@@ -1283,6 +1326,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

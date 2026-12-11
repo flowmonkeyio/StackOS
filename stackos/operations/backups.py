@@ -16,6 +16,7 @@ from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationResponsePolicy,
     OperationSpec,
@@ -192,6 +193,10 @@ def operation_specs() -> list[OperationSpec]:
                 handler=handler,
                 mutating=mutating,
                 grant_policy="local-admin-backup-write" if mutating else "local-admin-backup-read",
+                server_access=ServerAccessPolicy(
+                    mode="standalone_only",
+                    allow_backup_structured_error=True,
+                ),
                 surfaces=OperationSurfaces(
                     mcp=OperationSurface(
                         enabled=False, notes="Local filesystem backup controls are operator-only."

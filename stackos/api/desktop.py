@@ -32,12 +32,11 @@ async def native_availability(request: Request) -> StreamingResponse:
             poll_ctx = base_ctx.with_session(session)
             with bind_execution_context(poll_ctx):
                 # Middleware authenticated this exact credential; retain its scope.
-                from stackos.db.models import LocalRuntimeConnection
-
-                row = session.get(LocalRuntimeConnection, connection_id)
+                row = LocalRuntimeConnectionRepository(poll_ctx).resolve_authenticated_connection(
+                    connection_id
+                )
                 if row is None:
                     raise HTTPException(401, "Computer authorization unavailable")
-                LocalRuntimeConnectionRepository(poll_ctx).owned(row.project_id, connection_id)
     elif scope != "daemon-admin":
         raise HTTPException(403, "Native desktop availability requires daemon authentication.")
     runtime: WorkflowScheduleRuntime = request.app.state.workflow_schedules

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -142,6 +143,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="ingressEndpoint.refresh",
@@ -173,6 +175,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-setup-write",
             mutating=True,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="ingressEndpoint.routes",
@@ -193,6 +196,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List routes", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="ingressEndpoint.sync",
@@ -219,6 +223,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Sync routes", arguments={"project_id": 1}),),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="ingressEndpoint.confirmManualUpdate",
@@ -265,6 +270,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="local-admin-auth-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="ingressEndpoint.status",
@@ -285,6 +291,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Ingress status", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationProfile.upsert",
@@ -350,6 +357,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationProfile.get",
@@ -373,6 +381,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationProfile.list",
@@ -393,6 +402,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List profiles", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationProfile.accountUsage",
@@ -425,6 +435,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationSurface.upsert",
@@ -464,6 +475,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationSurface.list",
@@ -488,6 +500,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationContact.upsert",
@@ -522,6 +535,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationContact.list",
@@ -541,6 +555,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List contacts", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationMembership.upsert",
@@ -576,6 +591,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationMembership.list",
@@ -597,6 +613,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List memberships", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationTarget.upsert",
@@ -628,6 +645,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationTarget.list",
@@ -646,6 +664,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List targets", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationTarget.resolve",
@@ -680,6 +699,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationRoute.upsert",
@@ -710,6 +730,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationRoute.list",
@@ -729,6 +750,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List routes", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communicationContext.query",
@@ -764,5 +786,6 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]

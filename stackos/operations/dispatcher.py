@@ -12,11 +12,9 @@ from typing import Any, Literal, cast, get_origin
 
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import delete
 from sqlmodel import Session
 
 from stackos.config import Settings
-from stackos.db.models import IdempotencyKey
 from stackos.execution_context import (
     ExecutionContext,
     bind_execution_context,
@@ -280,6 +278,14 @@ class OperationDispatcher:
                     if run_project_id is not None:
                         seen = _find_mismatched_project_id(payload, run_project_id)
                         if seen is not None:
+                            ctx.session.rollback()
+                            if (
+                                spec.idempotency_policy == "dispatcher"
+                                and not spec.read_only
+                                and ctx.idempotency_key is not None
+                                and ctx.project_id is not None
+                            ):
+                                self._idempotency_forget(spec.name, ctx)
                             if ctx.principal is not None:
                                 raise NotFoundError("project or child not found")
                             raise ToolNotGrantedError(
@@ -378,15 +384,12 @@ class OperationDispatcher:
     def _idempotency_forget(self, operation_name: str, ctx: Any) -> None:
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
-        ctx.session.rollback()
-        ctx.session.exec(
-            delete(IdempotencyKey).where(
-                cast(Any, IdempotencyKey.project_id) == ctx.project_id,
-                cast(Any, IdempotencyKey.tool_name) == operation_name,
-                cast(Any, IdempotencyKey.idempotency_key) == ctx.idempotency_key,
-            )
+        IdempotencyKeyRepository(context_target(ctx)).forget(
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            tool_name=operation_name,
+            key=ctx.idempotency_key,
         )
-        ctx.session.commit()
 
     def _idempotency_record(
         self,
@@ -511,4 +514,9 @@ def is_write_envelope(tp: Any) -> bool:
         return False
 
 
-__all__ = ["OperationDispatchResult", "OperationDispatcher", "is_write_envelope"]
+__all__ = [
+    "OperationDispatchResult",
+    "OperationDispatcher",
+    "_operation_request_digest",
+    "is_write_envelope",
+]

@@ -428,7 +428,10 @@ class ProjectCleanupService:
 
     def _handoff_shared_files(self, project_id: int) -> None:
         """Keep verified custody on surviving references in the final purge transaction."""
-        artifacts = self.session.exec(select(Artifact)).all()
+        from stackos.repositories.resources import ArtifactRepository
+
+        artifact_repo = ArtifactRepository(self._target)
+        artifacts = artifact_repo.list_for_project_cleanup_scope(project_id)
         surviving = [a for a in artifacts if a.project_id != project_id]
         references: dict[int, set[Path]] = {}
         for artifact in surviving:
@@ -442,11 +445,7 @@ class ProjectCleanupService:
             if public is not None:
                 refs.add(public)
             references[artifact.id] = refs
-        for pin in self.session.exec(
-            select(DurableActionArtifact)
-            .join(DurableActionJob)
-            .where(DurableActionJob.project_id != project_id)
-        ).all():
+        for pin in artifact_repo.list_surviving_durable_pins(project_id):
             path = self._reference_path(pin.artifact_uri)
             if path is not None and pin.artifact_id in references:
                 references[pin.artifact_id].add(path)
@@ -506,8 +505,10 @@ class ProjectCleanupService:
 
     def _clean_files(self, project_id: int) -> int:
         from stackos.plugins.builtin_finance import FinanceConsole
+        from stackos.repositories.resources import ArtifactRepository
 
-        artifacts = self.session.exec(select(Artifact)).all()
+        artifact_repo = ArtifactRepository(self._target)
+        artifacts = artifact_repo.list_for_project_cleanup_scope(project_id)
         protected = {
             path
             for a in artifacts
@@ -521,11 +522,7 @@ class ProjectCleanupService:
             for custody in self._custodies(a)
             if (path := self._managed_path(custody)) is not None
         )
-        for pin in self.session.exec(
-            select(DurableActionArtifact)
-            .join(DurableActionJob)
-            .where(DurableActionJob.project_id != project_id)
-        ).all():
+        for pin in artifact_repo.list_surviving_durable_pins(project_id):
             path = self._reference_path(pin.artifact_uri)
             if path is not None:
                 protected.add(path)

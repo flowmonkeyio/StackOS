@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.run_plans.handlers import (
     run_plan_abort,
     run_plan_check_consistency,
@@ -92,6 +93,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.create",
@@ -141,6 +143,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-bootstrap-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.start",
@@ -177,6 +180,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-bootstrap-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.get",
@@ -203,6 +207,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Fetch a run plan", arguments={"run_plan_id": 42}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.getStep",
@@ -242,6 +247,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.checkConsistency",
@@ -272,6 +278,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.recover",
@@ -318,6 +325,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="runPlan.reopen",
@@ -362,6 +370,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="runPlan.list",
@@ -391,6 +400,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.update",
@@ -431,6 +441,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.abort",
@@ -474,6 +485,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.claimStep",
@@ -509,6 +521,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="run-plan-controller",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="runPlan.recordStep",
@@ -553,6 +566,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="run-plan-controller",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

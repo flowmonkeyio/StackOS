@@ -3,6 +3,7 @@
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -60,5 +61,6 @@ def operation_specs() -> list[OperationSpec]:
                     "Connection lifetime is the transport; JSON compact/ack cannot represent it."
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         )
     ]

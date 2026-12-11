@@ -15,6 +15,7 @@ from stackos.action_output_contract import (
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -113,6 +114,7 @@ def operation_specs() -> list[OperationSpec]:
                     "schema.get is called only when the agent explicitly needs the full schema"
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="public_contract"),
         )
     ]
 

@@ -11,6 +11,7 @@ from stackos.agents.schema import AgentPresetSpec, AgentProjectAdaptationSpec
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.skill_presets import (
     ResolvedWorkflowSkillPresetOut,
     UnresolvedWorkflowSkillPresetOut,
@@ -396,6 +397,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="agentPreset.describe",
@@ -438,6 +440,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="agentPreset.resolveForWorkflow",
@@ -500,6 +503,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

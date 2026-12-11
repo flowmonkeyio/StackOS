@@ -19,6 +19,7 @@ from stackos.api.errors import (
     RequestIdMiddleware,
     register_error_handlers,
 )
+from stackos.api.files import router as files_router
 from stackos.api.health import router as health_router
 from stackos.api.hubspot_ingress import router as hubspot_ingress_router
 from stackos.api.meta import router as meta_router
@@ -67,8 +68,9 @@ def register_routers(app: FastAPI) -> None:
     app.include_router(plugins_router)
     # StackOS action audit discovery.
     app.include_router(actions_router)
-    # Generic StackOS resources/artifacts.
+    # Generic StackOS resources/artifacts and managed project files.
     app.include_router(resources_router)
+    app.include_router(files_router)
     # Provider ingress that validates provider-signed secrets before writes.
     app.include_router(slack_ingress_router)
     app.include_router(hubspot_ingress_router)

@@ -371,6 +371,69 @@ class CredentialStatusMixin:
         ).all()
         return [row.scope for row in rows]
 
+    def list_provider_account_ids(self, credential_id: int) -> list[str]:
+        """Return non-empty provider account identifiers bound to one credential."""
+        credential = (
+            self._s.get(Credential, credential_id)
+            if type(credential_id) is int and 0 < credential_id <= 2**31 - 1
+            else None
+        )
+        require_account_owner(self._target, credential)
+        accounts = self._s.exec(
+            select(CredentialAccount).where(col(CredentialAccount.credential_id) == credential_id)
+        ).all()
+        return [
+            str(account.provider_account_id).strip()
+            for account in accounts
+            if account.provider_account_id is not None and str(account.provider_account_id).strip()
+        ]
+
+    def inspect_profile_account_binding(
+        self,
+        *,
+        project_id: int,
+        provider_key: str,
+        credential_ref: str,
+    ) -> tuple[str, str]:
+        """Return ``(binding_state, repair_message)`` for one profile's Account ref."""
+        self._require_project(project_id)
+        credential = self._s.exec(
+            select(Credential).where(
+                account_owner_filter(self._target),
+                col(Credential.credential_ref) == credential_ref,
+            )
+        ).first()
+        if credential is None:
+            return (
+                "missing_account",
+                "The selected Account no longer exists. Select another Account.",
+            )
+        if credential.provider_key != provider_key:
+            return (
+                "provider_mismatch",
+                "The selected Account belongs to a different provider.",
+            )
+        if credential.revoked_at is not None or credential.integration_credential_id is None:
+            return (
+                "missing_account",
+                "The selected Account is revoked. Select another Account.",
+            )
+        if credential.status != "connected":
+            return (
+                "not_connected",
+                "Reconnect or test the selected Account before using this profile.",
+            )
+        assert credential.id is not None
+        attachment = self._s.exec(
+            select(ProjectCredential).where(
+                col(ProjectCredential.project_id) == project_id,
+                col(ProjectCredential.credential_id) == credential.id,
+            )
+        ).first()
+        if attachment is None:
+            return ("unattached", "Attach the selected Account to this project.")
+        return ("ready", "")
+
     def _safe_config(self, config_json: dict[str, Any] | None) -> dict[str, Any] | None:
         if config_json is None:
             return None

@@ -639,7 +639,7 @@ class ActionExecutionMixin:
             credential_ref=resolved_ref,
         )
         if manifest.enforce_budget and manifest.budget_kind and estimated_cost_cents:
-            IntegrationBudgetRepository(self._target).record_call(
+            IntegrationBudgetRepository(self._target).check_budget(
                 project_id=project_id,
                 kind=manifest.budget_kind,
                 cost_usd=estimated_cost_cents / 100,
@@ -651,6 +651,12 @@ class ActionExecutionMixin:
                 secret_ref=secret_ref,
             ),
         )
+        if manifest.enforce_budget and manifest.budget_kind and estimated_cost_cents:
+            IntegrationBudgetRepository(self._target).record_call(
+                project_id=project_id,
+                kind=manifest.budget_kind,
+                cost_usd=estimated_cost_cents / 100,
+            )
         refs = ProviderObjectReferenceRepository(self._target, project_id=project_id)
 
         def redact_output(value: Any) -> Any:

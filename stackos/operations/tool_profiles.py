@@ -12,6 +12,7 @@ from stackos.communications import merged_provider_profile
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -475,6 +476,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         )
     ]
 

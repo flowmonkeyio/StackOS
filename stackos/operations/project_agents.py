@@ -22,6 +22,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -201,6 +202,7 @@ def operation_specs() -> list[OperationSpec]:
                 idempotency_policy="handler",
                 category="agents",
                 grant_policy="local-admin-console-write" if write else "local-admin-console-read",
+                server_access=ServerAccessPolicy(mode="standalone_only"),
                 purpose=(
                     "Manage native source files without an editable DB prompt copy "
                     "or execution on save."

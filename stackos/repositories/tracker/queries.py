@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date
 from typing import (
     Any,
@@ -11,7 +11,7 @@ from typing import (
     overload,
 )
 
-from sqlalchemy import func, or_, true
+from sqlalchemy import and_, false, func, or_, true
 from sqlalchemy import select as sa_select
 from sqlmodel import (
     col,
@@ -78,6 +78,7 @@ from stackos.repositories.tracker.schema import (
     TrackerTicketCountsOut,
     TrackerTicketOut,
     TrackerTicketSummaryOut,
+    TrackerUsageDemand,
     TrackerVerifyOut,
     TrackerWorkflowHandoffOut,
     WorkDurationOut,
@@ -1996,6 +1997,177 @@ class TrackerQueryMixin:
         if not failed:
             return ["Ticket is verification-ready. Mark complete after final human/agent review."]
         return [str(item["detail"]) for item in failed]
+
+    def default_tracker_revisions(self, project_ids: Sequence[int]) -> dict[int, int]:
+        """Return default-tracker revision numbers for authorized projects."""
+        from stackos.repositories.project_access import project_owner_filter
+
+        if not project_ids:
+            return {}
+        return dict(
+            self._s.exec(
+                select(TaskTracker.project_id, TaskTracker.rev)
+                .join(Project, col(TaskTracker.project_id) == col(Project.id))
+                .where(
+                    project_owner_filter(self._target),
+                    TaskTracker.key == DEFAULT_TRACKER_KEY,
+                    col(TaskTracker.project_id).in_(project_ids),
+                )
+            ).all()
+        )
+
+    def resolve_ui_demand_ids(self, demand: TrackerUsageDemand) -> tuple[set[int], set[int]]:
+        """Resolve task and ticket IDs for a validated UI usage demand."""
+        from stackos.repositories.project_access import project_owner_filter
+
+        owner_scope = project_owner_filter(self._target)
+        task_ids = (
+            set(
+                self._s.exec(
+                    select(TrackerTask.id)
+                    .join(TaskTracker, col(TaskTracker.id) == col(TrackerTask.tracker_id))
+                    .join(Project, col(TrackerTask.project_id) == col(Project.id))
+                    .where(
+                        owner_scope,
+                        TaskTracker.key == DEFAULT_TRACKER_KEY,
+                        or_(
+                            false(),
+                            *[
+                                (col(TrackerTask.project_id) == pid)
+                                & col(TrackerTask.key).in_(requested.task_keys)
+                                for pid, requested in demand.projects.items()
+                            ],
+                        ),
+                    )
+                )
+            )
+            if any(d.task_keys for d in demand.projects.values())
+            else set()
+        )
+        ticket_ids = (
+            set(
+                self._s.exec(
+                    select(TrackerTicket.id)
+                    .join(TaskTracker, col(TaskTracker.id) == col(TrackerTicket.tracker_id))
+                    .join(Project, col(TrackerTicket.project_id) == col(Project.id))
+                    .where(
+                        owner_scope,
+                        TaskTracker.key == DEFAULT_TRACKER_KEY,
+                        or_(
+                            false(),
+                            *[
+                                (col(TrackerTicket.project_id) == pid)
+                                & col(TrackerTicket.key).in_(requested.ticket_keys)
+                                for pid, requested in demand.projects.items()
+                            ],
+                        ),
+                    )
+                )
+            )
+            if any(d.ticket_keys for d in demand.projects.values())
+            else set()
+        )
+        return (
+            {int(tid) for tid in task_ids if tid is not None},
+            {int(tid) for tid in ticket_ids if tid is not None},
+        )
+
+    def list_default_tracker_task_ids(
+        self, project_id: int, *, task_key: str | None = None
+    ) -> dict[str, int]:
+        """Return ``{task_key: task_id}`` for one authorized project's default tracker."""
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._target, project_id)
+        stmt = (
+            select(TrackerTask.key, TrackerTask.id)
+            .join(TaskTracker, col(TaskTracker.id) == col(TrackerTask.tracker_id))
+            .where(
+                TrackerTask.project_id == project_id,
+                TaskTracker.key == DEFAULT_TRACKER_KEY,
+            )
+        )
+        if task_key is not None:
+            stmt = stmt.where(TrackerTask.key == task_key)
+        return {str(key): int(tid) for key, tid in self._s.exec(stmt).all() if tid is not None}
+
+    def list_matching_ticket_keys(
+        self,
+        project_id: int,
+        *,
+        task_ids: Iterable[int],
+        ticket_keys: Iterable[str],
+    ) -> set[str]:
+        """Return ticket keys belonging to ``task_ids`` within an authorized project."""
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._target, project_id)
+        keys_list = list(ticket_keys)
+        ids_list = list(task_ids)
+        if not keys_list or not ids_list:
+            return set()
+        return set(
+            self._s.exec(
+                select(TrackerTicket.key).where(
+                    TrackerTicket.project_id == project_id,
+                    col(TrackerTicket.task_id).in_(ids_list),
+                    col(TrackerTicket.key).in_(keys_list),
+                )
+            )
+        )
+
+    def list_peer_delivery_tasks(self, *, exclude_task_id: int) -> list[TrackerTask]:
+        """Return tenant-scoped peer tasks carrying delivery metadata."""
+        from stackos.repositories.project_access import project_owner_filter
+
+        return list(
+            self._s.exec(
+                select(TrackerTask)
+                .join(Project, col(TrackerTask.project_id) == col(Project.id))
+                .where(
+                    project_owner_filter(self._target),
+                    TrackerTask.id != exclude_task_id,
+                    col(TrackerTask.metadata_json).is_not(None),
+                )
+            ).all()
+        )
+
+    def list_active_delivery_directories(
+        self,
+        *,
+        exclude_task_id: int,
+        admission_id: str,
+    ) -> list[str]:
+        """Return active delivery working directories within the caller's tenant scope."""
+        from stackos.repositories.project_access import project_owner_filter
+
+        rows = self._s.exec(
+            select(col(TrackerTask.metadata_json)["delivery"]["project_dir"].as_string())
+            .join(Project, col(TrackerTask.project_id) == col(Project.id))
+            .where(
+                project_owner_filter(self._target),
+                TrackerTask.id != exclude_task_id,
+                or_(
+                    col(TrackerTask.metadata_json)["delivery"]["status"]
+                    .as_string()
+                    .in_(("queued", "running")),
+                    and_(
+                        col(TrackerTask.metadata_json)["delivery"]["slot_reserved"]
+                        .as_boolean()
+                        .is_(True),
+                        or_(
+                            col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string()
+                            == admission_id,
+                            col(TrackerTask.metadata_json)["delivery"]["continuation_intent"][
+                                "status"
+                            ].as_string()
+                            == "held",
+                        ),
+                    ),
+                ),
+            )
+        ).all()
+        return [path for path in rows if isinstance(path, str) and path]
 
     def _terminal_reopen_detail(self, ticket: TrackerTicket | TrackerTicketOut) -> str:
         if ticket.run_plan_id is not None:

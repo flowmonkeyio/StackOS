@@ -85,7 +85,30 @@ class TokenBucket:
 # ---------------------------------------------------------------------------
 
 
+_MAX_BUCKETS = 1024
 _buckets: dict[tuple[int | None, str], TokenBucket] = {}
+
+
+def _evict_stale_buckets(now: float) -> None:
+    """Keep process-level bucket storage bounded by evicting idle/oldest entries."""
+    if len(_buckets) <= _MAX_BUCKETS:
+        return
+    # First drop buckets that have fully refilled (idle) to preserve active throttling state.
+    idle_keys = [
+        key
+        for key, bucket in _buckets.items()
+        if bucket.tokens + max(0.0, now - bucket.last) * bucket.qps >= bucket.capacity
+    ]
+    for key in idle_keys:
+        _buckets.pop(key, None)
+        if len(_buckets) <= _MAX_BUCKETS:
+            return
+    # If still over limit, evict least-recently-used buckets by ``last`` timestamp.
+    overflow = len(_buckets) - _MAX_BUCKETS
+    if overflow > 0:
+        oldest = sorted(_buckets.items(), key=lambda item: item[1].last)[:overflow]
+        for key, _bucket in oldest:
+            _buckets.pop(key, None)
 
 
 def get_bucket(
@@ -103,8 +126,12 @@ def get_bucket(
     key = (project_id, kind)
     bucket = _buckets.get(key)
     if bucket is None:
+        now = time.monotonic()
         bucket = TokenBucket.for_qps(qps)
         _buckets[key] = bucket
+        if len(_buckets) > _MAX_BUCKETS:
+            _evict_stale_buckets(now)
+            _buckets.setdefault(key, bucket)
         return bucket
     if bucket.qps != qps:
         bucket.qps = qps

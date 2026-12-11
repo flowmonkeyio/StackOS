@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from stackos.mcp.tools.cost import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.cost import (
     CostQueryAllInput,
     CostQueryProjectInput,
     _cost_query_all,
     _cost_query_project,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample
 
 
@@ -26,6 +27,7 @@ def operation_specs():
             examples=(OperationExample(title="Read project cost", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="cost.queryAll",
@@ -37,6 +39,7 @@ def operation_specs():
             examples=(OperationExample(title="Read all costs", arguments={"month": "2026-05"}),),
             mutating=False,
             grant_policy="local-admin-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

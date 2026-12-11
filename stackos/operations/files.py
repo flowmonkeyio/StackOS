@@ -15,6 +15,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
 from stackos.repositories.base import ValidationError
 
@@ -187,6 +188,7 @@ def operation_specs():
                     "The native bridge adds local_path only after verifying the downloaded bytes. "
                     "Existing local files are never overwritten.",
                 ),
+                server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
             )
             for name, model, field in (
                 ("artifact.download", ArtifactDownloadInput, "artifact_id"),
@@ -242,5 +244,6 @@ def operation_specs():
                 "WriteEnvelope with artifact metadata, artifact_id, uri, authenticated "
                 "download_uri, exact bytes, sha256, request_sha256, and replayed flag.",
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]

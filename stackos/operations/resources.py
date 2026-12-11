@@ -12,7 +12,9 @@ from stackos.context import (
     LearningOut,
 )
 from stackos.mcp.contract import WriteEnvelope
-from stackos.mcp.tools.artifacts import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.artifacts import (
     ArtifactArchiveInput,
     ArtifactCreateInput,
     ArtifactGetInput,
@@ -28,7 +30,7 @@ from stackos.mcp.tools.artifacts import (
     _artifact_supersede,
     _artifact_update,
 )
-from stackos.mcp.tools.context import (
+from stackos.operations.handlers.context import (
     ContextQueryInput,
     ContextSnapshotInput,
     ContextTimelineInput,
@@ -54,7 +56,7 @@ from stackos.mcp.tools.context import (
     _learning_query,
     _learning_update,
 )
-from stackos.mcp.tools.resources import (
+from stackos.operations.handlers.resources import (
     ResourceGetInput,
     ResourceQueryInput,
     ResourceUpsertInput,
@@ -62,7 +64,6 @@ from stackos.mcp.tools.resources import (
     _resource_query,
     _resource_upsert,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample
 from stackos.repositories.base import Page
 from stackos.repositories.resources import (
@@ -105,6 +106,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="resource.query",
@@ -121,6 +123,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="resource.upsert",
@@ -146,6 +149,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.get",
@@ -157,6 +161,7 @@ def operation_specs():
             examples=(OperationExample(title="Get artifact", arguments={"artifact_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.query",
@@ -168,6 +173,7 @@ def operation_specs():
             examples=(OperationExample(title="Query artifacts", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.read",
@@ -199,6 +205,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.create",
@@ -235,6 +242,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.update",
@@ -261,6 +269,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.archive",
@@ -285,6 +294,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="artifact.supersede",
@@ -310,6 +320,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="context.query",
@@ -344,6 +355,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read-or-run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="context.timeline",
@@ -355,6 +367,7 @@ def operation_specs():
             examples=(OperationExample(title="Read timeline", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="context.snapshot",
@@ -366,6 +379,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="learning.query",
@@ -377,6 +391,7 @@ def operation_specs():
             examples=(OperationExample(title="Read learnings", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="learning.create",
@@ -388,6 +403,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="learning.update",
@@ -399,6 +415,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="experiment.query",
@@ -410,6 +427,7 @@ def operation_specs():
             examples=(OperationExample(title="Read experiments", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="experiment.create",
@@ -423,6 +441,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="experiment.recordObservation",
@@ -434,6 +453,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="experiment.recordDecision",
@@ -445,6 +465,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="decision.query",
@@ -456,6 +477,7 @@ def operation_specs():
             examples=(OperationExample(title="Read decisions", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="decision.record",
@@ -469,6 +491,7 @@ def operation_specs():
             prerequisites=_run_step_prerequisites(),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

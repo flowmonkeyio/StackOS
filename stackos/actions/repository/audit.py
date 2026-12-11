@@ -164,6 +164,21 @@ class ActionAuditMixin:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 
+    def get_call_response_for_file(self, *, project_id: int, action_call_id: int) -> dict[str, Any]:
+        """Return the raw response payload for an authorized action call file lookup."""
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._target, project_id)
+        row = self._s.exec(
+            select(ActionCall).where(
+                ActionCall.project_id == project_id,
+                ActionCall.id == action_call_id,
+            )
+        ).first()
+        if row is None:
+            raise NotFoundError("project file not found")
+        return dict(row.response_json or {})
+
     def get_call(self, *, project_id: int, action_call_id: int) -> ActionCallAuditOut:
         self._require_project(project_id)
         row = self._s.exec(

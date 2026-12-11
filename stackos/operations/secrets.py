@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -100,6 +101,7 @@ def operation_specs() -> list[OperationSpec]:
                 allowed_modes=("compact", "raw"),
                 ack_safe=False,
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         )
     ]
 

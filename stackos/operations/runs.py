@@ -15,7 +15,9 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.permissions import active_run_plan_step, check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.mcp.tools.runs import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.runs import (
     RunAbortInput,
     RunChildrenInput,
     RunCostInput,
@@ -42,7 +44,6 @@ from stackos.mcp.tools.runs import (
     _run_step_insert,
     _run_step_list,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import (
     OperationExample,
     OperationHandler,
@@ -466,6 +467,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="run.finish",
@@ -479,6 +481,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="run.heartbeat",
@@ -490,6 +493,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Heartbeat run", arguments={"run_id": 1}),),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="run.abort",
@@ -503,6 +507,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.list",
@@ -514,6 +519,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List runs", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.get",
@@ -525,6 +531,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Get run", arguments={"run_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.children",
@@ -536,6 +543,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List child runs", arguments={"parent_run_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.cost",
@@ -547,6 +555,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="Read run cost", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.insertStep",
@@ -558,6 +567,7 @@ def operation_specs() -> list[OperationSpec]:
             prerequisites=("Prefer runPlan.claimStep/recordStep for workflow execution.",),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="run.listSteps",
@@ -569,6 +579,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List run steps", arguments={"run_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="run.recordStepCall",
@@ -580,6 +591,7 @@ def operation_specs() -> list[OperationSpec]:
             prerequisites=("Prefer run-plan step audit for workflow execution.",),
             mutating=True,
             grant_policy="direct-run-audit-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="run.listStepCalls",
@@ -591,6 +603,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(OperationExample(title="List step calls", arguments={"run_step_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         *_ownership_specs(),
     ]
@@ -683,6 +696,7 @@ def _ownership_specs() -> list[OperationSpec]:
             category="workflow",
             grant_policy="run-plan-step-item-grant" if mutating else "direct-read",
             response_policy=policy,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
             prerequisites=(
                 "Writes require a running controller/step, an explicit canonical-item target grant "
                 "and persisted plan/step binding. Existing grant snapshots stay unchanged.",

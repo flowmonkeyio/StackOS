@@ -15,6 +15,7 @@ from stackos.auth_providers import (
     OAuthCallbackOut,
 )
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.auth_handlers import (
     AccountAuthorizationCancelInput,
     AccountAuthorizationStatusInput,
@@ -105,6 +106,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="local-admin-auth-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.list",
@@ -135,6 +137,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="account_scoped"),
         ),
         OperationSpec(
             name="account.create",
@@ -170,6 +173,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="write-only-input-no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="account.get",
@@ -195,6 +201,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="local-admin-auth-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="account.update",
@@ -228,6 +237,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="write-only-input-no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="connection.list",
@@ -255,6 +267,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="account_scoped"),
         ),
         OperationSpec(
             name="account.session.status",
@@ -287,6 +300,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.session.connect",
@@ -331,6 +345,7 @@ def operation_specs() -> list[OperationSpec]:
                 ack_safe=False,
                 compact_notes=("Keep both desired and live state plus all affected project ids.",),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.session.disconnect",
@@ -374,6 +389,7 @@ def operation_specs() -> list[OperationSpec]:
                 ack_safe=False,
                 compact_notes=("Keep both desired and live state plus all affected project ids.",),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.test",
@@ -408,6 +424,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="account_scoped"),
         ),
         OperationSpec(
             name="account.start",
@@ -447,6 +464,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="account.authorization.status",
@@ -472,6 +492,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="local-admin-auth-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.authorization.submit",
@@ -504,6 +525,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="write-only-input-no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="account.authorization.cancel",
@@ -532,6 +554,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="connection.attach",
@@ -559,6 +582,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="connection.detach",
@@ -586,6 +612,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="account.revoke",
@@ -616,6 +645,9 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="local-admin-auth-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(
+                mode="account_scoped", forbid_run_token=True, require_direct_rest=True
+            ),
         ),
         OperationSpec(
             name="auth.callback",
@@ -647,6 +679,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="public-oauth-callback",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

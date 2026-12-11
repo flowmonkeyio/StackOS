@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from stackos.mcp.tools.guides import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.guides import (
     GettingStartedGuideInput,
     GettingStartedGuideOutput,
     _guide_getting_started,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
 
 
@@ -51,6 +52,7 @@ def operation_specs():
                     "Use raw, the default, when the agent needs to read the guide.",
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         )
     ]
 

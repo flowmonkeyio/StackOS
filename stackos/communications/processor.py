@@ -10,7 +10,6 @@ from typing import Any
 
 from sqlmodel import Session
 
-from stackos.artifacts import redact_secrets
 from stackos.communications.contracts import (
     CommunicationDecision,
     CommunicationProcessingResult,
@@ -18,7 +17,6 @@ from stackos.communications.contracts import (
     NormalizedResourcePatch,
     NormalizedResourceWrite,
 )
-from stackos.communications.resources import communication_record_by_external_id
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.logging import get_logger
 from stackos.repositories.agent_requests import AgentRequestRepository
@@ -78,7 +76,6 @@ def process_inbound_event(
 
     resources = ResourceRepository(target)
     surface_record_id = _upsert_optional(
-        session,
         resources,
         project_id=project_id,
         write=event.surface,
@@ -86,7 +83,6 @@ def process_inbound_event(
     _ = surface_record_id
     for related_resource in event.related_resources:
         _upsert_optional(
-            session,
             resources,
             project_id=project_id,
             write=related_resource,
@@ -95,21 +91,18 @@ def process_inbound_event(
     event_write = _merge_write(event.event, policy_fields)
     assert event_write is not None
     event_record_id = _upsert_required(
-        session,
         resources,
         project_id=project_id,
         write=event_write,
         deduped=existing_request is not None,
     )
     message_record_id = _upsert_optional(
-        session,
         resources,
         project_id=project_id,
         write=_merge_write(event.message, {"policy_status": policy_status}),
         deduped=existing_request is not None,
     )
     interaction_record_id = _upsert_optional(
-        session,
         resources,
         project_id=project_id,
         write=_merge_write(event.interaction, {"status": policy_status}),
@@ -149,7 +142,7 @@ def process_inbound_event(
 
     if create_request or existing_request is not None:
         for patch in event.state_patches:
-            _apply_patch(session, project_id=project_id, patch=patch)
+            _apply_patch(resources, project_id=project_id, patch=patch)
 
     result = CommunicationProcessingResult(
         ok=True,
@@ -217,7 +210,6 @@ def _merge_write(
 
 
 def _upsert_required(
-    session: Session,
     resources: ResourceRepository,
     *,
     project_id: int,
@@ -226,7 +218,6 @@ def _upsert_required(
 ) -> int:
     return (
         _upsert_optional(
-            session,
             resources,
             project_id=project_id,
             write=write,
@@ -237,7 +228,6 @@ def _upsert_required(
 
 
 def _upsert_optional(
-    session: Session,
     resources: ResourceRepository,
     *,
     project_id: int,
@@ -247,9 +237,9 @@ def _upsert_optional(
     if write is None:
         return None
     if deduped and write.preserve_existing_on_dedupe:
-        existing = communication_record_by_external_id(
-            session,
+        existing = resources.find_record_by_external_id(
             project_id=project_id,
+            plugin_slug="communications",
             resource_key=write.resource_key,
             external_id=write.external_id,
         )
@@ -268,22 +258,15 @@ def _upsert_optional(
 
 
 def _apply_patch(
-    session: Session,
+    resources: ResourceRepository,
     *,
     project_id: int,
     patch: NormalizedResourcePatch,
 ) -> None:
-    record = communication_record_by_external_id(
-        session,
+    resources.patch_record_data_by_external_id(
         project_id=project_id,
+        plugin_slug="communications",
         resource_key=patch.resource_key,
         external_id=patch.external_id,
+        patch_json=patch.data_json,
     )
-    if record is None:
-        return
-    record.data_json = {
-        **dict(record.data_json or {}),
-        **redact_secrets(patch.data_json),
-    }
-    session.add(record)
-    session.commit()

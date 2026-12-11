@@ -8,6 +8,7 @@ from stackos.mcp.contract import (
     MCPInput,
     WriteEnvelope,
 )
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -57,6 +58,7 @@ def _read_spec(
     handler: Any,
     purpose: str,
     examples: tuple[OperationExample, ...] = (),
+    server_access: ServerAccessPolicy | None = None,
 ) -> OperationSpec:
     return OperationSpec(
         name=name,
@@ -75,6 +77,7 @@ def _read_spec(
         examples=examples,
         mutating=False,
         grant_policy="direct-read",
+        server_access=server_access,
     )
 
 
@@ -87,6 +90,7 @@ def _write_spec(
     purpose: str,
     examples: tuple[OperationExample, ...] = (),
     output_model: Any = WriteEnvelope[TrackerMutationOut],
+    server_access: ServerAccessPolicy | None = None,
 ) -> OperationSpec:
     return OperationSpec(
         name=name,
@@ -106,6 +110,7 @@ def _write_spec(
         examples=examples,
         mutating=True,
         grant_policy="direct-tracker-write",
+        server_access=server_access,
     )
 
 

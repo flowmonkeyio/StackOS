@@ -127,6 +127,13 @@ class LocalRuntimeConnectionRepository(BaseRepository):
             raise NotFoundError("connection not found")
         return row
 
+    def resolve_authenticated_connection(self, connection_id: str) -> LocalRuntimeConnection | None:
+        """Resolve an authenticated runtime connection and verify owner/project scope."""
+        row = self._s.get(LocalRuntimeConnection, connection_id)
+        if row is None:
+            return None
+        return self.owned(row.project_id, connection_id)
+
     def authenticate(
         self, credential: str, *, environment_id: str, server_origin: str
     ) -> LocalRuntimeConnection:
@@ -1209,6 +1216,16 @@ class WorkspaceRepository(BaseRepository):
         self._s.commit()
         self._s.refresh(row)
         return _workspace_binding_out(row)
+
+    def list_all_binding_rows(self) -> list[WorkspaceBinding]:
+        """Return workspace binding rows visible to the active owner/environment scope."""
+        return list(
+            self._s.exec(
+                select(WorkspaceBinding)
+                .join(Project, col(WorkspaceBinding.project_id) == col(Project.id))
+                .where(project_owner_filter(self._target))
+            ).all()
+        )
 
     def _bootstrap_out(
         self,

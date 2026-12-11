@@ -13,19 +13,19 @@ import os
 import secrets
 import stat
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 from apscheduler.events import EVENT_SCHEDULER_SHUTDOWN
 from apscheduler.triggers.interval import IntervalTrigger
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from sqlmodel import Session, SQLModel
-from starlette.background import BackgroundTask
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -34,15 +34,6 @@ from stackos.actions import DEFAULT_ACTION_CONNECTORS, ActionConnectorRegistry, 
 from stackos.actions.durable_dispatcher import DurableActionDispatcher
 from stackos.actions.telegram import TelegramActionConnector
 from stackos.api import register_routers
-from stackos.api.deps import get_execution_context
-from stackos.artifacts.files import (
-    FileSource,
-    UploadTooLargeError,
-    resolve_file,
-    safe_download_headers,
-    sanitize_download_media_type,
-    upload_project_file,
-)
 from stackos.auth import BearerTokenMiddleware, derive_ui_token, ensure_token
 from stackos.backups import run_due_backup
 from stackos.config import Settings, get_settings
@@ -78,8 +69,8 @@ from stackos.local_runtime.ui import _mount_ui
 from stackos.logging import configure_logging, get_logger
 from stackos.mcp import register_mcp
 from stackos.repositories.patterns import PatternRepository
-from stackos.repositories.resources import ArtifactOut
 from stackos.repositories.runs import RunRepository
+from stackos.repositories.user_sessions import UserSessionRepository
 
 _SEED_BYTES = 32
 _REQUIRED_MODE = 0o600
@@ -97,31 +88,7 @@ _OAUTH_CALLBACK_PATH = "/api/v1/auth/oauth/callback"
 _SLOW_REQUEST_MS = 100
 _PRIVATE_TRANSFER_STAGING_ROOTS = ("imap-transfers", "stripe-invoice-transfers")
 BACKUP_MAINTENANCE_JOB_ID = "background-encrypted-backups"
-
-
-class FileUploadOut(BaseModel):
-    """Concrete wire contract for a published project artifact upload."""
-
-    artifact: ArtifactOut
-    artifact_id: int
-    project_id: int
-    uri: str
-    download_uri: str
-    filename: str
-    content_type: str
-    bytes: int
-    sha256: str
-    idempotency_key: str | None = None
-    request_sha256: str
-    replayed: bool
-
-
-class ProjectFileUploadEnvelopeOut(BaseModel):
-    """Concrete OpenAPI envelope for ``POST /api/v1/projects/{project_id}/files/upload``."""
-
-    data: FileUploadOut
-    run_id: int | None = None
-    project_id: int
+SESSION_EXPIRY_REAPER_JOB_ID = "server-session-expiry-reaper"
 
 
 class GeneratedAssetsStaticFiles(StaticFiles):
@@ -272,16 +239,32 @@ class RequestTimingMiddleware:
 
 
 class HostHeaderMiddleware:
-    """Pure ASGI middleware rejecting requests whose `Host:` header is not loopback with 421.
+    """Pure ASGI middleware rejecting requests whose `Host:` header is not allowed with 421.
 
     Defence-in-depth against DNS rebinding and stray cross-origin probes
-    (curl from another machine, browser plugins, etc.). The CLI already
-    refuses non-loopback `--host`, so this is the runtime backstop.
+    (curl from another machine, browser plugins, etc.). In standalone mode only
+    loopback hosts are admitted; in server mode the configured ``server_url``
+    hostname is admitted alongside loopback defaults.
     """
 
-    def __init__(self, app: ASGIApp, *, oauth_callback_host: str) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        oauth_callback_host: str,
+        extra_allowed_hosts: Iterable[str] = (),
+    ) -> None:
         self.app = app
         self._oauth_callback_host = oauth_callback_host.lower()
+        normalized_extras: set[str] = set()
+        for host in extra_allowed_hosts:
+            candidate = host.strip().lower()
+            if not candidate:
+                continue
+            normalized_extras.add(candidate)
+            if ":" in candidate and not candidate.startswith("["):
+                normalized_extras.add(f"[{candidate}]")
+        self._allowed_hosts: frozenset[str] = _ALLOWED_HOSTS | frozenset(normalized_extras)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Strip the optional `:port` suffix and compare to the allow-list."""
@@ -303,13 +286,14 @@ class HostHeaderMiddleware:
 
         method = scope.get("method", "")
         path = scope.get("path", "")
+        host_lower = host_only.lower()
         oauth_callback_host = (
             method == "GET"
             and path == _OAUTH_CALLBACK_PATH
-            and host_only.lower() == self._oauth_callback_host
+            and host_lower == self._oauth_callback_host
         )
         if (
-            host_only not in _ALLOWED_HOSTS
+            host_lower not in self._allowed_hosts
             and not _is_public_ingress_path(path)
             and not oauth_callback_host
         ):
@@ -320,6 +304,34 @@ class HostHeaderMiddleware:
             await response(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+def _server_url_hosts_and_origins(settings: Settings) -> tuple[tuple[str, ...], list[str]]:
+    """Derive extra allowed Host headers and CORS origins from ``settings.server_url``."""
+    origins: list[str] = [f"http://{settings.host}:{settings.port}"]
+    extra_hosts: list[str] = []
+    if settings.process_role == "server" and settings.server_url:
+        parsed = urlsplit(settings.server_url)
+        if parsed.hostname:
+            extra_hosts.append(parsed.hostname.lower())
+        if parsed.scheme and parsed.netloc:
+            origins = [f"{parsed.scheme}://{parsed.netloc}"]
+    return tuple(extra_hosts), origins
+
+
+def reap_expired_user_sessions(engine: Any, settings: Settings) -> int:
+    """Delete expired server ``UserSession`` rows under a server system context."""
+    with Session(engine) as session:
+        sys_ctx = ExecutionContext.for_system(
+            purpose="session_expiry_reaper",
+            process_role="server",
+            environment_id=settings.environment_id,
+        ).with_session(session)
+        with bind_execution_context(sys_ctx):
+            deleted = UserSessionRepository(sys_ctx).delete_expired()
+            if deleted > 0:
+                get_logger("stackos.auth").info("auth.sessions.reaped", deleted_count=deleted)
+            return deleted
 
 
 def _is_public_ingress_path(path: str) -> bool:
@@ -431,12 +443,13 @@ def _build_lifespan(
         )
         from stackos.local_runtime.exchange import InvocationExchange
 
+        local_invocations = InvocationExchange()
         app.state.operation_services = {
             "settings": settings,
             "telegram_runtime": telegram_runtime,
             "action_connectors": connectors,
             "durable_dispatcher": delivery,
-            "local_invocations": InvocationExchange(),
+            "local_invocations": local_invocations,
         }
 
         with Session(engine) as session:
@@ -460,6 +473,7 @@ def _build_lifespan(
         # The sweep's effects are idempotent (rows that aren't stale are
         # skipped) so re-running on every boot is fine.
         scheduler = build_scheduler(settings, engine)
+        scheduler.local_invocations = local_invocations
         from stackos.operations.maintenance import upgrade_runtime
 
         upgrade_runtime(scheduler)  # Identify loaded target generation; never continue at startup.
@@ -516,6 +530,19 @@ def _build_lifespan(
                 replace_existing=True,
                 jobstore="memory",
                 executor="long",
+                coalesce=True,
+                max_instances=1,
+            )
+        elif settings.process_role == "server":
+            reap_expired_user_sessions(engine, settings)
+            scheduler.add_job(
+                reap_expired_user_sessions,
+                kwargs={"engine": engine, "settings": settings},
+                trigger=IntervalTrigger(minutes=15),
+                id=SESSION_EXPIRY_REAPER_JOB_ID,
+                name="expired server user sessions reaper",
+                replace_existing=True,
+                jobstore="memory",
                 coalesce=True,
                 max_instances=1,
             )
@@ -612,154 +639,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.dependency_overrides[get_settings] = lambda: settings
 
+    extra_allowed_hosts, allow_origins = _server_url_hosts_and_origins(settings)
+
     # Middleware order — Starlette runs the *last-added* first on the
     # request path, so we add inside-out: auth, then CORS, then host check.
     app.add_middleware(BearerTokenMiddleware, token=token, ui_token=ui_token)
     app.add_middleware(
         CORSMiddleware,
-        # Same-origin only: no cross-origin browser fetches.
-        allow_origins=[f"http://{settings.host}:{settings.port}"],
-        allow_credentials=False,
+        # Same-origin (plus configured server_url origin in server mode).
+        allow_origins=allow_origins,
+        allow_credentials=settings.process_role == "server",
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "authorization",
             "content-type",
             "if-match",
+            "x-csrf-token",
             "x-request-id",
             "x-trace-id",
+        ],
+        expose_headers=[
+            "x-csrf-token",
+            "x-request-id",
+            "x-trace-id",
+            "x-idempotency-replay",
         ],
     )
     app.add_middleware(
         HostHeaderMiddleware,
         oauth_callback_host=settings.oauth_callback_host,
+        extra_allowed_hosts=extra_allowed_hosts,
     )
     app.add_middleware(RequestTimingMiddleware)
 
     register_routers(app)
-
-    @app.get("/api/v1/projects/{project_id}/files/{source}/{file_id}")
-    async def download_project_file(
-        request: Request,
-        project_id: int,
-        source: FileSource,
-        file_id: int,
-        ctx: ExecutionContext = Depends(get_execution_context),
-    ) -> FileResponse:
-        started = time.perf_counter()
-        file_log = get_logger("stackos.files")
-        artifact_id = file_id if source == "artifact" else None
-        scoped_ctx = ctx.with_scope(project_id=project_id)
-        try:
-            stored = resolve_file(
-                scoped_ctx,
-                request.app.state.settings,
-                project_id=project_id,
-                source=source,
-                file_id=file_id,
-            )
-            size_bytes = stored.path.stat().st_size
-        except Exception as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            file_log.warning(
-                "files.download.rejected",
-                project_id=project_id,
-                source=source,
-                record_id=file_id,
-                artifact_id=artifact_id,
-                size_bytes=None,
-                duration_ms=duration_ms,
-                error_type=type(exc).__name__,
-            )
-            raise
-        bound_ctx = ExecutionContext(
-            actor=scoped_ctx.actor,
-            surface=scoped_ctx.surface,
-            trace_id=scoped_ctx.trace_id,
-            project_id=project_id,
-            run_id=scoped_ctx.run_id,
-            session=None,
-        )
-
-        def _log_download_completed() -> None:
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            with bind_execution_context(bound_ctx):
-                file_log.info(
-                    "files.download.completed",
-                    project_id=project_id,
-                    source=source,
-                    record_id=file_id,
-                    artifact_id=artifact_id,
-                    size_bytes=size_bytes,
-                    duration_ms=elapsed_ms,
-                )
-
-        return FileResponse(
-            stored.path,
-            media_type=sanitize_download_media_type(stored.content_type),
-            headers=safe_download_headers(filename=stored.path.name),
-            background=BackgroundTask(_log_download_completed),
-        )
-
-    @app.post(
-        "/api/v1/projects/{project_id}/files/upload",
-        response_model=ProjectFileUploadEnvelopeOut,
-    )
-    async def upload_project_file_route(
-        request: Request,
-        project_id: int,
-        ctx: ExecutionContext = Depends(get_execution_context),
-    ) -> JSONResponse:
-        started = time.perf_counter()
-        file_log = get_logger("stackos.files")
-        scoped_ctx = ctx.with_scope(project_id=project_id)
-        try:
-            payload, replayed = await upload_project_file(
-                request,
-                session=scoped_ctx,
-                settings=request.app.state.settings,
-                project_id=project_id,
-            )
-        except UploadTooLargeError as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            file_log.warning(
-                "files.upload.rejected",
-                project_id=project_id,
-                artifact_id=None,
-                size_bytes=None,
-                duration_ms=duration_ms,
-                error_type=type(exc).__name__,
-            )
-            raise HTTPException(
-                413,
-                {"code": "payload_too_large", "detail": exc.detail, "max_bytes": exc.max_bytes},
-            ) from None
-        except Exception as exc:
-            duration_ms = int((time.perf_counter() - started) * 1000)
-            file_log.warning(
-                "files.upload.rejected",
-                project_id=project_id,
-                artifact_id=None,
-                size_bytes=None,
-                duration_ms=duration_ms,
-                error_type=type(exc).__name__,
-            )
-            raise
-        duration_ms = int((time.perf_counter() - started) * 1000)
-        artifact_data = payload.get("data") if isinstance(payload, dict) else None
-        artifact_id = artifact_data.get("artifact_id") if isinstance(artifact_data, dict) else None
-        size_bytes = artifact_data.get("bytes") if isinstance(artifact_data, dict) else None
-        file_log.info(
-            "files.upload.completed",
-            project_id=project_id,
-            artifact_id=artifact_id,
-            size_bytes=size_bytes,
-            replayed=replayed,
-            duration_ms=duration_ms,
-        )
-        headers = {"Cache-Control": "no-store"}
-        if replayed:
-            headers["X-Idempotency-Replay"] = "true"
-        return JSONResponse(status_code=200, content=payload, headers=headers)
 
     # Mount the MCP Streamable HTTP transport at /mcp. Bearer-token
     # middleware already covers ``/mcp/*`` via ``PROTECTED_PREFIXES``,

@@ -16,6 +16,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import OperationExample, OperationSpec
 from stackos.provider_setup import ProviderSetupOut, build_provider_setup
 from stackos.repositories.plugins import ActionSummaryOut, PluginRepository, ProviderOut
@@ -360,6 +361,7 @@ def operation_specs() -> list[OperationSpec]:
             grant_policy="direct-read",
             mutating=False,
             category="setup",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         )
     ]
 

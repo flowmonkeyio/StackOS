@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from stackos.mcp.contract import MCPInput
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationHandler,
@@ -36,6 +37,7 @@ def operation_spec(
     response_policy: OperationResponsePolicy | None = None,
     browser_safe: bool = False,
     idempotency_policy: Literal["dispatcher", "handler"] = "dispatcher",
+    server_access: ServerAccessPolicy | None = None,
 ) -> OperationSpec:
     return OperationSpec(
         name=name,
@@ -63,6 +65,7 @@ def operation_spec(
         category=category,
         response_policy=response_policy,
         idempotency_policy=idempotency_policy,
+        server_access=server_access,
     )
 
 

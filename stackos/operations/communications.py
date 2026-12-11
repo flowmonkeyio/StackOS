@@ -13,6 +13,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.communication_delivery import (
     operation_specs as communication_delivery_operation_specs,
 )
@@ -284,6 +285,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-work-queue-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         *communication_delivery_operation_specs(),
         *communication_platform_operation_specs(),

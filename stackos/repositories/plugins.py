@@ -38,7 +38,7 @@ from stackos.plugins.manifest import (
 )
 from stackos.repositories.base import BaseRepository, ConflictError, Envelope, NotFoundError
 from stackos.repositories.plugin_manifest_sync import sync_plugin_manifest
-from stackos.repositories.project_access import require_project
+from stackos.repositories.project_access import require_project, server_environment_id
 from stackos.repositories.resources import ResourceOut
 
 # Fixed signed int64 key ("STKOSPLG") for cross-process PostgreSQL manifest sync.
@@ -253,7 +253,14 @@ class PluginRepository(BaseRepository):
                 return
             if caller_in_tx:
                 if isinstance(bind, Engine) and bind.dialect.name == "postgresql":
+                    env_id = server_environment_id(self._target)
                     with Session(bind) as sync_session:
+                        if env_id is not None:
+                            ExecutionContext.for_system(
+                                purpose="builtin_plugin_sync",
+                                process_role="server",
+                                environment_id=env_id,
+                            ).with_session(sync_session)
                         try:
                             connection = sync_session.connection()
                             connection.exec_driver_sql(

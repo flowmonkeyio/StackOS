@@ -9,10 +9,9 @@ import re
 import uuid
 from pathlib import Path
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from stackos.backups.filesystem import overlap
-from stackos.db.models import WorkspaceBinding
 from stackos.plugins.builtin_finance import (
     FinanceConsole,
     _canonical_root,
@@ -22,6 +21,7 @@ from stackos.plugins.builtin_finance import (
     helpers,
 )
 from stackos.repositories.projects import ProjectRepository
+from stackos.repositories.workspaces import WorkspaceRepository
 
 
 class FinanceRecovery:
@@ -40,7 +40,7 @@ class FinanceRecovery:
         if (source / ".finance-owner.json").exists():
             _error("recovery_source_already_owned")
         matches = []
-        for binding in self.session.exec(select(WorkspaceBinding)).all():
+        for binding in WorkspaceRepository(self.session).list_all_binding_rows():
             if not binding.last_known_root:
                 continue
             workspace = Path(binding.last_known_root)

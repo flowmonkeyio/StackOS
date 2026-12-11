@@ -51,6 +51,10 @@ class ServerAccessPolicy:
     forbid_repo_root: bool = False
     forbid_idempotency_and_etag: bool = False
     allow_backup_structured_error: bool = False
+    preflight_plugin_activation: bool = False
+    local_runtime_connection: bool = False
+    server_only_direct_owner: bool = False
+    direct_owner_subject: str | None = None
 
 
 PUBLIC_CONTRACT_OPERATIONS: frozenset[str] = frozenset(
@@ -431,6 +435,8 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             forbid_argument_keys=("config_json",),
             require_direct_rest=True,
             forbid_repo_root=True,
+            preflight_plugin_activation=True,
+            direct_owner_subject="plugin activation",
         ),
     )
     register(
@@ -440,6 +446,8 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             forbid_run_token=True,
             require_direct_rest=True,
             forbid_repo_root=True,
+            preflight_plugin_activation=True,
+            direct_owner_subject="plugin activation",
         ),
     )
     register(
@@ -448,6 +456,8 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             mode="direct_owner_only",
             forbid_run_token=True,
             require_direct_rest=True,
+            server_only_direct_owner=True,
+            direct_owner_subject="task content",
         ),
     )
     register(
@@ -466,6 +476,7 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             forbid_run_token=True,
             require_direct_rest=True,
             forbid_idempotency_and_etag=True,
+            local_runtime_connection=True,
         ),
     )
     register(
@@ -475,6 +486,7 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             forbid_run_token=True,
             require_direct_rest=True,
             forbid_idempotency_and_etag=True,
+            local_runtime_connection=True,
         ),
     )
     register(
@@ -484,6 +496,7 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             forbid_run_token=True,
             require_direct_rest=True,
             forbid_idempotency_and_etag=True,
+            local_runtime_connection=True,
         ),
     )
     register(
@@ -515,13 +528,9 @@ def resolve_server_access_policy(name: str) -> ServerAccessPolicy:
 
 
 def validate_registry_server_access_policies(registry: OperationRegistry) -> None:
-    """Verify every registered operation has an explicit server access policy."""
+    """Verify every registered operation declares an explicit inline server access policy."""
     registered = {spec.name: spec for spec in registry.all()}
-    missing = sorted(
-        name
-        for name, spec in registered.items()
-        if spec.server_access is None and name not in SERVER_ACCESS_POLICIES
-    )
+    missing = sorted(name for name, spec in registered.items() if spec.server_access is None)
     if missing:
         raise RuntimeError(
             "registered operations missing explicit ServerAccessPolicy: " + ", ".join(missing)
@@ -530,6 +539,22 @@ def validate_registry_server_access_policies(registry: OperationRegistry) -> Non
     if stale:
         raise RuntimeError(
             "ServerAccessPolicy table contains unregistered operations: " + ", ".join(stale)
+        )
+    missing_from_table = sorted(set(registered) - set(SERVER_ACCESS_POLICIES))
+    if missing_from_table:
+        raise RuntimeError(
+            "ServerAccessPolicy table missing registered operations: "
+            + ", ".join(missing_from_table)
+        )
+    mismatched = sorted(
+        name
+        for name, spec in registered.items()
+        if spec.server_access != SERVER_ACCESS_POLICIES[name]
+    )
+    if mismatched:
+        raise RuntimeError(
+            "inline ServerAccessPolicy differs from SERVER_ACCESS_POLICIES: "
+            + ", ".join(mismatched)
         )
 
 
@@ -655,7 +680,8 @@ class OperationAccessEvaluator:
         from stackos.execution_context import resolve_session_and_context
         from stackos.repositories.project_access import server_environment_id, user_principal
 
-        if name not in PLUGIN_ACTIVATION_OPERATIONS:
+        policy = self.policy_for(name)
+        if not policy.preflight_plugin_activation:
             return
         db_session, _ctx = resolve_session_and_context(session_or_ctx)
         if not (
@@ -670,9 +696,10 @@ class OperationAccessEvaluator:
             raise ToolNotGrantedError("server operations require a verified user principal")
         if db_session.info.get("local_runtime_connection_id") is not None:
             raise ToolNotGrantedError("computer credential cannot access this operation")
-        if raw_arguments.get("run_token") is not None:
+        if policy.forbid_run_token and raw_arguments.get("run_token") is not None:
+            subject = policy.direct_owner_subject or name
             raise ToolNotGrantedError(
-                "plugin activation requires direct verified owner authority without a run token"
+                f"{subject} requires direct verified owner authority without a run token"
             )
         if raw_arguments.get("project_id") is None:
             raise ToolNotGrantedError("an owned project scope is required")
@@ -728,7 +755,7 @@ class OperationAccessEvaluator:
                 return authorize_project_refs(session_or_ctx, values, run=run)
             return project_id if isinstance(project_id, int) else None
 
-        if name in LOCAL_RUNTIME_CONNECTION_OPERATIONS:
+        if policy.local_runtime_connection:
             from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
             if policy.forbid_run_token and (run is not None or values.get("run_token") is not None):
@@ -747,8 +774,9 @@ class OperationAccessEvaluator:
             from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
             if policy.forbid_run_token and (run is not None or values.get("run_token") is not None):
+                subject = policy.direct_owner_subject or name
                 raise ToolNotGrantedError(
-                    f"{name} requires direct verified owner authority without a run token"
+                    f"{subject} requires direct verified owner authority without a run token"
                 )
             project_id = _identifier(values.get("project_id"))
             if not values.get("connection_id"):
@@ -762,10 +790,11 @@ class OperationAccessEvaluator:
                 run=run,
             )
 
-        if name in PLUGIN_ACTIVATION_OPERATIONS:
-            if run is not None or values.get("run_token") is not None:
+        if policy.preflight_plugin_activation:
+            if policy.forbid_run_token and (run is not None or values.get("run_token") is not None):
+                subject = policy.direct_owner_subject or name
                 raise ToolNotGrantedError(
-                    "plugin activation requires direct verified owner authority without a run token"
+                    f"{subject} requires direct verified owner authority without a run token"
                 )
             project_id = authorize_project_refs(session_or_ctx, values)
             if policy.forbid_repo_root and values.get("repo_root") is not None:
@@ -799,8 +828,9 @@ class OperationAccessEvaluator:
             return None
 
         if policy.forbid_run_token and (run is not None or values.get("run_token") is not None):
+            subject = policy.direct_owner_subject or name
             raise ToolNotGrantedError(
-                f"{name} requires direct verified owner authority without a run token"
+                f"{subject} requires direct verified owner authority without a run token"
             )
         project_id = authorize_project_refs(session_or_ctx, values, run=run)
         if policy.forbid_repo_root and values.get("repo_root") is not None:
@@ -827,7 +857,7 @@ class OperationAccessEvaluator:
         surface = ctx.extras.get("surface")
         auth_scope = ctx.extras.get("auth_scope")
 
-        if name in LOCAL_RUNTIME_CONNECTION_OPERATIONS:
+        if policy.local_runtime_connection:
             arguments = _model_to_dict(parsed_arguments)
             if (
                 ctx.principal is None
@@ -853,7 +883,7 @@ class OperationAccessEvaluator:
                 raise ToolNotGrantedError("computer setup requires direct verified owner authority")
             return True
 
-        if name == "tracker.updateTaskContent":
+        if policy.server_only_direct_owner:
             from stackos.mcp.context import context_target
 
             principal = user_principal(context_target(ctx))
@@ -869,7 +899,14 @@ class OperationAccessEvaluator:
                 or getattr(ctx, "run", None) is not None
                 or ctx.session.info.get("local_runtime_connection_id") is not None
             ):
-                raise ToolNotGrantedError("task content requires direct verified owner authority")
+                subject = policy.direct_owner_subject or name
+                raise ToolNotGrantedError(f"{subject} requires direct verified owner authority")
+            self.check_forbidden_arguments(
+                name,
+                parsed_arguments,
+                auth_scope=auth_scope,
+                is_server_principal=True,
+            )
             return True
 
         if ctx.principal is None:
@@ -894,12 +931,8 @@ class OperationAccessEvaluator:
                 or getattr(ctx, "run", None) is not None
                 or ctx.session.info.get("local_runtime_connection_id") is not None
             ):
-                reason = (
-                    "plugin activation requires direct verified owner authority"
-                    if name in PLUGIN_ACTIVATION_OPERATIONS
-                    else f"{name} requires direct verified owner authority"
-                )
-                raise ToolNotGrantedError(reason)
+                subject = policy.direct_owner_subject or name
+                raise ToolNotGrantedError(f"{subject} requires direct verified owner authority")
             self.check_forbidden_arguments(
                 name,
                 parsed_arguments,

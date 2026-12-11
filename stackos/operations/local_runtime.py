@@ -14,6 +14,7 @@ from stackos.logging import get_logger
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationHandler,
@@ -373,6 +374,17 @@ def operation_specs() -> list[OperationSpec]:
                 if name == "authorize"
                 else "no-secret-output",
                 idempotency_policy="handler",
+                server_access=ServerAccessPolicy(
+                    mode="runtime_exchange"
+                    if full_name in EXCHANGE_OPERATIONS
+                    else "runtime_shared"
+                    if name in {"status", "revoke"}
+                    else "direct_owner_only",
+                    forbid_run_token=True,
+                    require_direct_rest=True,
+                    forbid_idempotency_and_etag=True,
+                    local_runtime_connection=True,
+                ),
                 response_policy=OperationResponsePolicy(
                     default_mode="raw",
                     allowed_modes=("raw",),

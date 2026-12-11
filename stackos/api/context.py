@@ -363,14 +363,9 @@ def _timeline_stream(
 
                 usage = usage_executions(project_id)
                 if request.app.state.settings.process_role == "server" and project_id is None:
-                    from sqlmodel import select
+                    from stackos.repositories.projects import ProjectRepository
 
-                    from stackos.db.models import Project
-                    from stackos.repositories.project_access import project_owner_filter
-
-                    owned = set(
-                        session.exec(select(Project.id).where(project_owner_filter(poll_ctx)))
-                    )
+                    owned = set(ProjectRepository(poll_ctx).list_ids())
                     usage = [call for call in usage if call["project_id"] in owned]
                 if task_key:
                     usage = [call for call in usage if call["task_key"] == task_key]
@@ -397,7 +392,7 @@ def _timeline_stream(
                             }
                         )
                         scopes = _ui_usage_updates(
-                            session,
+                            poll_ctx,
                             projects,
                             current_demand,
                             include_tasks=bool(demand.projects),
@@ -539,34 +534,26 @@ def _timeline_stream(
 
 
 def _ui_usage_updates(
-    session,
-    projects,
+    session: Session | ExecutionContext,
+    projects: list[int],
     demand: TrackerUsageDemand,
     *,
     include_tasks: bool | None = None,
 ) -> list[dict[str, Any]]:
     """One authorized receipt batch across the global stream's composite demand."""
-    from sqlalchemy import false, or_
-    from sqlmodel import col, select
-
-    from stackos.db.models import TaskTracker, TrackerTask, TrackerTicket
+    from stackos.repositories.tracker import TrackerRepository
     from stackos.repositories.tracker.agent_stats import ReceiptProjection
-    from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
 
     if not projects:
         return []
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    tracker_repo = TrackerRepository(target)
     should_include_tasks = bool(demand.projects) if include_tasks is None else include_tasks
     if not should_include_tasks:
         # Empty UI demand (Home/Work invalidation transport) only needs each
         # project's current tracker revision; task/ticket hydration is skipped.
-        revs = dict(
-            session.exec(
-                select(TaskTracker.project_id, TaskTracker.rev).where(
-                    TaskTracker.key == DEFAULT_TRACKER_KEY,
-                    col(TaskTracker.project_id).in_(projects),
-                )
-            ).all()
-        )
+        revs = tracker_repo.default_tracker_revisions(projects)
         empty_demand = TrackerMetricDemand().model_dump(mode="json")
         return [
             {
@@ -579,53 +566,12 @@ def _ui_usage_updates(
             for pid in projects
         ]
 
-    task_ids = (
-        set(
-            session.exec(
-                select(TrackerTask.id)
-                .join(TaskTracker, col(TaskTracker.id) == col(TrackerTask.tracker_id))
-                .where(
-                    TaskTracker.key == DEFAULT_TRACKER_KEY,
-                    or_(
-                        false(),
-                        *[
-                            (col(TrackerTask.project_id) == pid)
-                            & col(TrackerTask.key).in_(requested.task_keys)
-                            for pid, requested in demand.projects.items()
-                        ],
-                    ),
-                )
-            )
-        )
-        if any(d.task_keys for d in demand.projects.values())
-        else set()
-    )
-    ticket_ids = (
-        set(
-            session.exec(
-                select(TrackerTicket.id)
-                .join(TaskTracker, col(TaskTracker.id) == col(TrackerTicket.tracker_id))
-                .where(
-                    TaskTracker.key == DEFAULT_TRACKER_KEY,
-                    or_(
-                        false(),
-                        *[
-                            (col(TrackerTicket.project_id) == pid)
-                            & col(TrackerTicket.key).in_(requested.ticket_keys)
-                            for pid, requested in demand.projects.items()
-                        ],
-                    ),
-                )
-            )
-        )
-        if any(d.ticket_keys for d in demand.projects.values())
-        else set()
-    )
-    projection = ReceiptProjection(session)
+    task_ids, ticket_ids = tracker_repo.resolve_ui_demand_ids(demand)
+    projection = ReceiptProjection(raw_session)
     projection.load(task_ids=task_ids, ticket_ids=ticket_ids)
     return [
         usage_refresh(
-            session,
+            raw_session,
             pid,
             None,
             metric_demand=demand.projects.get(pid, TrackerMetricDemand()),
@@ -644,32 +590,18 @@ def _ui_usage_scope(
     allow_removed_projects: bool = False,
 ) -> list[int]:
     """Validate admission; an admitted global stream may drop unavailable projects."""
-    from sqlmodel import col, select
-
-    from stackos.db.json_expressions import json_kind
-    from stackos.db.models import Project, TaskTracker, TrackerTask, TrackerTicket
-    from stackos.repositories.project_access import project_owner_filter
     from stackos.repositories.projects import ProjectRepository
-    from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
+    from stackos.repositories.tracker import TrackerRepository
 
     raw_session, ctx = resolve_session_and_context(session)
     target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    project_repo = ProjectRepository(target)
+    tracker_repo = TrackerRepository(target)
     if project_id is not None:
-        ProjectRepository(target).require_available(project_id)
+        project_repo.require_available(project_id)
         projects = [project_id]
     else:
-        projects = list(
-            raw_session.exec(
-                select(Project.id)
-                .where(
-                    project_owner_filter(target),
-                    col(Project.is_active).is_(True),
-                    json_kind(col(Project.cleanup_json)).is_(None)
-                    | (json_kind(col(Project.cleanup_json)) == "null"),
-                )
-                .order_by(col(Project.id))
-            )
-        )
+        projects = project_repo.list_ids(active_only=True, available_only=True)
     if not demand.projects.keys() <= set(projects) and not (
         project_id is None and allow_removed_projects
     ):
@@ -680,17 +612,7 @@ def _ui_usage_scope(
         requested = demand.projects.get(pid, TrackerMetricDemand())
         if not (requested.task_keys or requested.ticket_keys or task_key is not None):
             continue
-        tasks = dict(
-            raw_session.exec(
-                select(TrackerTask.key, TrackerTask.id)
-                .join(TaskTracker, col(TaskTracker.id) == col(TrackerTask.tracker_id))
-                .where(
-                    TrackerTask.project_id == pid,
-                    TaskTracker.key == DEFAULT_TRACKER_KEY,
-                    TrackerTask.key == task_key if task_key is not None else True,
-                )
-            ).all()
-        )
+        tasks = tracker_repo.list_default_tracker_task_ids(pid, task_key=task_key)
         if task_key is not None and task_key not in tasks:
             raise HTTPException(status_code=404, detail="Task not found in selected project")
         if not set(requested.task_keys) <= tasks.keys():
@@ -698,14 +620,10 @@ def _ui_usage_scope(
                 status_code=422, detail="UI metric task demand is outside the selected scope"
             )
         tickets = (
-            set(
-                raw_session.exec(
-                    select(TrackerTicket.key).where(
-                        TrackerTicket.project_id == pid,
-                        col(TrackerTicket.task_id).in_(tasks.values()),
-                        col(TrackerTicket.key).in_(requested.ticket_keys),
-                    )
-                )
+            tracker_repo.list_matching_ticket_keys(
+                pid,
+                task_ids=tasks.values(),
+                ticket_keys=requested.ticket_keys,
             )
             if requested.ticket_keys
             else set()

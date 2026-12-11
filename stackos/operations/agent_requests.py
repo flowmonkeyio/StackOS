@@ -10,6 +10,7 @@ from stackos.db.models import AgentRequestAttentionStatus, AgentRequestStatus
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -426,6 +427,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.get",
@@ -449,6 +451,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.create",
@@ -493,6 +496,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="run-plan-step-grant",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.claim",
@@ -531,6 +535,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-work-queue-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.release",
@@ -558,6 +563,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-claim-token-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.linkRunPlan",
@@ -593,6 +599,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-claim-token-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.prepareRunPlan",
@@ -645,6 +652,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-work-queue-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.complete",
@@ -682,6 +690,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-claim-token-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="agentRequest.ignore",
@@ -715,6 +724,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=True,
             grant_policy="direct-claim-token-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

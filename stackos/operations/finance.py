@@ -11,6 +11,7 @@ from pydantic import ValidationError as PydanticValidationError
 from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -499,6 +500,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=write,
             grant_policy="local-admin-console-write" if write else "local-admin-console-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
             idempotency_policy="handler" if write else "dispatcher",
             response_policy=OperationResponsePolicy(
                 default_mode="raw" if content else "compact",

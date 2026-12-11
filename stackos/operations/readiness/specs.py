@@ -1,6 +1,7 @@
 """Operation registry entry for scoped readiness checks."""
 
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import OperationExample, OperationSpec
 
 from .action import readiness_check
@@ -62,5 +63,6 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             category="setup",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         )
     ]

@@ -11,7 +11,9 @@ from stackos.db.models import TrackerItemStatus
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.mcp.tools.projects import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.projects import (
     ProjectCreateInput,
     ProjectGetInput,
     ProjectListInput,
@@ -19,7 +21,7 @@ from stackos.mcp.tools.projects import (
     _project_get,
     _project_list,
 )
-from stackos.mcp.tools.workspaces import (
+from stackos.operations.handlers.workspaces import (
     WorkspaceBootstrapInput,
     WorkspaceConnectInput,
     WorkspaceListBindingsInput,
@@ -33,7 +35,6 @@ from stackos.mcp.tools.workspaces import (
     _workspace_start_session,
     _workspace_update_profile,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -112,6 +113,7 @@ def operation_specs() -> list[OperationSpec]:
                 "last_activity_at uses task/action timestamps only; null means no recorded work. "
                 "It is not live agent activity.",
             ),
+            server_access=ServerAccessPolicy(mode="project_discovery"),
         ),
         OperationSpec(
             name="project.list",
@@ -143,6 +145,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-setup-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_discovery"),
         ),
         OperationSpec(
             name="project.get",
@@ -170,6 +173,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-setup-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_discovery"),
         ),
         OperationSpec(
             name="project.create",
@@ -209,6 +213,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="project_discovery", forbid_run_token=True),
         ),
         OperationSpec(
             name="workspace.startSession",
@@ -271,6 +276,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="workspace.resolve",
@@ -315,6 +321,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-setup-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="workspace.bootstrap",
@@ -396,6 +403,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="workspace.connect",
@@ -455,6 +463,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="workspace.listBindings",
@@ -485,6 +494,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-setup-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="workspace.updateProfile",
@@ -535,6 +545,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=True,
             grant_policy="direct-setup-write",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

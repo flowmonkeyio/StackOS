@@ -15,6 +15,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import OperationExample
 from stackos.repositories.base import Page, ValidationError
 from stackos.repositories.execution_contexts import (
@@ -556,6 +557,7 @@ def operation_specs():
             mutating=True,
             grant_policy="direct-tracker-write",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.get",
@@ -568,6 +570,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.list",
@@ -583,6 +586,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.discover",
@@ -599,6 +603,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.resolve",
@@ -614,6 +619,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.update",
@@ -626,6 +632,7 @@ def operation_specs():
             mutating=True,
             grant_policy="direct-tracker-write",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.link",
@@ -641,6 +648,7 @@ def operation_specs():
             mutating=True,
             grant_policy="direct-tracker-write",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.unlink",
@@ -653,6 +661,7 @@ def operation_specs():
             mutating=True,
             grant_policy="direct-tracker-write",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.artifact.list",
@@ -665,6 +674,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="executionContext.artifact.read",
@@ -679,6 +689,7 @@ def operation_specs():
             mutating=False,
             grant_policy="direct-read",
             category="actions",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

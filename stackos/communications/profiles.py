@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from stackos.auth_providers import AuthRepository
 from stackos.communications.resources import communication_record_by_external_id
-from stackos.db.models import Credential, Plugin, ProjectCredential, Resource, ResourceRecord
+from stackos.db.models import ResourceRecord
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ConflictError, ValidationError
+from stackos.repositories.resources import ResourceRepository
 
 _PROVIDER_OWNED_INGRESS_KEYS = frozenset({"slack-bot"})
 _DAEMON_OWNED_INGRESS_FIELDS = frozenset(
@@ -160,19 +161,13 @@ def communication_profile_account_uses(
 
     raw_session, ctx = resolve_session_and_context(session)
     target: Session | ExecutionContext = ctx if ctx is not None else raw_session
-    stmt = (
-        select(ResourceRecord, Resource, Plugin)
-        .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
-        .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
-        .where(
-            col(Resource.key) == "communication-profile",
-            col(Plugin.slug) == "communications",
-        )
+    records = ResourceRepository(target).list_plugin_resource_records(
+        plugin_slug="communications",
+        resource_key="communication-profile",
+        project_id=project_id,
     )
-    if project_id is not None:
-        stmt = stmt.where(col(ResourceRecord.project_id) == project_id)
     uses: list[dict[str, Any]] = []
-    for record, _resource, _plugin in raw_session.exec(stmt).all():
+    for record in records:
         data = dict(record.data_json or {})
         profile_key = str(data.get("key") or "").strip()
         profile_ref = str(data.get("profile_ref") or record.external_id)
@@ -218,7 +213,8 @@ def _communication_profile_account_use(
     provider_key: str,
     facet: dict[str, Any],
 ) -> dict[str, Any]:
-    raw_session, _ = resolve_session_and_context(session)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     credential_ref = str(facet.get("credential_ref") or "").strip() or None
     ingress_enabled = (
         provider_ingress_enabled(facet) if provider_key in _PROVIDER_OWNED_INGRESS_KEYS else False
@@ -226,35 +222,11 @@ def _communication_profile_account_use(
     binding_state = "unconfigured"
     repair_message = "Select an Account attached to this project."
     if credential_ref:
-        credential = raw_session.exec(
-            select(Credential).where(col(Credential.credential_ref) == credential_ref)
-        ).first()
-        if credential is None:
-            binding_state = "missing_account"
-            repair_message = "The selected Account no longer exists. Select another Account."
-        elif credential.provider_key != provider_key:
-            binding_state = "provider_mismatch"
-            repair_message = "The selected Account belongs to a different provider."
-        elif credential.revoked_at is not None or credential.integration_credential_id is None:
-            binding_state = "missing_account"
-            repair_message = "The selected Account is revoked. Select another Account."
-        elif credential.status != "connected":
-            binding_state = "not_connected"
-            repair_message = "Reconnect or test the selected Account before using this profile."
-        else:
-            assert credential.id is not None
-            attachment = raw_session.exec(
-                select(ProjectCredential).where(
-                    col(ProjectCredential.project_id) == project_id,
-                    col(ProjectCredential.credential_id) == credential.id,
-                )
-            ).first()
-            if attachment is None:
-                binding_state = "unattached"
-                repair_message = "Attach the selected Account to this project."
-            else:
-                binding_state = "ready"
-                repair_message = ""
+        binding_state, repair_message = AuthRepository(target).inspect_profile_account_binding(
+            project_id=project_id,
+            provider_key=provider_key,
+            credential_ref=credential_ref,
+        )
     ingress_url = str(facet.get("ingress_url") or "").strip() or None
     confirmation = facet.get("manual_ingress_confirmation")
     confirmed_url = (
@@ -309,7 +281,8 @@ def validate_communication_profile_ingress_ownership(
 ) -> None:
     """Ensure each inbound-enabled provider Account has only one profile owner."""
 
-    raw_session, _ = resolve_session_and_context(session)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     if not profile_enabled:
         return
     for provider_key, facet in provider_facets.items():
@@ -341,7 +314,7 @@ def validate_communication_profile_ingress_ownership(
                 },
             )
         _assert_provider_ingress_account_available(
-            raw_session,
+            target,
             project_id=project_id,
             profile_ref=profile_ref,
             provider_key=provider_key,
@@ -350,23 +323,18 @@ def validate_communication_profile_ingress_ownership(
 
 
 def _assert_provider_ingress_account_available(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_ref: str,
     provider_key: str,
     credential_ref: str,
 ) -> None:
-    rows = session.exec(
-        select(ResourceRecord, Resource, Plugin)
-        .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
-        .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
-        .where(
-            col(Resource.key) == "communication-profile",
-            col(Plugin.slug) == "communications",
-        )
-    ).all()
-    for record, _resource, _plugin in rows:
+    records = ResourceRepository(session).list_plugin_resource_records(
+        plugin_slug="communications",
+        resource_key="communication-profile",
+    )
+    for record in records:
         if record.project_id == project_id and record.external_id == profile_ref:
             continue
         data = dict(record.data_json or {})

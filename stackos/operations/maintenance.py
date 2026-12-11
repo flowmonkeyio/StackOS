@@ -11,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -161,6 +162,7 @@ def operation_specs():
             handler=handler,
             mutating=mutating,
             grant_policy="local-admin-maintenance",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=False),
                 rest=OperationSurface(

@@ -865,9 +865,6 @@ class ServerAuth:
             raise HTTPException(401, {"code": "session_expired_or_invalid"})
         return row
 
-    def lock_rows(self, query: Any) -> list[UserSession]:
-        return self.sessions.lock_rows(query)
-
     def csrf(self, request: Request, row: UserSession) -> None:
         check_server_origin(request, self.settings, required=True)
         if not secrets.compare_digest(

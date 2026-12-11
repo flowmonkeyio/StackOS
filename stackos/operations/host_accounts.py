@@ -24,6 +24,7 @@ from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationHandler,
@@ -326,6 +327,7 @@ def _spec(
             raw_only_reason="The local console uses the full allowlisted state.",
         ),
         idempotency_policy="handler",
+        server_access=ServerAccessPolicy(mode="standalone_only"),
         purpose="Manage native harness accounts through the private local operator console.",
         examples=(OperationExample(title=summary, arguments=arguments),),
     )

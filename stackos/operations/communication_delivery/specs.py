@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -69,6 +70,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-communication-send",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communication.send",
@@ -120,6 +122,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-communication-send",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="communication.reply",
@@ -163,6 +166,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-communication-send",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

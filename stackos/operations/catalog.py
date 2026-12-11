@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from stackos.api.meta import EnumLookupResponse
 from stackos.mcp.contract import WriteEnvelope
-from stackos.mcp.tools.meta import MetaEnumsInput, _meta_enums
-from stackos.mcp.tools.plugins import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.meta import MetaEnumsInput, _meta_enums
+from stackos.operations.handlers.plugins import (
     CapabilityDescribeInput,
     CapabilityListInput,
     CatalogDescribeInput,
@@ -25,7 +27,6 @@ from stackos.mcp.tools.plugins import (
     _provider_describe,
     _provider_list,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample
 from stackos.repositories.plugins import (
     CapabilityOut,
@@ -48,6 +49,7 @@ def operation_specs():
             examples=(OperationExample(title="List plugins", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="plugin.enable",
@@ -66,6 +68,15 @@ def operation_specs():
             mutating=True,
             grant_policy="local-admin-plugin-write",
             browser_safe=True,
+            server_access=ServerAccessPolicy(
+                mode="direct_owner_only",
+                forbid_run_token=True,
+                forbid_argument_keys=("config_json",),
+                require_direct_rest=True,
+                forbid_repo_root=True,
+                preflight_plugin_activation=True,
+                direct_owner_subject="plugin activation",
+            ),
         ),
         operation_spec(
             name="plugin.disable",
@@ -83,6 +94,14 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="local-admin-plugin-write",
+            server_access=ServerAccessPolicy(
+                mode="direct_owner_only",
+                forbid_run_token=True,
+                require_direct_rest=True,
+                forbid_repo_root=True,
+                preflight_plugin_activation=True,
+                direct_owner_subject="plugin activation",
+            ),
         ),
         operation_spec(
             name="catalog.list",
@@ -94,6 +113,7 @@ def operation_specs():
             examples=(OperationExample(title="Read catalog", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="catalog.describe",
@@ -110,6 +130,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="capability.list",
@@ -121,6 +142,7 @@ def operation_specs():
             examples=(OperationExample(title="List capabilities", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="capability.describe",
@@ -137,6 +159,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="provider.list",
@@ -148,6 +171,7 @@ def operation_specs():
             examples=(OperationExample(title="List providers", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="provider.describe",
@@ -164,6 +188,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="meta.enums",
@@ -175,6 +200,7 @@ def operation_specs():
             examples=(OperationExample(title="Read enums", arguments={}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

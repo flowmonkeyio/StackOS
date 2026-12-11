@@ -79,6 +79,7 @@ def test_consumers_import_the_same_selector_without_local_parser_copies() -> Non
     repository_root = Path(__file__).parents[2]
     consumer_paths = (
         repository_root / "stackos/operations/execution_contexts.py",
+        repository_root / "stackos/operations/handlers/artifacts.py",
         repository_root / "stackos/mcp/tools/artifacts.py",
     )
 

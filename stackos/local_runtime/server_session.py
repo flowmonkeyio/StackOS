@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import atexit
 import fcntl
+import http.cookiejar
 import json
 import math
 import os
 import re
 import stat
+import threading
+from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import compare_digest
@@ -51,6 +55,44 @@ ABORT_REQUEST_TIMEOUT = 30.0
 FILE_REQUEST_TIMEOUT = 30.0
 MAX_ARTIFACT_FILE_BYTES = 50 * 1024 * 1024
 _MAX_FILE_ERROR_BODY_BYTES = 64 * 1024
+_MAX_POOLED_HTTP_CLIENTS = 32
+_ORIGINAL_HTTPX_CLIENT = httpx.Client
+
+
+class _NoOpCookieJar(http.cookiejar.CookieJar):
+    """CookieJar that never persists response cookies across pooled requests."""
+
+    def extract_cookies(self, response: Any, request: Any) -> None:  # type: ignore[override]
+        return None
+
+
+@dataclass
+class _PooledHttpClient:
+    client: httpx.Client
+    active_borrows: int = 0
+    evicted: bool = False
+
+
+_HTTP_CLIENT_POOL: OrderedDict[tuple[str, float], _PooledHttpClient] = OrderedDict()
+_HTTP_CLIENT_POOL_LOCK = threading.Lock()
+
+
+def close_http_client_pool() -> None:
+    """Close and clear all pooled ``ServerSession`` HTTP clients."""
+    to_close: list[httpx.Client] = []
+    with _HTTP_CLIENT_POOL_LOCK:
+        entries = list(_HTTP_CLIENT_POOL.values())
+        _HTTP_CLIENT_POOL.clear()
+        for entry in entries:
+            entry.evicted = True
+            if entry.active_borrows == 0:
+                to_close.append(entry.client)
+    for client in to_close:
+        with suppress(Exception):
+            client.close()
+
+
+atexit.register(close_http_client_pool)
 
 ARTIFACT_FILE_PATH_RE = re.compile(
     r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)/files/artifact/(?P<artifact_id>[1-9][0-9]*)",
@@ -750,6 +792,56 @@ class ServerSession:
             raise SessionFailure(401, "session_invalid_sign_in_required")
         return {key: body[key] for key in ("status", "user_id", "environment_id", "csrf_token")}
 
+    @contextmanager
+    def _http_client(self, timeout: float) -> Iterator[httpx.Client]:
+        """Yield a pooled stateless ``httpx.Client`` unless ``httpx.Client`` is monkeypatched."""
+        if httpx.Client is not _ORIGINAL_HTTPX_CLIENT:
+            with httpx.Client(
+                timeout=timeout, follow_redirects=False, trust_env=False
+            ) as ephemeral:
+                yield ephemeral
+            return
+        pool_key = (self.origin, float(timeout))
+        evicted_to_close: list[httpx.Client] = []
+        with _HTTP_CLIENT_POOL_LOCK:
+            entry = _HTTP_CLIENT_POOL.get(pool_key)
+            if entry is not None and not entry.evicted and not entry.client.is_closed:
+                _HTTP_CLIENT_POOL.move_to_end(pool_key)
+            else:
+                if entry is not None:
+                    entry.evicted = True
+                    if entry.active_borrows == 0:
+                        evicted_to_close.append(entry.client)
+                entry = _PooledHttpClient(
+                    client=_ORIGINAL_HTTPX_CLIENT(
+                        timeout=timeout,
+                        follow_redirects=False,
+                        trust_env=False,
+                        cookies=_NoOpCookieJar(),
+                    )
+                )
+                _HTTP_CLIENT_POOL[pool_key] = entry
+                while len(_HTTP_CLIENT_POOL) > _MAX_POOLED_HTTP_CLIENTS:
+                    _, old_entry = _HTTP_CLIENT_POOL.popitem(last=False)
+                    old_entry.evicted = True
+                    if old_entry.active_borrows == 0:
+                        evicted_to_close.append(old_entry.client)
+            entry.active_borrows += 1
+        try:
+            for client in evicted_to_close:
+                with suppress(Exception):
+                    client.close()
+            yield entry.client
+        finally:
+            should_close = False
+            with _HTTP_CLIENT_POOL_LOCK:
+                entry.active_borrows -= 1
+                if entry.active_borrows == 0 and entry.evicted:
+                    should_close = True
+            if should_close:
+                with suppress(Exception):
+                    entry.client.close()
+
     def catalogue_request(
         self,
         action: Literal["session", "refresh", "logout"],
@@ -764,7 +856,7 @@ class ServerSession:
         ):
             raise SessionFailure(401, "session_invalid_sign_in_required")
         headers = self._headers(saved)
-        with httpx.Client(timeout=15, follow_redirects=False, trust_env=False) as client:
+        with self._http_client(15.0) as client:
 
             def read(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
                 try:
@@ -835,7 +927,7 @@ class ServerSession:
             if path in {RUN_PLAN_ABORT_PATH, TRACKER_REJECT_TASK_PATH}
             else DATA_REQUEST_TIMEOUT
         )
-        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+        with self._http_client(timeout) as client:
             try:
                 headers = self._headers(saved)
                 identity = client.get(self.origin + "/api/v1/auth/session", headers=headers)
@@ -871,9 +963,7 @@ class ServerSession:
             raise SessionFailure(401, "session_invalid_sign_in_required")
         cookie = saved.cookie.get_secret_value()
         secrets = (cookie, cookie.partition("=")[2], saved.csrf_token.get_secret_value())
-        with httpx.Client(
-            timeout=FILE_REQUEST_TIMEOUT, follow_redirects=False, trust_env=False
-        ) as client:
+        with self._http_client(FILE_REQUEST_TIMEOUT) as client:
             try:
                 headers = self._headers(saved)
                 identity = client.get(self.origin + "/api/v1/auth/session", headers=headers)

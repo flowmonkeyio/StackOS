@@ -853,12 +853,13 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     _check_run_plan_dynamic_grant(tool_name, ctx, parsed_arguments)
     if tool_name in RUN_PLAN_OWNER_TOOL_NAMES:
         # Keep item binding ahead of dispatcher idempotency replay on every adapter.
+        from stackos.mcp.context import context_target
         from stackos.repositories.tracker import TrackerRepository
 
         arguments = _model_to_dict(parsed_arguments)
         plan, step = _running_run_plan_step(ctx, tool_name)
         assert plan.id is not None and step.id is not None
-        TrackerRepository(ctx.session).require_owner_execution_binding(
+        TrackerRepository(context_target(ctx)).require_owner_execution_binding(
             project_id=plan.project_id,
             canonical_item_id=arguments["canonical_item_id"],
             run_plan_id=plan.id,

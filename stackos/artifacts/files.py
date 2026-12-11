@@ -39,7 +39,6 @@ from stackos.artifacts.download_headers import (
 )
 from stackos.auth import check_server_origin
 from stackos.config import Settings
-from stackos.db.models import ActionCall, Artifact
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.mcp.context import build_context
 from stackos.mcp.errors import ToolNotGrantedError
@@ -184,23 +183,22 @@ def resolve_file(
     source: FileSource,
     file_id: int,
 ) -> StoredFile:
+    from stackos.actions import ActionRepository
+
     session, ctx = resolve_session_and_context(session_or_ctx)
     target: Session | ExecutionContext = ctx if ctx is not None else session
     require_project(target, project_id)
     if source == "artifact":
-        artifact = ArtifactRepository(target).get(file_id)
-        if artifact.project_id != project_id:
-            raise NotFoundError("project file not found")
+        artifact, metadata = ArtifactRepository(target).get_with_raw_metadata(
+            file_id, project_id=project_id
+        )
         uri = artifact.uri
-        row = session.get(Artifact, file_id)
-        assert row is not None  # The repository just authorized this persisted row.
-        metadata = row.metadata_json or {}
         content_type = artifact.mime_type or "application/octet-stream"
     else:
-        call = session.get(ActionCall, file_id)
-        if call is None or call.project_id != project_id:
-            raise NotFoundError("project file not found")
-        response = call.response_json or {}
+        response = ActionRepository(target).get_call_response_for_file(
+            project_id=project_id,
+            action_call_id=file_id,
+        )
         pointer = response.get("file")
         if response.get("output_mode") != "file" or not isinstance(pointer, dict):
             raise NotFoundError("action output file not found")

@@ -14,6 +14,7 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -540,6 +541,7 @@ def operation_specs() -> list[OperationSpec]:
                     "only response_mode may change. Foreign/changed intent rejects before replay.",
                 ),
                 examples=(example,),
+                server_access=ServerAccessPolicy(mode="standalone_only"),
             )
             for name, summary, input_model, output_model, handler, example in (
                 (
@@ -616,6 +618,7 @@ def operation_specs() -> list[OperationSpec]:
                     "No writer token is exposed.",
                 ),
                 examples=(OperationExample(title=summary, arguments=example),),
+                server_access=ServerAccessPolicy(mode="standalone_only"),
             )
             for name, summary, model, example in (
                 (
@@ -679,6 +682,7 @@ def operation_specs() -> list[OperationSpec]:
                     },
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="projectSetup.get",
@@ -703,6 +707,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(
                 OperationExample(title="Inspect project setup", arguments={"project_id": 1}),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="projectSetup.setReminders",
@@ -734,5 +739,6 @@ def operation_specs() -> list[OperationSpec]:
                     arguments={"project_id": 1, "dismiss_setup": True},
                 ),
             ),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]

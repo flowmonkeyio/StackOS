@@ -22,9 +22,14 @@ from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.mcp.tools.sitemap import SitemapFetchInput, SitemapFetchOutput, _sitemap_fetch
 from stackos.operations import host_accounts
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.sitemap import (
+    SitemapFetchInput,
+    SitemapFetchOutput,
+    _sitemap_fetch,
+)
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -249,6 +254,7 @@ def operation_specs():
                 raw_only_reason="Readings contain only plan, quota windows, and timestamps.",
             ),
             examples=(OperationExample(title="Refresh Home subscription readings", arguments={}),),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="hostMcp.status",
@@ -290,6 +296,7 @@ def operation_specs():
                 raw_only_reason="The bounded host status set is already a safe display projection.",
             ),
             examples=(OperationExample(title="Read local host connections", arguments={}),),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="sitemap.fetch",
@@ -316,6 +323,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 

@@ -11,7 +11,9 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.mcp.tools.projects import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.projects import (
     BudgetListInput,
     BudgetQueryProjectInput,
     BudgetSetInput,
@@ -37,7 +39,6 @@ from stackos.mcp.tools.projects import (
     _schedule_set,
     _schedule_toggle,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -168,6 +169,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="project.move",
@@ -204,6 +206,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="project.delete",
@@ -255,6 +258,7 @@ def operation_specs():
             mutating=True,
             grant_policy="direct-setup-write",
             idempotency_policy="handler",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="project.reconcileFileOwnership",
@@ -297,6 +301,7 @@ def operation_specs():
             grant_policy="local-admin-project-write",
             idempotency_policy="handler",
             response_policy=OperationResponsePolicy(allowed_modes=("compact", "raw")),
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="budget.list",
@@ -309,6 +314,7 @@ def operation_specs():
             examples=(OperationExample(title="List budgets", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="schedule.runs",
@@ -328,6 +334,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="budget.queryProject",
@@ -345,6 +352,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="budget.set",
@@ -363,6 +371,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="budget.update",
@@ -381,6 +390,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="schedule.list",
@@ -392,6 +402,7 @@ def operation_specs():
             examples=(OperationExample(title="List schedules", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="schedule.set",
@@ -430,6 +441,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="schedule.toggle",
@@ -447,6 +459,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="schedule.remove",
@@ -461,6 +474,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

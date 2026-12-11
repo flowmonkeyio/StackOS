@@ -15,7 +15,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
 
@@ -25,7 +25,7 @@ from stackos.db.models import (
     DurableActionArtifact,
     DurableActionItem,
     DurableActionItemStatus,
-    IdempotencyKey,
+    DurableActionJob,
     Plugin,
     Project,
     ProjectPlugin,
@@ -515,6 +515,84 @@ class ResourceRepository(BaseRepository):
             ).all()
         }
 
+    def find_record_by_external_id(
+        self,
+        *,
+        project_id: int,
+        plugin_slug: str,
+        resource_key: str,
+        external_id: str,
+    ) -> ResourceRecord | None:
+        """Resolve one plugin resource record by external id within an authorized project."""
+        from stackos.repositories.project_access import require_project
+
+        require_project(self._target, project_id)
+        self._sync_catalog()
+        return self._s.exec(
+            select(ResourceRecord)
+            .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
+            .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
+            .where(
+                col(ResourceRecord.project_id) == project_id,
+                col(ResourceRecord.external_id) == external_id,
+                col(Resource.key) == resource_key,
+                col(Plugin.slug) == plugin_slug,
+            )
+        ).first()
+
+    def patch_record_data_by_external_id(
+        self,
+        *,
+        project_id: int,
+        plugin_slug: str,
+        resource_key: str,
+        external_id: str,
+        patch_json: dict[str, Any],
+    ) -> bool:
+        """Merge redacted JSON fields onto one existing plugin resource record."""
+        record = self.find_record_by_external_id(
+            project_id=project_id,
+            plugin_slug=plugin_slug,
+            resource_key=resource_key,
+            external_id=external_id,
+        )
+        if record is None:
+            return False
+        record.data_json = {
+            **dict(record.data_json or {}),
+            **redact_secrets(patch_json),
+        }
+        self._s.add(record)
+        self._s.commit()
+        return True
+
+    def list_plugin_resource_records(
+        self,
+        *,
+        plugin_slug: str,
+        resource_key: str,
+        project_id: int | None = None,
+    ) -> list[ResourceRecord]:
+        """List plugin resource records scoped to the caller's tenant/project boundary."""
+        from stackos.repositories.project_access import project_owner_filter, require_project
+
+        if project_id is not None:
+            require_project(self._target, project_id)
+        stmt = (
+            select(ResourceRecord)
+            .join(Project, col(ResourceRecord.project_id) == col(Project.id))
+            .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
+            .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
+            .where(
+                project_owner_filter(self._target),
+                col(Resource.key) == resource_key,
+                col(Plugin.slug) == plugin_slug,
+            )
+        )
+        if project_id is not None:
+            stmt = stmt.where(col(ResourceRecord.project_id) == project_id)
+        return list(self._s.exec(stmt).all())
+
     def _filter_project_enabled(
         self,
         rows: list[tuple[Resource, Plugin]],
@@ -650,26 +728,33 @@ class ArtifactRepository(BaseRepository):
                 record = self._s.get(ResourceRecord, resource_record_id)
                 if record is None or record.project_id != project_id:
                     raise NotFoundError("project or child not found")
+            idempotency_repo = None
             if idempotency_key is not None:
-                prior = self._s.exec(
-                    select(IdempotencyKey).where(
-                        col(IdempotencyKey.project_id) == project_id,
-                        col(IdempotencyKey.tool_name) == "artifact.upload",
-                        col(IdempotencyKey.idempotency_key) == idempotency_key,
+                from stackos.repositories.base import IdempotencyReplayError
+                from stackos.repositories.runs import IdempotencyKeyRepository
+
+                idempotency_repo = IdempotencyKeyRepository(self._target)
+                try:
+                    idempotency_repo.check_or_create(
+                        project_id=project_id,
+                        tool_name="artifact.upload",
+                        idempotency_key=idempotency_key,
+                        run_id=run_id,
+                        request_digest=request_sha256,
+                        commit=False,
                     )
-                ).first()
-                if prior is not None:
-                    saved = prior.response_json
+                except IdempotencyReplayError as exc:
+                    saved = exc.data.get("response_json")
                     if not isinstance(saved, dict) or not isinstance(saved.get("data"), dict):
                         raise ConflictError(
                             "idempotency key is already in use",
                             data={"project_id": project_id, "idempotency_key": idempotency_key},
-                        )
+                        ) from exc
                     if saved["data"].get("request_sha256") != request_sha256:
                         raise ConflictError(
                             "idempotency key belongs to a different file upload",
                             data={"project_id": project_id, "idempotency_key": idempotency_key},
-                        )
+                        ) from exc
                     replay = deepcopy(saved)
                     replay["data"]["replayed"] = True
                     self._s.commit()
@@ -709,15 +794,14 @@ class ArtifactRepository(BaseRepository):
                 "run_id": run_id,
                 "project_id": project_id,
             }
-            if idempotency_key is not None:
-                self._s.add(
-                    IdempotencyKey(
-                        project_id=project_id,
-                        tool_name="artifact.upload",
-                        idempotency_key=idempotency_key,
-                        run_id=run_id,
-                        response_json=payload,
-                    )
+            if idempotency_key is not None and idempotency_repo is not None:
+                idempotency_repo.update_response(
+                    project_id=project_id,
+                    tool_name="artifact.upload",
+                    idempotency_key=idempotency_key,
+                    response_json=payload,
+                    request_digest=request_sha256,
+                    commit=False,
                 )
             self._s.commit()
             return payload, False
@@ -1115,6 +1199,77 @@ class ArtifactRepository(BaseRepository):
         row = self._artifact_row(artifact_id)
         plugin = self._s.get(Plugin, row.plugin_id) if row.plugin_id is not None else None
         return self._artifact_out(row, plugin)
+
+    def get_with_raw_metadata(
+        self,
+        artifact_id: int,
+        *,
+        project_id: int | None = None,
+    ) -> tuple[ArtifactOut, dict[str, Any]]:
+        """Fetch one artifact once, returning both sanitized output and raw metadata."""
+        self._sync_catalog()
+        row = self._artifact_row(artifact_id, project_id=project_id)
+        plugin = self._s.get(Plugin, row.plugin_id) if row.plugin_id is not None else None
+        return self._artifact_out(row, plugin), dict(row.metadata_json or {})
+
+    def list_for_project_cleanup_scope(self, project_id: int) -> list[Artifact]:
+        """List artifacts within the same tenant scope as ``project_id`` for cleanup."""
+        from stackos.repositories.project_access import project_owner_filter, require_project
+
+        project = require_project(self._target, project_id)
+        if project.environment_id is not None or project.owner_user_id is not None:
+            return list(
+                self._s.exec(
+                    select(Artifact)
+                    .join(Project, col(Artifact.project_id) == col(Project.id))
+                    .where(
+                        project_owner_filter(self._target),
+                        col(Project.environment_id) == project.environment_id,
+                        col(Project.owner_user_id) == project.owner_user_id,
+                    )
+                ).all()
+            )
+        return list(
+            self._s.exec(
+                select(Artifact)
+                .outerjoin(Project, col(Artifact.project_id) == col(Project.id))
+                .where(
+                    or_(
+                        col(Artifact.project_id).is_(None),
+                        (
+                            col(Project.environment_id).is_(None)
+                            & col(Project.owner_user_id).is_(None)
+                        ),
+                    )
+                )
+            ).all()
+        )
+
+    def list_surviving_durable_pins(self, project_id: int) -> list[DurableActionArtifact]:
+        """List surviving durable artifact pins within the same tenant scope as ``project_id``."""
+        from stackos.repositories.project_access import project_owner_filter, require_project
+
+        project = require_project(self._target, project_id)
+        stmt = (
+            select(DurableActionArtifact)
+            .join(DurableActionJob, col(DurableActionArtifact.job_id) == col(DurableActionJob.id))
+            .join(Project, col(DurableActionJob.project_id) == col(Project.id))
+            .where(
+                project_owner_filter(self._target),
+                col(DurableActionJob.project_id) != project_id,
+            )
+        )
+        if project.environment_id is not None or project.owner_user_id is not None:
+            stmt = stmt.where(
+                col(Project.environment_id) == project.environment_id,
+                col(Project.owner_user_id) == project.owner_user_id,
+            )
+        else:
+            stmt = stmt.where(
+                col(Project.environment_id).is_(None),
+                col(Project.owner_user_id).is_(None),
+            )
+        return list(self._s.exec(stmt).all())
 
     def query(
         self,

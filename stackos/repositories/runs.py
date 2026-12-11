@@ -1381,6 +1381,7 @@ class IdempotencyKeyRepository(BaseRepository):
         run_id: int | None = None,
         response_json: dict[str, Any] | None = None,
         request_digest: str | None = None,
+        commit: bool = True,
     ) -> tuple[IdempotencyOut, bool]:
         """Look up the key; create if absent.
 
@@ -1446,11 +1447,17 @@ class IdempotencyKeyRepository(BaseRepository):
             run_id=run_id,
             response_json=stored_initial,
         )
-        self._s.add(row)
         try:
-            self._s.commit()
+            if commit:
+                self._s.add(row)
+                self._s.commit()
+            else:
+                with self._s.begin_nested():
+                    self._s.add(row)
+                    self._s.flush()
         except IntegrityError as exc:
-            self._s.rollback()
+            if commit:
+                self._s.rollback()
             raced = self._s.exec(
                 select(IdempotencyKey).where(
                     IdempotencyKey.project_id == project_id,
@@ -1469,8 +1476,31 @@ class IdempotencyKeyRepository(BaseRepository):
                     "in_flight": raced is None or raced.response_json is None,
                 },
             ) from exc
-        self._s.refresh(row)
+        if commit:
+            self._s.refresh(row)
         return IdempotencyOut.model_validate(row), True
+
+    def forget(
+        self,
+        *,
+        project_id: int,
+        run_id: int | None = None,
+        tool_name: str,
+        key: str,
+    ) -> None:
+        """Roll back dirty session state and delete one pending/uncommitted key."""
+        self._s.rollback()
+        stmt = select(IdempotencyKey).where(
+            col(IdempotencyKey.project_id) == project_id,
+            col(IdempotencyKey.tool_name) == tool_name,
+            col(IdempotencyKey.idempotency_key) == key,
+        )
+        if run_id is not None:
+            stmt = stmt.where(col(IdempotencyKey.run_id) == run_id)
+        row = self._s.exec(stmt).first()
+        if row is not None and row.response_json is None:
+            self._s.delete(row)
+            self._s.commit()
 
     def update_response(
         self,
@@ -1480,6 +1510,7 @@ class IdempotencyKeyRepository(BaseRepository):
         idempotency_key: str,
         response_json: dict[str, Any],
         request_digest: str | None = None,
+        commit: bool = True,
     ) -> Envelope[IdempotencyOut]:
         """Persist the response body once the original call returns.
 
@@ -1504,8 +1535,11 @@ class IdempotencyKeyRepository(BaseRepository):
             else response_json
         )
         self._s.add(row)
-        self._s.commit()
-        self._s.refresh(row)
+        if commit:
+            self._s.commit()
+            self._s.refresh(row)
+        else:
+            self._s.flush()
         return Envelope(data=IdempotencyOut.model_validate(row), project_id=project_id)
 
 

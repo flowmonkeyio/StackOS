@@ -8,6 +8,7 @@ from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import OperationExample, OperationResponsePolicy
 from stackos.repositories.patterns import (
     PatternContent,
@@ -161,6 +162,7 @@ def operation_specs():
             purpose=summary + " The catalog is shared by all projects in this local installation.",
             mutating=verb in {"upsert", "delete"},
             grant_policy="direct-read" if verb in {"list", "get"} else "direct-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
             category="resources",
             browser_safe=True,
             when_to_use=(summary,),

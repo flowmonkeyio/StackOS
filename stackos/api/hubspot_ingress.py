@@ -18,7 +18,7 @@ from typing import Any, NoReturn
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from sqlmodel import Session, select
+from sqlmodel import Session
 from stackos_connectors.connectors.hubspot.signature import verify_signature_v3
 
 from stackos.api.deps import get_execution_context
@@ -31,7 +31,7 @@ from stackos.communications import (
     evaluate_inbound_event_allowlist,
     process_inbound_event,
 )
-from stackos.db.models import Credential, CredentialAccount
+from stackos.db.models import Credential
 from stackos.execution_context import (
     ExecutionContext,
     bind_execution_context,
@@ -249,14 +249,7 @@ async def _require_hubspot_profile(
     app_id = _normalized_positive_integer(config.get("app_id"))
     if app_id is None:
         _invalid_ingress_target()
-    accounts = raw_session.exec(
-        select(CredentialAccount).where(CredentialAccount.credential_id == credential.id)
-    ).all()
-    portal_ids = {
-        str(account.provider_account_id).strip()
-        for account in accounts
-        if account.provider_account_id is not None and str(account.provider_account_id).strip()
-    }
+    portal_ids = set(AuthRepository(target).list_provider_account_ids(credential.id))
     portal_id = (
         _normalized_positive_integer(next(iter(portal_ids))) if len(portal_ids) == 1 else None
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from copy import deepcopy
@@ -12,7 +13,8 @@ from uuid import uuid4
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.base import STATE_STOPPED, BaseScheduler
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import and_, case, func, or_, text
+from sqlalchemy.orm.exc import ObjectDeletedError
 from sqlmodel import Session, col, select
 
 from stackos.db.models import Project, TaskDeliveryCapacity, TrackerItemStatus, TrackerTask
@@ -37,6 +39,7 @@ from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 from stackos.repositories.project_access import (
     project_owner_filter,
     require_project,
+    server_environment_id,
     system_environment_id,
     user_principal,
 )
@@ -109,11 +112,88 @@ def admission_id(scheduler: BaseScheduler) -> str:
         return identity
 
 
-def lock_delivery_admission(session: Session) -> None:
-    """Serialize task admission on the selected database, never native I/O."""
+_DELIVERY_ADMISSION_LOCK_NAMESPACE = 0x53544B44  # "STKD"
+
+
+def _tenant_delivery_admission_lock_key(
+    *,
+    environment_id: str | None,
+    owner_user_id: str | None,
+) -> int:
+    if environment_id and owner_user_id:
+        scope = f"delivery-admission:{environment_id}:{owner_user_id}"
+    else:
+        scope = "delivery-admission:standalone"
+    return int.from_bytes(
+        hashlib.blake2b(scope.encode("utf-8"), digest_size=4).digest(),
+        "big",
+        signed=True,
+    )
+
+
+def _delivery_admission_lock_key(session_or_ctx: Session | ExecutionContext) -> int:
+    principal = user_principal(session_or_ctx)
+    if principal is not None:
+        return _tenant_delivery_admission_lock_key(
+            environment_id=principal.environment_id,
+            owner_user_id=principal.user_id,
+        )
+    env_id = server_environment_id(session_or_ctx)
+    if env_id is not None:
+        scope = f"delivery-admission:env:{env_id}"
+        return int.from_bytes(
+            hashlib.blake2b(scope.encode("utf-8"), digest_size=4).digest(),
+            "big",
+            signed=True,
+        )
+    return _tenant_delivery_admission_lock_key(environment_id=None, owner_user_id=None)
+
+
+def lock_tenant_delivery_admission(
+    session: Session,
+    *,
+    environment_id: str | None,
+    owner_user_id: str | None,
+) -> None:
+    """Acquire the per-tenant PostgreSQL advisory xact lock for delivery admission."""
     connection = session.connection()
+    if connection.dialect.name != "postgresql":
+        return
+    lock_key = _tenant_delivery_admission_lock_key(
+        environment_id=environment_id,
+        owner_user_id=owner_user_id,
+    )
+    connection.execute(
+        text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:key AS integer))"),
+        {"ns": _DELIVERY_ADMISSION_LOCK_NAMESPACE, "key": lock_key},
+    )
+
+
+def lock_delivery_admission(session: Session | ExecutionContext) -> None:
+    """Serialize task admission per tenant scope on PostgreSQL or via BEGIN IMMEDIATE on SQLite."""
+    raw_session, _ctx = resolve_session_and_context(session)
+    connection = raw_session.connection()
     if connection.dialect.name == "postgresql":
-        connection.exec_driver_sql("LOCK TABLE tracker_tasks IN SHARE ROW EXCLUSIVE MODE")
+        principal = user_principal(session)
+        env_id = server_environment_id(session)
+        if principal is not None:
+            lock_tenant_delivery_admission(
+                raw_session,
+                environment_id=principal.environment_id,
+                owner_user_id=principal.user_id,
+            )
+        elif env_id is not None:
+            lock_key = _delivery_admission_lock_key(session)
+            connection.execute(
+                text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:key AS integer))"),
+                {"ns": _DELIVERY_ADMISSION_LOCK_NAMESPACE, "key": lock_key},
+            )
+        else:
+            lock_tenant_delivery_admission(
+                raw_session,
+                environment_id=None,
+                owner_user_id=None,
+            )
     else:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
 
@@ -201,7 +281,8 @@ def queue_delivery(
         if remote:
             if previous and previous.get("connection_id") != remote:
                 raise ValidationError("Task delivery must retain its connected computer")
-            others = session.exec(select(TrackerTask).where(TrackerTask.id != task.id)).all()
+            assert task.id is not None
+            others = repo.list_peer_delivery_tasks(exclude_task_id=task.id)
             for other in others:
                 other_state = (other.metadata_json or {}).get("delivery", {})
                 if other_state.get("connection_id") == remote and (
@@ -482,7 +563,9 @@ def continue_delivery(*, session_factory: Callable[[], Session], scheduler: Base
         if ManagedUpgradeRepository(target).active():
             return
         generation = admission_id_fn(scheduler)
-        tasks = session.exec(
+        principal = user_principal(target)
+        sys_env = system_environment_id(target)
+        query = (
             select(TrackerTask)
             .where(
                 col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string()
@@ -496,8 +579,36 @@ def continue_delivery(*, session_factory: Callable[[], Session], scheduler: Base
                 .in_(("queued", "running")),
             )
             .order_by(col(TrackerTask.id))
-        ).all()
+        )
+        if principal is not None or sys_env is not None:
+            query = query.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
+                project_owner_filter(target)
+            )
+        tasks = session.exec(query).all()
         for task in tasks:
+            if principal is None and session.connection().dialect.name == "postgresql":
+                candidate_project = session.get(Project, task.project_id)
+                if candidate_project is None:
+                    continue
+                if candidate_project.environment_id and candidate_project.owner_user_id:
+                    lock_tenant_delivery_admission(
+                        session,
+                        environment_id=candidate_project.environment_id,
+                        owner_user_id=candidate_project.owner_user_id,
+                    )
+                    try:
+                        session.refresh(candidate_project)
+                        session.refresh(task)
+                    except ObjectDeletedError:
+                        continue
+                    delivery_state = (task.metadata_json or {}).get("delivery") or {}
+                    if (
+                        delivery_state.get("admission_id") == generation
+                        or (delivery_state.get("continuation_intent") or {}).get("schema_version")
+                        != 1
+                        or delivery_state.get("status") not in {"queued", "running"}
+                    ):
+                        continue
             continue_task_fn(target, task, scheduler, event="daemon_start")
     drain_requester = resolve_seam(
         request_delivery_drain, "_request_delivery_drain", "request_delivery_drain"
@@ -520,7 +631,9 @@ def delivery_capacity(
     with lock:
         identity = admission_id_fn(scheduler)
         principal = user_principal(target)
-        if principal is not None and project_id is not None:
+        sys_env = system_environment_id(target)
+        scoped = principal is not None or sys_env is not None
+        if scoped and project_id is not None:
             require_project(target, project_id)
         query = (
             select(
@@ -534,7 +647,7 @@ def delivery_capacity(
             )
             .order_by(col(Project.id))
         )
-        if principal is not None:
+        if scoped:
             query = query.where(project_owner_filter(target))
         if project_id is not None:
             query = query.where(Project.id == project_id)
@@ -548,7 +661,7 @@ def delivery_capacity(
         ).is_(True)
         queued = col(TrackerTask.metadata_json)["delivery"]["status"].as_string() == "queued"
         counts: dict[int, list[int]] = {}
-        if principal is None or owned_project_ids:
+        if not scoped or owned_project_ids:
             counts_query = (
                 select(
                     TrackerTask.project_id,
@@ -572,7 +685,7 @@ def delivery_capacity(
             )
             if project_id is not None:
                 counts_query = counts_query.where(TrackerTask.project_id == project_id)
-            elif principal is not None:
+            elif scoped:
                 counts_query = counts_query.where(
                     col(TrackerTask.project_id).in_(owned_project_ids)
                 )
@@ -583,7 +696,7 @@ def delivery_capacity(
         # The existing setup owner validates only live ownership scalars, once.
         # Reserved callbacks from a previous daemon remain fenced until retired.
         for state in ProjectSetupRepository(target).managed_admissions(project_id=project_id):
-            if principal is not None and state.project_id not in owned_project_id_set:
+            if scoped and state.project_id not in owned_project_id_set:
                 continue
             totals = counts.setdefault(state.project_id, [0, 0])
             totals[0] += state.slot_reserved
@@ -667,6 +780,53 @@ def reserve_delivery(
                 continue  # Explicit finish must revalidate and clear this retained hold.
             if state.get("slot_reserved"):
                 continue
+            if principal is None and session.connection().dialect.name == "postgresql":
+                candidate_project = session.get(Project, task.project_id)
+                if (
+                    candidate_project is not None
+                    and candidate_project.environment_id
+                    and candidate_project.owner_user_id
+                ):
+                    lock_tenant_delivery_admission(
+                        session,
+                        environment_id=candidate_project.environment_id,
+                        owner_user_id=candidate_project.owner_user_id,
+                    )
+                    try:
+                        session.refresh(task)
+                    except ObjectDeletedError:
+                        continue
+                    state = (task.metadata_json or {}).get("delivery") or {}
+                    if (
+                        state.get("admission_id") != identity
+                        or state.get("status") != "queued"
+                        or not td._delivery_active(task, state.get("handoff_id"))
+                        or state.get("slot_reserved")
+                    ):
+                        continue
+                    checkpoint = state.get("upgrade_checkpoint") or {}
+                    if (
+                        checkpoint.get("status") == "consumed"
+                        and checkpoint.get("issues")
+                        and (state.get("upgrade_continuation") or {}).get("upgrade_id")
+                        == checkpoint.get("upgrade_id")
+                    ):
+                        continue
+                    try:
+                        refreshed_rows = capacity_fn(target, scheduler, project_id=task.project_id)[
+                            "projects"
+                        ]
+                    except NotFoundError:
+                        continue
+                    if not refreshed_rows:
+                        continue
+                    refreshed_capacity = refreshed_rows[0]
+                    capacities[task.project_id] = refreshed_capacity
+                    if (
+                        refreshed_capacity["running_count"]
+                        >= refreshed_capacity["configured_limit"]
+                    ):
+                        continue
             try:
                 project = ProjectRepository(target).require_available(task.project_id, reserve=True)
             except (NotFoundError, ConflictError):
@@ -990,6 +1150,7 @@ __all__ = [
     "delivery_capacity",
     "drain_delivery",
     "lock_delivery_admission",
+    "lock_tenant_delivery_admission",
     "missed_delivery_job",
     "queue_delivery",
     "release_delivery",

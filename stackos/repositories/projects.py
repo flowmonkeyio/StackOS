@@ -488,6 +488,38 @@ class ProjectRepository(BaseRepository):
             )
         raise NotFoundError(f"project named {project_name!r} not found")
 
+    def list_ids(
+        self,
+        *,
+        active_only: bool = False,
+        available_only: bool = False,
+    ) -> list[int]:
+        """Return project IDs visible to the current owner/environment scope."""
+        from stackos.db.json_expressions import json_kind
+
+        from .project_access import project_owner_filter
+
+        stmt = select(Project.id).where(project_owner_filter(self._target))
+        if active_only:
+            stmt = stmt.where(col(Project.is_active).is_(True))
+        if available_only:
+            stmt = stmt.where(
+                json_kind(col(Project.cleanup_json)).is_(None)
+                | (json_kind(col(Project.cleanup_json)) == "null")
+            )
+        return [int(pid) for pid in self._s.exec(stmt.order_by(col(Project.id))).all() if pid]
+
+    def has_any(self) -> bool:
+        """Return whether any project exists within the current owner/environment scope."""
+        from .project_access import project_owner_filter
+
+        return (
+            self._s.exec(
+                select(Project.id).where(project_owner_filter(self._target)).limit(1)
+            ).first()
+            is not None
+        )
+
     def list(
         self,
         *,
@@ -803,9 +835,18 @@ class IntegrationBudgetRepository(BaseRepository):
     """Project-scoped cost and rate budget rows for tool connectors."""
 
     def _require_tenant_project(self, project_id: int) -> None:
-        from .project_access import require_project, user_principal
+        from .project_access import (
+            is_system_maintenance,
+            require_project,
+            server_environment_id,
+            user_principal,
+        )
 
-        if user_principal(self._target) is not None:
+        if (
+            user_principal(self._target) is not None
+            or is_system_maintenance(self._target)
+            or server_environment_id(self._target) is not None
+        ):
             require_project(self._target, project_id)
 
     def list(self, project_id: int) -> list[IntegrationBudgetOut]:
@@ -861,6 +902,35 @@ class IntegrationBudgetRepository(BaseRepository):
         self._s.refresh(row)
         return Envelope(data=IntegrationBudgetOut.model_validate(row), project_id=project_id)
 
+    def check_budget(
+        self,
+        *,
+        project_id: int,
+        kind: str,
+        cost_usd: float = 0.0,
+        now: datetime | None = None,
+    ) -> IntegrationBudgetOut:
+        """Read-only preflight verifying spend fits within the project's monthly budget."""
+        ts = now or _utcnow()
+        row = self._row(project_id, kind)
+        current_spend = (
+            0.0
+            if (row.last_reset.year, row.last_reset.month) != (ts.year, ts.month)
+            else row.current_month_spend
+        )
+        if current_spend + cost_usd > row.monthly_budget_usd:
+            raise BudgetExceededError(
+                "integration budget exceeded",
+                data={
+                    "project_id": project_id,
+                    "kind": kind,
+                    "monthly_budget_usd": row.monthly_budget_usd,
+                    "current_month_spend": current_spend,
+                    "attempted_cost_usd": cost_usd,
+                },
+            )
+        return IntegrationBudgetOut.model_validate(row)
+
     def record_call(
         self,
         *,
@@ -914,9 +984,18 @@ class ScheduledJobRepository(BaseRepository):
     """Canonical project schedule configuration and linked execution projection."""
 
     def _require_tenant_project(self, project_id: int) -> None:
-        from .project_access import require_project, user_principal
+        from .project_access import (
+            is_system_maintenance,
+            require_project,
+            server_environment_id,
+            user_principal,
+        )
 
-        if user_principal(self._target) is not None:
+        if (
+            user_principal(self._target) is not None
+            or is_system_maintenance(self._target)
+            or server_environment_id(self._target) is not None
+        ):
             require_project(self._target, project_id)
 
     def list(self, project_id: int) -> list[ScheduledJobOut]:

@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationDescribeOut,
     OperationExample,
@@ -155,6 +156,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="public_contract"),
         ),
         OperationSpec(
             name="operation.describe",
@@ -203,6 +205,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             secret_policy="no-secret-output",
+            server_access=ServerAccessPolicy(mode="public_contract"),
         ),
     ]
 

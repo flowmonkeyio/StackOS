@@ -7,6 +7,7 @@ from stackos.actions.repository.durable import DurableActionJobOut
 from stackos.actions.repository.schema import ActionCallAuditOut
 from stackos.mcp.contract import WriteEnvelope
 from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -69,6 +70,7 @@ def operation_specs() -> list[OperationSpec]:
                 "Cursor-paginated canonical safe audit rows and the exact filtered total; "
                 "default excludes dry runs.",
             ),
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="action.list",
@@ -137,6 +139,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="action.describe",
@@ -179,6 +182,7 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="action.validate",
@@ -227,6 +231,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="actionCall.get",
@@ -267,6 +272,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             response_policy=ACTION_CALL_POLL_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="actionCall.items",
@@ -300,6 +306,7 @@ def operation_specs() -> list[OperationSpec]:
             mutating=False,
             grant_policy="direct-read",
             response_policy=ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="actionCall.pause",
@@ -328,6 +335,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-action-policy",
             response_policy=ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="actionCall.resume",
@@ -370,6 +378,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-action-policy",
             response_policy=ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="actionCall.cancel",
@@ -402,6 +411,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-action-policy",
             response_policy=ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="actionCall.retry",
@@ -451,6 +461,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-action-policy",
             response_policy=ACTION_CALL_LIFECYCLE_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         OperationSpec(
             name="action.execute",
@@ -514,6 +525,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="run-plan-step-action-ref",
             response_policy=ACTION_FILE_OUTPUT_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         OperationSpec(
             name="action.run",
@@ -583,6 +595,7 @@ def operation_specs() -> list[OperationSpec]:
             ),
             grant_policy="direct-action-policy",
             response_policy=ACTION_FILE_OUTPUT_RESPONSE_POLICY,
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
     ]
 

@@ -7,14 +7,12 @@ import time
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from mcp.server.context import ServerRequestContext
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import delete
 from sqlmodel import Session
 
-from stackos.db.models import IdempotencyKey
 from stackos.execution_context import (
     ExecutionContext,
     bind_execution_context,
@@ -31,6 +29,7 @@ from stackos.mcp.errors import (
 from stackos.mcp.permissions import check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.mcp.tool_registry import ToolRegistry, ToolSpec, _result_to_json
+from stackos.operations.dispatcher import _operation_request_digest
 from stackos.repositories.base import ConflictError, RepositoryError
 from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
@@ -162,7 +161,7 @@ class MCPDispatcher:
                     and ctx.idempotency_key is not None
                     and ctx.project_id is not None
                 ):
-                    cached = self._idempotency_check(spec, ctx)
+                    cached = self._idempotency_check(spec, ctx, parsed)
                     if cached is not None:
                         return cached
                 try:
@@ -170,6 +169,7 @@ class MCPDispatcher:
                     result = await spec.handler(parsed, ctx, emitter)
                     duration_ms = int((time.perf_counter() - started) * 1000)
                 except RepositoryError as exc:
+                    ctx.session.rollback()
                     if (
                         not spec.read_only
                         and ctx.idempotency_key is not None
@@ -178,6 +178,7 @@ class MCPDispatcher:
                         self._idempotency_forget(spec, ctx)
                     return self._repo_error(exc)
                 except Exception as exc:
+                    ctx.session.rollback()
                     if (
                         not spec.read_only
                         and ctx.idempotency_key is not None
@@ -208,6 +209,7 @@ class MCPDispatcher:
                 payload = _result_to_json(result)
                 scope_error = self._scope_output_error(spec, ctx, payload)
                 if scope_error is not None:
+                    ctx.session.rollback()
                     if (
                         not spec.read_only
                         and ctx.idempotency_key is not None
@@ -220,7 +222,7 @@ class MCPDispatcher:
                     and ctx.idempotency_key is not None
                     and ctx.project_id is not None
                 ):
-                    self._idempotency_record(spec, ctx, payload)
+                    self._idempotency_record(spec, ctx, parsed, payload)
 
                 _log.info(
                     "mcp.dispatch.ok",
@@ -384,16 +386,19 @@ class MCPDispatcher:
         self,
         spec: ToolSpec,
         ctx: MCPContext,
+        parsed: Any = None,
     ) -> _CallResult | None:
         repo = IdempotencyKeyRepository(ctx.target)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
+        request_digest = _operation_request_digest(spec.name, parsed)
         try:
             repo.check_or_create(
                 project_id=ctx.project_id,
                 tool_name=spec.name,
                 idempotency_key=ctx.idempotency_key,
                 run_id=ctx.run_id,
+                request_digest=request_digest,
             )
         except RepositoryError as exc:
             from stackos.repositories.base import IdempotencyReplayError
@@ -424,30 +429,31 @@ class MCPDispatcher:
     def _idempotency_forget(self, spec: ToolSpec, ctx: MCPContext) -> None:
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
-        ctx.session.exec(
-            delete(IdempotencyKey).where(
-                cast(Any, IdempotencyKey.project_id) == ctx.project_id,
-                cast(Any, IdempotencyKey.tool_name) == spec.name,
-                cast(Any, IdempotencyKey.idempotency_key) == ctx.idempotency_key,
-            )
+        IdempotencyKeyRepository(ctx.target).forget(
+            project_id=ctx.project_id,
+            run_id=ctx.run_id,
+            tool_name=spec.name,
+            key=ctx.idempotency_key,
         )
-        ctx.session.commit()
 
     def _idempotency_record(
         self,
         spec: ToolSpec,
         ctx: MCPContext,
+        parsed: Any,
         response_json: dict[str, Any],
     ) -> None:
         repo = IdempotencyKeyRepository(ctx.target)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
+        request_digest = _operation_request_digest(spec.name, parsed)
         try:
             repo.update_response(
                 project_id=ctx.project_id,
                 tool_name=spec.name,
                 idempotency_key=ctx.idempotency_key,
                 response_json=response_json,
+                request_digest=request_digest,
             )
         except RepositoryError as exc:  # pragma: no cover - check/create row disappeared
             _log.warning(

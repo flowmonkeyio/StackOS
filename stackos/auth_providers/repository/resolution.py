@@ -29,6 +29,25 @@ from .schema import ResolvedCredential
 from .utils import utcnow
 
 _RENEWAL_WINDOW = timedelta(seconds=60)
+_MAX_OAUTH_REFRESH_LOCKS = 1024
+
+
+def _get_oauth_refresh_lock(credential_id: int) -> asyncio.Lock:
+    """Return the per-loop OAuth refresh lock, evicting idle entries above the cap."""
+    loop = asyncio.get_running_loop()
+    locks = CredentialResolutionMixin._oauth_refresh_locks
+    lock_key = (id(loop), credential_id)
+    if lock_key not in locks and len(locks) >= _MAX_OAUTH_REFRESH_LOCKS:
+        stale_keys = [
+            existing_key
+            for existing_key, existing_lock in list(locks.items())
+            if not existing_lock.locked()
+        ]
+        for stale_key in stale_keys:
+            locks.pop(stale_key, None)
+            if len(locks) < _MAX_OAUTH_REFRESH_LOCKS:
+                break
+    return locks.setdefault(lock_key, asyncio.Lock())
 
 
 class CredentialResolutionMixin:
@@ -261,9 +280,7 @@ class CredentialResolutionMixin:
             local_admin=local_admin,
         )
         assert row.id is not None
-        loop = asyncio.get_running_loop()
-        lock_key = (id(loop), row.id)
-        lock = self._oauth_refresh_locks.setdefault(lock_key, asyncio.Lock())
+        lock = _get_oauth_refresh_lock(row.id)
         async with lock:
             self._s.expire_all()
             credential, row = self._resolve_credential(

@@ -11,13 +11,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 
-from sqlalchemy import and_, or_
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from stackos.db.models import TrackerTask
 from stackos.delivery._seam import facade_module, resolve_seam
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.repositories.base import ValidationError
+from stackos.repositories.tracker import TrackerRepository
 from stackos.task_candidates import archive_candidate
 
 
@@ -326,29 +326,11 @@ def require_delivery_directory(
     session: Session, task: TrackerTask, directory: Path, admission_id: str
 ) -> None:
     """Shared directory exclusion for ordinary and checkpoint admission."""
-    active_directories = session.exec(
-        select(col(TrackerTask.metadata_json)["delivery"]["project_dir"].as_string()).where(
-            TrackerTask.id != task.id,
-            or_(
-                col(TrackerTask.metadata_json)["delivery"]["status"]
-                .as_string()
-                .in_(("queued", "running")),
-                and_(
-                    col(TrackerTask.metadata_json)["delivery"]["slot_reserved"]
-                    .as_boolean()
-                    .is_(True),
-                    or_(
-                        col(TrackerTask.metadata_json)["delivery"]["admission_id"].as_string()
-                        == admission_id,
-                        col(TrackerTask.metadata_json)["delivery"]["continuation_intent"][
-                            "status"
-                        ].as_string()
-                        == "held",
-                    ),
-                ),
-            ),
-        )
-    ).all()
+    assert task.id is not None
+    active_directories = TrackerRepository(session).list_active_delivery_directories(
+        exclude_task_id=task.id,
+        admission_id=admission_id,
+    )
     from stackos.project_setup_execution import setup_directories
 
     all_directories = [*active_directories, *setup_directories(session)]

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
-from stackos.mcp.tools.workflows import (
+from stackos.operations._helpers import operation_spec
+from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.workflows import (
     WorkflowExtensionDeleteInput,
     WorkflowExtensionGetInput,
     WorkflowExtensionListInput,
@@ -27,7 +29,6 @@ from stackos.mcp.tools.workflows import (
     _template_save,
     _template_validate,
 )
-from stackos.operations._helpers import operation_spec
 from stackos.operations.spec import OperationExample
 from stackos.workflows import (
     LoadedWorkflowTemplate,
@@ -63,6 +64,7 @@ def operation_specs():
             examples=(OperationExample(title="List extensions", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowExtension.get",
@@ -91,6 +93,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowExtension.delete",
@@ -119,6 +122,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="workflowExtension.validate",
@@ -152,6 +156,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowExtension.upsert",
@@ -209,6 +214,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowTemplate.authoringGuide",
@@ -244,6 +250,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="public_contract"),
         ),
         operation_spec(
             name="workflowTemplate.list",
@@ -268,6 +275,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowTemplate.describe",
@@ -290,6 +298,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowTemplate.validate",
@@ -316,6 +325,7 @@ def operation_specs():
             ),
             mutating=False,
             grant_policy="direct-read",
+            server_access=ServerAccessPolicy(mode="project_scoped", forbid_repo_root=True),
         ),
         operation_spec(
             name="workflowTemplate.save",
@@ -364,6 +374,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
         operation_spec(
             name="workflowTemplate.fork",
@@ -398,6 +409,7 @@ def operation_specs():
             ),
             mutating=True,
             grant_policy="direct-setup-write",
+            server_access=ServerAccessPolicy(mode="standalone_only"),
         ),
     ]
 
