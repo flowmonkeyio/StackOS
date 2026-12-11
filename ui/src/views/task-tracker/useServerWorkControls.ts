@@ -1,4 +1,5 @@
 import { onScopeDispose, ref, type Ref } from 'vue'
+import type { components } from '@/api'
 import {
   computerStatusLabel,
   useConnectedComputers,
@@ -7,8 +8,11 @@ import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type {
   ConnectedComputer,
+  LocalRuntimeReconcileResponse,
   UnresolvedDeliveryTask,
 } from '@/lib/localRuntime'
+
+type StartDeliveryEnvelope = components['schemas']['WriteEnvelope_TrackerStartDeliveryOut_']
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import type { TaskPriority } from './taskPriority'
@@ -653,7 +657,7 @@ export function useServerWorkControls(options: {
     deliveryError.value = null
     deliveryNotice.value = null
     try {
-      const response = await callOperation<{ data: { message?: string; status?: string } }>(
+      const response = await callOperation<StartDeliveryEnvelope>(
         'tracker.startDelivery',
         args,
         { signal: controller.signal },
@@ -802,7 +806,7 @@ export function useServerWorkControls(options: {
     reconcileError.value = null
     reconcileNotice.value = null
     try {
-      await callOperation<{ task_key: string; connection_id: string; reconciled: boolean }>(
+      await callOperation<LocalRuntimeReconcileResponse>(
         'localRuntime.reconcile',
         {
           project_id: projectId,

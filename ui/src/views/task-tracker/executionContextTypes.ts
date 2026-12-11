@@ -1,32 +1,31 @@
-export interface TaskExecutionContextLink {
-  id: number
-  link_type: string
-  link_ref: string
-  role: string
-}
+import type { components } from '@/api'
 
-export interface TaskExecutionContext {
-  id: number
-  context_ref: string
-  name: string
-  description?: string | null
-  plugin_slug?: string | null
-  provider_key?: string | null
-  action_ref?: string | null
-  credential_ref?: string | null
-  provider_context_json?: Record<string, unknown>
-  output_policy_json?: Record<string, unknown>
-  request_budget_json?: Record<string, unknown>
-  artifact_namespace?: string | null
-  status: string
-  links?: TaskExecutionContextLink[]
-  artifact_count?: number
-}
+type ApiExecutionContextLink = components['schemas']['ExecutionContextLinkOut']
+type ApiExecutionContext = components['schemas']['ExecutionContextOut']
+type ApiExecutionContextPage = components['schemas']['Page_ExecutionContextOut_']
+type ApiExecutionContextArtifact = components['schemas']['ExecutionContextArtifactOut']
+type ApiExecutionContextArtifactPage = components['schemas']['Page_ExecutionContextArtifactOut_']
 
-export interface TaskExecutionContextPage {
+export type TaskExecutionContextLink = Pick<
+  ApiExecutionContextLink,
+  'id' | 'link_type' | 'link_ref' | 'role'
+>
+
+export type TaskExecutionContext = Pick<
+  ApiExecutionContext,
+  'id' | 'context_ref' | 'name' | 'status'
+> &
+  Partial<
+    Omit<
+      ApiExecutionContext,
+      'id' | 'context_ref' | 'name' | 'status' | 'links'
+    >
+  > & {
+    links?: TaskExecutionContextLink[]
+  }
+
+export type TaskExecutionContextPage = Omit<ApiExecutionContextPage, 'items'> & {
   items: TaskExecutionContext[]
-  next_cursor: number | null
-  total_estimate: number
 }
 
 export interface TaskExecutionContextPageInfo {
@@ -37,21 +36,21 @@ export interface TaskExecutionContextPageInfo {
 
 export type TaskExecutionContextArtifactPageInfo = Record<string, TaskExecutionContextPageInfo>
 
-export interface TaskExecutionContextArtifact {
-  id: number
-  context_ref: string
-  artifact_id: number
-  action_call_id: number | null
-  semantic_name: string | null
-  action_ref: string | null
-  input_hash?: string | null
-  metadata_json: Record<string, unknown> | null
-  created_at: string
-  artifact: Record<string, unknown>
-}
+export type TaskExecutionContextArtifact = Pick<
+  ApiExecutionContextArtifact,
+  | 'id'
+  | 'context_ref'
+  | 'artifact_id'
+  | 'action_call_id'
+  | 'semantic_name'
+  | 'action_ref'
+  | 'metadata_json'
+  | 'created_at'
+> &
+  Partial<Pick<ApiExecutionContextArtifact, 'context_id' | 'project_id' | 'input_hash'>> & {
+    artifact: NonNullable<ApiExecutionContextArtifact['artifact']>
+  }
 
-export interface TaskExecutionContextArtifactPage {
+export type TaskExecutionContextArtifactPage = Omit<ApiExecutionContextArtifactPage, 'items'> & {
   items: TaskExecutionContextArtifact[]
-  next_cursor: number | null
-  total_estimate: number
 }

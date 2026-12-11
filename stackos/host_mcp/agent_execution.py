@@ -31,7 +31,7 @@ class ManagedProcessControl:
         self,
         launch_allowed: Callable[[], bool] | None = None,
         on_spawn: Callable[[], None] | None = None,
-    ):
+    ) -> None:
         self.cancelled = Event()
         self._closed = Event()
         self.account_switch = False

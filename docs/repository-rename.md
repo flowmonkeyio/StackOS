@@ -8,7 +8,7 @@ operator approval.
 
 | Surface | Current value | Release target |
 | --- | --- | --- |
-| Local repo path | `/Users/sergeyrura/Bin/content-stack` | Rename only after the operator approves local path migration. |
+| Local repo path | `<local-checkout>/content-stack` | Rename only after the operator approves local path migration. |
 | Git remote | `git@github.com:flowmonkeyio/seo-stack.git` | `git@github.com:flowmonkeyio/stackos.git` after the repository exists or is renamed. |
 | Python package | `stackos` | Keep. |
 | CLI command | `stackos` | Keep. |

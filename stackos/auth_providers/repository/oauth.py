@@ -609,7 +609,7 @@ class OAuthLifecycleMixin:
                 updated_at=now,
             )
         )
-        if result.rowcount != 1:  # type: ignore[union-attr]
+        if result.rowcount != 1:
             self._s.rollback()
             return False
         return True
@@ -636,7 +636,7 @@ class OAuthLifecycleMixin:
             )
             .values(consumed_at=now)
         )
-        if result.rowcount != 1:  # type: ignore[union-attr]
+        if result.rowcount != 1:
             self._s.rollback()
             return None
         self._s.commit()

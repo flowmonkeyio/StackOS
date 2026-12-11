@@ -1,5 +1,9 @@
 """Native-only availability transport contract; no JSON presence setter."""
 
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict
+
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
@@ -16,7 +20,18 @@ from stackos.repositories.base import ValidationError
 AVAILABILITY_PATH = "/api/v1/desktop/availability"
 
 
-async def stream_only(_inp: MCPInput, _ctx: MCPContext, _emit: ProgressEmitter) -> None:
+class DesktopAvailabilityOut(BaseModel):
+    """Transient ready event payload for native desktop availability."""
+
+    model_config = ConfigDict(extra="allow")
+
+    status: str = "ready"
+    connected: bool | None = None
+
+
+async def stream_only(
+    _inp: MCPInput, _ctx: MCPContext, _emit: ProgressEmitter
+) -> DesktopAvailabilityOut:
     raise ValidationError(
         "Native desktop availability requires the authenticated streaming transport.",
         data={"method": "POST", "path": AVAILABILITY_PATH},
@@ -29,7 +44,7 @@ def operation_specs() -> list[OperationSpec]:
             name="desktop.availability",
             summary="Hold native desktop availability only for the lifetime of this connection.",
             input_model=MCPInput,
-            output_model=dict,
+            output_model=DesktopAvailabilityOut,
             handler=stream_only,
             surfaces=OperationSurfaces(
                 rest=OperationSurface(

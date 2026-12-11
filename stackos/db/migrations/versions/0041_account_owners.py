@@ -1,5 +1,6 @@
 """Keep private Accounts and OAuth transactions with their creating user."""
 
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import sqlalchemy as sa
@@ -88,7 +89,7 @@ def _downgrade() -> None:
 
 
 @contextmanager
-def _rebuild_boundary():
+def _rebuild_boundary() -> Iterator[None]:
     bind = op.get_bind()
     if bind.dialect.name != "sqlite":
         yield

@@ -1032,7 +1032,7 @@ class RunRepository(BaseRepository):
                 )
             )
         rows = self._s.exec(
-            stmt.order_by(Run.id.asc())  # type: ignore[union-attr,attr-defined]
+            stmt.order_by(Run.id.asc())  # type: ignore[union-attr]
         ).all()
         return [RunOut.model_validate(r) for r in rows]
 
@@ -1076,7 +1076,7 @@ class RunRepository(BaseRepository):
         cost_by_kind: dict[str, int] = {}
         if run_ids:
             step_rows = self._s.exec(
-                select(RunStep).where(RunStep.run_id.in_(run_ids))  # type: ignore[union-attr,attr-defined]
+                select(RunStep).where(RunStep.run_id.in_(run_ids))  # type: ignore[attr-defined]
             ).all()
             kind_by_run: dict[int, str] = {r.id: r.kind.value for r in run_rows if r.id is not None}
             for s in step_rows:
@@ -1264,7 +1264,7 @@ class RunStepRepository(BaseRepository):
         """All run steps for a run, ordered by step_index."""
         self._fetch_run(run_id, project_id=project_id)
         rows = self._s.exec(
-            select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.step_index.asc())  # type: ignore[union-attr,attr-defined]
+            select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.step_index.asc())  # type: ignore[attr-defined]
         ).all()
         return [RunStepOut.model_validate(r) for r in rows]
 
@@ -1327,7 +1327,7 @@ class RunStepCallRepository(BaseRepository):
         rows = self._s.exec(
             select(RunStepCall)
             .where(RunStepCall.run_step_id == run_step_id)
-            .order_by(RunStepCall.id.asc())  # type: ignore[union-attr,attr-defined]
+            .order_by(RunStepCall.id.asc())  # type: ignore[union-attr]
         ).all()
         return [RunStepCallOut.model_validate(r) for r in rows]
 

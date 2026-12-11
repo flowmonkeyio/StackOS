@@ -28,11 +28,27 @@ import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
 import { callOperation } from '@/lib/operations'
 import { isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
+import { useAuthStore } from '@/stores/auth'
 
 /** Safe projection of one project-authorized Telegram Account session. */
 export type TelegramAccountSessionStatus = SchemaAccountSessionOut
 
+function catalogAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
+  if (auth.mode !== 'server') return `mode:${auth.mode}`
+  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
+  return JSON.stringify([
+    auth.mode,
+    auth.clientMode,
+    hasActiveSession,
+    auth.environmentId,
+    auth.userId,
+    auth.csrfToken,
+  ])
+}
+
 export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
+  const auth = useAuthStore()
+  let currentAuthority = catalogAuthorityKey(auth)
   const plugins = ref<SchemaPluginOut[]>([])
   const capabilities = ref<SchemaCapabilityOut[]>([])
   const providers = ref<SchemaProviderOut[]>([])
@@ -42,22 +58,40 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   const homeAccountsLoaded = ref(false)
   const homeAccountsLoading = ref(false)
   const homeAccountsError = ref<string | null>(null)
-  let homeAccountsRead: Promise<void> | null = null
+  let homeAccountsGeneration = 0
+  let homeAccountsRead: { authorityKey: string; generation: number; promise: Promise<void> } | null = null
   function refreshHomeAccounts(): Promise<void> {
-    if (homeAccountsRead) return homeAccountsRead
+    const requestAuthority = catalogAuthorityKey(auth)
+    if (homeAccountsRead && homeAccountsRead.authorityKey === requestAuthority) {
+      return homeAccountsRead.promise
+    }
+    const generation = ++homeAccountsGeneration
+    const isCurrent = () =>
+      generation === homeAccountsGeneration && catalogAuthorityKey(auth) === requestAuthority
     homeAccountsLoading.value = true
-    homeAccountsRead = apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts?summary_only=true').then(status => {
+    const entry: { authorityKey: string; generation: number; promise: Promise<void> } = {
+      authorityKey: requestAuthority,
+      generation,
+      promise: Promise.resolve(),
+    }
+    entry.promise = apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts?summary_only=true').then(status => {
+      if (!isCurrent()) return
       homeAccounts.value = Array.isArray(status?.accounts) ? status.accounts : []
       homeAccountsLoaded.value = true
       homeAccountsError.value = null
     }).catch(cause => {
+      if (!isCurrent()) return
       if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
         homeAccounts.value = []
         homeAccountsLoaded.value = false
       }
       homeAccountsError.value = formatApiError(cause, 'Could not refresh connected tools.')
-    }).finally(() => { homeAccountsRead = null; homeAccountsLoading.value = false })
-    return homeAccountsRead
+    }).finally(() => {
+      if (homeAccountsRead === entry) homeAccountsRead = null
+      if (isCurrent()) homeAccountsLoading.value = false
+    })
+    homeAccountsRead = entry
+    return entry.promise
   }
   const authStatus = ref<SchemaAuthStatusOut | null>(null)
   const accountsLoading = ref(false)
@@ -99,6 +133,35 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     pluginErrorStatus.value = null
   }
   const projectRequests = createProjectRequestGate(clearCatalog)
+
+  function resetForAuthorityChange(): void {
+    projectRequests.invalidate()
+    clearCatalog()
+    error.value = null
+    authRequests.invalidate()
+    authStatus.value = null
+    connectionProjectId.value = null
+    authLoading.value = false
+    authError.value = null
+    accountRefreshSequence += 1
+    authProviders.value = []
+    globalAccountsStatus.value = null
+    accountsLoading.value = false
+    accountsError.value = null
+    homeAccountsGeneration += 1
+    homeAccountsRead = null
+    homeAccounts.value = []
+    homeAccountsLoaded.value = false
+    homeAccountsLoading.value = false
+    homeAccountsError.value = null
+  }
+
+  auth.$subscribe(() => {
+    const nextAuthority = catalogAuthorityKey(auth)
+    if (nextAuthority === currentAuthority) return
+    currentAuthority = nextAuthority
+    resetForAuthorityChange()
+  }, { flush: 'sync' })
 
   function invalidateDeniedCatalog(err: unknown): void {
     if (!(err instanceof ApiError) || ![401, 403, 404].includes(err.status)) return
@@ -288,17 +351,19 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   }
 
   async function refreshAccounts(options: { silent?: boolean } = {}): Promise<void> {
+    const requestAuthority = catalogAuthorityKey(auth)
     const requestSequence = ++accountRefreshSequence
-    void options
-    accountsLoading.value = true
+    const isCurrent = () =>
+      requestSequence === accountRefreshSequence && catalogAuthorityKey(auth) === requestAuthority
+    if (!options?.silent) accountsLoading.value = true
     try {
       const status = await apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts')
-      if (requestSequence !== accountRefreshSequence) return
+      if (!isCurrent()) return
       authProviders.value = Array.isArray(status?.providers) ? status.providers : []
       globalAccountsStatus.value = status
       accountsError.value = null
     } catch (err) {
-      if (requestSequence === accountRefreshSequence) {
+      if (isCurrent()) {
         accountsError.value = formatApiError(err, 'failed to load accounts')
         if (err instanceof ApiError && [401, 403].includes(err.status)) {
           globalAccountsStatus.value = null
@@ -306,7 +371,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         }
       }
     } finally {
-      if (requestSequence === accountRefreshSequence) accountsLoading.value = false
+      if (isCurrent()) accountsLoading.value = false
     }
   }
 

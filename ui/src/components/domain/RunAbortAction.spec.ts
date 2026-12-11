@@ -56,7 +56,9 @@ describe('shared Abort run action', () => {
     actionButton.focus()
     await action.trigger('click')
     await flushPromises()
-    expect(popup().text()).toContain('Aborting…')
+    expect(confirm().text()).toBe('Abort run')
+    expect(confirm().attributes('aria-busy')).toBe('true')
+    expect(popup().text()).not.toContain('Aborting…')
     const frame = popup().get('[role="dialog"]').element
     expect(frame.contains(document.activeElement)).toBe(true)
     expect(document.activeElement?.matches(':disabled')).toBe(false)
@@ -78,14 +80,22 @@ describe('shared Abort run action', () => {
   })
 
   it('shows unconfirmed-stop errors after the canonical abort and can retry the same identity', async () => {
+    let resolveRetry!: (value: unknown) => void
     call.mockRejectedValueOnce(new ApiError('unconfirmed', 409, { detail: 'Run aborted; managed stop could not be confirmed.' }))
-      .mockResolvedValueOnce({ data: { cancellation: { status: 'state_only' } } })
+      .mockImplementationOnce(() => new Promise(done => { resolveRetry = done }))
     await render(true)
     await confirm().trigger('click')
     await flushPromises()
     expect(popup().text()).toContain('managed stop could not be confirmed')
     expect(popup().find('[role="dialog"]').exists()).toBe(true)
-    await popup().findAll('button').find(button => button.text() === 'Retry abort')!.trigger('click')
+    const retryButton = popup().findAll('button').find(button => button.text() === 'Retry abort')!
+    await retryButton.trigger('click')
+    await flushPromises()
+    // Latch 'Retry abort' stably while pending instead of flipping back to 'Abort run'.
+    const pendingRetry = popup().findAll('button').find(button => button.text() === 'Retry abort')
+    expect(pendingRetry?.attributes('aria-busy')).toBe('true')
+    expect(popup().findAll('button').some(button => button.text() === 'Abort run')).toBe(false)
+    resolveRetry({ data: { cancellation: { status: 'state_only' } } })
     await flushPromises()
     expect(call).toHaveBeenCalledTimes(2)
     expect(popup().text()).toContain('No managed invocation was stopped')

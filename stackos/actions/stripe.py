@@ -2304,7 +2304,11 @@ __all__ = [
 ]
 
 
-def _native_input(request, spec, refs):
+def _native_input(
+    request: ActionConnectorRequest,
+    spec: StripeActionSpec,
+    refs: ProviderObjectReferenceRepository,
+) -> dict[str, Any]:
     payload = {
         key: value
         for key, value in request.input_json.items()
@@ -2328,6 +2332,8 @@ def _native_input(request, spec, refs):
             payload[name + "_id"] = _resolve_ref(request, refs, name + "_ref", kind)
             del payload[name + "_ref"]
     if "page_cursor" in payload:
+        if spec.list_item_type is None:
+            raise ValidationError("page_cursor is only valid on paginated Stripe list actions")
         payload["starting_after"] = _resolve_ref(request, refs, "page_cursor", spec.list_item_type)
         del payload["page_cursor"]
     if request.action_key == "stripe.invoices.create":
@@ -2354,7 +2360,7 @@ def _native_input(request, spec, refs):
     return payload
 
 
-def _native_adapter(request):
+def _native_adapter(request: ActionConnectorRequest) -> PackageActionConnector:
     from stackos_connectors.connectors.stripe.integration import StripeIntegration
 
     from stackos.integrations._rate_limit import get_bucket
@@ -2369,7 +2375,7 @@ def _native_adapter(request):
     )
 
 
-def _projection_receipt(body, metadata):
+def _projection_receipt(body: Any, metadata: Mapping[str, Any] | None) -> dict[str, Any]:
     # Only transport request identity and the returned root object ID cross this failure boundary.
     receipt = {}
     if (

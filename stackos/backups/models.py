@@ -15,7 +15,9 @@ from . import limits
 class BackupError(ValueError):
     """An operator-safe failure, suitable for CLI/status without exception internals."""
 
-    def __init__(self, code: str, message: str, next_action: str = "Check backup configuration."):
+    def __init__(
+        self, code: str, message: str, next_action: str = "Check backup configuration."
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message

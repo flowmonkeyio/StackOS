@@ -661,7 +661,7 @@ class ActionAuditMixin:
                 ActionCall.plugin_slug == manifest.plugin_slug,
                 ActionCall.action_key == manifest.action_key,
                 ActionCall.idempotency_key == idempotency_key,
-                ActionCall.status.in_([ActionCallStatus.SUCCESS, ActionCallStatus.DRY_RUN]),  # type: ignore[attr-defined]
+                ActionCall.status.in_([ActionCallStatus.SUCCESS, ActionCallStatus.DRY_RUN]),
             )
             .order_by(ActionCall.id.desc())  # type: ignore[union-attr]
         ).first()

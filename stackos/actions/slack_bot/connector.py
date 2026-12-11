@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -62,13 +63,21 @@ from .storage import (
 )
 from .validation import history_content_option_issues, validate_slack_request
 
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient, ConnectorResult
+
 
 class SlackBotActionConnector:
     """Resolve host references and project native Slack receipts into communication state."""
 
     key = "slack-bot"
 
-    def __init__(self, *, client=None, options=None):
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 
@@ -78,7 +87,9 @@ class SlackBotActionConnector:
     def estimate_cost_cents(self, request: ActionConnectorRequest) -> int:
         return 0
 
-    async def _native(self, request, prepared):
+    async def _native(
+        self, request: ActionConnectorRequest, prepared: dict[str, Any]
+    ) -> ConnectorResult:
         from stackos_connectors import get_default_client
 
         from stackos.actions.package_bridge import PackageActionConnector

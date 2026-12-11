@@ -16,12 +16,13 @@ import sys
 import types
 import unicodedata
 import uuid
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from stackos.backups.filesystem import (
     directory_inventory,
@@ -38,6 +39,24 @@ from stackos.mcp.errors import ToolNotGrantedError
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.plugins import PluginRepository
 from stackos.repositories.projects import ProjectRepository
+
+if TYPE_CHECKING:
+    from sqlmodel import Session
+
+    from stackos.db.models import Project
+    from stackos.execution_context import ExecutionContext
+    from stackos.operations.finance import (
+        FinanceAccessInput,
+        FinanceCommitInput,
+        FinanceEditIntent,
+        FinanceEvidenceReadInput,
+        FinanceQueryInput,
+        FinanceRecordGetInput,
+        FinanceReportRenderInput,
+        FinanceStatusInput,
+        SnapshotRef,
+    )
+    from stackos.repositories.projects import ProjectOut
 
 MAX_EVIDENCE_BYTES = 20 * 1024 * 1024
 _MODES = ["correct", "export", "read"]
@@ -58,7 +77,7 @@ def _deny(code: str = "access_denied") -> NoReturn:
 
 
 @lru_cache(maxsize=1)
-def helpers():
+def helpers() -> Any:
     """Load fixed shipped code, never scripts found in financial storage."""
     bundled = Path(str(resources.files("stackos").joinpath("_assets/plugins/finance/scripts")))
     source = Path(__file__).resolve().parents[2] / "plugins/finance/scripts"
@@ -79,7 +98,7 @@ def helpers():
     return module
 
 
-def call_helper(fn, *args, **kwargs):
+def call_helper(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     try:
         return fn(*args, **kwargs)
     except (ToolNotGrantedError, ConflictError, ValidationError):
@@ -124,7 +143,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _snapshot_metadata(snapshot):
+def _snapshot_metadata(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {
         k: copy.deepcopy(snapshot[k])
         for k in ("revision", "sha256", "schema_version", "read_at", "custody_issues")
@@ -132,7 +151,7 @@ def _snapshot_metadata(snapshot):
     }
 
 
-def _digest(value) -> str:
+def _digest(value: Any) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -166,17 +185,17 @@ def _publish_directory(source: Path, target: Path) -> None:
 class FinanceConsole:
     """Resolve the project's single JSON store; never accept a caller's path."""
 
-    def __init__(self, session_or_ctx, settings: Settings):
+    def __init__(self, session_or_ctx: Session | ExecutionContext, settings: Settings) -> None:
         self.session, self._ctx = resolve_session_and_context(session_or_ctx)
         self.settings = settings
         self.config_dir = settings.data_dir / "plugin-state" / "finance"
         self.config_path = self.config_dir / "access.json"  # Legacy migration input only.
 
     @property
-    def _target(self):
+    def _target(self) -> Session | ExecutionContext:
         return self._ctx if self._ctx is not None else self.session
 
-    def _project(self, project_id: int):
+    def _project(self, project_id: int) -> ProjectOut:
         ProjectRepository(self._target).require_available(project_id)
         project = ProjectRepository(self._target).get(project_id)
         plugin = PluginRepository(self._target).get_plugin("finance", project_id=project_id)
@@ -184,18 +203,18 @@ class FinanceConsole:
             _deny("plugin_not_enabled")
         return project
 
-    def _paths(self, project_id):
+    def _paths(self, project_id: int) -> tuple[Path, Path, Path]:
         parent = helpers().workspace.checked_path(
             self.settings.data_dir / "projects" / str(project_id)
         )
         return parent, parent / "finance", parent / "finance-state.json"
 
     @staticmethod
-    def _ref(project_id):
+    def _ref(project_id: int) -> str:
         return f"finance:project:{project_id}"
 
     @contextmanager
-    def _lock(self, path: Path, *, create=False, retiring=False):
+    def _lock(self, path: Path, *, create: bool = False, retiring: bool = False) -> Iterator[None]:
         helpers().workspace.checked_path(path)
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if create else 0)
         fd = os.open(path, flags, 0o600)
@@ -217,7 +236,7 @@ class FinanceConsole:
             os.close(fd)
 
     @staticmethod
-    def _read_json(path):
+    def _read_json(path: Path) -> dict[str, Any] | None:
         if not path.exists() and not path.is_symlink():
             return None
         try:
@@ -239,7 +258,7 @@ class FinanceConsole:
         return value
 
     @staticmethod
-    def _save(path, value):
+    def _save(path: Path, value: dict[str, Any]) -> None:
         helpers().workspace.atomic_write(
             path, json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
         )
@@ -247,12 +266,13 @@ class FinanceConsole:
         if FinanceConsole._read_json(path) != value:
             _error("storage_outcome_unknown", conflict=True)
 
-    def _state(self, path, project):
+    def _state(self, path: Path, project: Project | ProjectOut) -> dict[str, Any] | None:
         state = self._read_json(path)
         if state is None:
             return None
         if (
             state.get("format") != "finance-project-v1"
+            or project.id is None
             or type(state.get("project_id")) is not int
             or state.get("project_id") != project.id
             or state.get("project_created_at") != project.created_at.isoformat()
@@ -273,7 +293,7 @@ class FinanceConsole:
             _error("storage_metadata_corrupt")
         return state
 
-    def _legacy(self):
+    def _legacy(self) -> dict[str, Any]:
         doc = self._read_json(self.config_path)
         if doc is None:
             return {"format": "finance-access-v1", "entries": [], "intents": {}}
@@ -299,12 +319,16 @@ class FinanceConsole:
                 _error("legacy_access_corrupt")
         return doc
 
-    def cleanup_sources(self, project, remove_managed):
+    def cleanup_sources(
+        self, project: Project | None, remove_managed: Callable[[Path], Any]
+    ) -> None:
         """Retire proven publication staging and legacy mappings for full cleanup.
 
         Repository/legacy source folders remain external inputs. The caller holds
         the managed project writer locks and has already fenced new admissions.
         """
+        if project is None or project.id is None:
+            _deny("cleanup_not_admitted")
         _, _, metadata = self._paths(project.id)
         state = self._state(metadata, project)
         publication = (state or {}).get("publication", {})
@@ -332,7 +356,9 @@ class FinanceConsole:
                 }
                 self._save(self.config_path, doc)
 
-    def _legacy_source(self, doc, project):
+    def _legacy_source(
+        self, doc: dict[str, Any], project: Project | ProjectOut
+    ) -> tuple[dict[str, Any], Path] | None:
         entries = [e for e in doc["entries"] if e["project_id"] == project.id]
         if not entries:
             if any(key.startswith(f"{project.id}:") for key in doc["intents"]):
@@ -382,7 +408,7 @@ class FinanceConsole:
         return entry, root
 
     @staticmethod
-    def _tree(root: Path, destination: Path | None = None):
+    def _tree(root: Path, destination: Path | None = None) -> str:
         """Copy/hash the complete pinned tree, retaining every regular original."""
         inventory = directory_inventory(root, root / ".writer.lock")
         if len(inventory) > MAX_MEMBERS:
@@ -446,7 +472,7 @@ class FinanceConsole:
         return _digest(manifest)
 
     @staticmethod
-    def _owner_material(state):
+    def _owner_material(state: dict[str, Any]) -> dict[str, Any]:
         return {
             "format": "finance-store-v1",
             "project_id": state["project_id"],
@@ -454,11 +480,11 @@ class FinanceConsole:
             "access_id": state["access_id"],
         }
 
-    def _owner(self, root, state):
+    def _owner(self, root: Path, state: dict[str, Any]) -> None:
         if self._read_json(root / ".finance-owner.json") != self._owner_material(state):
             _error("storage_owner_mismatch")
 
-    def _write_owner(self, root, state):
+    def _write_owner(self, root: Path, state: dict[str, Any]) -> None:
         # This is a physical-store identity, never a replacement financial record.
         payload = json.dumps(self._owner_material(state), sort_keys=True).encode()
         fd = os.open(
@@ -472,7 +498,7 @@ class FinanceConsole:
             os.fsync(stream.fileno())
         fsync_directory(root)
 
-    def _mark_publication(self, parent):
+    def _mark_publication(self, parent: Path) -> None:
         marker = parent / ".publication-pending"
         try:
             fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -490,7 +516,7 @@ class FinanceConsole:
                 os.fsync(stream.fileno())
         fsync_directory(parent)
 
-    def _clear_publication(self, parent, state):
+    def _clear_publication(self, parent: Path, state: dict[str, Any]) -> None:
         marker = parent / ".publication-pending"
         if not marker.exists() and not marker.is_symlink():
             return
@@ -514,7 +540,7 @@ class FinanceConsole:
         marker.unlink()
         fsync_directory(parent)
 
-    def _validated(self, root, state=None):
+    def _validated(self, root: Path, state: dict[str, Any] | None = None) -> dict[str, Any]:
         if state is not None:
             self._owner(root, state)
         master = root / "finance.json"
@@ -567,7 +593,7 @@ class FinanceConsole:
         return snapshot
 
     @staticmethod
-    def _safe(entry):
+    def _safe(entry: dict[str, Any]) -> dict[str, Any]:
         return {
             k: copy.deepcopy(entry[k])
             for k in (
@@ -580,7 +606,8 @@ class FinanceConsole:
             )
         }
 
-    def _new_state(self, project, generation):
+    def _new_state(self, project: Project | ProjectOut, generation: int) -> dict[str, Any]:
+        assert project.id is not None
         return {
             "format": "finance-project-v1",
             "project_id": project.id,
@@ -593,7 +620,7 @@ class FinanceConsole:
             "phase": "publishing",
         }
 
-    def _retire(self, pending, doc):
+    def _retire(self, pending: dict[str, Any], doc: dict[str, Any]) -> None:
         if "legacy" not in pending:
             return
         prior = pending["legacy"]
@@ -612,7 +639,9 @@ class FinanceConsole:
         )
         self._save(self.config_path, doc)
 
-    def _complete(self, root, metadata, state, doc):
+    def _complete(
+        self, root: Path, metadata: Path, state: dict[str, Any], doc: dict[str, Any]
+    ) -> None:
         pending = state.get("publication")
         if (
             not isinstance(pending, dict)
@@ -646,7 +675,9 @@ class FinanceConsole:
         self._save(metadata, state)
         self._clear_publication(metadata.parent, state)
 
-    def _prepare(self, project, root, metadata, doc):
+    def _prepare(
+        self, project: ProjectOut, root: Path, metadata: Path, doc: dict[str, Any]
+    ) -> dict[str, Any]:
         source = self._legacy_source(doc, project)
         if root.exists() or root.is_symlink():
             _error("storage_metadata_missing")
@@ -708,7 +739,7 @@ class FinanceConsole:
                 self._complete(root, metadata, state, current)
                 return state
 
-    def status(self, inp):
+    def status(self, inp: FinanceStatusInput) -> dict[str, Any]:
         try:
             return self._status(inp)
         except BackupError:
@@ -716,7 +747,7 @@ class FinanceConsole:
         except (OSError, ValueError, KeyError, TypeError):
             _error("storage_requires_repair")
 
-    def _status(self, inp):
+    def _status(self, inp: FinanceStatusInput) -> dict[str, Any]:
         project = self._project(inp.project_id)
         parent, root, metadata = self._paths(project.id)
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -791,7 +822,7 @@ class FinanceConsole:
             }
             return {"project_id": project.id, "readiness": "ready", "access": [access]}
 
-    def authorize(self, inp, mode="read"):
+    def authorize(self, inp: FinanceAccessInput, mode: str = "read") -> tuple[dict[str, Any], Path]:
         project = self._project(inp.project_id)
         _, root, metadata = self._paths(project.id)
         state = self._state(metadata, project)
@@ -816,34 +847,34 @@ class FinanceConsole:
             _deny("unsafe_storage_alias")
         return state, root / "finance.json"
 
-    def snapshot(self, inp, mode="read"):
+    def snapshot(self, inp: FinanceAccessInput, mode: str = "read") -> tuple[dict[str, Any], Path]:
         _, path = self.authorize(inp, mode)
         snapshot = call_helper(helpers().read_snapshot, path)
         self.authorize(inp, mode)
         return snapshot, path
 
-    def query(self, inp):
+    def query(self, inp: FinanceQueryInput) -> dict[str, Any]:
         snapshot, _ = self.snapshot(inp)
         return call_helper(helpers().query, snapshot, inp.query_arguments())
 
-    def record(self, inp):
+    def record(self, inp: FinanceRecordGetInput) -> dict[str, Any]:
         snapshot, _ = self.snapshot(inp)
         self._expected(snapshot, inp.expected_snapshot)
         return call_helper(helpers().record_detail, snapshot, inp.record_ref)
 
     @staticmethod
-    def _expected(snapshot, expected):
+    def _expected(snapshot: dict[str, Any], expected: SnapshotRef | None) -> None:
         if expected and (snapshot["revision"], snapshot["sha256"]) != (
             expected.revision,
             expected.sha256,
         ):
             _error("stale_snapshot", conflict=True)
 
-    def preview(self, inp):
+    def preview(self, inp: FinanceEditIntent) -> dict[str, Any]:
         snapshot, _ = self.snapshot(inp, "correct")
         return call_helper(helpers().preview, snapshot, inp.intent_arguments())
 
-    def commit(self, inp):
+    def commit(self, inp: FinanceCommitInput) -> dict[str, Any]:
         _, path = self.authorize(inp, "correct")
         return call_helper(
             helpers().commit,
@@ -854,7 +885,7 @@ class FinanceConsole:
             authorize=lambda: self.authorize(inp, "correct"),
         )
 
-    def evidence(self, inp):
+    def evidence(self, inp: FinanceEvidenceReadInput) -> dict[str, Any]:
         snapshot, path = self.snapshot(inp)
         self._expected(snapshot, inp.expected_snapshot)
         row = next(
@@ -908,7 +939,7 @@ class FinanceConsole:
             "snapshot": _snapshot_metadata(snapshot),
         }
 
-    def report(self, inp):
+    def report(self, inp: FinanceReportRenderInput) -> dict[str, Any]:
         snapshot, path = self.snapshot(inp, "export")
         if inp.report_kind == "analysis":
             if inp.analysis_request_id is None:

@@ -1,10 +1,22 @@
 import { computed, onScopeDispose, ref, type Ref } from 'vue'
 import { ApiError, formatApiError } from '@/lib/client'
-import type { ConnectedComputer, LocalRuntimeListResponse } from '@/lib/localRuntime'
+import type {
+  ConnectedComputer,
+  LocalRuntimeAuthorizeResponse,
+  LocalRuntimeConnectionStatus,
+  LocalRuntimeListResponse,
+  LocalRuntimeReconcileResponse,
+} from '@/lib/localRuntime'
 import { callOperation } from '@/lib/operations'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
 
-export type { ConnectedComputer, LocalRuntimeListResponse }
+export type {
+  ConnectedComputer,
+  LocalRuntimeAuthorizeResponse,
+  LocalRuntimeConnectionStatus,
+  LocalRuntimeListResponse,
+  LocalRuntimeReconcileResponse,
+}
 
 export interface ConnectedComputerOption {
   value: string

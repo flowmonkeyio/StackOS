@@ -7,10 +7,12 @@ Ordinary calls use stored native bindings, never a catalog preflight.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 
-from stackos_connectors import get_default_client
+from stackos_connectors import CallOptions, ConnectorClient, ConnectorResult, get_default_client
 from stackos_connectors.contracts import thaw
 from stackos_connectors.errors import ValidationError as NativeValidationError
 
@@ -44,11 +46,18 @@ IDENTITY = GeneratedInventoryIdentity(
 class CFOBoothActionConnector:
     key = "cfobooth"
 
-    def __init__(self, *, client=None, options=None):
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 
-    def _bridge(self, request):
+    def _bridge(
+        self, request: ActionConnectorRequest
+    ) -> tuple[PackageActionConnector, ActionConnectorRequest]:
         from stackos_connectors.connectors.cfobooth import declare_action
 
         client = self._client or get_default_client()
@@ -86,7 +95,7 @@ class CFOBoothActionConnector:
         except (KeyError, NativeValidationError, ValidationError):
             return [ActionValidationIssue(path="$", message="Invalid stored CFOBooth binding")]
 
-    def estimate_cost_cents(self, _request):
+    def estimate_cost_cents(self, _request: ActionConnectorRequest) -> int:
         return 0
 
     async def execute(self, request: ActionConnectorRequest) -> ActionConnectorResult:
@@ -136,7 +145,7 @@ class CFOBoothActionConnector:
             raise ActionConnectorError(
                 "CFOBooth Account changed during execution; verify and sync again",
                 metadata_json={
-                    **native.metadata_json,
+                    **(native.metadata_json or {}),
                     "provider_executed": True,
                     "result_discarded": True,
                     "retry_safe": False,
@@ -148,8 +157,15 @@ class CFOBoothActionConnector:
             )
         return self._sync(request, scope, native)
 
-    def _sync(self, request, scope, native):
+    def _sync(
+        self,
+        request: ActionConnectorRequest,
+        scope: Mapping[str, Any],
+        native: ConnectorResult,
+    ) -> ActionConnectorResult:
         from stackos_connectors.connectors.cfobooth import catalog_actions
+
+        assert request.session is not None
 
         # Native validates the entire export (including excluded entries) before
         # filtering or the first inventory write. Do not project a second schema.
@@ -212,5 +228,5 @@ class CFOBoothActionConnector:
                 "catalog_hash": native.output_json["data"]["catalogHash"],
                 "manual_sync": True,
             },
-            metadata_json={**native.metadata_json, "inventory_scope_key": scope_key},
+            metadata_json={**(native.metadata_json or {}), "inventory_scope_key": scope_key},
         )

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, defineComponent } from 'vue'
+import { computed, defineComponent, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useStackOsCatalogStore } from './plugins'
@@ -291,5 +291,49 @@ describe('project Account mutation readback ownership', () => {
     expect(store.authStatus).toBeNull()
     expect(store.authError).toContain('Permission revoked')
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual(['/api/v1/auth/accounts'])
+  })
+
+  it.each(['attach', 'detach'] as const)('fences in-place project switch %s mutations from mutating the new project scope', async action => {
+    const projectId = ref(1)
+    let state!: ReturnType<typeof useConnectionCredentials>
+    const wrapper = mount(defineComponent({ setup() {
+      state = useConnectionCredentials(computed(() => projectId.value))
+      return () => null
+    } }))
+    wrappers.push(wrapper)
+
+    const write = deferred<Response>()
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (init?.method === 'POST' || init?.method === 'DELETE') return write.promise
+      const url = String(input)
+      return json(auth(url.includes('/projects/2/') ? 2 : url.includes('/projects/1/') ? 1 : null))
+    }) as typeof fetch
+
+    await state.load(1)
+    let mutation: Promise<void>
+    if (action === 'attach') {
+      state.selectAccount('cred_1')
+      state.attachPanelOpen.value = true
+      mutation = state.attachSelectedAccount()
+    } else {
+      state.requestDetach(state.connections.value[0]!)
+      mutation = state.confirmDetach()
+    }
+
+    // Switch project in place while project 1 mutation is still in flight
+    projectId.value = 2
+    state.syncProjectScope(2)
+    await state.load(2)
+    // Start a fresh interaction on project 2
+    state.attachPanelOpen.value = true
+    state.requestDetach(state.connections.value[0]!)
+
+    write.resolve(json({ detail: 'Stale project 1 failure' }, 500))
+    await mutation
+
+    expect(state.connectionMessages.value).toEqual({})
+    expect(state.busyAction.value).toBeNull()
+    expect(state.attachPanelOpen.value).toBe(true)
+    expect(state.pendingDetach.value?.credential_ref).toBe('cred_2')
   })
 })

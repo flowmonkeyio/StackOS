@@ -11,7 +11,12 @@ from starlette.concurrency import run_in_threadpool
 
 from stackos.api.deps import get_execution_context
 from stackos.api.envelopes import WriteResponse, write_response
-from stackos.api.pagination import PageResponse, page_response, pagination_params
+from stackos.api.pagination import (
+    PageResponse,
+    PaginationParams,
+    page_response,
+    pagination_params,
+)
 from stackos.execution_context import ExecutionContext
 from stackos.repositories.projects import (
     IntegrationBudgetOut,
@@ -97,7 +102,7 @@ class SitemapFetchResponse(BaseModel):
 @router.get("", response_model=PageResponse[ProjectOut])
 async def list_projects(
     active_only: bool = Query(default=False),
-    page=Depends(pagination_params),
+    page: PaginationParams = Depends(pagination_params),
     ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ProjectOut]:
     return page_response(

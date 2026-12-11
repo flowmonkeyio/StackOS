@@ -835,7 +835,7 @@ class ReceiptProjection:
         *,
         provisional: ProvisionalUsage | None = None,
         timing_snapshot: list[dict[str, Any]] | None = None,
-    ):
+    ) -> None:
         self.session = session
         # Copy live state before fresh scalar SQL, preserving native-exit handoff.
         self.provisional = provisional_usage() if provisional is None else provisional
@@ -1346,7 +1346,7 @@ def query_agent_stats(
     timing = host_service.invocation_timings()
     table = TrackerReceiptProjection
     statement = (
-        select(  # type: ignore[call-overload]
+        select(
             col(Project.id),
             col(Project.name),
             col(Project.slug),

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from stackos.artifacts.files import generated_file_path
 from stackos.artifacts.json_path import select_json_path
@@ -16,7 +16,7 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
-from stackos.operations.spec import OperationExample
+from stackos.operations.spec import OperationExample, OperationSpec
 from stackos.repositories.base import Page, ValidationError
 from stackos.repositories.execution_contexts import (
     ExecutionContextArtifactOut,
@@ -478,6 +478,26 @@ async def execution_context_artifact_read(
     }
 
 
+class ExecutionContextArtifactReadOut(BaseModel):
+    """Bounded JSON content read for one execution-context artifact."""
+
+    model_config = ConfigDict(extra="allow")
+
+    context_ref: str
+    artifact_id: int
+    artifact: dict[str, Any]
+    json_path: str | None = None
+    max_bytes: int
+    content_available: bool
+    content_type: str | None = None
+    bytes: int | None = None
+    sha256: str | None = None
+    content_truncated: bool | None = None
+    content: str | None = None
+    read_instructions: str | None = None
+    error: str | None = None
+
+
 def _project_id(value: int | None, ctx: MCPContext) -> int:
     project_id = value if value is not None else ctx.project_id
     if project_id is None:
@@ -526,7 +546,7 @@ def _returns() -> tuple[str, ...]:
     )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="executionContext.create",
@@ -680,7 +700,7 @@ def operation_specs():
             name="executionContext.artifact.read",
             summary="Read a bounded artifact pointer registered under one execution context.",
             input_model=ExecutionContextArtifactReadInput,
-            output_model=dict[str, Any],
+            output_model=ExecutionContextArtifactReadOut,
             handler=execution_context_artifact_read,
             purpose=(
                 "Use this to inspect previous file-backed action outputs without rerunning actions."

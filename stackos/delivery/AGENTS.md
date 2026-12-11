@@ -8,10 +8,49 @@ Read with the [root guide](../../AGENTS.md),
 
 ## Ownership Map
 
-- [`../task_delivery.py`](../task_delivery.py) is the live orchestration root
-  (`start_delivery`, `run_delivery`, `abort_run_plan`, `abort_audit_run`,
-  `reject_manual_task_delivery`) and compatibility facade re-exporting all
-  extracted collaborators and mutable test seams.
+- [`../task_delivery.py`](../task_delivery.py) is the compact compatibility
+  facade re-exporting all public entrypoints, extracted collaborators, legacy
+  private aliases, and mutable test seams captured in `_FACADE_ORIGINALS`.
+- [`abort.py`](abort.py) owns workflow/audit abort and manual task rejection
+  cancellation (`abort_run_plan`, `abort_audit_run`,
+  `reject_manual_task_delivery`, `begin_manual_task_rejection`,
+  `retire_cancelled_invocations`, `finish_manual_task_rejection`,
+  `delivery_mode`, `session_target`, `detached_delivery_ctx`).
+- [`selection.py`](selection.py) owns delivery-active checks, workflow scope
+  and step resolution, descendant/exclusion traversal, executable work
+  selection, delivery metadata transitions, stop/no-ready contexts, and
+  candidate-reconciliation / review-replacement staging (`delivery_active`,
+  `workflow_scope`, `descendants`, `workflow_step`, `excluded_child`,
+  `select_work`, `get_task`, `update_delivery`, `stop_context`,
+  `no_ready_context`, `candidate_reconciliation_replay`,
+  `prepare_candidate_reconciliation`, `replacement_error`,
+  `review_replacement_replay`, `prepare_review_replacement`).
+- [`receipts.py`](receipts.py) owns admission receipts, attempt archiving,
+  ticket evidence persistence, runtime continuation checkpoints, native session
+  attachment, and execution transition recording (`receipt`, `archive_attempt`,
+  `save_evidence`, `runtime_checkpoint`, `refresh_runtime_evidence`,
+  `record_native_session`, `retain_account_interruption`,
+  `record_execution_transition`).
+- [`prompts.py`](prompts.py) owns phase/workflow assignment instructions,
+  structured result contracts, and projected work-prompt JSON assembly
+  (`build_agent_instructions`, `build_assignment_instruction`,
+  `build_result_contract`, `build_work_prompt`).
+- [`evaluation.py`](evaluation.py) owns post-invocation result normalization,
+  usage/secret sanitization, native session checks, Git/archive candidate
+  validation, owned dirty-work receipts, and repair/acceptance classification
+  (`normalize_phase_result`, `evaluate_phase_result`, `EvaluatedPhaseOutcome`).
+- [`execution.py`](execution.py) owns handoff placement checks, recovery
+  request normalization, role/settings freezing, and delivery admission startup
+  (`validate_start_placement`, `start_delivery`).
+- [`loop.py`](loop.py) owns the live task-delivery execution controller and its
+  pre-invocation phase helpers: ticket selection/activation, phase
+  identity/baseline resolution, pre-launch persistence, native/connected agent
+  invocation, and slot release (`run_delivery`, `run_delivery_body`,
+  `LoopContext`, `TicketWork`, `PrelaunchContext`).
+- [`settlement.py`](settlement.py) owns post-invocation locked commit,
+  workflow-step recording and supersession handling, bounded secret/structure
+  reporting-correction handoff, and exception/cancellation finalization
+  (`commit_phase_outcome`, `handle_delivery_exception`).
 - [`capacity.py`](capacity.py) owns project concurrency reads (`delivery_capacity`),
   admission serialization (`lock_delivery_admission`), slot queueing and
   reservation/release (`queue_delivery`, `reserve_delivery`, `drain_delivery`,
@@ -59,7 +98,10 @@ Read with the [root guide](../../AGENTS.md),
   `ExecutionContext` via `bound_session_factory` so server engines fail closed.
 - Extracted modules resolve mutable seam attributes (such as `managed_launch_lock`,
   `_git`, `run_agent`, `run_delivery`, `drain_delivery`, `_request_delivery_drain`,
-  `_checkpoint_task`, `resolve_delivery_settings`, `MAX_REPAIR_PASSES`) through
+  `_checkpoint_task`, `resolve_delivery_settings`, `MAX_REPAIR_PASSES`,
+  `_select_work`, `_save_evidence`, `_record_native_session`,
+  `_record_execution_transition`, `_reporting_basis`,
+  `_prepare_report_correction`, `validate_agent_result`) through
   [`_seam.py`](_seam.py) against `stackos.task_delivery` so existing
   `monkeypatch.setattr(task_delivery, ...)` tests keep intercepting without edits.
 

@@ -7,6 +7,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from stackos.api.auth import (
+    AuthLogoutResponse,
+    AuthRefreshResponse,
+    AuthSessionResponse,
+)
 from stackos.auth import session_cookie_name
 from stackos.cli.server_session import (
     ABORT_REQUEST_TIMEOUT,
@@ -1107,27 +1112,36 @@ def test_native_login_projection_and_finite_list(catalogue):
         headers=origin,
         json={"email": "a@example.test", "password": "synthetic"},
     )
-    assert response.status_code == 200 and response.json()["user_id"] == "a"
+    assert response.status_code == 200
+    login_parsed = AuthSessionResponse.model_validate(response.json())
+    assert login_parsed.user_id == "a"
+    assert login_parsed.client_mode == "desktop-catalogue"
     assert "set-cookie" not in response.headers and "opaque" not in response.text
     assert native.path.stat().st_mode & 0o077 == 0
-    assert client.get("/api/v1/auth/session").json()["user_id"] == "a"
+    session_response = client.get("/api/v1/auth/session")
+    assert session_response.status_code == 200
+    session_parsed = AuthSessionResponse.model_validate(session_response.json())
+    assert session_parsed.user_id == "a"
+    assert session_parsed.client_mode == "desktop-catalogue"
     response = client.get(
         "/api/v1/projects?limit=1&after=0&active_only=true", headers={"X-CSRF-Token": "csrf-a"}
     )
     assert response.status_code == 200 and response.json()["total_estimate"] == 1
     assert str(state["calls"][-1].url).endswith("projects?limit=1&after=0&active_only=true")
-    assert (
-        client.post(
-            "/api/v1/auth/refresh", headers={**origin, "X-CSRF-Token": "csrf-a"}
-        ).status_code
-        == 200
+    refresh_response = client.post(
+        "/api/v1/auth/refresh", headers={**origin, "X-CSRF-Token": "csrf-a"}
     )
-    assert (
-        client.post("/api/v1/auth/logout", headers={**origin, "X-CSRF-Token": "csrf-a"}).json()[
-            "status"
-        ]
-        == "signed_out"
+    assert refresh_response.status_code == 200
+    refresh_parsed = AuthRefreshResponse.model_validate(refresh_response.json())
+    assert refresh_parsed.status == "authenticated"
+    assert refresh_parsed.client_mode == "desktop-catalogue"
+    logout_response = client.post(
+        "/api/v1/auth/logout", headers={**origin, "X-CSRF-Token": "csrf-a"}
     )
+    assert logout_response.status_code == 200
+    logout_parsed = AuthLogoutResponse.model_validate(logout_response.json())
+    assert logout_parsed.status == "signed_out"
+    assert logout_parsed.client_mode == "desktop-catalogue"
     assert not native.path.exists()
 
 

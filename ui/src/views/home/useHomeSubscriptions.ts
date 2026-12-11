@@ -1,17 +1,15 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
+import type { components } from '@/api'
 import { callOperation } from '@/lib/operations'
 
-interface HostSubscription {
-  plan: string | null
-  meters: { scope: string; remaining_percent: number; resets_at: string | null }[]
-}
+type DesiredAccount = components['schemas']['DesiredAccount']
+type ApiSubscriptionsOut = components['schemas']['HostSubscriptionsOut']
 
-interface SubscriptionSnapshot {
-  checked_at: string
-  readings: Record<string, HostSubscription | null>
-  selections?: Record<string, { account_ref: string | null; revision: number }>
+export type HostSubscription = components['schemas']['HostSubscription']
+type SubscriptionSnapshot = Omit<ApiSubscriptionsOut, 'selections'> & {
+  selections?: ApiSubscriptionsOut['selections']
 }
 
 export interface HomeSubscriptions {
@@ -25,9 +23,9 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
   const subscriptions = ref<HomeSubscriptions>({ loading: true, failed: false, checked_at: null, readings: {} })
   let inFlight: Promise<void> | undefined
   let generation = 0
-  const identities = new Map<string, { account_ref: string | null; revision: number }>()
+  const identities = new Map<string, DesiredAccount>()
 
-  function accountChanged(host: string, identity: { account_ref: string | null; revision: number }) {
+  function accountChanged(host: string, identity: DesiredAccount) {
     identities.set(host, identity)
     generation++
     inFlight = undefined

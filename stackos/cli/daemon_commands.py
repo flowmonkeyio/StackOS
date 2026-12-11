@@ -856,7 +856,7 @@ def mcp_bridge(
             if binding is None:
                 raise ValueError("connect this computer and existing folder with `stackos connect`")
 
-            def connected_headers():
+            def connected_headers() -> dict[str, str]:
                 return selected_session.headers(
                     require_connection=True, folder=selected_folder, expected_binding=binding
                 )
@@ -866,7 +866,7 @@ def mcp_bridge(
             headers_provider = connected_headers
             from stackos.local_runtime.browser import call_browser
 
-            def connected_browser(name, arguments):
+            def connected_browser(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 return call_browser(
                     settings,
                     name,

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from stackos.artifacts.files import generated_file_path
 from stackos.artifacts.json_path import select_json_path
@@ -136,6 +136,26 @@ class ArtifactReadInput(MCPInput):
     project_id: int | None = None
     json_path: str | None = None
     max_bytes: int = Field(default=16000, ge=1, le=200000)
+
+
+class ArtifactReadOut(BaseModel):
+    """Bounded content read for one generated-assets artifact."""
+
+    model_config = ConfigDict(extra="allow")
+
+    artifact_id: int
+    artifact: ArtifactOut
+    json_path: str | None = None
+    max_bytes: int
+    content_available: bool
+    path: str | None = None
+    content_type: str | None = None
+    bytes: int | None = None
+    sha256: str | None = None
+    content_truncated: bool | None = None
+    content: str | None = None
+    read_instructions: str | None = None
+    error: str | None = None
 
 
 class ArtifactQueryInput(MCPInput):

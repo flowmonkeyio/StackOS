@@ -29,7 +29,7 @@ from stackos.operations.handlers.workflows import (
     _template_save,
     _template_validate,
 )
-from stackos.operations.spec import OperationExample
+from stackos.operations.spec import OperationExample, OperationSpec
 from stackos.workflows import (
     LoadedWorkflowTemplate,
     WorkflowAuthoringGuideOut,
@@ -43,7 +43,7 @@ from stackos.workflows import (
 )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="workflowExtension.list",

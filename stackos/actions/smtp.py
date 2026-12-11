@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from email.utils import parseaddr
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stackos.actions.connectors import (
     ActionConnectorError,
@@ -29,6 +29,9 @@ from stackos.actions.provider_utils import (
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ResourceRepository
 from stackos.secret_refs import SECRET_REF_SENTINEL
+
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient
 
 _MAX_RECIPIENTS = 100
 _MAX_HEADER_COUNT = 50
@@ -50,7 +53,12 @@ class SmtpActionConnector:
 
     key = "smtp"
 
-    def __init__(self, *, client=None, options=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 

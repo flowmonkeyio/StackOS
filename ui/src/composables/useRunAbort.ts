@@ -1,10 +1,13 @@
 import { computed, reactive, ref } from 'vue'
 import { getActivePinia } from 'pinia'
+import type { components } from '@/api'
 import { callOperation } from '@/lib/operations'
 import { formatApiError } from '@/lib/client'
 import { isAutomaticDeliveryTask } from '@/lib/task-tracker/delivery'
 import type { TrackerTask } from '@/lib/task-tracker/types'
 import { useAuthStore } from '@/stores/auth'
+
+type RunPlanAbortResponse = components['schemas']['WriteEnvelope_RunPlanAbortOut_']
 
 export interface RunAbortTarget {
   projectId: number
@@ -28,7 +31,8 @@ function captureAuthIdentity(): string {
   const auth = readAuth()
   if (!auth) return 'standalone'
   if (auth.mode !== 'server') return `standalone:${auth.mode}`
-  return JSON.stringify([auth.mode, auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
+  return JSON.stringify([auth.mode, hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
 }
 
 const pendingRuns = reactive(new Set<string>())
@@ -86,7 +90,7 @@ export function useRunAbort() {
             reason: 'Aborted by operator from the local console.',
             actor: 'local-console',
           }
-      const response = await callOperation<{ data: { cancellation: { status: string } } }>('runPlan.abort', payload)
+      const response = await callOperation<RunPlanAbortResponse>('runPlan.abort', payload)
       if (!stillCurrent()) return false
       outcome.value = response.data.cancellation.status === 'managed_stopped'
         ? 'Run aborted. Its StackOS-owned automated work stopped.'

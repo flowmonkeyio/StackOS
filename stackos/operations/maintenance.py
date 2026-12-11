@@ -3,14 +3,15 @@
 import json
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from stackos.mcp.context import context_target
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
@@ -45,7 +46,52 @@ class FinishUpgradeInput(UpgradeStatusInput):
     doctor_evidence_ref: str = Field(min_length=1, max_length=500)
 
 
-def runtime_identity():
+class UpgradeRuntimeOut(BaseModel):
+    running_identity: str
+    daemon_generation: str
+
+
+class UpgradeCheckpointRefOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project_id: int
+    task_id: int
+    task_key: str
+    handoff_id: str
+
+
+class UpgradeCheckpointOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project_id: int | None = None
+    task_id: int | None = None
+    task_key: str | None = None
+    handoff_id: str | None = None
+    status: str | None = None
+    issues: list[str] | None = None
+    continuation_state: str | None = None
+    continuation_generation: str | None = None
+
+
+class ManagedUpgradeOut(BaseModel):
+    """Status and checkpoint receipt for an installation-wide managed upgrade."""
+
+    model_config = ConfigDict(extra="allow")
+
+    status: str
+    revision: int
+    checkpoint_refs: list[UpgradeCheckpointRefOut] = Field(default_factory=list)
+    upgrade_id: str | None = None
+    source_identity: str | None = None
+    target_identity: str | None = None
+    fenced: bool | None = None
+    postflight: dict[str, Any] | None = None
+    checkpoints: list[UpgradeCheckpointOut] | None = None
+    recovery_required: bool | None = None
+    runtime: UpgradeRuntimeOut | None = None
+
+
+def runtime_identity() -> str:
     """Identify staged CLI inputs using the same contract as the running daemon."""
     import stackos
     from stackos.mcp.bridge.diagnostics import _build_identity
@@ -64,22 +110,22 @@ def runtime_identity():
     return f"{build['version']}:{kind}:sha256:{digest}"
 
 
-def upgrade_runtime(scheduler):
+def upgrade_runtime(scheduler: Any) -> dict[str, str]:
     """Freeze the actual target package/source identity once per daemon generation."""
     from stackos.task_delivery import _admission_id
 
-    identity = getattr(scheduler, "managed_upgrade_identity", None)
+    identity: str | None = getattr(scheduler, "managed_upgrade_identity", None)
     if identity is None:
         identity = runtime_identity()
         scheduler.managed_upgrade_identity = identity
     return {"running_identity": identity, "daemon_generation": _admission_id(scheduler)}
 
 
-def _runtime_result(result, ctx):
+def _runtime_result(result: dict[str, Any], ctx: MCPContext) -> dict[str, Any]:
     return {**result, "runtime": upgrade_runtime(ctx.extras["scheduler"])}
 
 
-def _authorize(inp, ctx):
+def _authorize(inp: UpgradeStatusInput, ctx: MCPContext) -> None:
     if (
         ctx.extras.get("surface") != "rest"
         or ctx.extras.get("auth_scope") != "daemon-admin"
@@ -92,7 +138,9 @@ def _authorize(inp, ctx):
         )
 
 
-async def upgrade_status(inp, ctx, _emitter):
+async def upgrade_status(
+    inp: UpgradeStatusInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> dict[str, Any]:
     _authorize(inp, ctx)
     runtime = upgrade_runtime(ctx.extras["scheduler"])
     return _runtime_result(
@@ -103,7 +151,9 @@ async def upgrade_status(inp, ctx, _emitter):
     )
 
 
-async def prepare_upgrade(inp, ctx, _emitter):
+async def prepare_upgrade(
+    inp: PrepareUpgradeInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> WriteEnvelope[dict[str, Any]]:
     from stackos.task_delivery import prepare_managed_upgrade
 
     _authorize(inp, ctx)
@@ -123,7 +173,9 @@ async def prepare_upgrade(inp, ctx, _emitter):
     return WriteEnvelope(data=_runtime_result(result, ctx))
 
 
-async def finish_upgrade(inp, ctx, _emitter):
+async def finish_upgrade(
+    inp: FinishUpgradeInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> WriteEnvelope[dict[str, Any]]:
     from stackos.task_delivery import finish_managed_upgrade
 
     _authorize(inp, ctx)
@@ -144,7 +196,9 @@ async def finish_upgrade(inp, ctx, _emitter):
         postflight={
             "target_identity": runtime["running_identity"],
             "daemon_generation": inp.daemon_generation,
-            "health_ok": bool(scheduler.running and _check_db(ctx.session.get_bind()) == "ok"),
+            "health_ok": bool(
+                scheduler.running and _check_db(ctx.session.get_bind().engine) == "ok"
+            ),
             "doctor_exit_code": inp.doctor_exit_code,
             "doctor_evidence_ref": inp.doctor_evidence_ref,
         },
@@ -152,13 +206,13 @@ async def finish_upgrade(inp, ctx, _emitter):
     return WriteEnvelope(data=_runtime_result(result, ctx))
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         OperationSpec(
             name=name,
             summary=summary,
             input_model=model,
-            output_model=WriteEnvelope[dict] if mutating else dict,
+            output_model=WriteEnvelope[ManagedUpgradeOut] if mutating else ManagedUpgradeOut,
             handler=handler,
             mutating=mutating,
             grant_policy="local-admin-maintenance",

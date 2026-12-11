@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import FrameType
 
 from websockets.sync.client import unix_connect
 from websockets.sync.connection import Connection
@@ -24,7 +25,7 @@ def _watch_backend(argv: list[str], inherited: tuple[int, ...]) -> int:
     """Retire the enrollment process if the parent exits during browser sign-in."""
     stopping = False
 
-    def stop(_signum, _frame):
+    def stop(_signum: int, _frame: FrameType | None) -> None:
         nonlocal stopping
         stopping = True
 
@@ -46,7 +47,7 @@ class CodexProtocolError(Exception):
 
 
 class CodexAppServer:
-    def __init__(self, connection: Connection):
+    def __init__(self, connection: Connection) -> None:
         self.connection = connection
         self.request_id = 0
         self.notifications: list[dict] = []

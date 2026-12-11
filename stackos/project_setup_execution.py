@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 from apscheduler.jobstores.base import JobLookupError
+from apscheduler.schedulers.base import BaseScheduler
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as ModelValidationError
 from sqlalchemy import func
@@ -19,6 +22,7 @@ from sqlmodel import Session, col, select
 from stackos.artifacts import redact_secret_text
 from stackos.db.connection import engine_server_environment_id
 from stackos.db.models import (
+    AgentRequest,
     AgentRequestStatus,
     RunPlan,
     TrackerReceiptProjection,
@@ -34,6 +38,10 @@ from stackos.execution_context import (
 from stackos.host_mcp import service
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.repositories.base import ConflictError, ValidationError
+
+if TYPE_CHECKING:
+    from stackos.repositories.project_setup import SetupAttempt, SetupScope, SetupStartOut
+    from stackos.repositories.tracker.schema import TrackerTaskOut, TrackerTicketOut
 
 
 class MainAgentPreferences(BaseModel):
@@ -67,18 +75,18 @@ Never invent native consumption, completed references, source identities or loca
 
 
 def resolve_preferences(
-    session,
-    project_id,
-    preferences=None,
+    session: Session | ExecutionContext | None,
+    project_id: int,
+    preferences: Mapping[str, Any] | None = None,
     *,
-    inherit_saved=True,
-    validate_selection=True,
-    fallback_host_key=None,
-):
+    inherit_saved: bool = True,
+    validate_selection: bool = True,
+    fallback_host_key: str | None = None,
+) -> dict[str, Any]:
     from stackos.repositories.tracker import TrackerRepository
 
     raw_session, ctx = resolve_session_and_context(session) if session is not None else (None, None)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session | None = ctx if ctx is not None else raw_session
     defaults = (
         TrackerRepository(target).delivery_defaults(project_id=project_id)
         if target is not None
@@ -146,7 +154,13 @@ def resolve_preferences(
     return selected
 
 
-def _save(session, row, attempt, *, _commit=True):
+def _save(
+    session: Session,
+    row: AgentRequest,
+    attempt: SetupAttempt,
+    *,
+    _commit: bool = True,
+) -> None:
     row.metadata_json = {
         **(row.metadata_json or {}),
         "project_setup": attempt.model_dump(mode="json"),
@@ -201,12 +215,16 @@ def _bind_setup_session(
     return raw_session
 
 
-def _load(session, project_id, request_id):
+def _load(
+    session: Session | ExecutionContext,
+    project_id: int,
+    request_id: int,
+) -> tuple[AgentRequest, SetupAttempt]:
     from stackos.repositories.agent_requests import AgentRequestRepository
     from stackos.repositories.project_setup import SetupAttempt
 
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
     row = AgentRequestRepository(target)._fetch(project_id=project_id, request_id=request_id)
     try:
         attempt = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
@@ -224,16 +242,19 @@ def _load(session, project_id, request_id):
     return row, attempt
 
 
-def setup_directories(session):
+def setup_directories(session: Session | ExecutionContext) -> list[str]:
     """Only genuine legacy native ownership remains outside normal task ownership."""
     from stackos.repositories.project_setup import ProjectSetupRepository
 
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
     return [item.project_dir for item in ProjectSetupRepository(target).managed_admissions()]
 
 
-def work_projection(session, attempt):
+def work_projection(
+    session: Session | ExecutionContext,
+    attempt: SetupAttempt,
+) -> Any:
     """Read actual workflow state; domain readiness is a separate retained fact."""
     from stackos.project_setup_workflow import read_admission
 
@@ -268,12 +289,20 @@ def work_projection(session, attempt):
     }
 
 
-def attempt_projection(session, attempt):
+def attempt_projection(
+    session: Session | ExecutionContext,
+    attempt: SetupAttempt,
+) -> tuple[SetupAttempt, Any]:
     """Combine retained domain facts with current work without rewriting either."""
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
     work = work_projection(target, attempt)
-    if not work or (work["run_status"] != "aborted" and work["delivery_status"] != "stopped"):
+    admission = attempt.workflow_admission
+    if (
+        not work
+        or admission is None
+        or (work["run_status"] != "aborted" and work["delivery_status"] != "stopped")
+    ):
         return attempt, work
     status = attempt.status
     if work["run_status"] == "aborted":
@@ -294,7 +323,7 @@ def attempt_projection(session, attempt):
             .join(TrackerTicket, col(TrackerReceiptProjection.ticket_id) == col(TrackerTicket.id))
             .where(
                 TrackerTicket.project_id == attempt.project_id,
-                TrackerTicket.task_id == attempt.workflow_admission.task_id,
+                TrackerTicket.task_id == admission.task_id,
                 func.length(invocation) > 0,
             )
             .order_by(
@@ -313,7 +342,12 @@ def attempt_projection(session, attempt):
     ), work
 
 
-def _started(session, attempt, *, attached=False):
+def _started(
+    session: Session | ExecutionContext,
+    attempt: SetupAttempt,
+    *,
+    attached: bool = False,
+) -> SetupStartOut:
     from stackos.repositories.project_setup import SetupStartOut
 
     attempt, work = attempt_projection(session, attempt)
@@ -330,14 +364,14 @@ def _started(session, attempt, *, attached=False):
 
 def start_managed(
     *,
-    project_id,
-    session_factory,
-    scheduler,
-    mode,
-    workflow_keys,
-    preferences=None,
-    requested_scope="ready_to_use",
-):
+    project_id: int,
+    session_factory: Callable[[], Session],
+    scheduler: BaseScheduler,
+    mode: Literal["setup", "update"],
+    workflow_keys: list[str],
+    preferences: Mapping[str, Any] | None = None,
+    requested_scope: SetupScope = "ready_to_use",
+) -> SetupStartOut:
     from stackos.project_setup_workflow import create_admission
     from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
     from stackos.repositories.project_setup import ProjectSetupRepository
@@ -353,7 +387,7 @@ def start_managed(
         current = repo._current_attempt(project_id)
         if current and current.workflow_admission:
             work = work_projection(target, current)
-            if work["run_status"] in {"draft", "started"} or work["busy"]:
+            if work is not None and (work["run_status"] in {"draft", "started"} or work["busy"]):
                 return _started(target, current, attached=True)
         if (
             current
@@ -400,6 +434,7 @@ def start_managed(
                 TrackerTask.key == f"workflow-{plan.id}",
             )
         ).one()
+        assert task.id is not None
         attempt = create_admission(
             target,
             project_id=project_id,
@@ -411,6 +446,7 @@ def start_managed(
             requested_scope=requested_scope,
         )
         plan_row = session.get(RunPlan, plan.id)
+        assert plan_row is not None
         plan_row.metadata_json = {
             **(plan_row.metadata_json or {}),
             "project_setup_request_id": attempt.request_id,
@@ -462,20 +498,27 @@ def start_managed(
         return _started(target, attempt)
 
 
-def assignment_context(session, project_id, task, ticket, phase, completed_tickets):
+def assignment_context(
+    session: Session | ExecutionContext,
+    project_id: int,
+    task: TrackerTask | TrackerTaskOut,
+    ticket: TrackerTicket | TrackerTicketOut,
+    phase: str,
+    completed_tickets: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
     """Expose current setup facts, never additional execution authority."""
     from stackos.project_setup_workflow import load_admission
     from stackos.repositories.project_setup import SETUP_GUIDANCE_REF, ProjectSetupRepository
     from stackos.repositories.tracker import TrackerRepository
 
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
     plan_id = ticket.run_plan_id or (task.source_json or {}).get("run_plan_id")
     if plan_id is None:
         return None
     plan = raw_session.get(RunPlan, plan_id)
     request_id = (plan.metadata_json or {}).get("project_setup_request_id") if plan else None
-    if not request_id or plan is None or plan.id is None:
+    if not request_id or plan is None or plan.id is None or task.id is None:
         return None
     _, current = load_admission(
         target,
@@ -520,7 +563,11 @@ def assignment_context(session, project_id, task, ticket, phase, completed_ticke
     }
 
 
-def _completed_checks(session, current, completed_tickets):
+def _completed_checks(
+    session: Session | ExecutionContext,
+    current: SetupAttempt,
+    completed_tickets: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
     """Derive references from accepted child receipts, without another proof store."""
     from stackos.repositories.project_setup import (
         ProjectSetupRepository,
@@ -530,18 +577,19 @@ def _completed_checks(session, current, completed_tickets):
         _digest,
     )
 
+    admission = current.workflow_admission
+    if admission is None:
+        return []
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
     repo = ProjectSetupRepository(target)
     checks = []
+    phases: tuple[Literal["delivery", "review"], ...] = ("delivery", "review")
     for ticket in completed_tickets:
-        if (
-            ticket.get("parent_ticket_key")
-            != f"workflow-{current.workflow_admission.run_plan_id}-activate-verify"
-        ):
+        if ticket.get("parent_ticket_key") != f"workflow-{admission.run_plan_id}-activate-verify":
             continue
         automatic = (ticket.get("completion_evidence_json") or {}).get("automatic_delivery", {})
-        for phase in ("delivery", "review"):
+        for phase in phases:
             receipt = automatic.get(phase, {})
             if receipt.get("validated_outcome") != "success":
                 continue
@@ -595,7 +643,12 @@ def _completed_checks(session, current, completed_tickets):
     return checks
 
 
-def bind_verification(session, project_id, task, attempt):
+def bind_verification(
+    session: Session | ExecutionContext,
+    project_id: int,
+    task: TrackerTask | TrackerTaskOut,
+    attempt: SetupAttempt,
+) -> None:
     """Resolve newly adopted settings once, before the pending verifier can launch."""
     from stackos.repositories.tracker import TrackerRepository
     from stackos.repositories.tracker.workflow import workflow_step_ticket_key
@@ -606,12 +659,14 @@ def bind_verification(session, project_id, task, attempt):
     )
 
     raw_session, ctx = resolve_session_and_context(session)
-    target = ctx if ctx is not None else raw_session
-    task = raw_session.get(TrackerTask, task.id)
-    state = deepcopy((task.metadata_json or {})["delivery"])
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
+    task_row = raw_session.get(TrackerTask, task.id)
+    admission = attempt.workflow_admission
+    assert task_row is not None and admission is not None
+    state = deepcopy((task_row.metadata_json or {})["delivery"])
     role_keys = {check.role for checks in attempt.workflow_checks.values() for check in checks}
     role = next(iter(role_keys), "main_agent") if len(role_keys) <= 1 else "main_agent"
-    key = workflow_step_ticket_key(attempt.workflow_admission.run_plan_id, "activate-verify")
+    key = workflow_step_ticket_key(admission.run_plan_id, "activate-verify")
     repo = TrackerRepository(target)
     verifier = repo.brief(project_id=project_id, ticket_key=key).ticket
     if (verifier.completion_evidence_json or {}).get("automatic_delivery"):
@@ -639,7 +694,7 @@ def bind_verification(session, project_id, task, attempt):
         # Ordinary children use the existing independent review and activation edge.
         for index, selected_role in enumerate(sorted(role_keys - {"review_agent"})):
             _validate_ticket_execution(state["agents"], selected_role, {})
-            child_key = f"{task.key}-check-{selected_role}"
+            child_key = f"{task_row.key}-check-{selected_role}"
             requests = [
                 {"workflow_key": workflow, **check.model_dump(mode="json")}
                 for workflow, checks in attempt.workflow_checks.items()
@@ -648,13 +703,13 @@ def bind_verification(session, project_id, task, attempt):
             ]
             child = repo.create_ticket(
                 project_id=project_id,
-                task_key=task.key,
+                task_key=task_row.key,
                 key=child_key,
                 title=f"Verify selected {selected_role} setup checks",
                 goal="Execute only the selected bounded readiness checks under the actual role.",
                 parent_ticket_key=key,
                 dependency_keys=[key],
-                run_plan_id=attempt.workflow_admission.run_plan_id,
+                run_plan_id=admission.run_plan_id,
                 run_plan_step_id=verifier.run_plan_step_id,
                 definition_of_done_json=[
                     "Return setup_activation_checks for the assigned role with exact claims, "
@@ -673,26 +728,26 @@ def bind_verification(session, project_id, task, attempt):
         {
             ticket.key
             for ticket in repo.get(
-                project_id=project_id, task_key=task.key, include_graph=False
+                project_id=project_id, task_key=task_row.key, include_graph=False
             ).tickets
         },
     )
-    task.metadata_json = {**(task.metadata_json or {}), "delivery": state}
-    raw_session.add(task)
+    task_row.metadata_json = {**(task_row.metadata_json or {}), "delivery": state}
+    raw_session.add(task_row)
     raw_session.flush()
 
 
 def continue_managed(
-    project_id,
-    request_id,
+    project_id: int,
+    request_id: int,
     *,
-    expected_revision,
-    session_factory,
-    scheduler,
-    question_id=None,
-    question_revision=None,
-    answer=None,
-):
+    expected_revision: int,
+    session_factory: Callable[[], Session],
+    scheduler: BaseScheduler,
+    question_id: str | None = None,
+    question_revision: int | None = None,
+    answer: str | None = None,
+) -> SetupStartOut:
     from stackos.project_setup_workflow import load_admission
     from stackos.repositories.agent_requests import AgentRequestRepository
     from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
@@ -716,11 +771,13 @@ def continue_managed(
             task_id=link.task_id,
         )
         work = work_projection(target, current)
-        if current.revision != expected_revision or not work["can_continue"]:
+        if current.revision != expected_revision or not work or not work["can_continue"]:
             raise ConflictError("Setup work changed or has not retired; refresh before continuing")
         if current.question and current.question.answer_state == "pending":
             if (
-                (question_id, question_revision)
+                question_id is None
+                or question_revision is None
+                or (question_id, question_revision)
                 != (
                     current.question.question_id,
                     current.question.revision,
@@ -777,14 +834,14 @@ def continue_managed(
 
 
 def cancel_setup(
-    project_id,
-    request_id,
+    project_id: int,
+    request_id: int,
     *,
-    expected_revision,
-    external_work_stopped,
-    session_factory,
-    scheduler,
-):
+    expected_revision: int | None,
+    external_work_stopped: bool,
+    session_factory: Callable[[], Session],
+    scheduler: BaseScheduler,
+) -> SetupAttempt:
     from stackos.project_setup_workflow import load_admission, read_admission
     from stackos.repositories.agent_requests import AgentRequestRepository
     from stackos.repositories.project_setup import ProjectSetupRepository, SetupAttempt
@@ -837,12 +894,19 @@ def cancel_setup(
     )
 
 
-def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
+def _cancel_legacy(
+    project_id: int,
+    request_id: int,
+    *,
+    session_factory: Callable[[], Session],
+    scheduler: BaseScheduler,
+) -> SetupAttempt:
     from stackos.task_delivery import _admission_id, _request_delivery_drain
 
     with managed_launch_lock, session_factory() as session, ExitStack() as stack:
         target = _bind_setup_session(session, stack, project_id=project_id)
         row, attempt = _load(target, project_id, request_id)
+        assert attempt.managed is not None
         if (
             attempt.status in {"success", "partial", "failed", "cancelled"}
             and not attempt.managed.slot_reserved
@@ -883,6 +947,7 @@ def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
         with managed_launch_lock, session_factory() as session, ExitStack() as stack:
             target = _bind_setup_session(session, stack, project_id=project_id)
             row, current = _load(target, project_id, request_id)
+            assert current.managed is not None
             current.managed.diagnostic = (
                 "Cancellation fenced the invocation; queue removal needs repair: "
                 + redact_secret_text(str(exc))[:1500]

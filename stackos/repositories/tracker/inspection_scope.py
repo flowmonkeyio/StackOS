@@ -41,7 +41,7 @@ def typed_match(column: Any, key: str, values: Any, *, numeric: bool = False) ->
 
 
 class InspectionScope:
-    def __init__(self, session: Session, project_id: int, task_key: str):
+    def __init__(self, session: Session, project_id: int, task_key: str) -> None:
         self.project_id = project_id
         task = session.exec(
             select(TrackerTask).where(

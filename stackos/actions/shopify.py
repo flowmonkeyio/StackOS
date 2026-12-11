@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from stackos_connectors.connectors.shopify.integration import ShopifyIntegration
@@ -29,6 +29,9 @@ from stackos.actions.vendor_utils import (
 )
 from stackos.repositories.base import ValidationError
 
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient
+
 MAX_GRAPHQL_PAGES = 20
 
 
@@ -37,7 +40,12 @@ class ShopifyActionConnector:
 
     key = "shopify"
 
-    def __init__(self, *, client=None, options=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 
@@ -350,7 +358,13 @@ __all__ = ["ShopifyActionConnector"]
 class _NativeShopifyPages:
     """Call named native pages inside one authorized host report action."""
 
-    def __init__(self, request: ActionConnectorRequest, *, client, options) -> None:
+    def __init__(
+        self,
+        request: ActionConnectorRequest,
+        *,
+        client: ConnectorClient | None,
+        options: CallOptions | None,
+    ) -> None:
         from stackos.actions.package_bridge import PackageActionConnector
 
         self.request = request

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from stackos import backups
 from stackos.backups.models import require_standalone_backup
@@ -43,6 +43,44 @@ class BackupCreateInput(MCPInput):
     output: str | None = None
 
 
+class BackupTargetOut(BaseModel):
+    id: str
+    label: str
+    path: str
+    lock_file: str | None = None
+
+
+class BackupOutcomeOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: str | None = None
+    created_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    path: str | None = None
+    sha256: str | None = None
+    bytes: int | None = None
+
+
+class BackupErrorOut(BaseModel):
+    code: str
+    message: str
+    next_action: str
+
+
+class BackupCreateOut(BaseModel):
+    """Safe receipt for one encrypted local backup archive."""
+
+    model_config = ConfigDict(extra="allow")
+
+    path: str
+    sha256: str
+    bytes: int
+    created_at: str
+    target_ids: list[str]
+    encryption: dict[str, Any]
+
+
 class BackupStatusOut(BaseModel):
     project_ids: list[int] | None = None
     configured: bool
@@ -51,11 +89,11 @@ class BackupStatusOut(BaseModel):
     interval_hours: int
     keep_last: int
     destination: str
-    targets: list[dict[str, Any]]
+    targets: list[BackupTargetOut]
     recipient_fingerprint: str | None
-    last_attempt: dict[str, Any] | None
-    last_success: dict[str, Any] | None
-    last_error: dict[str, Any] | None
+    last_attempt: BackupOutcomeOut | None
+    last_success: BackupOutcomeOut | None
+    last_error: BackupErrorOut | None
 
 
 def _settings(inp: MCPInput, ctx: MCPContext) -> Settings:
@@ -129,12 +167,12 @@ async def create(
     inp: BackupCreateInput,
     ctx: MCPContext,
     _p: ProgressEmitter,
-) -> WriteEnvelope[dict[str, Any]]:
+) -> WriteEnvelope[BackupCreateOut]:
     settings = _settings(inp, ctx)
     value = await _call(
         backups.create_backup, settings, output=Path(inp.output) if inp.output else None
     )
-    return WriteEnvelope(data=value)
+    return WriteEnvelope(data=BackupCreateOut.model_validate(value))
 
 
 def operation_specs() -> list[OperationSpec]:
@@ -179,7 +217,7 @@ def operation_specs() -> list[OperationSpec]:
             "backup.create",
             "Create an encrypted manual backup of all enrolled local folders.",
             BackupCreateInput,
-            WriteEnvelope[dict[str, Any]],
+            WriteEnvelope[BackupCreateOut],
             create,
             True,
         ),

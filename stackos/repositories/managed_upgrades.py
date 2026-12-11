@@ -1,5 +1,7 @@
 """Minimal installation fence, read under the caller's SQLite writer boundary."""
 
+from typing import Any
+
 from sqlmodel import Session, select
 
 from stackos.db.models import ManagedUpgrade, TrackerTask
@@ -12,10 +14,10 @@ class ManagedUpgradeRepository(BaseRepository):
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
         super().__init__(session_or_ctx)
 
-    def active(self):
+    def active(self) -> ManagedUpgrade | None:
         return self.session.exec(select(ManagedUpgrade).where(ManagedUpgrade.active == 1)).first()
 
-    def require_unfenced(self):
+    def require_unfenced(self) -> None:
         if row := self.active():
             raise ConflictError(
                 "Managed upgrade has fenced admission and dispatch",
@@ -28,7 +30,9 @@ class ManagedUpgradeRepository(BaseRepository):
                 },
             )
 
-    def status(self, upgrade_id=None, *, daemon_generation=None):
+    def status(
+        self, upgrade_id: str | None = None, *, daemon_generation: str | None = None
+    ) -> dict[str, Any]:
         row = self.session.get(ManagedUpgrade, upgrade_id) if upgrade_id else self.active()
         if row is None:
             if upgrade_id:
@@ -63,7 +67,7 @@ class ManagedUpgradeRepository(BaseRepository):
             ),
         }
 
-    def _checkpoint(self, ref, upgrade_id):
+    def _checkpoint(self, ref: dict[str, Any], upgrade_id: str) -> dict[str, Any]:
         task = self.session.get(TrackerTask, ref["task_id"])
         state = (task.metadata_json or {}).get("delivery", {}) if task else {}
         checkpoint = next(

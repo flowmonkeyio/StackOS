@@ -66,9 +66,10 @@ def call_browser(
     spec = next(spec for spec in operation_specs() if spec.name == name)
     response_mode = resolve_response_mode(spec, arguments, surface=surface)
     inp = spec.input_model.model_validate(arguments)
+    project_id: int | None = getattr(inp, "project_id", None)
     store = LocalConnectionStore(settings.state_dir)
     binding = store.resolve(
-        project_id=inp.project_id,
+        project_id=project_id,
         connection_id=expected_binding.connection_id if expected_binding else None,
         folder=folder or Path.cwd(),
     )
@@ -79,7 +80,7 @@ def call_browser(
         settings.environment_id,
     ):
         raise ValueError("selected computer belongs to another environment")
-    if inp.project_id != binding.project_id:
+    if project_id != binding.project_id:
         raise ValueError("browser operation requires the connected project")
     store.require_folder(binding, folder or Path.cwd())
     headers = ServerSession(settings).headers(

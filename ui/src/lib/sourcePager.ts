@@ -1,5 +1,5 @@
 import { reactive, shallowRef } from 'vue'
-import { apiFetch, formatApiError } from '@/lib/client'
+import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
 
 export interface SourcePageState {
@@ -48,7 +48,18 @@ export function createSourcePager<T extends { id: number }>(path: (projectId: nu
       page.total_estimate = result.total_estimate ?? null
       page.loaded = true
     } catch (err) {
-      if (request.isCurrent()) page.error = formatApiError(err, 'Failed to load saved content')
+      if (request.isCurrent()) {
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          requests.invalidate()
+          items.value = []
+          page.next_cursor = null
+          page.total_estimate = null
+          page.loaded = false
+          page.loading = false
+          pending = null
+        }
+        page.error = formatApiError(err, 'Failed to load saved content')
+      }
     } finally {
       const current = request.isCurrent()
       request.finish()

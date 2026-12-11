@@ -70,7 +70,7 @@ def _scalar_count(session: Session, statement: Any) -> int:
     if isinstance(raw, tuple):
         return int(raw[0])
     try:
-        return int(raw[0])  # type: ignore[index]
+        return int(raw[0])
     except (KeyError, TypeError):
         pass
     return int(raw)

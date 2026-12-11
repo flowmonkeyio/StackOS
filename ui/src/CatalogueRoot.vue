@@ -20,9 +20,15 @@ const router = useRouter()
 const navigation = useProjectNavigation()
 const schedules = useSchedulesStore()
 const runAbort = useRunAbort()
+const hasActiveSession = computed(
+  () => auth.state.kind === 'ready' || auth.state.kind === 'renewing',
+)
+const isAuthorityLossError = computed(
+  () => projects.errorStatus !== null && [401, 403, 404].includes(projects.errorStatus),
+)
 const selectedProject = computed(() => {
   const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(route.path)
-  return auth.ready && !busy.value && projects.catalogueLoaded && !projects.error
+  return hasActiveSession.value && !busy.value && projects.catalogueLoaded && !isAuthorityLossError.value
     && match && Number.isSafeInteger(Number(match[1]))
     && (match[2] === 'tasks'
       ? parseCatalogueWorkQuery(route.query, route.hash) !== null
@@ -33,9 +39,12 @@ const email = ref('')
 const password = ref('')
 const busy = ref(false)
 const error = ref('')
-let catalogueIdentity = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+function currentCatalogueIdentity(): string {
+  return JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, hasActiveSession.value])
+}
+let catalogueIdentity = currentCatalogueIdentity()
 const retireIdentity = auth.$subscribe(() => {
-  const current = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+  const current = currentCatalogueIdentity()
   if (current === catalogueIdentity) return
   catalogueIdentity = current
   projects.clearCatalogue()
@@ -161,7 +170,7 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       </UiButton>
     </section>
     <form
-      v-else-if="!auth.ready"
+      v-else-if="!hasActiveSession"
       class="mx-auto max-w-sm space-y-4 rounded-lg border border-default bg-bg-surface p-5"
       @submit.prevent="signIn"
     >
@@ -230,6 +239,20 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       v-else-if="selectedProject"
       aria-label="Project work"
     >
+      <div
+        v-if="projects.error && !isAuthorityLossError"
+        role="alert"
+        class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning-border bg-bg-surface px-4 py-3 text-sm"
+      >
+        <span>Could not refresh projects. Showing retained project view.</span>
+        <UiButton
+          size="sm"
+          :disabled="projects.loading || busy"
+          @click="projects.readCataloguePage()"
+        >
+          Retry
+        </UiButton>
+      </div>
       <UiButton @click="router.push('/')">
         Return to projects
       </UiButton>
@@ -276,12 +299,23 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
       >
         Loading projects…
       </p>
-      <p
+      <div
         v-if="projects.error"
         role="alert"
+        class="flex flex-wrap items-center justify-between gap-3"
       >
-        Could not load projects. Try refreshing the list.
-      </p>
+        <p>
+          Could not load projects. Try refreshing the list.
+        </p>
+        <UiButton
+          v-if="projects.items.length && !isAuthorityLossError"
+          size="sm"
+          :disabled="projects.loading || busy"
+          @click="projects.readCataloguePage()"
+        >
+          Retry
+        </UiButton>
+      </div>
       <p
         v-else-if="projects.catalogueLoaded && !projects.loading && !projects.items.length"
         class="text-fg-muted"
@@ -289,7 +323,7 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
         No projects yet.
       </p>
       <ul
-        v-if="!projects.error && projects.items.length"
+        v-if="!isAuthorityLossError && projects.items.length"
         class="divide-y divide-border-subtle rounded-lg border border-default bg-bg-surface"
         aria-label="Project list"
       >
@@ -311,7 +345,7 @@ onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
         </li>
       </ul>
       <UiButton
-        v-if="projects.nextCursor !== null && !projects.error"
+        v-if="projects.nextCursor !== null && !isAuthorityLossError"
         :disabled="projects.loading || busy"
         @click="projects.readCataloguePage(true)"
       >

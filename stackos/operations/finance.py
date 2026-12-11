@@ -8,12 +8,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic import ValidationError as PydanticValidationError
 
-from stackos.mcp.context import context_target
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
+    OperationHandler,
     OperationResponsePolicy,
     OperationSpec,
     OperationSurface,
@@ -95,7 +97,7 @@ class FinanceQueryFilters(BaseModel):
 class FinanceQueryInput(FinanceAccessInput, FinanceQueryFilters):
     idempotency_key: None = None
 
-    def query_arguments(self):
+    def query_arguments(self) -> dict[str, Any]:
         fields = set(FinanceQueryInput.model_fields) - {
             "project_id",
             "response_mode",
@@ -223,7 +225,7 @@ class FinanceEditIntent(FinanceAccessInput):
     attestation: str | None = Field(default=None, min_length=1, max_length=2000)
     reason: str = Field(min_length=1, max_length=2000)
 
-    def intent_arguments(self):
+    def intent_arguments(self) -> dict[str, Any]:
         fields = set(FinanceEditIntent.model_fields) - {
             "project_id",
             "response_mode",
@@ -379,7 +381,7 @@ class FinanceContentOut(BaseModel):
     report: str | None = None
 
 
-def _api_values(value):
+def _api_values(value: Any) -> Any:
     # Original record observations retain their keys, but minor-unit integers
     # cross JavaScript as exact decimal strings rather than rounded JSON numbers.
     if isinstance(value, dict):
@@ -392,8 +394,10 @@ def _api_values(value):
     return value
 
 
-def _handler(method, output, *, write=False):
-    async def execute(inp, ctx, emitter):
+def _handler(method: str, output: type[BaseModel], *, write: bool = False) -> OperationHandler:
+    async def execute(
+        inp: FinanceStatusInput | FinanceInput, ctx: MCPContext, emitter: ProgressEmitter
+    ) -> BaseModel | WriteEnvelope[BaseModel]:
         if ctx.extras.get("surface") != "rest" or ctx.extras.get("trusted_local_admin") is not True:
             raise ToolNotGrantedError("Finance console requires authenticated local REST authority")
         settings = ctx.extras.get("settings")

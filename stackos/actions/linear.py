@@ -573,7 +573,7 @@ __all__ = [
 ]
 
 
-def _native_adapter(request):
+def _native_adapter(request: ActionConnectorRequest) -> PackageActionConnector:
     from stackos_connectors.connectors.linear.integration import LinearIntegration
 
     from stackos.integrations._rate_limit import get_bucket
@@ -588,7 +588,7 @@ def _native_adapter(request):
     )
 
 
-def _projection_receipt(body, metadata):
+def _projection_receipt(body: Any, metadata: dict[str, Any] | None) -> dict[str, Any]:
     # Only transport request identity and the returned root object ID cross this failure boundary.
     receipt = {}
     if (

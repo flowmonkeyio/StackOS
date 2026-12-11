@@ -141,7 +141,7 @@ class ScheduleExecution(BaseModel):
     mcp_config_ref: TaskMcpConfigRef | None = None
 
     @model_validator(mode="after")
-    def execution_target(self):
+    def execution_target(self) -> ScheduleExecution:
         if self.project_dir is not None and self.connection_id is not None:
             raise ValueError("select a local directory or connected computer, not both")
         if self.connection_id is not None and self.mcp_config_ref is not None:

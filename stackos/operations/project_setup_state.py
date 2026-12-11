@@ -193,7 +193,7 @@ def _require_setup_session(
         )
 
 
-def _require_console(ctx, *, require_executor=True):
+def _require_console(ctx: MCPContext, *, require_executor: bool = True) -> None:
     scopes = {"daemon-admin", "ui-console-operation"}
     if not require_executor:
         scopes.add("ui-read-operation")
@@ -234,22 +234,23 @@ class ProjectSetupAnswerInput(ProjectSetupContinueInput):
     answer: str = Field(min_length=1, max_length=8000)
 
 
-async def project_setup_continue(inp: ProjectSetupContinueInput, ctx: MCPContext, _emit):
+async def project_setup_continue(
+    inp: ProjectSetupContinueInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> WriteEnvelope[SetupStartOut]:
     from starlette.concurrency import run_in_threadpool
 
     from stackos.project_setup_execution import continue_managed
 
     _require_console(ctx)
     ctx.session.commit()
-    answer = (
-        {
-            "question_id": inp.question_id,
-            "question_revision": inp.question_revision,
-            "answer": inp.answer,
-        }
-        if isinstance(inp, ProjectSetupAnswerInput)
-        else {}
-    )
+    if isinstance(inp, ProjectSetupAnswerInput):
+        question_id: str | None = inp.question_id
+        question_revision: int | None = inp.question_revision
+        answer: str | None = inp.answer
+    else:
+        question_id = None
+        question_revision = None
+        answer = None
     result = await run_in_threadpool(
         continue_managed,
         inp.project_id,
@@ -257,12 +258,16 @@ async def project_setup_continue(inp: ProjectSetupContinueInput, ctx: MCPContext
         expected_revision=inp.expected_revision,
         session_factory=_bound_setup_session_factory(ctx, project_id=inp.project_id),
         scheduler=ctx.extras["scheduler"],
-        **answer,
+        question_id=question_id,
+        question_revision=question_revision,
+        answer=answer,
     )
     return WriteEnvelope(project_id=inp.project_id, run_id=result.run_id, data=result)
 
 
-async def project_setup_cancel(inp: ProjectSetupCancelInput, ctx: MCPContext, _emit):
+async def project_setup_cancel(
+    inp: ProjectSetupCancelInput, ctx: MCPContext, _emit: ProgressEmitter
+) -> WriteEnvelope[SetupAttempt]:
     from starlette.concurrency import run_in_threadpool
 
     from stackos.project_setup_execution import cancel_setup

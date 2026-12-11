@@ -73,7 +73,9 @@ class AgentList(BaseModel):
 
 
 class ProjectAgentError(Exception):
-    def __init__(self, code: str, *, source_ref: AgentSourceRef | None = None, **details: Any):
+    def __init__(
+        self, code: str, *, source_ref: AgentSourceRef | None = None, **details: Any
+    ) -> None:
         super().__init__(code)
         self.data = {
             "code": code,
@@ -125,7 +127,7 @@ class ProjectAgentService:
         project_dir: Path | str,
         *,
         references: Callable[[AgentSourceRef], list[dict[str, Any]]] | None = None,
-    ):
+    ) -> None:
         supplied = Path(project_dir)
         try:
             if not supplied.is_absolute() or supplied.is_symlink():

@@ -124,14 +124,9 @@ ignore = ["B008", "A002"]
 [tool.mypy]
 python_version = "3.12"
 strict = false
-# SQLModel exposes column descriptors at class-attribute level; mypy
-# sees the runtime value type (``bool``, ``datetime``, etc.) and flags
-# the SA-level methods (``.is_()``, ``.asc()``, ``.in_()``, ``.desc()``).
-# Repository code uses these freely under per-line ignores, but the
-# narrow code matrix mypy reports per call doesn't always agree across
-# minor versions. We therefore allow unused ignores rather than burn
-# code review cycles tracking the exact ignore code per line.
-warn_unused_ignores = false
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_unused_ignores = true
 no_implicit_optional = true
 check_untyped_defs = true
 ignore_missing_imports = true

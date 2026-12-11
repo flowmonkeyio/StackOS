@@ -145,6 +145,7 @@ class AuthSessionResponse(BaseModel):
     user_id: str
     environment_id: str
     csrf_token: str
+    client_mode: Literal["desktop-catalogue"] | None = None
 
 
 class AuthVerifyResponse(AuthSessionResponse):
@@ -154,11 +155,13 @@ class AuthVerifyResponse(AuthSessionResponse):
 class AuthRefreshResponse(BaseModel):
     status: Literal["authenticated"]
     csrf_token: str
+    client_mode: Literal["desktop-catalogue"] | None = None
 
 
 class AuthLogoutResponse(BaseModel):
     status: Literal["signed_out"]
-    provider_revoked: bool
+    provider_revoked: bool | None = None
+    client_mode: Literal["desktop-catalogue"] | None = None
 
 
 class AuthPasswordResetResponse(BaseModel):
@@ -268,7 +271,7 @@ async def register(body: LoginInput, auth: Auth) -> AuthRegisterResponse:
     return AuthRegisterResponse(status="verification_pending")
 
 
-@router.post("/login", response_model=AuthSessionResponse)
+@router.post("/login", response_model=AuthSessionResponse, response_model_exclude_none=True)
 async def login(
     body: LoginInput, request: Request, response: Response, auth: Auth
 ) -> AuthSessionResponse:
@@ -348,7 +351,7 @@ async def recover(body: EmailInput, auth: Auth) -> AuthRecoverResponse:
     return AuthRecoverResponse(status="recovery_email_sent")
 
 
-@router.post("/verify", response_model=AuthVerifyResponse)
+@router.post("/verify", response_model=AuthVerifyResponse, response_model_exclude_none=True)
 async def verify(
     body: VerificationInput, request: Request, response: Response, auth: Auth
 ) -> AuthVerifyResponse:
@@ -526,7 +529,7 @@ async def consume_callback(request: Request, auth: Auth) -> Response:
     return response
 
 
-@router.get("/session", response_model=AuthSessionResponse)
+@router.get("/session", response_model=AuthSessionResponse, response_model_exclude_none=True)
 async def user_session(request: Request, auth: Auth) -> AuthSessionResponse:
     row = auth.resolve(request)
     return AuthSessionResponse(
@@ -537,7 +540,7 @@ async def user_session(request: Request, auth: Auth) -> AuthSessionResponse:
     )
 
 
-@router.post("/refresh", response_model=AuthRefreshResponse)
+@router.post("/refresh", response_model=AuthRefreshResponse, response_model_exclude_none=True)
 async def refresh(request: Request, auth: Auth) -> AuthRefreshResponse:
     try:
         row = auth.resolve(request, lock=True)
@@ -562,7 +565,7 @@ async def refresh(request: Request, auth: Auth) -> AuthRefreshResponse:
     return AuthRefreshResponse(status="authenticated", csrf_token=csrf_token)
 
 
-@router.post("/logout", response_model=AuthLogoutResponse)
+@router.post("/logout", response_model=AuthLogoutResponse, response_model_exclude_none=True)
 async def logout(request: Request, response: Response, auth: Auth) -> AuthLogoutResponse:
     try:
         row = auth.resolve(request, lock=True)

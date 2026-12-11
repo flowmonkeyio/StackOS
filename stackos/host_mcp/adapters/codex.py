@@ -386,9 +386,9 @@ def native_agent_overrides(settings: dict[str, Any]) -> list[str]:
             "Unsupported native project settings; use supported reduction-only options"
         ) from None
 
-    overrides = []
+    overrides: list[str] = []
 
-    def literal(value):
+    def literal(value: Any) -> str:
         if isinstance(value, dict):
             table = tomlkit.inline_table()
             for key, item in value.items():
@@ -398,7 +398,7 @@ def native_agent_overrides(settings: dict[str, Any]) -> list[str]:
             return "[" + ", ".join(literal(item) for item in value) + "]"
         return tomlkit.item(value).as_string()
 
-    def append(key, value):
+    def append(key: str, value: Any) -> None:
         if isinstance(value, dict):
             for child, item in value.items():
                 append(f"{key}.{child}", item)

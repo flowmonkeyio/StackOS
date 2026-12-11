@@ -1,12 +1,15 @@
 """Bounded JSON selectors shared by SQLite and Postgres queries."""
 
+from typing import Any
+
 from sqlalchemy import JSON, Boolean, String
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.visitors import InternalTraversal
 
 
-def json_value(column, *path):
+def json_value(column: Any, *path: str | int) -> Any:
     """Keep JSON paths literal so SQLite can use matching expression indexes."""
     if not path:
         return column
@@ -24,13 +27,13 @@ class json_document(FunctionElement):
 
 
 @compiles(json_document)
-def _sqlite_json_document(element, compiler, **kwargs):
+def _sqlite_json_document(element: json_document, compiler: SQLCompiler, **kwargs: Any) -> str:
     (column,) = element.clauses
     return compiler.process(column, **kwargs)
 
 
 @compiles(json_document, "postgresql")
-def _postgres_json_document(element, compiler, **kwargs):
+def _postgres_json_document(element: json_document, compiler: SQLCompiler, **kwargs: Any) -> str:
     (column,) = element.clauses
     return f"CAST({compiler.process(column, **kwargs)} AS JSON)"
 
@@ -43,13 +46,13 @@ class json_kind(FunctionElement):
     _traverse_internals = FunctionElement._traverse_internals.copy()
     _traverse_internals.append(("path", InternalTraversal.dp_plain_obj))
 
-    def __init__(self, column, *path):
+    def __init__(self, column: Any, *path: str | int) -> None:
         self.path = tuple(path)
         super().__init__(column)
 
 
 @compiles(json_kind)
-def _sqlite_json_kind(element, compiler, **kwargs):
+def _sqlite_json_kind(element: json_kind, compiler: SQLCompiler, **kwargs: Any) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     if element.path:
@@ -75,7 +78,7 @@ def _postgres_json_type_sql(sql: str) -> str:
 
 
 @compiles(json_kind, "postgresql")
-def _postgres_json_kind(element, compiler, **kwargs):
+def _postgres_json_kind(element: json_kind, compiler: SQLCompiler, **kwargs: Any) -> str:
     (column,) = element.clauses
     selected = json_value(column, *element.path)
     return _postgres_json_type_sql(compiler.process(selected, **kwargs))
@@ -89,13 +92,17 @@ class json_scalar_text(FunctionElement):
 
 
 @compiles(json_scalar_text)
-def _sqlite_json_scalar_text(element, compiler, **kwargs):
+def _sqlite_json_scalar_text(
+    element: json_scalar_text, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     return f"CAST({compiler.process(column, **kwargs)} AS TEXT)"
 
 
 @compiles(json_scalar_text, "postgresql")
-def _postgres_json_scalar_text(element, compiler, **kwargs):
+def _postgres_json_scalar_text(
+    element: json_scalar_text, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     return f"({compiler.process(column, **kwargs)} #>> '{{}}')"
 
@@ -107,14 +114,18 @@ class json_array_members(FunctionElement):
 
 
 @compiles(json_array_members)
-def _sqlite_json_array_members(element, compiler, **kwargs):
+def _sqlite_json_array_members(
+    element: json_array_members, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return f"json_each(CASE WHEN json_type({sql}) = 'array' THEN {sql} ELSE '[]' END)"
 
 
 @compiles(json_array_members, "postgresql")
-def _postgres_json_array_members(element, compiler, **kwargs):
+def _postgres_json_array_members(
+    element: json_array_members, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return (
@@ -131,14 +142,18 @@ class json_object_members(FunctionElement):
 
 
 @compiles(json_object_members)
-def _sqlite_json_object_members(element, compiler, **kwargs):
+def _sqlite_json_object_members(
+    element: json_object_members, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return f"json_each(CASE WHEN json_type({sql}) = 'object' THEN {sql} ELSE '{{}}' END)"
 
 
 @compiles(json_object_members, "postgresql")
-def _postgres_json_object_members(element, compiler, **kwargs):
+def _postgres_json_object_members(
+    element: json_object_members, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     return (
@@ -156,13 +171,15 @@ class text_regexp_fullmatch(FunctionElement):
     _traverse_internals = FunctionElement._traverse_internals.copy()
     _traverse_internals.append(("pattern", InternalTraversal.dp_plain_obj))
 
-    def __init__(self, column, pattern: str):
+    def __init__(self, column: Any, pattern: str) -> None:
         self.pattern = pattern
         super().__init__(column)
 
 
 @compiles(text_regexp_fullmatch)
-def _sqlite_text_regexp_fullmatch(element, compiler, **kwargs):
+def _sqlite_text_regexp_fullmatch(
+    element: text_regexp_fullmatch, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     pattern = compiler.render_literal_value(f"(?:{element.pattern})\\Z", String())
@@ -170,7 +187,9 @@ def _sqlite_text_regexp_fullmatch(element, compiler, **kwargs):
 
 
 @compiles(text_regexp_fullmatch, "postgresql")
-def _postgres_text_regexp_fullmatch(element, compiler, **kwargs):
+def _postgres_text_regexp_fullmatch(
+    element: text_regexp_fullmatch, compiler: SQLCompiler, **kwargs: Any
+) -> str:
     (column,) = element.clauses
     sql = compiler.process(column, **kwargs)
     pattern = compiler.render_literal_value(element.pattern, String())

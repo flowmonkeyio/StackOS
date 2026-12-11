@@ -42,7 +42,7 @@ class MessagesStream:
         on_session: Callable[[str], None] | None = None,
         on_usage: Callable[[dict[str, Any] | None], None] | None = None,
         on_model: Callable[[ModelObservation], None] | None = None,
-    ):
+    ) -> None:
         self.host_key = host_key
         self.decode = decode
         self.on_session = on_session
@@ -219,7 +219,7 @@ class CodexCounterReader:
 
     def __init__(
         self, session_id: str, project_dir: Path, *, home: Path | None = None, resumed: bool = False
-    ):
+    ) -> None:
         self.file: BinaryIO | None = None
         self.path: Path | None = None
         self.session_id = session_id

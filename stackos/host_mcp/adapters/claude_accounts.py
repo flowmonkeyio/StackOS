@@ -216,7 +216,7 @@ class ClaudeAccounts:
         self._save_login(env, paths.metadata, saved_env, profile.directory / ".claude.json")
 
     @staticmethod
-    def _read_login(source_env, source_metadata) -> tuple[object, object]:
+    def _read_login(source_env: dict[str, str], source_metadata: Path) -> tuple[object, object]:
         source, _ = credentials.read_store(source_env)
         oauth = source.get("claudeAiOauth")
         try:
@@ -226,14 +226,24 @@ class ClaudeAccounts:
         return oauth, account
 
     @staticmethod
-    def _save_login(source_env, source_metadata, target_env, target_metadata) -> None:
+    def _save_login(
+        source_env: dict[str, str],
+        source_metadata: Path,
+        target_env: dict[str, str],
+        target_metadata: Path,
+    ) -> None:
         oauth, account = ClaudeAccounts._read_login(source_env, source_metadata)
         if not isinstance(oauth, dict) or not oauth or not isinstance(account, dict):
             raise ClaudeAccountError("Claude subscription credentials are unavailable.")
         ClaudeAccounts._write_login(target_env, target_metadata, oauth, account)
 
     @staticmethod
-    def _write_login(target_env, target_metadata, oauth, account) -> None:
+    def _write_login(
+        target_env: dict[str, str],
+        target_metadata: Path,
+        oauth: object,
+        account: object,
+    ) -> None:
         target, backend = credentials.read_store(target_env)
         try:
             metadata = read_native_object(target_metadata, _MAX_CONFIG_BYTES)
@@ -269,7 +279,9 @@ class ClaudeAccounts:
             else None
         )
         target_login = (
-            self._read_login(target_env, target_metadata) if target_env is not None else None
+            self._read_login(target_env, target_metadata)
+            if target_env is not None and target_metadata is not None
+            else None
         )
         selected = self.read_identity(profile) if profile is not None else None
         if profile is not None:
@@ -304,7 +316,9 @@ class ClaudeAccounts:
         # Native probes can refresh or replace the login. Keep their verified
         # payloads, and reject changed sources before writing either account.
         if native_login != self._read_login(env, paths.metadata) or (
-            target_env is not None and target_login != self._read_login(target_env, target_metadata)
+            target_env is not None
+            and target_metadata is not None
+            and target_login != self._read_login(target_env, target_metadata)
         ):
             raise HostAccountError("native_credentials_changed")
         if outgoing is not None:

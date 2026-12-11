@@ -12,7 +12,7 @@ from stackos.browser.runtime import (
     gstack_state_file,
     safe_browser_key,
 )
-from stackos.config import get_settings
+from stackos.config import Settings, get_settings
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
@@ -26,6 +26,7 @@ from stackos.operations.browser_contracts import (
     BrowserSessionRefInput,
     BrowserSessionStartInput,
 )
+from stackos.operations.spec import OperationSpec
 from stackos.repositories.base import Page
 from stackos.repositories.browser import (
     BrowserProfileOut,
@@ -35,7 +36,7 @@ from stackos.repositories.browser import (
 )
 
 
-def _settings(ctx: MCPContext):
+def _settings(ctx: MCPContext) -> Settings:
     return ctx.extras.get("settings") or get_settings()
 
 
@@ -281,7 +282,7 @@ async def _browser_session_status(
     )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     control = "direct-browser-control-or-run-plan-step-grant"
     definitions = (
         (

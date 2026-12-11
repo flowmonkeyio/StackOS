@@ -16,7 +16,7 @@ from stackos.config import Settings, get_settings
 class DaemonAPIError(typer.Exit):
     """Retain daemon repair data for lifecycle callers that render their own copy."""
 
-    def __init__(self, status_code: int | None, payload: Any):
+    def __init__(self, status_code: int | None, payload: Any) -> None:
         super().__init__(code=1)
         self.status_code = status_code
         self.payload = payload

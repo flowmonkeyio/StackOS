@@ -1,21 +1,34 @@
 import { onBeforeUnmount, ref } from 'vue'
+import type { components } from '@/api'
 import { callOperation } from '@/lib/operations'
 import { ApiError, formatApiError } from '@/lib/client'
 import { useToastsStore } from '@/stores/toasts'
 import { useHomeSubscriptions } from './useHomeSubscriptions'
 
+type ApiAccount = components['schemas']['AccountView']
+type ApiEnrollment = components['schemas']['EnrollmentView']
+type ApiHostAccounts = components['schemas']['HostAccountsView']
+type ApiHostAccountInventory = components['schemas']['HostAccountInventory']
+type ApiWriteEnvelope = components['schemas']['WriteEnvelope_DesiredAccount_']
+
 export const accountHosts = new Set(['codex', 'claude-code', 'grok'])
-export interface DesiredAccount { account_ref: string | null; revision: number }
-interface Account { account_ref: string; email: string; identity_status: string }
-interface Enrollment { enrollment_ref: string; status: string; expires_at: string; account_ref?: string | null; cleanup_pending?: boolean }
-export interface HostAccounts {
-  desired: DesiredAccount
+export type DesiredAccount = components['schemas']['DesiredAccount']
+type Account = Omit<ApiAccount, 'identity_status'> & {
+  identity_status: `${ApiAccount['identity_status']}` | string
+}
+type Enrollment = Omit<ApiEnrollment, 'status' | 'identity_status' | 'account_ref' | 'cleanup_pending'> & {
+  status: `${ApiEnrollment['status']}` | string
+  identity_status?: `${NonNullable<ApiEnrollment['identity_status']>}` | null
+  account_ref?: ApiEnrollment['account_ref']
+  cleanup_pending?: ApiEnrollment['cleanup_pending']
+}
+export type HostAccounts = Omit<ApiHostAccounts, 'accounts' | 'pending_enrollment' | 'pending_cleanups'> & {
   accounts: Account[]
   pending_enrollment: Enrollment | null
   pending_cleanups?: Enrollment[]
 }
-interface Inventory { hosts: Record<string, HostAccounts> }
-interface Envelope<T> { data: T }
+type Inventory = Omit<ApiHostAccountInventory, 'hosts'> & { hosts: Record<string, HostAccounts> }
+type Envelope<T> = Pick<ApiWriteEnvelope, 'data'> extends { data: unknown } ? { data: T } : never
 
 export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
   const hosts = ref<Inventory['hosts']>({})

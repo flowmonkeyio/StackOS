@@ -240,7 +240,7 @@ def _count_traversable_named(
         if name in {".DS_Store", "__pycache__"}:
             continue
         try:
-            if child.is_dir():  # type: ignore[attr-defined]
+            if child.is_dir():
                 if name in exclude_dirs:
                     continue
                 count += _count_traversable_named(child, filename, exclude_dirs=exclude_dirs)
@@ -266,7 +266,7 @@ def _count_expected_plugins(source: object) -> int:
         for child in children:
             name = getattr(child, "name", "")
             try:
-                if child.is_dir():  # type: ignore[attr-defined]
+                if child.is_dir():
                     walk(child, in_codex_plugin=name == ".codex-plugin")
                 elif name == "plugin.json" and in_codex_plugin:
                     count += 1
@@ -282,7 +282,7 @@ def _expected_asset_count(kind: Literal["skills", "plugins"]) -> int | None:
     try:
         from stackos import install as installer
 
-        source = installer._resolve_source(kind)  # type: ignore[attr-defined]
+        source = installer._resolve_source(kind)
     except Exception:
         return None
     if kind == "plugins":
@@ -336,7 +336,7 @@ def _stackos_plugin_skill_source() -> dict[str, object]:
     try:
         from stackos import install as installer
 
-        source = installer._resolve_source("plugins")  # type: ignore[attr-defined]
+        source = installer._resolve_source("plugins")
         if isinstance(source, Path):
             path = source.joinpath(*rel_parts)
             if not path.is_file():

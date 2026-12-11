@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from datetime import datetime
 from typing import Any
 
@@ -273,17 +273,17 @@ async def global_context_timeline_stream(
 
 
 def _timeline_stream(
-    project_id,
-    request,
-    task_key,
-    after,
-    limit,
-    poll_ms,
-    heartbeat_ms,
-    max_events,
-    replay,
-    engine,
-    ui_demand=None,
+    project_id: int | None,
+    request: Request,
+    task_key: str | None,
+    after: int | None,
+    limit: int,
+    poll_ms: int,
+    heartbeat_ms: int,
+    max_events: int | None,
+    replay: bool,
+    engine: Engine,
+    ui_demand: str | None = None,
 ) -> StreamingResponse:
     base_ctx = build_request_execution_context(request)
     if project_id is not None:
@@ -312,7 +312,7 @@ def _timeline_stream(
             with bind_execution_context(poll_ctx):
                 _ui_usage_scope(poll_ctx, project_id, task_key, demand)
 
-    def latest_cursor():
+    def latest_cursor() -> int | None:
         with Session(engine) as session:
             poll_ctx = _bind_poll_session(session)
             with bind_execution_context(poll_ctx):
@@ -320,7 +320,18 @@ def _timeline_stream(
                     project_id=project_id, task_key=task_key
                 )
 
-    def read_poll(cursor, scan_anchor, previous_usage, previous_projects):
+    def read_poll(
+        cursor: int | None,
+        scan_anchor: tuple[int, int | None] | None,
+        previous_usage: list[dict[str, Any]] | None,
+        previous_projects: list[int] | None,
+    ) -> tuple[
+        Page[ProjectEventOut],
+        list[dict[str, Any]],
+        list[int] | None,
+        str | None,
+        tuple[int, int | None],
+    ]:
         # Construct, use and close each Session in its worker. Only detached
         # event models and a serialized transient snapshot cross the await.
         with Session(engine) as session:
@@ -469,18 +480,18 @@ def _timeline_stream(
                     poll_ctx, request, project_id, project_ids=project_ids
                 )
 
-    async def event_source():
+    async def event_source() -> AsyncIterator[str]:
         with bind_execution_context(base_ctx):
             cursor = after
             emitted = 0
             next_heartbeat = time.monotonic() + heartbeat_ms / 1000
-            previous_usage = None
-            previous_projects = None
+            previous_usage: list[dict[str, Any]] | None = None
+            previous_projects: list[int] | None = None
             if not await authorized():
                 return
             if cursor is None and not replay:
                 cursor = await run_in_threadpool(latest_cursor)
-            scan_anchor = None
+            scan_anchor: tuple[int, int | None] | None = None
             while True:
                 if await request.is_disconnected():
                     break
@@ -583,8 +594,8 @@ def _ui_usage_updates(
 
 def _ui_usage_scope(
     session: Session | ExecutionContext,
-    project_id,
-    task_key,
+    project_id: int | None,
+    task_key: str | None,
     demand: TrackerUsageDemand,
     *,
     allow_removed_projects: bool = False,

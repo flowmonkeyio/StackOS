@@ -1,41 +1,23 @@
+import type { components } from '@/api'
 import { callOperation } from '@/lib/operations'
 
-export interface BackupTarget {
-  id: string
-  label: string
-  path: string
-  lock_file: string | null
-}
+type ApiBackupOutcome = components['schemas']['BackupOutcomeOut']
+type ApiBackupStatus = components['schemas']['BackupStatusOut']
+type ApiBackupConfigureInput = components['schemas']['BackupConfigureInput']
+type ApiBackupStatusEnvelope = components['schemas']['WriteEnvelope_BackupStatusOut_']
+type ApiBackupCreateEnvelope = components['schemas']['WriteEnvelope_BackupCreateOut_']
 
-export interface BackupOutcome {
-  status?: string
-  created_at?: string
-  started_at?: string
-  path?: string
-  sha256?: string
-  bytes?: number
-}
-
-export interface BackupStatus {
-  configured: boolean
-  ready: boolean
-  enabled: boolean
-  interval_hours: number
-  keep_last: number
-  destination: string
-  targets: BackupTarget[]
-  project_ids: number[] | null
-  recipient_fingerprint: string | null
+export type BackupTarget = components['schemas']['BackupTargetOut']
+export type BackupError = components['schemas']['BackupErrorOut']
+export type BackupOutcome = Partial<ApiBackupOutcome>
+export type BackupStatus = Omit<ApiBackupStatus, 'last_attempt' | 'last_success'> & {
   last_attempt: BackupOutcome | null
   last_success: BackupOutcome | null
-  last_error: { code: string; message: string; next_action: string } | null
 }
-
-export interface BackupPatch {
-  enabled?: boolean
-  interval_hours?: number
-  keep_last?: number
-  recipient_public_key?: string
+export type BackupPatch = {
+  [K in 'enabled' | 'interval_hours' | 'keep_last' | 'recipient_public_key']?: NonNullable<
+    ApiBackupConfigureInput[K]
+  >
 }
 
 export function loadBackupStatus(): Promise<BackupStatus> {
@@ -43,10 +25,10 @@ export function loadBackupStatus(): Promise<BackupStatus> {
 }
 
 export async function configureBackups(patch: BackupPatch): Promise<BackupStatus> {
-  const value = await callOperation<{ data: BackupStatus }>('backup.configure', { ...patch })
+  const value = await callOperation<ApiBackupStatusEnvelope>('backup.configure', { ...patch })
   return value.data
 }
 
 export async function createBackup(): Promise<void> {
-  await callOperation('backup.create', {})
+  await callOperation<ApiBackupCreateEnvelope>('backup.create', {})
 }

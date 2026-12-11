@@ -1,4 +1,20 @@
-import type { SchemaAccountOut, SchemaAuthProviderOut } from '@/api'
+import type { components, SchemaAccountOut, SchemaAuthProviderOut } from '@/api'
+
+type ApiCommunicationProfile = components['schemas']['CommunicationProfileOut']
+type ApiCommunicationProfilePage = components['schemas']['Page_CommunicationProfileOut_']
+type ApiCommunicationTarget = components['schemas']['CommunicationTargetOut']
+type ApiCommunicationTargetPage = components['schemas']['Page_CommunicationTargetOut_']
+type ApiCommunicationRoute = components['schemas']['CommunicationRouteOut']
+type ApiCommunicationRoutePage = components['schemas']['Page_CommunicationRouteOut_']
+type ApiCommunicationSurface = components['schemas']['CommunicationSurfaceOut']
+type ApiCommunicationSurfacePage = components['schemas']['Page_CommunicationSurfaceOut_']
+type ApiIngressEndpoint = components['schemas']['IngressEndpointOut']
+type ApiIngressRoute = components['schemas']['IngressRouteOut']
+type ApiIngressEndpointSync = components['schemas']['IngressEndpointSyncOut']
+type ApiIngressEndpointStatus = components['schemas']['IngressEndpointStatusOut']
+type ApiCommunicationProfileAccountUse =
+  components['schemas']['CommunicationProfileAccountUseOut']
+type ApiWriteEnvelope = components['schemas']['WriteEnvelope_IngressEndpointOut_']
 
 export type ConnectionRow = Omit<SchemaAccountOut, 'project_ids'> & {
   id: string
@@ -49,19 +65,16 @@ export interface SlackProfileForm {
   ingress_enabled: boolean
 }
 
-export interface CommunicationProfile {
-  record_id: number
-  project_id: number
-  profile_ref: string
-  key: string
-  enabled: boolean
+export type CommunicationProfile = Omit<
+  ApiCommunicationProfile,
+  'identity' | 'access_policy' | 'binding_status' | 'binding_issues'
+> & {
   identity: {
     display_name?: string
     purpose?: string
     voice?: string
+    [key: string]: unknown
   }
-  agent_guidance: Record<string, unknown>
-  provider_facets: Record<string, Record<string, unknown>>
   access_policy: {
     allowed_user_refs?: string[]
     denied_user_refs?: string[]
@@ -73,16 +86,9 @@ export interface CommunicationProfile {
     dm_mode?: string
     channel_mode?: string
     group_mode?: string
+    [key: string]: unknown
   }
-  trigger_policy: Record<string, unknown>
-  visibility_policy: Record<string, unknown>
-  context_policy: Record<string, unknown>
-  response_policy: Record<string, unknown>
-  send_policy: Record<string, unknown>
-  handoff_policy: Record<string, unknown>
-  approval_policy: Record<string, unknown>
-  metadata_json: Record<string, unknown>
-  binding_status: 'ready' | 'repair-required' | 'disabled'
+  binding_status: `${ApiCommunicationProfile['binding_status']}`
   binding_issues: Array<{
     provider_key: string
     code: string
@@ -90,25 +96,16 @@ export interface CommunicationProfile {
   }>
 }
 
-export interface CommunicationProfileListOut {
+export type CommunicationProfileListOut = Omit<
+  ApiCommunicationProfilePage,
+  'items' | 'next_cursor' | 'total_estimate'
+> & {
   items: CommunicationProfile[]
   next_cursor: string | number | null
   total_estimate: number | null
 }
 
-export interface CommunicationTarget {
-  record_id: number
-  project_id: number
-  target_ref: string
-  key: string
-  display_name: string | null
-  provider_key: string
-  surface_ref: string
-  profile_ref: string | null
-  thread_ref: string | null
-  enabled: boolean
-  action_ref: string | null
-  action_input_defaults: Record<string, unknown>
+export type CommunicationTarget = Omit<ApiCommunicationTarget, 'send_policy'> & {
   send_policy: {
     mode?: string
     allowed_profile_refs?: string[]
@@ -116,101 +113,49 @@ export interface CommunicationTarget {
     allowed_source_surface_refs?: string[]
     allowed_target_refs?: string[]
     requires_approval?: boolean
+    [key: string]: unknown
   }
-  metadata_json: Record<string, unknown>
 }
 
-export interface CommunicationTargetListOut {
+export type CommunicationTargetListOut = Omit<
+  ApiCommunicationTargetPage,
+  'items' | 'next_cursor' | 'total_estimate'
+> & {
   items: CommunicationTarget[]
   next_cursor: string | number | null
   total_estimate: number | null
 }
 
-export interface CommunicationRoute {
-  record_id: number
-  project_id: number
-  route_ref: string
-  key: string
-  enabled: boolean
-  source_surface_refs: string[]
-  target_refs: string[]
-  allowed_profile_refs: string[]
-  requires_approval: boolean
-  field_policy: Record<string, unknown>
-  metadata_json: Record<string, unknown>
-}
+export type CommunicationRoute = ApiCommunicationRoute
 
-export interface CommunicationRouteListOut {
+export type CommunicationRouteListOut = Omit<
+  ApiCommunicationRoutePage,
+  'items' | 'next_cursor' | 'total_estimate'
+> & {
   items: CommunicationRoute[]
   next_cursor: string | number | null
   total_estimate: number | null
 }
 
-export interface CommunicationSurface {
-  record_id: number
-  project_id: number
-  surface_ref: string
-  channel_ref: string
-  provider_key: string
-  kind: string
-  display_name: string | null
-  ingest_enabled: boolean
-  send_enabled: boolean
-  capabilities: Record<string, unknown>
-  audience: string
-  intent: Record<string, unknown>
-  agent_guidance: Record<string, unknown>
-  data_scope: Record<string, unknown>
-  external_context: Record<string, unknown>
-  metadata_json: Record<string, unknown>
-}
+export type CommunicationSurface = ApiCommunicationSurface
 
-export interface CommunicationSurfaceListOut {
+export type CommunicationSurfaceListOut = Omit<
+  ApiCommunicationSurfacePage,
+  'items' | 'next_cursor' | 'total_estimate'
+> & {
   items: CommunicationSurface[]
   next_cursor: string | number | null
   total_estimate: number | null
 }
 
-export interface IngressEndpointRoute {
-  provider_key: string
-  profile_key: string
-  profile_ref?: string
-  ingress_url?: string
-  local_url?: string
-  remote_status?: string
-  notes?: string[]
-  action_required?: boolean
-  next_action?: {
-    kind: 'manual-provider-update'
-    label: string
-    title: string
-    instructions: string
-    url?: string | null
-    provider_fields?: string[]
-  } | null
-}
+export type IngressEndpointRoute = Pick<ApiIngressRoute, 'provider_key' | 'profile_key'> &
+  Partial<Omit<ApiIngressRoute, 'provider_key' | 'profile_key'>>
 
-export interface OperationWriteEnvelope<T> {
+export type OperationWriteEnvelope<T> = Omit<ApiWriteEnvelope, 'data'> & {
   data: T
-  run_id: number | null
-  project_id: number | null
 }
 
-export interface IngressEndpointOut {
-  record_id?: number
-  project_id?: number
-  endpoint_ref?: string
-  key?: string
-  driver?: string
-  enabled?: boolean
-  status?: string
-  public_base_url?: string | null
-  local_base_url?: string | null
-  driver_config?: Record<string, unknown>
-  last_refreshed_at?: string | null
-  last_synced_at?: string | null
-  metadata_json?: Record<string, unknown>
-}
+export type IngressEndpointOut = Partial<ApiIngressEndpoint>
 
 export interface IngressProviderResult {
   provider_key: string
@@ -223,36 +168,29 @@ export interface IngressProviderResult {
   next_action?: IngressEndpointRoute['next_action']
 }
 
-export interface IngressEndpointSyncOut {
+export type IngressEndpointSyncOut = Omit<
+  ApiIngressEndpointSync,
+  'endpoint' | 'routes' | 'provider_results'
+> & {
   endpoint: IngressEndpointOut
   routes: IngressEndpointRoute[]
   provider_results: IngressProviderResult[]
-  updated_profile_refs: string[]
 }
 
-export interface IngressEndpointStatusOut {
-  configured?: boolean
-  ready?: boolean
-  endpoint_fresh?: boolean
+export type IngressBlockedAccountUse = Omit<
+  ApiCommunicationProfileAccountUse,
+  'binding_state' | 'manual_confirmed_url'
+> & {
+  binding_state: `${ApiCommunicationProfileAccountUse['binding_state']}` | string
+  manual_confirmed_url?: ApiCommunicationProfileAccountUse['manual_confirmed_url']
+}
+
+export type IngressEndpointStatusOut = Partial<
+  Omit<ApiIngressEndpointStatus, 'endpoint' | 'routes' | 'blocked_uses'>
+> & {
   endpoint?: IngressEndpointOut | null
   routes?: IngressEndpointRoute[]
-  blocked_uses?: Array<{
-    project_id: number
-    profile_ref: string
-    profile_key: string
-    profile_display_name: string
-    provider_key: string
-    credential_ref: string | null
-    profile_enabled: boolean
-    ingress_enabled: boolean
-    owns_provider_ingress: boolean
-    binding_state: string
-    repair_message: string
-    attention_required: boolean
-    attention_message: string | null
-    ingress_url: string | null
-  }>
-  notes?: string[]
+  blocked_uses?: IngressBlockedAccountUse[]
 }
 
 export type IngressDriver = 'public-url' | 'local-tunnel'

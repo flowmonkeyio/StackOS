@@ -8,6 +8,7 @@ from stackos_connectors import (
     ActionDefinition,
     AuthMethodDefinition,
     ConnectorAuth,
+    ConnectorClient,
     ConnectorError,
     ConnectorRequest,
     get_default_client,
@@ -25,7 +26,9 @@ from stackos.repositories.base import ValidationError
 class HttpActionConnector:
     key = "http"
 
-    def _registration(self, request: ActionConnectorRequest):
+    def _registration(
+        self, request: ActionConnectorRequest
+    ) -> tuple[ConnectorClient, ActionDefinition, str]:
         client = get_default_client()
         config = request.config_json.get("http", {})
         auth_type = (

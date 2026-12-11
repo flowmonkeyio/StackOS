@@ -4,13 +4,18 @@ import type { components } from '@/api'
 type ApiConnectionStatus = components['schemas']['LocalRuntimeConnectionStatusOut']
 type ApiUnresolvedTask = components['schemas']['LocalRuntimeUnresolvedTaskOut']
 type ApiListOut = components['schemas']['LocalRuntimeListOut']
+type ApiAuthorizeOut = components['schemas']['LocalRuntimeAuthorizeOut']
 type ApiReconcileOut = components['schemas']['LocalRuntimeReconcileOut']
 
+export type LocalRuntimeConnectionStatus = ApiConnectionStatus
 export type UnresolvedDeliveryTask = ApiUnresolvedTask
 export type ConnectedComputerStatus = `${ApiConnectionStatus['status']}`
 export type ConnectedComputerState = `${ApiConnectionStatus['connection_state']}`
 export type ConnectedComputerLastKnownState =
   `${NonNullable<ApiConnectionStatus['last_known_state']>}`
+export type LocalRuntimeAuthorizeResponse = Omit<ApiAuthorizeOut, 'status'> & {
+  status: `${ApiAuthorizeOut['status']}`
+}
 
 export type ConnectedComputer = Omit<
   ApiConnectionStatus,

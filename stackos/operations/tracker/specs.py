@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from stackos.mcp.contract import WriteEnvelope
 from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
@@ -43,6 +41,7 @@ from stackos.operations.tracker.schemas import (
     TrackerAgentStatsInput,
     TrackerChangedInput,
     TrackerConfigureDeliveryInput,
+    TrackerConfigureDeliveryOut,
     TrackerCreateTaskInput,
     TrackerCreateTicketInput,
     TrackerGetInput,
@@ -59,6 +58,7 @@ from stackos.operations.tracker.schemas import (
     TrackerReorderTaskInput,
     TrackerSearchInput,
     TrackerStartDeliveryInput,
+    TrackerStartDeliveryOut,
     TrackerTaskActivityInput,
     TrackerTaskResultsInput,
     TrackerTicketCountsAllInput,
@@ -257,7 +257,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.configureDelivery",
             summary="Save project task delivery defaults through local-admin setup.",
             input_model=TrackerConfigureDeliveryInput,
-            output_model=WriteEnvelope[dict[str, Any]],
+            output_model=WriteEnvelope[TrackerConfigureDeliveryOut],
             handler=tracker_configure_delivery,
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=False),
@@ -346,7 +346,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.startDelivery",
             summary="Start task delivery or explicitly recover a stopped candidate or reviewer.",
             input_model=TrackerStartDeliveryInput,
-            output_model=WriteEnvelope[dict[str, Any]],
+            output_model=WriteEnvelope[TrackerStartDeliveryOut],
             handler=tracker_start_delivery,
             surfaces=_surfaces("tracker.startDelivery"),
             mutating=True,
@@ -660,7 +660,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.status",
             summary="Summarize project tracker counts, ready work, blockers, and revision.",
             input_model=TrackerProjectInput,
-            output_model=TrackerStatusOut | dict[str, Any],
+            output_model=TrackerStatusOut,
             handler=tracker_status,
             purpose="Use this as the cheapest tracker health and progress check.",
             examples=(OperationExample(title="Get tracker status", arguments={"project_id": 1}),),
@@ -753,7 +753,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.next",
             summary="List ready tickets ranked by priority and dependency state.",
             input_model=TrackerNextInput,
-            output_model=TrackerNextOut | dict[str, Any],
+            output_model=TrackerNextOut,
             handler=tracker_next,
             purpose="Use this before picking work so the agent does not invent the next ticket.",
             examples=(OperationExample(title="List next work", arguments={"project_id": 1}),),
@@ -763,7 +763,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.blockers",
             summary="List open tickets blocked by explicit blockers or incomplete dependencies.",
             input_model=TrackerProjectInput,
-            output_model=TrackerNextOut | dict[str, Any],
+            output_model=TrackerNextOut,
             handler=tracker_blockers,
             purpose="Use this to triage stuck project work.",
             examples=(
@@ -778,7 +778,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.brief",
             summary="Get one ticket with task, dependency, dependent, reference, and link context.",
             input_model=TrackerTicketInput,
-            output_model=TrackerBriefOut | dict[str, Any],
+            output_model=TrackerBriefOut,
             handler=tracker_brief,
             purpose=(
                 "Use this before doing ticket work. It is the agent-friendly "
@@ -800,7 +800,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.why",
             summary="Explain why a ticket exists by returning its linked task and provenance.",
             input_model=TrackerTicketInput,
-            output_model=TrackerBriefOut | dict[str, Any],
+            output_model=TrackerBriefOut,
             handler=tracker_why,
             purpose="Use this when the agent or operator needs provenance and dependency context.",
             examples=(
@@ -815,7 +815,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.execute",
             summary="Return the ticket execution brief without changing state.",
             input_model=TrackerTicketInput,
-            output_model=TrackerBriefOut | dict[str, Any],
+            output_model=TrackerBriefOut,
             handler=tracker_execute,
             purpose=(
                 "Use this as the llm-tracker-style execution context before "
@@ -833,7 +833,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.verify",
             summary="Check whether a ticket is verification-ready and what remains.",
             input_model=TrackerTicketInput,
-            output_model=TrackerVerifyOut | dict[str, Any],
+            output_model=TrackerVerifyOut,
             handler=tracker_verify,
             purpose="Use this before marking a ticket complete or asking a human for signoff.",
             examples=(
@@ -848,7 +848,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.history",
             summary="Read append-only tracker revisions.",
             input_model=TrackerHistoryInput,
-            output_model=Page[TrackerHistoryOut] | dict[str, Any],
+            output_model=Page[TrackerHistoryOut],
             handler=tracker_history,
             purpose="Use this for audit and context recovery across prior runs.",
             examples=(
@@ -904,7 +904,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.changed",
             summary="Read tracker changes after a known revision.",
             input_model=TrackerChangedInput,
-            output_model=TrackerChangedOut | TrackerNotificationChangesOut | dict[str, Any],
+            output_model=TrackerChangedOut | TrackerNotificationChangesOut,
             handler=tracker_changed,
             purpose=(
                 "Use this for efficient context refresh without reloading the whole tracker. "
@@ -924,7 +924,7 @@ def operation_specs() -> list[OperationSpec]:
             name="tracker.search",
             summary="Search project tracker tasks and tickets.",
             input_model=TrackerSearchInput,
-            output_model=TrackerSearchOut | dict[str, Any],
+            output_model=TrackerSearchOut,
             handler=tracker_search,
             purpose="Use this when the agent has a keyword but not a task/ticket key.",
             examples=(

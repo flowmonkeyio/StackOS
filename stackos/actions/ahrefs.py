@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -20,6 +21,9 @@ from stackos.actions.vendor_utils import (
     unknown_operation,
 )
 from stackos.repositories.base import ValidationError
+
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient
 
 AHREFS_ACTION_MAX_ROWS = 1000
 AHREFS_DEFAULT_ROWS = 100
@@ -43,7 +47,12 @@ class AhrefsActionConnector:
 
     key = "ahrefs"
 
-    def __init__(self, *, client=None, options=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 

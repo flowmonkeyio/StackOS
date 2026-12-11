@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import stat
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -741,7 +742,7 @@ def _owned_leaves(path: Path, root: Path) -> list[tuple[Path, os.stat_result]]:
 
 
 @contextmanager
-def _writer_lock(path: Path, *, create: bool = False):
+def _writer_lock(path: Path, *, create: bool = False) -> Iterator[None]:
     fd = os.open(
         path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT if create else 0), 0o600
     )

@@ -7,6 +7,7 @@ from typing import (
     Annotated,
     Any,
     Literal,
+    Self,
 )
 
 from pydantic import (
@@ -100,7 +101,7 @@ class TaskDeliveryAgentOverride(BaseModel):
     execution_requirements: AgentExecutionRequirements | None = None
 
     @model_validator(mode="after")
-    def one_instruction_owner(self):
+    def one_instruction_owner(self) -> Self:
         if self.source_ref is not None and self.instructions is not None:
             raise ValueError("source_ref owns instructions; remove the editable copy")
         return self
@@ -157,7 +158,7 @@ class TrackerConfigureDeliveryInput(MCPInput):
     preview: bool = False
 
     @model_validator(mode="after")
-    def explicit_setup_mode(self):
+    def explicit_setup_mode(self) -> Self:
         if self.role_patch is not None:
             if (
                 self.delivery is not None
@@ -281,7 +282,7 @@ class TrackerStartDeliveryInput(MCPInput):
     response_mode: TrackerResponseMode = "compact"
 
     @model_validator(mode="after")
-    def workflow_scope_pair(self):
+    def workflow_scope_pair(self) -> Self:
         if (self.project_dir is None) == (self.connection_id is None):
             raise ValueError("select exactly one local directory or connected computer")
         if self.connection_id and self.mcp_config_ref:
@@ -1022,9 +1023,46 @@ class TrackerLinkRunPlanInput(MCPInput):
     actor: str | None = None
 
 
+class TrackerConfigureDeliveryOut(BaseModel):
+    """Saved tracker delivery defaults or preview receipt from tracker.configureDelivery."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: int | None = None
+    project_id: int | None = None
+    key: str | None = None
+    name: str | None = None
+    description: str | None = None
+    rev: int | None = None
+    config_json: dict[str, Any] | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    role_settings: dict[str, Any] | None = None
+    adoption: dict[str, Any] | None = None
+
+
+class TrackerStartDeliveryOut(BaseModel):
+    """Queued or active task delivery handoff receipt from tracker.startDelivery."""
+
+    model_config = ConfigDict(extra="allow")
+
+    task_key: str
+    status: str
+    ticket_key: str | None = None
+    job_ref: str
+    run_plan_id: int | None = None
+    step_id: str | None = None
+    candidate_reconciliation: dict[str, Any] | None = None
+    review_replacement: dict[str, Any] | None = None
+    mcp_config_ref: dict[str, Any] | None = None
+    recommended_tool: str = "tracker.get"
+    message: str = ""
+
+
 __all__ = [
     "TaskDeliveryAgent",
     "TrackerChangedInput",
+    "TrackerConfigureDeliveryOut",
     "TrackerCreateTaskInput",
     "TrackerCreateTicketInput",
     "TrackerGetInput",
@@ -1042,6 +1080,7 @@ __all__ = [
     "TrackerResponseMode",
     "TrackerSearchInput",
     "TrackerStartDeliveryInput",
+    "TrackerStartDeliveryOut",
     "TrackerTicketInput",
     "TrackerUpdateTaskContentInput",
     "TrackerUpdateTaskInput",

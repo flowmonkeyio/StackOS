@@ -25,7 +25,7 @@ from stackos.workflows import (
     validate_workflow_template_yaml,
     workflow_authoring_guide,
 )
-from stackos.workflows.template_schema import WorkflowTemplateIssue
+from stackos.workflows.template_schema import WorkflowTemplateIssue, WorkflowTemplateSpec
 
 _TEMPLATE_SOURCE_PATTERN = "^(plugin|project|user|repo)$"
 _TEMPLATE_SOURCE_DESCRIPTION = (
@@ -408,7 +408,7 @@ def _parse_input_template(
     *,
     template_json: dict[str, Any] | None,
     template_yaml: str | None,
-):
+) -> WorkflowTemplateSpec:
     if template_json is None and template_yaml is None:
         raise ValidationError("template_json or template_yaml is required")
     if template_json is not None and template_yaml is not None:

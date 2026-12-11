@@ -27,7 +27,7 @@ from stackos.operations.handlers.plugins import (
     _provider_describe,
     _provider_list,
 )
-from stackos.operations.spec import OperationExample
+from stackos.operations.spec import OperationExample, OperationSpec
 from stackos.repositories.plugins import (
     CapabilityOut,
     CatalogOut,
@@ -37,7 +37,7 @@ from stackos.repositories.plugins import (
 )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="plugin.list",

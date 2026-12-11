@@ -132,11 +132,11 @@ def _write(path: Path, data: bytes) -> None:
 
 
 class GrokAccounts:
-    def __init__(self, executable: Callable[[], str | None]):
+    def __init__(self, executable: Callable[[], str | None]) -> None:
         self.executable = executable
         self._logins: dict[Path, ManagedProcessControl] = {}
 
-    def _resolve(self):
+    def _resolve(self) -> tuple[str, dict[str, str]]:
         binary = self.executable()
         if binary is None:
             raise GrokAccountError("Grok CLI is unavailable.")
@@ -271,7 +271,7 @@ class GrokAccounts:
             )
             self._logins[directory] = control
 
-            def retire():
+            def retire() -> None:
                 try:
                     process.wait(timeout=14 * 60)
                 except subprocess.TimeoutExpired:

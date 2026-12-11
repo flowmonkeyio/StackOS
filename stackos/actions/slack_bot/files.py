@@ -6,7 +6,7 @@ import mimetypes
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -25,6 +25,9 @@ from .refs import _channel_id, _message_ref, _nested, _surface_ref, _thread_ref,
 from .results import _metadata
 from .storage import _store_file_upload
 
+if TYPE_CHECKING:
+    from .connector import SlackBotActionConnector
+
 
 @dataclass(frozen=True)
 class _SlackUploadFile:
@@ -36,7 +39,9 @@ class _SlackUploadFile:
     size_bytes: int
 
 
-async def _upload_files(request: ActionConnectorRequest, connector) -> ActionConnectorResult:
+async def _upload_files(
+    request: ActionConnectorRequest, connector: SlackBotActionConnector
+) -> ActionConnectorResult:
     payload = request.input_json
     channel = _channel_id(request, payload.get("channel_ref") or payload.get("surface_ref"))
     thread_ts = _thread_ts(request, payload.get("thread_ref"))

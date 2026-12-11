@@ -95,7 +95,7 @@ def _usage(value: Any) -> dict[str, Any] | None:
 class _Stream:
     """One native stream decoder shared by live observations and final validation."""
 
-    def __init__(self, *, resumed: bool = False, project_dir: Path | None = None):
+    def __init__(self, *, resumed: bool = False, project_dir: Path | None = None) -> None:
         self.resumed = resumed
         self.project_dir = project_dir
         self.session: str | None = None

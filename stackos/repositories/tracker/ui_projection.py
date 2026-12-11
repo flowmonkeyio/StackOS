@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import case, func
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import load_only
-from sqlmodel import col, select
+from sqlmodel import Session, col, select
 
 from stackos.db.json_expressions import json_kind, json_value
 from stackos.db.models import TrackerTask, TrackerTicket
@@ -26,7 +27,14 @@ from stackos.repositories.tracker.schema import (
 )
 
 
-def task_headers(session, tracker_id: int, *, task_key=None, statuses=None, workflow_key=None):
+def task_headers(
+    session: Session,
+    tracker_id: int,
+    *,
+    task_key: str | None = None,
+    statuses: Sequence[str] | None = None,
+    workflow_key: str | None = None,
+) -> list[TrackerTaskSummaryOut]:
     """Read scalar columns and allowlisted JSON paths, never whole prompt/evidence JSON."""
     fields = [
         getattr(TrackerTask, name)
@@ -94,7 +102,7 @@ def task_headers(session, tracker_id: int, *, task_key=None, statuses=None, work
         .where(col(TrackerTask.tracker_id) == tracker_id)
     )
     if task_key is not None:
-        statement = statement.where(TrackerTask.key == task_key)
+        statement = statement.where(col(TrackerTask.key) == task_key)
     if statuses:
         statement = statement.where(col(TrackerTask.status).in_(statuses))
     if workflow_key is not None:
@@ -165,12 +173,12 @@ def task_headers(session, tracker_id: int, *, task_key=None, statuses=None, work
 def ui_snapshot(
     repo: Any,
     *,
-    project_id,
-    task_key,
-    task_statuses,
-    workflow_key,
-    include_graph,
-    task_index_only,
+    project_id: int,
+    task_key: str | None,
+    task_statuses: Sequence[str] | None,
+    workflow_key: str | None,
+    include_graph: bool,
+    task_index_only: bool,
     demand: TrackerMetricDemand,
     receipt_projection: ReceiptProjection | None = None,
 ) -> TrackerSnapshotOut:

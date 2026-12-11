@@ -7,9 +7,7 @@ been recorded yet).
 
 from __future__ import annotations
 
-from typing import Any
-
-from pydantic import ConfigDict
+from pydantic import BaseModel, ConfigDict
 
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
@@ -18,7 +16,7 @@ from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.runs import RunRepository
 
 # ---------------------------------------------------------------------------
-# Inputs.
+# Inputs & Outputs.
 # ---------------------------------------------------------------------------
 
 
@@ -41,6 +39,28 @@ class CostQueryAllInput(MCPInput):
     month: str | None = None
 
 
+class ProjectCostOut(BaseModel):
+    """Monthly audited cost breakdown for a single project."""
+
+    project_id: int
+    month: str
+    period_start: str
+    period_end: str
+    by_kind_cents: dict[str, int]
+    total_cents: int
+
+
+class AllProjectsCostOut(BaseModel):
+    """Monthly audited cost rollup across all visible projects."""
+
+    month: str | None = None
+    period_start: str | None = None
+    period_end: str | None = None
+    grand_total_cents: int
+    by_kind_cents: dict[str, int]
+    by_project: dict[int, ProjectCostOut]
+
+
 # ---------------------------------------------------------------------------
 # Handlers.
 # ---------------------------------------------------------------------------
@@ -48,13 +68,15 @@ class CostQueryAllInput(MCPInput):
 
 async def _cost_query_project(
     inp: CostQueryProjectInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> dict[str, Any]:
-    return RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
+) -> ProjectCostOut:
+    return ProjectCostOut.model_validate(
+        RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
+    )
 
 
 async def _cost_query_all(
     inp: CostQueryAllInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> dict[str, Any]:
+) -> AllProjectsCostOut:
     """Roll up costs across every project for ``month``.
 
     Mirrors ``GET /api/v1/cost?month=`` (PLAN.md L778). We iterate each
@@ -65,26 +87,26 @@ async def _cost_query_all(
     target = context_target(ctx)
     repo = RunRepository(target)
     project_ids = ProjectRepository(target).list_ids()
-    by_project: dict[int, dict[str, Any]] = {}
+    by_project: dict[int, ProjectCostOut] = {}
     grand_total_cents = 0
     aggregated_by_kind: dict[str, int] = {}
     sample_period: dict[str, str] = {}
     for project_id in project_ids:
-        per = repo.cost(project_id, month=inp.month)
+        per = ProjectCostOut.model_validate(repo.cost(project_id, month=inp.month))
         by_project[project_id] = per
-        grand_total_cents += int(per["total_cents"])
-        for kind, cents in per["by_kind_cents"].items():
-            aggregated_by_kind[kind] = aggregated_by_kind.get(kind, 0) + int(cents)
+        grand_total_cents += per.total_cents
+        for kind, cents in per.by_kind_cents.items():
+            aggregated_by_kind[kind] = aggregated_by_kind.get(kind, 0) + cents
         sample_period = {
-            "period_start": per["period_start"],
-            "period_end": per["period_end"],
-            "month": per["month"],
+            "period_start": per.period_start,
+            "period_end": per.period_end,
+            "month": per.month,
         }
-    return {
-        "month": (sample_period.get("month") or inp.month),
-        "period_start": sample_period.get("period_start"),
-        "period_end": sample_period.get("period_end"),
-        "grand_total_cents": grand_total_cents,
-        "by_kind_cents": aggregated_by_kind,
-        "by_project": by_project,
-    }
+    return AllProjectsCostOut(
+        month=(sample_period.get("month") or inp.month),
+        period_start=sample_period.get("period_start"),
+        period_end=sample_period.get("period_end"),
+        grand_total_cents=grand_total_cents,
+        by_kind_cents=aggregated_by_kind,
+        by_project=by_project,
+    )

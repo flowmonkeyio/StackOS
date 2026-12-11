@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stackos_connectors.connectors.trackbooth.assets import _path_param_names
 from stackos_connectors.connectors.trackbooth.integration import (
@@ -73,6 +73,9 @@ from stackos.actions.trackbooth_transport import (
 from stackos.artifacts import redact_secret_text, redact_secrets
 from stackos.repositories.base import ValidationError
 
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient, ConnectorResult
+
 
 class TrackboothActionConnector:
     """Decision-free adapter for Trackbooth Agent API REST actions."""
@@ -80,7 +83,11 @@ class TrackboothActionConnector:
     key = "trackbooth"
 
     def __init__(
-        self, assets: TrackboothAssets | None = None, *, client=None, options=None
+        self,
+        assets: TrackboothAssets | None = None,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
     ) -> None:
         self._assets = assets or TrackboothAssets()
         self._client = client
@@ -150,7 +157,7 @@ class TrackboothActionConnector:
                         "inventory_sync_confirmed": False,
                     },
                     metadata_json={
-                        **native.metadata_json,
+                        **(native.metadata_json or {}),
                         "provider_executed": True,
                         "retry_safe": False,
                     },
@@ -168,7 +175,7 @@ class TrackboothActionConnector:
                     "api_base_url": base_url,
                 },
                 metadata_json={
-                    **native.metadata_json,
+                    **(native.metadata_json or {}),
                     "vendor": "trackbooth",
                     "operation": request.operation,
                 },
@@ -181,7 +188,7 @@ class TrackboothActionConnector:
                         native.output_json["endpoint"], openapi_schemas=self._assets.openapi_schemas
                     )
                 },
-                metadata_json={**native.metadata_json, "operation": request.operation},
+                metadata_json={**(native.metadata_json or {}), "operation": request.operation},
             )
         elif request.operation in {"rest.read", "rest.write"}:
             result = await self._execute_rest(request=request)
@@ -381,7 +388,7 @@ class TrackboothActionConnector:
         native = await self._native(request, "operation.execute", data, endpoint=endpoint)
         output = dict(native.output_json)
         generated_action = request.config_json.get("inventory_source") == _RUNTIME_INVENTORY_SOURCE
-        metadata = {**native.metadata_json, "operation": request.operation}
+        metadata = {**(native.metadata_json or {}), "operation": request.operation}
         if generated_action:
             for key in ("method", "path", "response_schema"):
                 output.pop(key, None)
@@ -555,7 +562,14 @@ class TrackboothActionConnector:
         except TrackboothConfigError as exc:
             raise ValidationError(redact_secret_text(str(exc))) from exc
 
-    async def _native(self, request, operation, data, *, endpoint=None):
+    async def _native(
+        self,
+        request: ActionConnectorRequest,
+        operation: str,
+        data: dict[str, Any],
+        *,
+        endpoint: Mapping[str, Any] | None = None,
+    ) -> ConnectorResult:
         from stackos_connectors import ConnectorClient
         from stackos_connectors.catalog import load_registry
         from stackos_connectors.connectors.trackbooth import declare_action

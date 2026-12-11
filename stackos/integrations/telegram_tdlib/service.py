@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,7 +143,7 @@ class TelegramTdlibService:
         self._retirement_tasks: set[asyncio.Task[None]] = set()
 
     @asynccontextmanager
-    async def account_transition(self, account_ref: str):
+    async def account_transition(self, account_ref: str) -> AsyncIterator[None]:
         """Hold one Account's native lifetime while a repository transition runs.
 
         Repository operations may call configure/close inside this lease. Those

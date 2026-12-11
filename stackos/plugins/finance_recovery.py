@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from sqlmodel import Session
 
@@ -23,16 +24,22 @@ from stackos.plugins.builtin_finance import (
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.workspaces import WorkspaceRepository
 
+if TYPE_CHECKING:
+    from stackos.config import Settings
+    from stackos.db.models import Project
+
 
 class FinanceRecovery:
     """Preview a single bound source and copy it only after exact confirmation."""
 
-    def __init__(self, session, settings):
+    def __init__(self, session: Session, settings: Settings) -> None:
         self.session = session
         self.console = FinanceConsole(session, settings)
         self.settings = settings
 
-    def _inspect(self, project_id, source):
+    def _inspect(
+        self, project_id: int, source: Path
+    ) -> tuple[Project, dict[str, Any], Path, Path, Path]:
         project = ProjectRepository(self.session).require_available(project_id)
         source = _canonical_root(source)
         if overlap(source, self.settings.data_dir) or overlap(source, self.settings.state_dir):
@@ -104,7 +111,7 @@ class FinanceRecovery:
         }
         return project, facts, parent, target, metadata
 
-    def preview(self, project_id: int, source: Path):
+    def preview(self, project_id: int, source: Path) -> dict[str, Any]:
         source = _canonical_root(source)
         # Require the source's existing canonical writer lock. Never create or
         # chmod anything in the source, even during apply.
@@ -117,7 +124,7 @@ class FinanceRecovery:
                 _error("recovery_target_exists")
             return {**facts, "confirmation_sha256": _digest(facts), "applied": False}
 
-    def _finish(self, state, target, metadata):
+    def _finish(self, state: dict[str, Any], target: Path, metadata: Path) -> None:
         pending = state["publication"]
         if not re.fullmatch(r"[a-f0-9]{32}", str(pending.get("token", ""))):
             _error("recovery_publication_requires_repair")
@@ -148,7 +155,7 @@ class FinanceRecovery:
         self.console._save(metadata, state)
         self.console._clear_publication(metadata.parent, state)
 
-    def apply(self, project_id: int, source: Path, confirmation: str):
+    def apply(self, project_id: int, source: Path, confirmation: str) -> dict[str, Any]:
         source = _canonical_root(source)
         with self.console._lock(source / ".writer.lock"):
             project, facts, parent, target, metadata = self._inspect(project_id, source)

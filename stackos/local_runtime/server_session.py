@@ -62,7 +62,7 @@ _ORIGINAL_HTTPX_CLIENT = httpx.Client
 class _NoOpCookieJar(http.cookiejar.CookieJar):
     """CookieJar that never persists response cookies across pooled requests."""
 
-    def extract_cookies(self, response: Any, request: Any) -> None:  # type: ignore[override]
+    def extract_cookies(self, response: Any, request: Any) -> None:
         return None
 
 

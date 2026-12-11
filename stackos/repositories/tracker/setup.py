@@ -57,7 +57,9 @@ class TrackerSetupMixin:
         tracker = self._tracker_or_none(project_id=project_id)
         return deepcopy((tracker.config_json or {}).get("delivery", {})) if tracker else {}
 
-    def configure_main_agent(self, *, project_id: int, preferences: dict[str, Any]):
+    def configure_main_agent(
+        self, *, project_id: int, preferences: dict[str, Any]
+    ) -> TrackerSummaryOut:
         """Save only typed launch choices, leaving role contracts and snapshots intact."""
         from stackos.project_setup_execution import MainAgentPreferences, resolve_preferences
 

@@ -18,6 +18,7 @@ const dialog = ref<InstanceType<typeof UiDialog> | null>(null)
 const target = { id: props.project.id, slug: props.project.slug }
 const pending = ref(false)
 const pendingAction = ref<'delete' | 'navigation' | 'work'>('delete')
+const busyConfirmLabel = ref<string | null>(null)
 const result = ref<ProjectCleanupResult | null>(null)
 const uncertain = ref(false)
 const failure = ref<string | null>(null)
@@ -26,6 +27,12 @@ const incomplete = computed(() => uncertain.value || result.value?.status === 'i
 const removed = computed(() => result.value?.status === 'deleted' || result.value?.status === 'missing')
 const displayedName = computed(() => pending.value || removed.value ? confirmedName.value ?? props.project.name : props.project.name)
 const blocked = computed(() => result.value?.status === 'blocked')
+const activeConfirmLabel = computed(() =>
+  removed.value ? 'Retry navigation' : incomplete.value ? 'Retry cleanup' : blocked.value ? 'Retry deletion' : 'Delete project',
+)
+const confirmLabel = computed(() =>
+  pending.value && busyConfirmLabel.value ? busyConfirmLabel.value : activeConfirmLabel.value,
+)
 const ownershipRequired = computed(() => Boolean(result.value?.ownership_required_artifact_ids?.length
   || (props.project.cleanup_json?.ownership_required_artifact_ids as unknown[] | undefined)?.length))
 const sharedDependency = computed(() => result.value?.blockers.some((blocker) => blocker.startsWith('shared_')))
@@ -45,6 +52,7 @@ async function completeNavigation(): Promise<void> {
 async function confirm(): Promise<void> {
   if (pending.value) return
   if (!removed.value) confirmedName.value = props.project.name
+  busyConfirmLabel.value = activeConfirmLabel.value
   pending.value = true
   pendingAction.value = removed.value ? 'navigation' : 'delete'
   failure.value = null
@@ -64,7 +72,10 @@ async function confirm(): Promise<void> {
     // the same confirmed operation; never search by the displayed name.
     uncertain.value = true
     failure.value = formatApiError(err, 'Could not confirm deletion. Retry to check this project.')
-  } finally { pending.value = false }
+  } finally {
+    pending.value = false
+    busyConfirmLabel.value = null
+  }
 }
 
 async function openWork(): Promise<void> {
@@ -177,7 +188,7 @@ async function openWork(): Promise<void> {
         :loading="pending"
         @click="confirm"
       >
-        {{ pending ? pendingAction === 'delete' ? 'Deleting…' : 'Opening…' : removed ? 'Retry navigation' : incomplete ? 'Retry cleanup' : blocked ? 'Retry deletion' : 'Delete project' }}
+        {{ confirmLabel }}
       </UiButton>
     </template>
   </UiDialog>

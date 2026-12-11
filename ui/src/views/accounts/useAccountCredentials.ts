@@ -2,6 +2,7 @@ import { computed, nextTick, onBeforeUnmount, ref, type ComputedRef } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import type {
+  components,
   SchemaAccountAuthStatusOut,
   SchemaAccountOut,
   SchemaAuthProviderOut,
@@ -36,21 +37,14 @@ export type AccountRow = Omit<SchemaAccountOut, 'project_ids'> & {
   project_ids: number[]
 }
 
-export interface CommunicationAccountUse {
-  project_id: number
-  profile_ref: string
-  profile_key: string
-  profile_display_name: string
-  provider_key: string
-  credential_ref: string | null
-  profile_enabled: boolean
-  ingress_enabled: boolean
-  owns_provider_ingress: boolean
-  binding_state: string
-  repair_message: string
-  attention_required: boolean
-  attention_message: string | null
-  ingress_url: string | null
+type ApiCommunicationAccountUse = components['schemas']['CommunicationProfileAccountUseOut']
+
+export type CommunicationAccountUse = Omit<
+  ApiCommunicationAccountUse,
+  'binding_state' | 'manual_confirmed_url'
+> & {
+  binding_state: `${ApiCommunicationAccountUse['binding_state']}` | string
+  manual_confirmed_url?: ApiCommunicationAccountUse['manual_confirmed_url']
 }
 
 type NativeAuthorizationMode = 'phone' | 'qr'

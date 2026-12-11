@@ -14,7 +14,7 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from stackos.actions.connectors import (
@@ -34,6 +34,9 @@ from stackos.artifacts import redact_secrets
 from stackos.config import Settings
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ResourceRepository
+
+if TYPE_CHECKING:
+    from stackos_connectors import CallOptions, ConnectorClient, ConnectorResult
 
 _TLS_MODES = {"ssl", "starttls", "none"}
 _MAX_LIMIT = 500
@@ -72,7 +75,12 @@ class ImapActionConnector:
 
     key = "imap"
 
-    def __init__(self, *, client=None, options=None) -> None:
+    def __init__(
+        self,
+        *,
+        client: ConnectorClient | None = None,
+        options: CallOptions | None = None,
+    ) -> None:
         self._client = client
         self._options = options
 
@@ -156,6 +164,8 @@ class ImapActionConnector:
         if request.operation.startswith("message.mark_"):
             output["attention_status"] = "read" if output.pop("seen") else "unread"
             output.pop("mailbox_name", None)
+            if result.metadata_json is None:
+                result.metadata_json = {}
             result.metadata_json["acknowledgement"] = True
         try:
             match request.operation:
@@ -181,7 +191,9 @@ class ImapActionConnector:
             output_json=redact_secrets(output), metadata_json=redact_secrets(result.metadata_json)
         )
 
-    async def _native(self, request: ActionConnectorRequest, *, output_dir=None):
+    async def _native(
+        self, request: ActionConnectorRequest, *, output_dir: Path | None = None
+    ) -> ConnectorResult:
         from stackos_connectors import CallOptions, get_default_client
 
         from stackos.actions.package_bridge import PackageActionConnector

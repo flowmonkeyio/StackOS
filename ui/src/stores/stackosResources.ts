@@ -4,10 +4,19 @@ import type { SchemaArtifactOut, SchemaResourceOut, SchemaResourceRecordOut } fr
 import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { createSourcePager } from '@/lib/sourcePager'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
+import { useAuthStore } from '@/stores/auth'
 
 export interface ResourceFilters { pluginSlug?: string | null; resourceKey?: string | null }
 
+function resourcesAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
+  if (auth.mode !== 'server') return `mode:${auth.mode}`
+  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
+  return JSON.stringify([auth.mode, auth.clientMode, hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
+}
+
 export const useStackOsResourcesStore = defineStore('stackosResources', () => {
+  const auth = useAuthStore()
+  let authorityKey = resourcesAuthorityKey(auth)
   const resources = ref<SchemaResourceOut[]>([])
   const recordSource = createSourcePager<SchemaResourceRecordOut>((id) => `/api/v1/projects/${id}/resource-records`)
   const artifactSource = createSourcePager<SchemaArtifactOut>((id) => `/api/v1/projects/${id}/artifacts`)
@@ -51,8 +60,10 @@ export const useStackOsResourcesStore = defineStore('stackosResources', () => {
       if (request.isCurrent()) {
         schemaError.value = formatApiError(err, 'Failed to load resource schemas')
         if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          schemaRequests.invalidate()
           resources.value = []
           schemaLoaded.value = false
+          schemaLoading.value = false
         }
       }
     } finally {
@@ -85,6 +96,12 @@ export const useStackOsResourcesStore = defineStore('stackosResources', () => {
     artifactSource.reset()
     currentProjectId.value = null
   }
+  auth.$subscribe(() => {
+    const next = resourcesAuthorityKey(auth)
+    if (next === authorityKey) return
+    authorityKey = next
+    reset()
+  }, { flush: 'sync' })
   return {
     resources, records: recordSource.items, artifacts: artifactSource.items,
     recordPage: recordSource.page, artifactPage: artifactSource.page,

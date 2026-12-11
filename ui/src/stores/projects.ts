@@ -66,6 +66,7 @@ export const useProjectsStore = defineStore('projects', () => {
   const nextCursor = ref<number | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
+  const errorStatus = ref<number | null>(null)
   const activeProjectId = ref<number | null>(null)
   const catalogComplete = ref(false)
   const managementPending = ref(false)
@@ -115,6 +116,7 @@ export const useProjectsStore = defineStore('projects', () => {
     nextCursor.value = activeProjectId.value = null
     loading.value = false
     error.value = null
+    errorStatus.value = null
     catalogueLoaded.value = false
     catalogComplete.value = false
   }
@@ -133,6 +135,7 @@ export const useProjectsStore = defineStore('projects', () => {
       currentAuthorityKey(auth) === authorityKey
     loading.value = true
     error.value = null
+    errorStatus.value = null
     // Only clear rows synchronously when the authority/scope changes; same-authority
     // refreshes retain compatible content while loading (pattern:6).
     const cursor = authorityChanged ? null : nextCursor.value
@@ -154,17 +157,19 @@ export const useProjectsStore = defineStore('projects', () => {
       }
     } catch (err) {
       if (generation === catalogueGeneration) {
+        const status = err instanceof ApiError ? err.status : null
         const authLost =
           !auth.ready ||
           currentAuthorityKey(auth) !== authorityKey ||
-          (err instanceof ApiError && [401, 403].includes(err.status))
+          (status !== null && [401, 403, 404].includes(status))
         if (authLost) {
           items.value = []
           totalEstimate.value = 0
           nextCursor.value = null
           loadedAuthorityKey = null
+          catalogueLoaded.value = false
         }
-        catalogueLoaded.value = false
+        errorStatus.value = status
         error.value = err instanceof Error ? err.message : 'Could not load projects.'
       }
     } finally {
@@ -489,6 +494,7 @@ export const useProjectsStore = defineStore('projects', () => {
     nextCursor,
     loading,
     error,
+    errorStatus,
     activeProjectId,
     activeProject,
     catalogComplete,

@@ -40,6 +40,31 @@ obvious without loading every document.
 | Selecting or integrating image/video generation providers | [`integration-contracts/media-generation.md`](./integration-contracts/media-generation.md), [`action-executor.md`](./action-executor.md) |
 | Before-commit or release validation | [`release-signoff.md`](./release-signoff.md), [`lifecycle-smoke-verification.md`](./lifecycle-smoke-verification.md) |
 
+## Package Ownership Guides (`AGENTS.md`)
+
+Every subsystem package maintains a concise local `AGENTS.md` ownership guide linked from the [root guide](../AGENTS.md):
+
+| Area | Ownership Guide |
+| --- | --- |
+| FastAPI HTTP routes & auth/ingress adapters | [`stackos/api/AGENTS.md`](../stackos/api/AGENTS.md) |
+| Operations registry, access policy & dispatcher | [`stackos/operations/AGENTS.md`](../stackos/operations/AGENTS.md) |
+| MCP server, permissions & stdio bridge | [`stackos/mcp/AGENTS.md`](../stackos/mcp/AGENTS.md) |
+| Repositories & durable-state invariants | [`stackos/repositories/AGENTS.md`](../stackos/repositories/AGENTS.md) |
+| SQLModel schemas, engines & migrations | [`stackos/db/AGENTS.md`](../stackos/db/AGENTS.md) |
+| Managed files, uploads, downloads & redaction | [`stackos/artifacts/AGENTS.md`](../stackos/artifacts/AGENTS.md) |
+| Provider auth, OAuth & encrypted credentials | [`stackos/auth_providers/AGENTS.md`](../stackos/auth_providers/AGENTS.md) |
+| Plugin action connectors & executors | [`stackos/actions/AGENTS.md`](../stackos/actions/AGENTS.md) |
+| Native runtime integrations (e.g. Telegram TDLib) | [`stackos/integrations/AGENTS.md`](../stackos/integrations/AGENTS.md) |
+| Workflow templates, extensions & run-plan grants | [`stackos/workflows/AGENTS.md`](../stackos/workflows/AGENTS.md) |
+| Task delivery, capacity, worktrees & upgrades | [`stackos/delivery/AGENTS.md`](../stackos/delivery/AGENTS.md) |
+| Outbound local runtime & Desktop Catalogue | [`stackos/local_runtime/AGENTS.md`](../stackos/local_runtime/AGENTS.md) |
+| External host MCP registration & native execution | [`stackos/host_mcp/AGENTS.md`](../stackos/host_mcp/AGENTS.md) |
+| Typer CLI, daemon lifecycle & doctor | [`stackos/cli/AGENTS.md`](../stackos/cli/AGENTS.md) |
+| Built-in plugins & domain packages | [`plugins/AGENTS.md`](../plugins/AGENTS.md), [`plugins/communications/AGENTS.md`](../plugins/communications/AGENTS.md), [`plugins/seo/AGENTS.md`](../plugins/seo/AGENTS.md) |
+| Provider integration contracts | [`docs/integration-contracts/AGENTS.md`](./integration-contracts/AGENTS.md) |
+| Vue console UI | [`ui/AGENTS.md`](../ui/AGENTS.md) |
+| macOS Electron desktop shell & packaging | [`desktop/AGENTS.md`](../desktop/AGENTS.md) |
+
 ## Canonical Rules
 
 - The Product Thesis, Product Contract, and Product Principles in

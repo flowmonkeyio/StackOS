@@ -129,7 +129,7 @@ async def _project_reconcile_file_ownership(
     )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="project.update",

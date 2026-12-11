@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import JSON, String, case, func, literal
 from sqlalchemy import column as sa_column
+from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col, select
 
 from stackos.db.json_expressions import (
@@ -38,7 +40,7 @@ TERMINAL_COLUMNS: dict[str, BoardColumn] = {
 }
 
 
-def nonempty_json_text(column, path: str):
+def nonempty_json_text(column: Any, path: str) -> ColumnElement[bool]:
     """SQL counterpart of canonical string.strip validation, without returning text."""
     whitespace = (
         " \t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003"
@@ -50,7 +52,7 @@ def nonempty_json_text(column, path: str):
     )
 
 
-def valid_delivery_json(column, prefix: str = "$.delivery"):
+def valid_delivery_json(column: Any, prefix: str = "$.delivery") -> ColumnElement[Any]:
     """Scalar SQL adapter of TaskDeliveryStateOut.from_metadata, including legacy rows."""
     doc = column if isinstance(getattr(column, "type", None), JSON) else json_document(column)
     prefix_keys = tuple(prefix.removeprefix("$.").split("."))
@@ -87,7 +89,9 @@ def valid_delivery_json(column, prefix: str = "$.delivery"):
     )
 
 
-def task_column(task: TrackerTask | TrackerTaskOut, *, has_execution: bool = False) -> BoardColumn:
+def task_column(
+    task: TrackerTask | TrackerTaskOut | TrackerTaskSummaryOut, *, has_execution: bool = False
+) -> BoardColumn:
     if task.status in TERMINAL_COLUMNS:
         return TERMINAL_COLUMNS[task.status]
     delivery = (
@@ -109,7 +113,7 @@ def task_column(task: TrackerTask | TrackerTaskOut, *, has_execution: bool = Fal
 
 def task_columns(
     session: Session,
-    tasks: list[TrackerTask],
+    tasks: Sequence[TrackerTask | TrackerTaskSummaryOut],
     *,
     projection: ReceiptProjection | None = None,
     lightweight: bool = False,

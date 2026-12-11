@@ -9,10 +9,10 @@ from stackos.operations.handlers.guides import (
     GettingStartedGuideOutput,
     _guide_getting_started,
 )
-from stackos.operations.spec import OperationExample, OperationResponsePolicy
+from stackos.operations.spec import OperationExample, OperationResponsePolicy, OperationSpec
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="guide.gettingStarted",

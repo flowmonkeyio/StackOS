@@ -52,6 +52,14 @@ export function useCommunicationTopology(projectId: ComputedRef<number>) {
     routes.value = []
     states.value = initialStates()
   })
+  function reset(): void {
+    requests.invalidate()
+    profiles.value = []
+    targets.value = []
+    surfaces.value = []
+    routes.value = []
+    states.value = initialStates()
+  }
   onBeforeUnmount(() => { retired = true; requests.invalidate() })
 
   async function load(source?: TopologySource): Promise<void> {
@@ -90,5 +98,5 @@ export function useCommunicationTopology(projectId: ComputedRef<number>) {
     await Promise.all((source ? [source] : sources).map(key => reads[key]()))
   }
 
-  return { profiles, targets, surfaces, routes, states, loading, loaded, message, load }
+  return { profiles, targets, surfaces, routes, states, loading, loaded, message, load, reset }
 }

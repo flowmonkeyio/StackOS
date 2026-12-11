@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, type ComputedRef } from 'vue'
+import { computed, onBeforeUnmount, onBeforeUpdate, ref, type ComputedRef } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import type { SchemaAuthProviderOut } from '@/api'
@@ -24,8 +24,27 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
   } = storeToRefs(catalogStore)
   const loading = computed(() => authLoading.value || accountsLoading.value)
   const error = computed(() => authError.value ?? accountsError.value)
-  const mountedProjectId = projectId.value
-  onBeforeUnmount(() => catalogStore.releaseAuth(mountedProjectId))
+  let activeProjectId = projectId.value
+  let scopeGeneration = 0
+  function syncProjectScope(nextProjectId: number): void {
+    if (activeProjectId === nextProjectId) return
+    scopeGeneration += 1
+    catalogStore.releaseAuth(activeProjectId)
+    activeProjectId = nextProjectId
+    busyAction.value = null
+    closeAttachPanel()
+    pendingDetach.value = null
+    connectionMessages.value = {}
+  }
+  onBeforeUpdate(() => {
+    if (Number.isSafeInteger(projectId.value) && projectId.value !== activeProjectId) {
+      syncProjectScope(projectId.value)
+    }
+  })
+  onBeforeUnmount(() => {
+    scopeGeneration += 1
+    catalogStore.releaseAuth(activeProjectId)
+  })
 
   const attachPanelOpen = ref(false)
   const selectedAccountRef = ref('')
@@ -109,10 +128,14 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     () => new Set(connectedConnections.value.map((connection) => connection.provider_key)).size,
   )
 
-  async function load(): Promise<void> {
+  async function load(targetProjectId?: number): Promise<void> {
+    const resolvedProjectId = typeof targetProjectId === 'number' ? targetProjectId : projectId.value
+    if (Number.isSafeInteger(resolvedProjectId) && resolvedProjectId !== activeProjectId) {
+      syncProjectScope(resolvedProjectId)
+    }
     await Promise.all([
       catalogStore.refreshAccounts(),
-      catalogStore.refreshAuth(projectId.value),
+      catalogStore.refreshAuth(resolvedProjectId),
     ])
   }
 
@@ -144,15 +167,24 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
   async function attachSelectedAccount(): Promise<void> {
     const credentialRef = selectedAccountRef.value
     if (!credentialRef) return
-    busyAction.value = `${credentialRef}:attach`
+    const targetProjectId = projectId.value
+    const requestScope = scopeGeneration
+    const actionKey = `${credentialRef}:attach`
+    const isCurrentScope = () =>
+      requestScope === scopeGeneration &&
+      activeProjectId === targetProjectId &&
+      projectId.value === targetProjectId
+    busyAction.value = actionKey
     try {
-      await catalogStore.attachAccount(projectId.value, credentialRef)
+      await catalogStore.attachAccount(targetProjectId, credentialRef)
+      if (!isCurrentScope()) return
       connectionMessages.value = {
         ...connectionMessages.value,
         [credentialRef]: { tone: 'success', text: 'Account attached to this project.' },
       }
       closeAttachPanel()
     } catch (err) {
+      if (!isCurrentScope()) return
       connectionMessages.value = {
         ...connectionMessages.value,
         [credentialRef]: {
@@ -161,7 +193,9 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
         },
       }
     } finally {
-      busyAction.value = null
+      if (isCurrentScope() && busyAction.value === actionKey) {
+        busyAction.value = null
+      }
     }
   }
 
@@ -172,10 +206,18 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
   async function confirmDetach(): Promise<void> {
     const connection = pendingDetach.value
     if (!connection) return
-    busyAction.value = `${connection.credential_ref}:detach`
+    const targetProjectId = projectId.value
+    const requestScope = scopeGeneration
+    const actionKey = `${connection.credential_ref}:detach`
+    const isCurrentScope = () =>
+      requestScope === scopeGeneration &&
+      activeProjectId === targetProjectId &&
+      projectId.value === targetProjectId
+    busyAction.value = actionKey
     try {
-      await catalogStore.detachAccount(projectId.value, connection.credential_ref)
+      await catalogStore.detachAccount(targetProjectId, connection.credential_ref)
     } catch (err) {
+      if (!isCurrentScope()) return
       connectionMessages.value = {
         ...connectionMessages.value,
         [connection.credential_ref]: {
@@ -184,8 +226,12 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
         },
       }
     } finally {
-      busyAction.value = null
-      pendingDetach.value = null
+      if (isCurrentScope()) {
+        if (busyAction.value === actionKey) busyAction.value = null
+        if (pendingDetach.value?.credential_ref === connection.credential_ref) {
+          pendingDetach.value = null
+        }
+      }
     }
   }
 
@@ -208,6 +254,7 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     serviceGroups,
     connectedServiceCount,
     load,
+    syncProjectScope,
     openAddConnection,
     closeAttachPanel,
     selectAccount,

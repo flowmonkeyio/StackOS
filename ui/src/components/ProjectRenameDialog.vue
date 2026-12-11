@@ -86,7 +86,7 @@ async function save(): Promise<void> {
         :disabled="!canSave"
         :loading="saving"
       >
-        {{ saving ? 'Saving…' : 'Save name' }}
+        Save name
       </UiButton>
     </template>
   </UiDialog>

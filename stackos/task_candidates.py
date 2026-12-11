@@ -49,7 +49,7 @@ def _archive(directory: Path, value: dict) -> dict:
     ):
         raise ValidationError("Archive exclusions must be distinct relative directory paths")
 
-    def excluded(name):
+    def excluded(name: str) -> bool:
         return any(name == item or name.startswith(item + "/") for item in excludes)
 
     content = archive.read_bytes()

@@ -17,6 +17,7 @@ from stackos.mcp.permissions import active_run_plan_step, check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
+from stackos.operations.handlers.cost import ProjectCostOut
 from stackos.operations.handlers.runs import (
     RunAbortInput,
     RunChildrenInput,
@@ -549,7 +550,7 @@ def operation_specs() -> list[OperationSpec]:
             name="run.cost",
             summary="Sum run costs for one project and month.",
             input_model=RunCostInput,
-            output_model=dict[str, Any],
+            output_model=ProjectCostOut,
             handler=_run_cost,
             purpose="Use this to inspect audited run spend by kind.",
             examples=(OperationExample(title="Read run cost", arguments={"project_id": 1}),),

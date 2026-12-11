@@ -1,6 +1,9 @@
 """Bounded scalar projection of the existing atomic tracker revision feed."""
 
+from typing import Any
+
 from sqlalchemy import case, func, select
+from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import Session, col
 
 from stackos.db.json_expressions import json_kind, json_value
@@ -68,7 +71,7 @@ def notification_changes(
         .cte("notification_revisions")
     )
 
-    def delivery(column):
+    def delivery(column: ColumnElement[Any]) -> ColumnElement[Any]:
         status = json_value(column, "metadata_json", "delivery", "status").as_string()
         return case(
             (

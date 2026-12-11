@@ -20,10 +20,10 @@ from stackos.repositories.base import ValidationError
 class TrackboothAssets(NativeTrackboothAssets):
     """Add host endpoint restrictions to provider schema facts."""
 
-    def summary(self, endpoint):
+    def summary(self, endpoint: Mapping[str, Any]) -> JsonObject:
         return {**super().summary(endpoint), "execution_blocked": self.is_blocked(endpoint)}
 
-    def is_blocked(self, endpoint):
+    def is_blocked(self, endpoint: Mapping[str, Any] | str) -> bool:
         return _is_blocked_endpoint(endpoint)
 
     def filter_catalog(
@@ -85,7 +85,9 @@ def _is_blocked_endpoint(endpoint: Mapping[str, Any] | str) -> bool:
     return operation_id in _BLOCKED_OPERATION_IDS or "/api-key" in path
 
 
-def _detail_from_endpoint(endpoint, *, openapi_schemas=None):
+def _detail_from_endpoint(
+    endpoint: Mapping[str, Any], *, openapi_schemas: Mapping[str, Any] | None = None
+) -> JsonObject:
     detail = native_detail(endpoint, openapi_schemas=openapi_schemas)
     body_descriptor = _schema_descriptor(endpoint, "body_schema")
     if isinstance(body_descriptor, Mapping) and isinstance(body_descriptor.get("required"), bool):

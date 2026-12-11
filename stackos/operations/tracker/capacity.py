@@ -1,9 +1,11 @@
 """Explicit local operator control over project-owned task capacity."""
 
-from typing import Literal
+from collections.abc import Callable
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
 from stackos import task_delivery
@@ -11,6 +13,7 @@ from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.spec import (
     OperationExample,
@@ -42,7 +45,7 @@ class SetDeliveryCapacityInput(CapacityInput):
     updates: list[ProjectCapacityUpdate] = Field(min_length=1, max_length=MAX_CAPACITY_UPDATES)
 
     @model_validator(mode="after")
-    def unique_projects(self):
+    def unique_projects(self) -> Self:
         if len({item.project_id for item in self.updates}) != len(self.updates):
             raise ValueError("Each project_id must appear only once in updates")
         return self
@@ -64,7 +67,7 @@ class DeliveryCapacityOut(BaseModel):
     supported_max: int = 32
 
 
-def _runtime(inp, ctx):
+def _runtime(inp: CapacityInput, ctx: MCPContext) -> tuple[Any, Callable[[], Session]]:
     if (
         ctx.extras.get("surface") != "rest"
         or ctx.extras.get("trusted_local_admin") is not True
@@ -78,7 +81,9 @@ def _runtime(inp, ctx):
     return scheduler, factory
 
 
-async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
+async def read_capacity(
+    inp: DeliveryCapacityInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> DeliveryCapacityOut:
     scheduler, _ = _runtime(inp, ctx)
     value = await run_in_threadpool(
         task_delivery.delivery_capacity, context_target(ctx), scheduler, inp.project_id
@@ -86,10 +91,12 @@ async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
     return DeliveryCapacityOut.model_validate(value)
 
 
-async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter):
+async def set_capacity(
+    inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> WriteEnvelope[DeliveryCapacityOut]:
     scheduler, factory = _runtime(inp, ctx)
 
-    def save():
+    def save() -> DeliveryCapacityOut:
         with managed_launch_lock:
             try:
                 changed = save_limits(

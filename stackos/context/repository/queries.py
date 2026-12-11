@@ -35,7 +35,7 @@ from .utils import (
 
 
 class ContextQueryMixin(ContextRepositorySupport):
-    def _event_owner_filter(self):
+    def _event_owner_filter(self) -> Any:
         if user_principal(self._target) is None:
             return True
         return col(ProjectEvent.project_id).in_(

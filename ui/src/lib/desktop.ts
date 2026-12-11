@@ -8,6 +8,14 @@
  * (restart service, install/repair, run doctor, updates) when not in the shell.
  */
 
+import type { components } from '@/api'
+
+type ApiHostMcpAgentExecution = components['schemas']['HostMcpAgentExecutionOut']
+type ApiHostMcpStatusItem = components['schemas']['HostMcpStatusItemOut']
+
+export type DesktopAvailability = components['schemas']['DesktopAvailabilityOut']
+export type DesktopAuthSession = components['schemas']['AuthSessionResponse']
+
 export interface DesktopHealth {
   db_status?: string
   scheduler_running?: boolean
@@ -36,60 +44,56 @@ export interface DesktopStatus {
   [key: string]: unknown
 }
 
-export interface DesktopAgentExecutionCapabilities {
-  sandboxes: Array<'read-only' | 'workspace-write' | 'normal'>
-  review_sandbox: 'read-only' | 'workspace-write' | 'normal' | null
-  models: string[]
-  recommended_model?: string | null
+export type DesktopAgentExecutionCapabilities = Omit<
+  ApiHostMcpAgentExecution,
+  | 'sandboxes'
+  | 'review_sandbox'
+  | 'recommended_model'
+  | 'reasoning_efforts'
+  | 'managed_execution'
+  | 'mcp_routing'
+  | 'preparation_context_reuse'
+  | 'runnable'
+  | 'cli_version'
+  | 'catalog_source'
+  | 'probe_status'
+  | 'runtime_checked_at'
+  | 'model_access'
+> & {
+  sandboxes: Array<`${ApiHostMcpAgentExecution['sandboxes'][number]}`>
+  review_sandbox: `${NonNullable<ApiHostMcpAgentExecution['review_sandbox']>}` | null
+  recommended_model?: ApiHostMcpAgentExecution['recommended_model']
   /** Verified effort choices per explicit model; absent models use native defaults. */
-  reasoning_efforts?: Record<string, string[]>
-  custom_models: boolean
-  provider_selection: boolean
-  profile_selection: boolean
+  reasoning_efforts?: ApiHostMcpAgentExecution['reasoning_efforts']
   /** Whether accepted native work can be owned and retired by StackOS. */
-  managed_execution?: boolean
-  mcp_routing?: 'unsupported' | 'per-call' | 'workspace' | 'profile'
-  /** False allows native defaults; true requires both provider and model. */
-  requires_provider_model: boolean
-  notes: string
-  sources: string[]
-  checked_on: string
-  runnable?: 'available' | 'unavailable' | 'unknown' | 'unsupported'
-  cli_version?: string | null
-  catalog_source?: 'packaged' | 'native'
-  probe_status?: 'not_checked' | 'observed' | 'failed' | 'stale'
-  runtime_checked_at?: string | null
-  credential_status: 'not_checked'
-  model_access: 'not_checked' | 'observed'
+  managed_execution?: ApiHostMcpAgentExecution['managed_execution']
+  mcp_routing?: `${ApiHostMcpAgentExecution['mcp_routing']}`
+  preparation_context_reuse?: ApiHostMcpAgentExecution['preparation_context_reuse']
+  runnable?: `${ApiHostMcpAgentExecution['runnable']}`
+  cli_version?: ApiHostMcpAgentExecution['cli_version']
+  catalog_source?: `${ApiHostMcpAgentExecution['catalog_source']}`
+  probe_status?: `${ApiHostMcpAgentExecution['probe_status']}`
+  runtime_checked_at?: ApiHostMcpAgentExecution['runtime_checked_at']
+  model_access: `${ApiHostMcpAgentExecution['model_access']}`
 }
 
-export interface DesktopMcpHostStatus {
-  host_key: string
-  display_name?: string
-  surface?: string
-  status?: string
-  connection_state?:
-    | 'connected'
-    | 'available'
-    | 'repair_needed'
-    | 'review_required'
-    | 'update_required'
-    | 'restart_required'
-    | 'unavailable'
-    | 'error'
-  status_label?: string
-  message?: string
-  ok?: boolean
-  available?: boolean
-  advisory?: boolean
-  blocking?: boolean
-  needs_restart?: boolean
-  repair?: string | null
-  warnings?: string[]
-  selected?: boolean
-  managed?: boolean
-  repairable?: boolean
-  setup_policy?: 'automatic' | 'explicit'
+export type DesktopMcpHostStatus = {
+  host_key: ApiHostMcpStatusItem['host_key']
+} & Partial<
+  Omit<
+    ApiHostMcpStatusItem,
+    | 'host_key'
+    | 'status'
+    | 'connection_state'
+    | 'setup_policy'
+    | 'status_label'
+    | 'agent_execution'
+  >
+> & {
+  status?: `${ApiHostMcpStatusItem['status']}` | string
+  connection_state?: `${NonNullable<ApiHostMcpStatusItem['connection_state']>}`
+  status_label?: string | null
+  setup_policy?: `${NonNullable<ApiHostMcpStatusItem['setup_policy']>}`
   target?: { kind: string; [key: string]: string } | null
   targets?: Array<{ kind: string; [key: string]: string }>
   // Optional for older native shells/daemons that predate the shared catalog.

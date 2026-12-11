@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ProjectCreateDialog from '@/components/ProjectCreateDialog.vue'
-import { UiButton, UiCallout, UiCard, UiConfirmDialog, UiEmptyState, UiPageHeader, UiPageShell, UiSectionHeader, UiSegmentedControl } from '@/components/ui'
+import { UiButton, UiCallout, UiCard, UiConfirmDialog, UiEmptyState, UiPageHeader, UiPageShell, UiSectionHeader, UiSegmentedControl, UiSkeleton } from '@/components/ui'
 import { useAuthStore } from '@/stores/auth'
 import { isDesktopShell } from '@/lib/desktop'
 import { GETTING_STARTED_URL } from '@/lib/externalLinks'
@@ -180,6 +180,24 @@ function confirmRepair(): void {
           </UiButton>
         </li>
       </ul>
+    </UiCard>
+    <UiCard
+      v-else-if="isServerMode && projects.loading && projects.items.length === 0 && !projects.error"
+      section
+      aria-label="Loading projects"
+      aria-busy="true"
+    >
+      <div class="space-y-3">
+        <UiSkeleton class="h-5 w-32" />
+        <div class="space-y-2.5">
+          <UiSkeleton
+            v-for="n in 3"
+            :key="n"
+            shape="block"
+            height="52px"
+          />
+        </div>
+      </div>
     </UiCard>
     <UiEmptyState
       v-else-if="isServerMode && !projects.loading && !projects.error"

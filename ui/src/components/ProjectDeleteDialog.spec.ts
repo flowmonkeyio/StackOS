@@ -66,7 +66,9 @@ describe('ProjectDeleteDialog', () => {
     expect(wrapper.text()).toContain('Deleting Clickgram…')
     expect(button('Cancel').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[aria-label="Close dialog"]').exists()).toBe(false)
-    await button('Deleting…').trigger('click')
+    expect(button('Delete project').attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).not.toContain('Deleting…')
+    await button('Delete project').trigger('click')
     await wrapper.get('.ui-dialog__overlay').trigger('click')
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(wrapper.emitted('close')).toBeUndefined()
@@ -178,6 +180,24 @@ describe('ProjectDeleteDialog', () => {
     await wrapper.setProps({ project })
     expect(wrapper.get('h2').text()).toBe('Current canonical name deleted')
     expect(wrapper.text()).toContain('immutable-clickgram')
+  })
+
+  it('latches the active confirm button label while awaiting post-delete navigation', async () => {
+    let resolveFinish!: (value: boolean) => void
+    globalThis.fetch = vi.fn(async () => json({ data: { project_id: 2, status: 'deleted', blockers: [] } }))
+    const { wrapper, button, finish } = setup()
+    finish.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveFinish = resolve }))
+
+    await button('Delete project').trigger('click')
+    await flushPromises()
+    // deleteProject settled as 'deleted', now awaiting completeNavigation() while pending=true
+    expect(button('Delete project').attributes('aria-busy')).toBe('true')
+    expect(wrapper.findAll('button').some((item) => item.text() === 'Retry navigation')).toBe(false)
+
+    resolveFinish(false)
+    await flushPromises()
+    // Once pending settles with failed navigation, the button switches to 'Retry navigation'
+    expect(button('Retry navigation').attributes('aria-busy')).toBeUndefined()
   })
 })
 

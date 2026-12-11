@@ -30,15 +30,16 @@ work, start here:
 | Work | Read |
 | --- | --- |
 | Understanding the product or evaluating a new product direction | [`docs/product-direction.md`](./docs/product-direction.md), [`docs/architecture.md`](./docs/architecture.md), [`docs/agent-operating-model.md`](./docs/agent-operating-model.md) |
-| Setup, local start, autostart, or repair | [`docs/setup.md`](./docs/setup.md), [`docs/upgrade.md`](./docs/upgrade.md), [`docs/security.md`](./docs/security.md) |
+| Setup, local start, autostart, or repair | [`docs/setup.md`](./docs/setup.md), [`docs/upgrade.md`](./docs/upgrade.md), [`docs/security.md`](./docs/security.md), [`stackos/cli/AGENTS.md`](./stackos/cli/AGENTS.md), [`stackos/host_mcp/AGENTS.md`](./stackos/host_mcp/AGENTS.md) |
 | Architecture or execution model | [`docs/architecture.md`](./docs/architecture.md), [`docs/operations.md`](./docs/operations.md), [`docs/agent-operating-model.md`](./docs/agent-operating-model.md) |
 | Engineering planning and delivery readiness | [Main planning guidance](./.codex/orchestrator/sdlc-delivery-orchestrator.md), [planning](./.codex/agents/sdlc-planning.toml), [test design](./.codex/agents/sdlc-test-designer.toml), [independent review](./.codex/agents/sdlc-delivery-reviewer.toml) |
-| Callable operations or action execution | [`docs/operations.md`](./docs/operations.md), [`stackos/operations/AGENTS.md`](./stackos/operations/AGENTS.md), [`docs/action-executor.md`](./docs/action-executor.md), [`docs/extending.md`](./docs/extending.md) |
+| Callable operations, HTTP/MCP adapters, or action execution | [`docs/operations.md`](./docs/operations.md), [`stackos/operations/AGENTS.md`](./stackos/operations/AGENTS.md), [`stackos/api/AGENTS.md`](./stackos/api/AGENTS.md), [`stackos/mcp/AGENTS.md`](./stackos/mcp/AGENTS.md), [`stackos/actions/AGENTS.md`](./stackos/actions/AGENTS.md), [`docs/action-executor.md`](./docs/action-executor.md), [`docs/extending.md`](./docs/extending.md) |
 | Task delivery, capacity, worktrees, connected handoff, or managed upgrades | [`stackos/delivery/AGENTS.md`](./stackos/delivery/AGENTS.md), [`stackos/local_runtime/AGENTS.md`](./stackos/local_runtime/AGENTS.md), [`stackos/repositories/AGENTS.md`](./stackos/repositories/AGENTS.md) |
-| Provider auth or credentials | [`docs/auth-providers.md`](./docs/auth-providers.md), [`docs/security.md`](./docs/security.md) |
-| Plugins, resources, templates, runs, tasks, agent presets | [`docs/plugins.md`](./docs/plugins.md), [`docs/workflow-templates.md`](./docs/workflow-templates.md), [`docs/agent-presets.md`](./docs/agent-presets.md), [`docs/run-plans.md`](./docs/run-plans.md), [`docs/task-tracker.md`](./docs/task-tracker.md) |
+| Database schema, migrations, or managed files/artifacts | [`stackos/db/AGENTS.md`](./stackos/db/AGENTS.md), [`stackos/artifacts/AGENTS.md`](./stackos/artifacts/AGENTS.md), [`stackos/repositories/AGENTS.md`](./stackos/repositories/AGENTS.md) |
+| Provider auth, credentials, or native integrations | [`docs/auth-providers.md`](./docs/auth-providers.md), [`docs/security.md`](./docs/security.md), [`stackos/auth_providers/AGENTS.md`](./stackos/auth_providers/AGENTS.md), [`stackos/integrations/AGENTS.md`](./stackos/integrations/AGENTS.md) |
+| Plugins, resources, templates, runs, tasks, agent presets | [`docs/plugins.md`](./docs/plugins.md), [`docs/workflow-templates.md`](./docs/workflow-templates.md), [`docs/agent-presets.md`](./docs/agent-presets.md), [`docs/run-plans.md`](./docs/run-plans.md), [`docs/task-tracker.md`](./docs/task-tracker.md), [`stackos/workflows/AGENTS.md`](./stackos/workflows/AGENTS.md), [`plugins/AGENTS.md`](./plugins/AGENTS.md), [`plugins/communications/AGENTS.md`](./plugins/communications/AGENTS.md), [`plugins/seo/AGENTS.md`](./plugins/seo/AGENTS.md) |
 | Provider contract reviews | [`docs/integration-contracts/AGENTS.md`](./docs/integration-contracts/AGENTS.md), [`docs/integration-contracts/`](./docs/integration-contracts/) |
-| UI work | [`docs/ui-design-system.md`](./docs/ui-design-system.md), [`docs/ui-component-inventory.md`](./docs/ui-component-inventory.md) |
+| UI or desktop shell work | [`ui/AGENTS.md`](./ui/AGENTS.md), [`desktop/AGENTS.md`](./desktop/AGENTS.md), [`docs/ui-design-system.md`](./docs/ui-design-system.md), [`docs/ui-component-inventory.md`](./docs/ui-component-inventory.md) |
 | Before-commit/release signoff | [`docs/release-signoff.md`](./docs/release-signoff.md) |
 
 ## Workflow Guidance Activation
@@ -400,7 +401,7 @@ Do not wrap redirections, logical OR, background jobs, or subshells.
 Serena is a repo-singleton Streamable HTTP MCP server on `127.0.0.1:9133`, reached through `.mcp/serena-mcp-wrapper.py` from `.codex/config.toml` and `.mcp.json`. The wrapper is stdio-facing for MCP clients, starts the repo's Serena HTTP process when a client connects, shares that process across local clients/subagents, and stops it after 3600 seconds with no active requests. Do not replace this with direct HTTP-only MCP config; Serena itself will not auto-start without the wrapper.
 
 - Codex MCP name: `serena`
-- Project selection: fixed to `/Users/sergeyrura/Bin/content-stack` by the wrapper env `SERENA_PROJECT`
+- Project selection: fixed to the repository root ([`.`](./)) by the wrapper env `SERENA_PROJECT`
 - Lifecycle commands: `python3 .mcp/serena-mcp-wrapper.py --status`, `python3 .mcp/serena-mcp-wrapper.py --ensure`, `python3 .mcp/serena-mcp-wrapper.py --stop`
 
 On a fresh agent session, the first Serena interaction should be `initial_instructions` once if the MCP client did not already surface it. This confirms the active project, context, modes, languages, and operational tool surface for the session.

@@ -216,7 +216,7 @@ PYTEST_ADDOPTS='-n0 --junitxml=/tmp/stackos-serial.xml' make -j1 signoff UI_TEST
 
 Detailed measurements, case/file timings, profiles, logs and the history-rewrite
 map are saved outside Git at
-`/Users/sergeyrura/.local/share/tpf/stackos-test-audit-20261026/`.
+`~/.local/share/tpf/stackos-test-audit-20261026/`.
 Use saved results to analyze the historical candidate; changed code or gate
 scope requires new verification. Keep generated timing dumps out of repository
 history.

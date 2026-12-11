@@ -1,16 +1,26 @@
-import type { SchemaActiveExecutionOut, SchemaAgentStatsMetricsOut, SchemaTrackerTaskOut, SchemaWorkDurationOut } from '@/api'
+import type {
+  components,
+  SchemaActiveExecutionOut,
+  SchemaAgentStatsMetricsOut,
+  SchemaTrackerTaskOut,
+  SchemaWorkDurationOut,
+} from '@/api'
 
-export type TrackerStatus =
-  | 'not-started'
-  | 'in-progress'
-  | 'complete'
-  | 'deferred'
-  | 'aborted'
-  | 'failed'
-  | 'skipped'
-export type TrackerNodeKind = 'task' | 'ticket' | 'group'
+type ApiTrackerSummary = components['schemas']['TrackerSummaryOut']
+type ApiTrackerTaskTicketSummary = components['schemas']['TrackerTaskTicketSummaryOut']
+type ApiTrackerTicket = components['schemas']['TrackerTicketOut']
+type ApiTrackerDependency = components['schemas']['TrackerDependencyOut']
+type ApiTrackerLink = components['schemas']['TrackerLinkOut']
+type ApiTrackerGraphNode = components['schemas']['TrackerGraphNodeOut']
+type ApiTrackerGraphEdge = components['schemas']['TrackerGraphEdgeOut']
+type ApiTrackerGraph = components['schemas']['TrackerGraphOut']
+type ApiTrackerMetricDemand = components['schemas']['TrackerMetricDemand']
+type ApiTrackerSnapshot = components['schemas']['TrackerSnapshotOut']
+
+export type TrackerStatus = `${components['schemas']['TrackerItemStatus']}`
+export type TrackerNodeKind = `${ApiTrackerGraphNode['type']}`
 export type BoardColumn = `${SchemaTrackerTaskOut['board_column']}`
-export type TrackerEdgeKind = 'contains' | 'dependency' | 'link'
+export type TrackerEdgeKind = `${ApiTrackerGraphEdge['type']}`
 
 export type ActiveExecution = SchemaActiveExecutionOut
 
@@ -31,182 +41,107 @@ export interface DeliveryDefaults {
   [key: string]: unknown
 }
 
-export interface TrackerSummary {
-  id: number
-  project_id: number
-  key: string
-  name: string
-  description: string
-  rev: number
-  config_json?: Record<string, unknown> | null
-  created_at: string
-  updated_at: string
+export type TrackerSummary = Omit<ApiTrackerSummary, 'config_json'> & {
+  config_json?: ApiTrackerSummary['config_json']
 }
 
-export interface TrackerLane {
-  key: string
-  label: string
-  position: number
+export type TrackerLane = components['schemas']['TrackerLaneOut']
+export type TrackerPriority = components['schemas']['TrackerPriorityOut']
+
+export type TrackerTaskTicketSummary = Omit<
+  ApiTrackerTaskTicketSummary,
+  'status_counts' | 'assignees'
+> & {
+  status_counts: NonNullable<ApiTrackerTaskTicketSummary['status_counts']>
+  assignees: NonNullable<ApiTrackerTaskTicketSummary['assignees']>
 }
 
-export interface TrackerPriority {
-  key: string
-  label: string
-  rank: number
-  position: number
-}
-
-export interface TrackerTask {
+export type TrackerTask = Omit<
+  SchemaTrackerTaskOut,
+  | 'board_column'
+  | 'delivery'
+  | 'work_duration'
+  | 'active_execution'
+  | 'status'
+  | 'source_kind'
+  | 'ticket_summary'
+  | 'agent_stats'
+> & {
   board_column?: BoardColumn
   delivery?: SchemaTrackerTaskOut['delivery']
   work_duration?: SchemaWorkDurationOut | null
   active_execution?: ActiveExecution | null
-  id: number
-  project_id: number
-  tracker_id: number
-  key: string
-  title: string
-  goal: string
-  description: string
   status: TrackerStatus
-  priority_key: string
-  lane_key: string
-  owner: string | null
-  task_type: string
-  order_index: number
-  source_kind: string
-  source_json: Record<string, unknown> | null
-  definition_of_done_json: string[]
-  constraints_json: string[]
-  expected_outcomes_json: string[]
-  completion_evidence_json: Record<string, unknown> | null
-  context_json: Record<string, unknown> | null
-  metadata_json: Record<string, unknown> | null
-  created_by: string | null
-  created_at: string
-  updated_at: string
-  started_at: string | null
-  completed_at: string | null
+  source_kind: `${SchemaTrackerTaskOut['source_kind']}` | string
   ticket_summary?: TrackerTaskTicketSummary | null
   agent_stats?: SchemaAgentStatsMetricsOut | null
 }
 
-export interface TrackerTaskTicketSummary {
-  total_count: number
-  terminal_count: number
-  in_progress_count: number
-  blocked_count: number
-  blocked_by_titles?: string[]
-  status_counts: Record<string, number>
-  assignees: string[]
-  search_text: string
-}
-
-export interface TrackerTicket {
+export type TrackerTicket = Omit<
+  ApiTrackerTicket,
+  | 'work_duration'
+  | 'active_execution'
+  | 'status'
+  | 'kind'
+  | 'source_kind'
+  | 'dependency_keys'
+  | 'blocked_by'
+  | 'agent_stats'
+> & {
   work_duration?: SchemaWorkDurationOut | null
   active_execution?: ActiveExecution | null
-  id: number
-  project_id: number
-  tracker_id: number
-  task_id: number
-  task_key: string
-  parent_ticket_id: number | null
-  parent_ticket_key: string | null
-  run_plan_id: number | null
-  run_plan_step_id: number | null
-  run_id: number | null
-  agent_request_id: number | null
-  key: string
-  title: string
-  goal: string
   status: TrackerStatus
-  kind: 'ticket' | 'group'
-  assignee: string | null
-  priority_key: string
-  lane_key: string
-  order_index: number
-  blocker_reason: string | null
-  outcome: string | null
-  effort: string | null
-  source_kind: string
-  source_json: Record<string, unknown> | null
-  definition_of_done_json: string[]
-  constraints_json: string[]
-  expected_changes_json: string[]
-  allowed_paths_json: string[]
-  completion_evidence_json: Record<string, unknown> | null
-  context_json: Record<string, unknown> | null
-  metadata_json: Record<string, unknown> | null
-  created_by: string | null
-  claimed_at: string | null
-  created_at: string
-  updated_at: string
-  started_at: string | null
-  completed_at: string | null
+  kind: `${ApiTrackerTicket['kind']}`
+  source_kind: `${ApiTrackerTicket['source_kind']}` | string
   dependency_keys: string[]
   blocked_by: string[]
-  blocked_by_titles?: string[]
-  reference_count: number
-  link_count: number
   agent_stats?: SchemaAgentStatsMetricsOut | null
 }
 
-export interface TrackerDependency {
-  id: number
-  ticket_key: string
-  depends_on_ticket_key: string
-  dependency_type: string
-  metadata_json?: Record<string, unknown> | null
+export type TrackerDependency = Omit<ApiTrackerDependency, 'metadata_json'> & {
+  metadata_json?: ApiTrackerDependency['metadata_json']
 }
 
-export interface TrackerLink {
-  id: number
-  task_id: number | null
-  ticket_id: number | null
-  link_kind: string
-  ref: string | null
-  run_plan_id: number | null
-  run_plan_step_id: number | null
-  run_id: number | null
-  agent_request_id: number | null
-  resource_record_id: number | null
-  artifact_id: number | null
-  action_call_id: number | null
-  title: string | null
-  metadata_json: Record<string, unknown> | null
-  created_at: string
+export type TrackerLink = Omit<ApiTrackerLink, 'link_kind'> & {
+  link_kind: `${ApiTrackerLink['link_kind']}` | string
 }
 
-export interface TrackerGraphNode {
-  id: string
+export type TrackerGraphNode = Omit<ApiTrackerGraphNode, 'type' | 'data'> & {
   type: TrackerNodeKind
-  parent_id: string | null
-  label: string
-  status: string
-  lane_key: string
-  priority_key: string
-  data: Record<string, unknown>
+  data: NonNullable<ApiTrackerGraphNode['data']>
 }
 
-export interface TrackerGraphEdge {
-  id: string
+export type TrackerGraphEdge = Omit<ApiTrackerGraphEdge, 'type' | 'data'> & {
   type: TrackerEdgeKind
-  source: string
-  target: string
-  label: string | null
-  data: Record<string, unknown>
+  data: NonNullable<ApiTrackerGraphEdge['data']>
 }
 
-export interface TrackerGraph {
+export type TrackerGraph = {
   nodes: TrackerGraphNode[]
   edges: TrackerGraphEdge[]
-  warnings: string[]
-  layout_hints: Record<string, unknown>
+  warnings: NonNullable<ApiTrackerGraph['warnings']>
+  layout_hints: NonNullable<ApiTrackerGraph['layout_hints']>
 }
 
-export interface TrackerSnapshot {
-  projection?: 'full' | 'ui'
-  metric_demand?: { task_keys: string[]; ticket_keys: string[] } | null
+export type TrackerSnapshot = Omit<
+  ApiTrackerSnapshot,
+  | 'projection'
+  | 'metric_scope'
+  | 'scope_complete'
+  | 'metric_demand'
+  | 'tracker'
+  | 'lanes'
+  | 'priorities'
+  | 'tasks'
+  | 'tickets'
+  | 'dependencies'
+  | 'links'
+  | 'graph'
+> & {
+  projection?: `${ApiTrackerSnapshot['projection']}`
+  metric_scope?: `${ApiTrackerSnapshot['metric_scope']}`
+  scope_complete?: ApiTrackerSnapshot['scope_complete']
+  metric_demand?: Required<ApiTrackerMetricDemand> | null
   tracker: TrackerSummary
   lanes: TrackerLane[]
   priorities: TrackerPriority[]

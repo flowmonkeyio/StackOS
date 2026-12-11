@@ -7,7 +7,7 @@ import json
 import os
 import stat
 import webbrowser
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -50,7 +50,12 @@ _ACCOUNT = ("account/read", {"refreshToken": False})
 _SESSIONS = ("accountSession/list", {"refreshWorkspaceMetadata": False})
 
 
-def _rpc(binary, env, *calls, overrides=()):
+def _rpc(
+    binary: str,
+    env: dict[str, str],
+    *calls: tuple[str, dict[str, Any] | None],
+    overrides: Sequence[str] = (),
+) -> list[dict[str, Any]]:
     return native.read_rpc(
         binary, ["app-server", "--listen", "stdio://", *overrides], [_INIT, *calls], env=env
     )
@@ -93,7 +98,7 @@ def _identity(account_result: dict, sessions: dict) -> NativeIdentity | NativeId
 
 
 def native_identity(
-    binary: str, env: dict[str, str], *, overrides=()
+    binary: str, env: dict[str, str], *, overrides: Sequence[str] = ()
 ) -> NativeIdentity | NativeIdentityIssue:
     responses = _rpc(binary, env, _ACCOUNT, _SESSIONS, overrides=overrides)
     if len(responses) > 1:
@@ -122,7 +127,13 @@ def _home(env: dict[str, str]) -> Path:
     return Path(value).expanduser().resolve() if value else (Path.home() / ".codex").resolve()
 
 
-def _config(binary, env, cwd=None, *, overrides=()):
+def _config(
+    binary: str,
+    env: dict[str, str],
+    cwd: Path | None = None,
+    *,
+    overrides: Sequence[str] = (),
+) -> dict[str, Any]:
     args: dict[str, Any] = {"includeLayers": False}
     if cwd is not None:
         args["cwd"] = str(cwd)
@@ -137,7 +148,7 @@ def _config(binary, env, cwd=None, *, overrides=()):
     return config
 
 
-def _profile_env(env, home):
+def _profile_env(env: dict[str, str], home: Path) -> dict[str, str]:
     return {**env, "CODEX_HOME": str(home)}
 
 
@@ -152,11 +163,11 @@ def _storage(config: dict) -> str:
 class CodexAccounts:
     """First-party Codex enrollment and verified identity for the host registry."""
 
-    def __init__(self, executable: Callable[[], str | None]):
+    def __init__(self, executable: Callable[[], str | None]) -> None:
         self.executable = executable
         self.logins: dict[Path, tuple[ManagedProcessControl, Event]] = {}
 
-    def _resolve(self):
+    def _resolve(self) -> tuple[str, dict[str, str]]:
         binary = self.executable()
         if binary is None:
             raise CodexAccountError("Codex CLI is unavailable.")
@@ -210,7 +221,7 @@ class CodexAccounts:
         previous = (
             outgoing.expected_identity
             or native_identity(binary, _profile_env(env, outgoing.directory), overrides=overrides)
-            if outgoing is not None
+            if outgoing is not None and outgoing.directory is not None
             else None
         )
         active = native_identity(binary, env)

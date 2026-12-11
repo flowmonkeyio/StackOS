@@ -21,7 +21,7 @@ import math
 import mimetypes
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -4121,7 +4121,9 @@ class HubSpotActionConnector:
                 metadata_json={"provider_executed": True, "retry_safe": False},
             ) from exc
 
-    async def _execute(self, request: ActionConnectorRequest, receipt) -> ActionConnectorResult:
+    async def _execute(
+        self, request: ActionConnectorRequest, receipt: dict[str, Any]
+    ) -> ActionConnectorResult:
         payload = request.input_json
         match request.operation:
             case "bulk.exports.create":
@@ -5054,7 +5056,14 @@ class HubSpotActionConnector:
 __all__ = ["HubSpotActionConnector"]
 
 
-async def _native_call(request, operation, data, *, redact_values=(), receipt=None):
+async def _native_call(
+    request: ActionConnectorRequest,
+    operation: str,
+    data: dict[str, Any],
+    *,
+    redact_values: Iterable[str] = (),
+    receipt: dict[str, Any] | None = None,
+) -> tuple[int, Any, Mapping[str, str]]:
     client = get_default_client()
     adapter = PackageActionConnector("hubspot", client=client)
     try:

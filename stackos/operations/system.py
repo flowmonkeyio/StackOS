@@ -221,7 +221,7 @@ async def host_mcp_status(
     return HostMcpStatusOut(ok=aggregate.ok, items=items)
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         *host_accounts.operation_specs(),
         OperationSpec(

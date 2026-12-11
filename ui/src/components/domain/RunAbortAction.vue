@@ -21,7 +21,7 @@ function select() {
 <template>
   <UiDropdownMenu
     v-if="available"
-    :items="[{ key: 'abort', label: pending ? 'Aborting…' : 'Abort run', tone: 'danger', disabled: pending, onSelect: select }]"
+    :items="[{ key: 'abort', label: 'Abort run', tone: 'danger', disabled: pending, onSelect: select }]"
     :placement="placement"
     aria-label="Run actions"
   >

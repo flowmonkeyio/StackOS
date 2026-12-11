@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from stackos.api.files import FileUploadOut
 from stackos.artifacts.files import (
     resolve_file,
     validate_upload_json_object,
@@ -16,7 +17,7 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
-from stackos.operations.spec import OperationExample, OperationResponsePolicy
+from stackos.operations.spec import OperationExample, OperationResponsePolicy, OperationSpec
 from stackos.repositories.base import ValidationError
 
 _MAX_DB_INT32 = 2**31 - 1
@@ -100,6 +101,18 @@ class ArtifactUploadInput(MCPInput):
         return value
 
 
+class FileDownloadOut(BaseModel):
+    """Authenticated download descriptor for one managed file."""
+
+    project_id: int
+    download_uri: str
+    filename: str
+    content_type: str
+    bytes: int
+    sha256: str
+    local_path: str | None = None
+
+
 async def download(
     inp: ArtifactDownloadInput | ActionOutputDownloadInput,
     ctx: MCPContext,
@@ -123,7 +136,7 @@ async def upload(
     inp: ArtifactUploadInput,
     _ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> WriteEnvelope[dict[str, Any]]:
+) -> WriteEnvelope[FileUploadOut]:
     upload_uri = f"/api/v1/projects/{inp.project_id}/files/upload"
     if inp.source_path is not None:
         raise ValidationError(
@@ -147,14 +160,14 @@ async def upload(
     )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         *[
             operation_spec(
                 name=name,
                 summary="Download one authorized managed file explicitly.",
                 input_model=model,
-                output_model=dict[str, Any],
+                output_model=FileDownloadOut,
                 handler=download,
                 purpose=(
                     "Use the native MCP bridge with destination_path to get a real local file, "
@@ -199,7 +212,7 @@ def operation_specs():
             name="artifact.upload",
             summary="Upload one local file into managed project artifact storage.",
             input_model=ArtifactUploadInput,
-            output_model=WriteEnvelope[dict[str, Any]],
+            output_model=WriteEnvelope[FileUploadOut],
             handler=upload,
             purpose=(
                 "Use the native MCP bridge with source_path to upload an existing regular "

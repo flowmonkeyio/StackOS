@@ -20,6 +20,7 @@ from stackos.operations.handlers.artifacts import (
     ArtifactGetInput,
     ArtifactQueryInput,
     ArtifactReadInput,
+    ArtifactReadOut,
     ArtifactSupersedeInput,
     ArtifactUpdateInput,
     _artifact_archive,
@@ -64,7 +65,7 @@ from stackos.operations.handlers.resources import (
     _resource_query,
     _resource_upsert,
 )
-from stackos.operations.spec import OperationExample
+from stackos.operations.spec import OperationExample, OperationSpec
 from stackos.repositories.base import Page
 from stackos.repositories.resources import (
     ArtifactOut,
@@ -85,7 +86,7 @@ def _run_step_prerequisites() -> tuple[str, ...]:
     )
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     return [
         operation_spec(
             name="resource.get",
@@ -179,7 +180,7 @@ def operation_specs():
             name="artifact.read",
             summary="Read bounded content from one generated-assets artifact.",
             input_model=ArtifactReadInput,
-            output_model=dict[str, object],
+            output_model=ArtifactReadOut,
             handler=_artifact_read,
             purpose=(
                 "Use this to inspect the content of an intentional StackOS artifact without "

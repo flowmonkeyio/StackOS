@@ -1,6 +1,7 @@
 """Authenticated native-main stream, independent of browser/window lifetime."""
 
 import asyncio
+from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
 from sqlmodel import Session
@@ -55,7 +56,7 @@ async def native_availability(request: Request) -> StreamingResponse:
             finally:
                 runtime.disconnect(connection)
 
-    async def events():
+    async def events() -> AsyncIterator[str]:
         with bind_execution_context(base_ctx):
             try:
                 yield "event: ready\ndata: {}\n\n"

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
@@ -29,7 +29,13 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def _call(settings: Settings, name: str, arguments: dict | None = None, *, probe=False):
+def _call(
+    settings: Settings,
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    probe: bool = False,
+) -> Any:
     try:
         return _api_request(
             "POST",
@@ -57,7 +63,7 @@ def _call(settings: Settings, name: str, arguments: dict | None = None, *, probe
         raise
 
 
-def _offline_state(settings: Settings):
+def _offline_state(settings: Settings) -> tuple[dict[str, Any] | None, list[str]]:
     """Read only existing scalar owners, including the pre-handshake schema.
 
     This is a refusal/bootstrap check, never a legacy checkpoint coordinator.
@@ -109,7 +115,9 @@ def _offline_state(settings: Settings):
         engine.dispose()
 
 
-def prepare_for_upgrade(settings: Settings, target_identity: str, *, only_if_changed=False):
+def prepare_for_upgrade(
+    settings: Settings, target_identity: str, *, only_if_changed: bool = False
+) -> dict[str, Any] | None:
     if not re.fullmatch(r"[^:]+:(?:build-info|python-source):sha256:[a-f0-9]{64}", target_identity):
         _fail("invalid staged target identity; use `stackos upgrade-identity` on the staged CLI.")
     reachable = _tcp_can_connect(settings.host, settings.port)
@@ -228,7 +236,9 @@ def run_target_doctor(settings: Settings) -> str:
     return str(receipt)
 
 
-def finish_pending_upgrade(settings: Settings, upgrade_id: str | None = None):
+def finish_pending_upgrade(
+    settings: Settings, upgrade_id: str | None = None
+) -> dict[str, Any] | None:
     from stackos.operations.maintenance import runtime_identity
 
     status = _call(
@@ -323,7 +333,7 @@ def archive_identity(archive: Path) -> str:
 
 
 @app.command()
-def upgrade_identity():
+def upgrade_identity() -> None:
     """Read the staged CLI's target identity without changing installation state."""
     from stackos.operations.maintenance import runtime_identity
 
@@ -334,7 +344,7 @@ def upgrade_identity():
 def prepare_upgrade(
     target_identity: Annotated[str | None, typer.Option("--target-identity")] = None,
     target_archive: Annotated[Path | None, typer.Option("--target-archive")] = None,
-):
+) -> None:
     """Prepare before replacing a staged runtime; never installs or resumes work."""
     if target_identity and target_archive:
         _fail("select only one staged --target-identity or --target-archive.")
@@ -358,6 +368,6 @@ def finish_upgrade(
             "--upgrade-id", help="Select the original upgrade, including partial recovery."
         ),
     ] = None,
-):
+) -> None:
     """Finish a prepared upgrade, or acknowledge its retained completion."""
     _echo_json(finish_pending_upgrade(get_settings(), upgrade_id=upgrade_id))

@@ -17,6 +17,7 @@ from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.permissions import INVALID_SKILL, SYSTEM_SKILL, TEST_SKILL
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.handlers.cost import ProjectCostOut
 from stackos.repositories.base import Page, ValidationError
 from stackos.repositories.runs import (
     RunOut,
@@ -246,8 +247,10 @@ async def _run_children(
     return RunRepository(context_target(ctx)).children(inp.parent_run_id, project_id=inp.project_id)
 
 
-async def _run_cost(inp: RunCostInput, ctx: MCPContext, _emit: ProgressEmitter) -> dict[str, Any]:
-    return RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
+async def _run_cost(inp: RunCostInput, ctx: MCPContext, _emit: ProgressEmitter) -> ProjectCostOut:
+    return ProjectCostOut.model_validate(
+        RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
+    )
 
 
 # ---------------------------------------------------------------------------

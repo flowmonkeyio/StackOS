@@ -1,15 +1,16 @@
 """Shared installation-wide catalog contracts. No project scope or content policy."""
 
-from typing import Any
+from typing import Any, Self
 
 from pydantic import Field, model_validator
 
-from stackos.mcp.context import context_target
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
+from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
-from stackos.operations.spec import OperationExample, OperationResponsePolicy
+from stackos.operations.spec import OperationExample, OperationResponsePolicy, OperationSpec
 from stackos.repositories.patterns import (
     PatternContent,
     PatternDetail,
@@ -33,7 +34,7 @@ class PatternGetInput(MCPInput):
     key: str | None = Field(default=None, min_length=1, max_length=120)
 
     @model_validator(mode="after")
-    def one_identity(self):
+    def one_identity(self) -> Self:
         if (self.pattern_id is None) == (self.key is None):
             raise ValueError("Supply exactly one of pattern_id or key")
         return self
@@ -48,7 +49,7 @@ class PatternDeleteInput(MCPInput):
     expected_etag: str = Field(min_length=1)
 
 
-async def _list(inp, ctx, _emitter):
+async def _list(inp: PatternListInput, ctx: MCPContext, _emitter: ProgressEmitter) -> PatternPage:
     return PatternRepository(context_target(ctx)).list(
         **inp.model_dump(
             include={
@@ -62,11 +63,11 @@ async def _list(inp, ctx, _emitter):
     )
 
 
-async def _get(inp, ctx, _emitter):
+async def _get(inp: PatternGetInput, ctx: MCPContext, _emitter: ProgressEmitter) -> PatternDetail:
     return PatternRepository(context_target(ctx)).get(pattern_id=inp.pattern_id, key=inp.key)
 
 
-def _require_direct_owner(ctx):
+def _require_direct_owner(ctx: MCPContext) -> None:
     if ctx.run_token is not None:
         raise ToolNotGrantedError(
             "A project run grant does not authorize global catalog mutation",
@@ -76,7 +77,9 @@ def _require_direct_owner(ctx):
         )
 
 
-async def _upsert(inp, ctx, _emitter):
+async def _upsert(
+    inp: PatternUpsertInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> WriteEnvelope[PatternSummary]:
     _require_direct_owner(ctx)
     row = PatternRepository(context_target(ctx)).upsert(
         **inp.model_dump(include=set(PatternContent.model_fields)),
@@ -85,7 +88,9 @@ async def _upsert(inp, ctx, _emitter):
     return WriteEnvelope(data=PatternSummary(**row.model_dump(exclude={"body"})))
 
 
-async def _delete(inp, ctx, _emitter):
+async def _delete(
+    inp: PatternDeleteInput, ctx: MCPContext, _emitter: ProgressEmitter
+) -> WriteEnvelope[PatternSummary]:
     _require_direct_owner(ctx)
     row = PatternRepository(context_target(ctx)).delete(
         inp.pattern_id, expected_etag=inp.expected_etag
@@ -93,7 +98,7 @@ async def _delete(inp, ctx, _emitter):
     return WriteEnvelope(data=row)
 
 
-def operation_specs():
+def operation_specs() -> list[OperationSpec]:
     examples = {
         "list": OperationExample(
             title="Find relevant guidance",
