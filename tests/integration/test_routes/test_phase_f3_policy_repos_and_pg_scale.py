@@ -859,8 +859,8 @@ async def test_multi_tenant_isolation_cost_cleanup_delivery_and_profiles(tmp_pat
         ctx_u1 = _user_ctx(s1, user_id=u1, environment_id="f3-mt")
         mcp_u1 = build_context({}, ctx_u1)
         cost_res = await _cost_query_all(CostQueryAllInput(), mcp_u1, ProgressEmitter(None, None))
-        assert set(cost_res["by_project"].keys()) == {p1}
-        assert cost_res["grand_total_cents"] == 125
+        assert set(cost_res.by_project.keys()) == {p1}
+        assert cost_res.grand_total_cents == 125
 
     # 2) delivery/capacity.py: list_peer_delivery_tasks never sees u2's tasks.
     with Session(engine) as s1:

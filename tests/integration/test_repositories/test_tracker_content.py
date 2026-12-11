@@ -538,12 +538,12 @@ def test_postgres_content_contention(
             backend_pids[index] = connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
 
             def before_lock(conn, cursor, statement, parameters, context, executemany):
-                if statement.startswith("LOCK TABLE tracker_tasks") and index == 2:
+                if "pg_advisory_xact_lock" in statement and index == 2:
                     assert first_locked.wait(timeout=10)
                     second_attempting.set()
 
             def after_lock(conn, cursor, statement, parameters, context, executemany):
-                if statement.startswith("LOCK TABLE tracker_tasks") and index == 1:
+                if "pg_advisory_xact_lock" in statement and index == 1:
                     first_locked.set()
                     assert second_attempting.wait(timeout=10)
                     deadline = monotonic() + 10

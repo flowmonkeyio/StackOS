@@ -205,8 +205,6 @@ class TrackerMutationMixin:
         from stackos.repositories.project_access import require_project
 
         require_project(self._target, project_id)
-        if self._s.in_transaction():
-            self._s.rollback()
         connection = self._s.connection()
         if connection.dialect.name == "postgresql":
             connection.execute(
@@ -217,7 +215,9 @@ class TrackerMutationMixin:
                 },
             )
         else:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            if self._s.in_transaction():
+                self._s.rollback()
+            self._s.connection().exec_driver_sql("BEGIN IMMEDIATE")
         self._s.expire_all()
 
     def create_task(
