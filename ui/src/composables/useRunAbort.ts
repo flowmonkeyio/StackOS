@@ -31,8 +31,7 @@ function captureAuthIdentity(): string {
   const auth = readAuth()
   if (!auth) return 'standalone'
   if (auth.mode !== 'server') return `standalone:${auth.mode}`
-  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
-  return JSON.stringify([auth.mode, hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
+  return JSON.stringify([auth.mode, auth.hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
 }
 
 const pendingRuns = reactive(new Set<string>())

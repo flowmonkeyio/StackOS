@@ -24,7 +24,12 @@ export const useAuthStore = defineStore('auth', () => {
   const userId = ref<string | null>(null)
   const environmentId = ref<string | null>(null)
   const state = ref<AuthBootstrapState>({ kind: 'idle' })
+  const renewingFromReady = ref(false)
+  const recoverySession = ref(false)
   const ready = computed(() => state.value.kind === 'ready')
+  const hasActiveSession = computed(
+    () => state.value.kind === 'ready' || (state.value.kind === 'renewing' && renewingFromReady.value),
+  )
   let bootstrapping: Promise<void> | null = null
   let renewing: Promise<boolean> | null = null
   let generation = 0
@@ -37,8 +42,11 @@ export const useAuthStore = defineStore('auth', () => {
       expire()
       return false
     }
-    const previous = state.value.kind === 'recovery' ? 'recovery' : 'ready'
+    if (state.value.kind === 'recovery') recoverySession.value = true
+    const isRecovery = recoverySession.value || state.value.kind === 'recovery'
+    const previous = isRecovery ? 'recovery' : 'ready'
     const started = generation
+    renewingFromReady.value = !isRecovery && state.value.kind === 'ready'
     state.value = { kind: 'renewing' }
     renewing = (async () => {
       try {
@@ -46,11 +54,15 @@ export const useAuthStore = defineStore('auth', () => {
         if (started !== generation) return false
         if (result.status !== 'authenticated' || result.csrf_token !== csrfToken.value) throw new Error('Invalid session renewal response.')
         state.value = { kind: previous }
+        renewingFromReady.value = false
         return true
       } catch (err) {
         if (started !== generation) return false
         if (err instanceof ApiError && [401, 403].includes(err.status)) expire()
-        else state.value = { kind: 'error', message: 'StackOS is temporarily unavailable. Try again to reconnect.' }
+        else {
+          state.value = { kind: 'error', message: 'StackOS is temporarily unavailable. Try again to reconnect.' }
+          renewingFromReady.value = false
+        }
         return false
       }
     })()
@@ -59,6 +71,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clear(): void {
     generation++
+    renewingFromReady.value = false
+    recoverySession.value = false
     token.value = csrfToken.value = userId.value = environmentId.value = null
     state.value = { kind: 'idle' }
   }
@@ -75,6 +89,8 @@ export const useAuthStore = defineStore('auth', () => {
       !['authenticated', 'recovery_required'].includes(session.status)) {
       throw new Error('Invalid StackOS session response.')
     }
+    renewingFromReady.value = false
+    recoverySession.value = session.status === 'recovery_required'
     mode.value = 'server'
     token.value = null
     csrfToken.value = session.csrf_token
@@ -149,7 +165,7 @@ export const useAuthStore = defineStore('auth', () => {
     expire()
   }
 
-  return { token, csrfToken, mode, clientMode, userId, environmentId, state, ready, bootstrap, clear, expire, submit, logout, refreshSession }
+  return { token, csrfToken, mode, clientMode, userId, environmentId, state, ready, hasActiveSession, bootstrap, clear, expire, submit, logout, refreshSession }
 })
 
 export function registerAuthStoreWithClient(store: ReturnType<typeof useAuthStore>): void {

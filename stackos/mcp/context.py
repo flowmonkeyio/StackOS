@@ -35,6 +35,7 @@ from stackos.auth import UserPrincipal
 from stackos.db.models import Run
 from stackos.execution_context import (
     ExecutionContext,
+    _session_info_matches_context,
     execution_context_var,
     normalize_trace_id,
     resolve_session_and_context,
@@ -87,6 +88,8 @@ class MCPContext:
     principal: UserPrincipal | None = None
     extras: dict[str, Any] = field(default_factory=dict)
     execution_context: ExecutionContext | None = None
+    _prior_session_context: ExecutionContext | None = field(default=None, repr=False, compare=False)
+    _restore_session_context: bool = field(default=False, repr=False, compare=False)
 
     @property
     def trace_id(self) -> str:
@@ -144,6 +147,11 @@ def build_context(
     leaves them in place.
     """
     session, existing_ctx = resolve_session_and_context(session_or_ctx)
+    session_info = getattr(session, "info", None)
+    raw_prior_ctx = (
+        session_info.get("execution_context") if isinstance(session_info, dict) else None
+    )
+    prior_session_ctx = raw_prior_ctx if isinstance(raw_prior_ctx, ExecutionContext) else None
     args = dict(arguments or {})
     run_token = args.get("run_token")
     project_id = args.get("project_id")
@@ -225,6 +233,8 @@ def build_context(
         principal=principal if isinstance(principal, UserPrincipal) else None,
         extras=dict(session.info.get("operation_services", {})),
         execution_context=exec_ctx,
+        _prior_session_context=prior_session_ctx,
+        _restore_session_context=True,
     )
 
 
@@ -235,6 +245,14 @@ def bind_context(ctx: MCPContext) -> Iterator[MCPContext]:
     Restores all prior tokens on exit (including exceptions and cancellation) so
     nested calls and concurrent tasks never cross-talk.
     """
+    session_info = getattr(ctx.session, "info", None)
+    if ctx._restore_session_context:
+        prior_session_ctx = ctx._prior_session_context
+    else:
+        raw_prior = (
+            session_info.get("execution_context") if isinstance(session_info, dict) else None
+        )
+        prior_session_ctx = raw_prior if isinstance(raw_prior, ExecutionContext) else None
     mcp_token = mcp_context_var.set(ctx)
     ec_token: contextvars.Token[ExecutionContext | None] | None = None
     if ctx.execution_context is not None:
@@ -246,6 +264,17 @@ def bind_context(ctx: MCPContext) -> Iterator[MCPContext]:
     try:
         yield ctx
     finally:
+        if isinstance(session_info, dict):
+            if prior_session_ctx is not None:
+                if _session_info_matches_context(session_info, prior_session_ctx):
+                    session_info["execution_context"] = prior_session_ctx
+            elif ctx.execution_context is not None:
+                current_session_ctx = session_info.get("execution_context")
+                if (
+                    isinstance(current_session_ctx, ExecutionContext)
+                    and current_session_ctx.actor == ctx.execution_context.actor
+                ):
+                    session_info.pop("execution_context", None)
         run_id_var.reset(run_token_var)
         project_id_var.reset(proj_token)
         request_id_var.reset(req_token)

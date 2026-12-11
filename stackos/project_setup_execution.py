@@ -21,6 +21,7 @@ from sqlmodel import Session, col, select
 
 from stackos.artifacts import redact_secret_text
 from stackos.db.connection import engine_server_environment_id
+from stackos.db.json_expressions import json_text
 from stackos.db.models import (
     AgentRequest,
     AgentRequestStatus,
@@ -315,8 +316,8 @@ def attempt_projection(
         # retained invocations. Read one scalar for this exact task, never native
         # result bodies or project-wide setup history. A queued launch is no proof
         # that an invocation actually began.
-        invocation = func.json_extract(
-            TrackerReceiptProjection.receipt_json, "$.execution.invocation_id"
+        invocation = json_text(
+            col(TrackerReceiptProjection.receipt_json), "execution", "invocation_id"
         )
         latest_invocation = raw_session.exec(
             select(invocation)

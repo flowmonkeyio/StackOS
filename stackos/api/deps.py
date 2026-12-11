@@ -127,13 +127,12 @@ def build_request_execution_context(
 
     webhook_provider = webhook_provider_for_path(path)
     if webhook_provider is not None:
-        is_server = active_settings is not None and active_settings.process_role == "server"
+        if active_settings is not None and active_settings.process_role == "server":
+            raise ToolNotGrantedError("webhook ingress is not enabled in server mode")
         return ExecutionContext.for_webhook_ingress(
             provider=webhook_provider,
-            process_role="server" if is_server else "standalone",
-            environment_id=active_settings.environment_id
-            if is_server and active_settings
-            else None,
+            process_role="standalone",
+            environment_id=None,
             trace_id=trace_id,
             session=session,
         )
@@ -231,22 +230,21 @@ def get_session(request: Request, engine: Engine = Depends(get_engine)) -> Itera
         principal = getattr(request.state, "principal", None)
         existing_ctx = getattr(request.state, "execution_context", None)
         auth_scope = getattr(request.state, "auth_scope", None)
+        is_server = settings is not None and settings.process_role == "server"
         is_public_or_webhook = (
             (
                 isinstance(existing_ctx, ExecutionContext)
-                and existing_ctx.actor.kind in {"public_auth", "webhook_ingress"}
+                and (
+                    existing_ctx.actor.kind == "public_auth"
+                    or (not is_server and existing_ctx.actor.kind == "webhook_ingress")
+                )
             )
             or auth_scope == "public-auth"
-            or webhook_provider_for_path(_request_path(request)) is not None
+            or (not is_server and webhook_provider_for_path(_request_path(request)) is not None)
         )
-        if settings is not None and settings.process_role == "server":
+        if is_server and settings is not None:
             session.info["server_environment_id"] = settings.environment_id
-        if (
-            settings is None
-            or settings.process_role != "server"
-            or principal is not None
-            or is_public_or_webhook
-        ):
+        if not is_server or principal is not None or is_public_or_webhook:
             build_request_execution_context(request, session=session, settings=settings)
         else:
             session.info["user_principal"] = None

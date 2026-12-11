@@ -223,11 +223,14 @@ class ExecutionContext:
             )
         if isinstance(info, dict):
             info["execution_context"] = self
+            info["_execution_actor_kind"] = self.actor.kind
             info["user_principal"] = self.actor.principal
             info["local_runtime_connection_id"] = self.actor.connection_id
             info["system_worker_purpose"] = self.actor.system_purpose
             if self.actor.process_role == "server":
                 info["server_environment_id"] = self.actor.environment_id
+            else:
+                info.pop("server_environment_id", None)
 
     @classmethod
     def for_verified_user(
@@ -463,16 +466,16 @@ def bind_execution_context(ctx: ExecutionContext) -> Iterator[ExecutionContext]:
 
 def _session_info_matches_context(info: dict[str, Any], ctx: ExecutionContext) -> bool:
     """Return True when ``session.info`` has not been mutated away from ``ctx``."""
+    if info.get("_execution_actor_kind", ctx.actor.kind) != ctx.actor.kind:
+        return False
     if info.get("user_principal") != ctx.actor.principal:
         return False
     if info.get("local_runtime_connection_id") != ctx.actor.connection_id:
         return False
     if info.get("system_worker_purpose") != ctx.actor.system_purpose:
         return False
-    raw_env = info.get("server_environment_id")
-    return raw_env is None or (
-        ctx.actor.process_role == "server" and ctx.actor.environment_id == raw_env
-    )
+    expected_env = ctx.actor.environment_id if ctx.actor.process_role == "server" else None
+    return info.get("server_environment_id") == expected_env
 
 
 def resolve_session_and_context(

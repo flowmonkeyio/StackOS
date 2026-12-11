@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -350,9 +351,27 @@ class DurableActionDispatcher:
                     except (ConflictError, NotFoundError) as exc:
                         pause_remaining_reason = str(exc)
                         raise
-            entered_connector = True
-            with bind_execution_context(owner_ctx):
-                result = await connector.execute(request)
+                    detached_owner_ctx = owner_ctx.without_session()
+                    request = replace(
+                        request,
+                        session=None,
+                        execution_context=detached_owner_ctx,
+                    )
+            with self._session_factory() as exec_session:
+                exec_ctx = self._bind_owner_session(
+                    exec_session,
+                    project_id=project_id,
+                    action_call_id=action_call_id,
+                    trace_id=item_trace_id,
+                )
+                exec_request = replace(
+                    request,
+                    session=exec_session,
+                    execution_context=exec_ctx,
+                )
+                with bind_execution_context(exec_ctx):
+                    entered_connector = True
+                    result = await connector.execute(exec_request)
             self._complete(
                 project_id=project_id,
                 item_id=item.id,

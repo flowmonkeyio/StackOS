@@ -35,7 +35,7 @@ async function start(): Promise<void> {
     router.beforeEach(to => {
       if (to.path === '/' && !Object.keys(to.query).length && !to.hash) return true
       const match = /^\/projects\/([1-9]\d*)\/(tasks|schedules)$/.exec(to.path)
-      return auth.ready && match && Number.isSafeInteger(Number(match[1]))
+      return auth.hasActiveSession && match && Number.isSafeInteger(Number(match[1]))
         && projects.catalogueLoaded && projects.getById(Number(match[1]))
         && (match[2] === 'tasks'
           ? parseCatalogueWorkQuery(to.query, to.hash) !== null
@@ -51,8 +51,8 @@ async function start(): Promise<void> {
   const app = createApp(App)
   app.use(pinia)
   router.beforeEach((to) => {
-    if (auth.mode === 'server' && !auth.ready && to.name !== 'sign-in') return { path: '/sign-in', query: { returnTo: authDestination(to.fullPath) } }
-    if (auth.ready && to.name === 'sign-in' && to.query.auth !== 'callback' && !to.query.flow) return authDestination(to.query.returnTo)
+    if (auth.mode === 'server' && !auth.hasActiveSession && to.name !== 'sign-in') return { path: '/sign-in', query: { returnTo: authDestination(to.fullPath) } }
+    if (auth.hasActiveSession && to.name === 'sign-in' && to.query.auth !== 'callback' && !to.query.flow) return authDestination(to.query.returnTo)
   })
   app.use(router)
   await router.isReady()

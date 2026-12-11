@@ -7,7 +7,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -42,13 +42,14 @@ from stackos.context import (
     MetricSnapshotOut,
     ProjectEventOut,
 )
-from stackos.context.repository.utils import MAX_CONTEXT_LIMIT
+from stackos.context.repository.utils import _FIELD_MAP, MAX_CONTEXT_LIMIT
 from stackos.execution_context import (
     ExecutionContext,
     bind_execution_context,
     resolve_session_and_context,
 )
 from stackos.host_mcp.service import usage_executions
+from stackos.mcp.permissions import _SAFE_CONTEXT_FIELDS
 from stackos.repositories.base import Page
 from stackos.repositories.tracker.agent_stats import usage_read_token, usage_refresh
 from stackos.repositories.tracker.schema import TrackerMetricDemand, TrackerUsageDemand
@@ -57,6 +58,44 @@ router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["project-memory
 global_router = APIRouter(prefix="/api/v1", tags=["project-memory"])
 
 TRACKER_STREAM_EVENT = "tracker-status"
+
+
+def _project_server_safe_item[T: BaseModel](item: T, *, source: str) -> T:
+    """Redact non-safe context fields on server REST reads without an active step grant."""
+    if source == "observations":
+        return item.model_copy(update={"run_id": None, "metadata_json": None})
+    if source == "events" and isinstance(item, ProjectEventOut):
+        return item.model_copy(update={"run_id": None, "source_type": "", "source_id": None})
+    safe = _SAFE_CONTEXT_FIELDS.get(source)
+    if safe is None:
+        return item
+    redacted_fields = _FIELD_MAP.get(source, frozenset()) - safe
+    updates: dict[str, Any] = {}
+    model_fields = type(item).model_fields
+    for field_name in redacted_fields:
+        field_info = model_fields.get(field_name)
+        if field_info is None:
+            continue
+        annotation = field_info.annotation
+        if annotation is not None and type(None) in get_args(annotation):
+            updates[field_name] = None
+    if isinstance(item, ExperimentOut):
+        updates["variants"] = [
+            variant.model_copy(update={"metadata_json": None}) for variant in item.variants
+        ]
+    return item.model_copy(update=updates) if updates else item
+
+
+def _project_server_safe_page[T: BaseModel](
+    page: Page[T], *, source: str, ctx: ExecutionContext
+) -> Page[T]:
+    if ctx.actor.process_role != "server" or ctx.run_id is not None:
+        return page
+    return Page(
+        items=[_project_server_safe_item(item, source=source) for item in page.items],
+        next_cursor=page.next_cursor,
+        total_estimate=page.total_estimate,
+    )
 
 
 class ContextQueryRequest(BaseModel):
@@ -208,12 +247,16 @@ async def context_timeline(
     `order=desc` is newest-first for the activity feed.
     """
     return page_response(
-        ContextRepository(ctx).timeline(
-            project_id=project_id,
-            limit=page.limit,
-            after_id=page.after,
-            event_type=event_type,
-            descending=order == "desc",
+        _project_server_safe_page(
+            ContextRepository(ctx).timeline(
+                project_id=project_id,
+                limit=page.limit,
+                after_id=page.after,
+                event_type=event_type,
+                descending=order == "desc",
+            ),
+            source="events",
+            ctx=ctx,
         )
     )
 
@@ -525,9 +568,14 @@ def _timeline_stream(
                         return
                     cursor = item.id
                     emitted += 1
+                    out_item = (
+                        _project_server_safe_item(item, source="events")
+                        if base_ctx.actor.process_role == "server" and base_ctx.run_id is None
+                        else item
+                    )
                     yield sse_frame(
                         event=TRACKER_STREAM_EVENT,
-                        data=item.model_dump(mode="json"),
+                        data=out_item.model_dump(mode="json"),
                         event_id=str(item.id),
                     )
                     if max_events is not None and emitted >= max_events:
@@ -671,11 +719,15 @@ async def query_context_snapshots(
 ) -> PageResponse[ContextSnapshotOut]:
     """Query sanitized context snapshots for generic project-data views."""
     return page_response(
-        ContextRepository(ctx).query_snapshots(
-            project_id=project_id,
-            run_id=run_id,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_snapshots(
+                project_id=project_id,
+                run_id=run_id,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="snapshots",
+            ctx=ctx,
         )
     )
 
@@ -716,14 +768,18 @@ async def query_learnings(
 ) -> PageResponse[LearningOut]:
     """Query project learnings without inferring which ones are true."""
     return page_response(
-        ContextRepository(ctx).query_learnings(
-            project_id=project_id,
-            domain=domain,
-            status=status_value,
-            review_state=review_state,
-            tags=tags,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_learnings(
+                project_id=project_id,
+                domain=domain,
+                status=status_value,
+                review_state=review_state,
+                tags=tags,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="learnings",
+            ctx=ctx,
         )
     )
 
@@ -794,13 +850,17 @@ async def query_experiments(
 ) -> PageResponse[ExperimentOut]:
     """Query project experiments without declaring a winner."""
     return page_response(
-        ContextRepository(ctx).query_experiments(
-            project_id=project_id,
-            domain=domain,
-            status=status_value,
-            tags=tags,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_experiments(
+                project_id=project_id,
+                domain=domain,
+                status=status_value,
+                tags=tags,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="experiments",
+            ctx=ctx,
         )
     )
 
@@ -868,12 +928,16 @@ async def query_experiment_observations(
 ) -> PageResponse[ExperimentObservationOut]:
     """Query sanitized experiment observations without interpreting them."""
     return page_response(
-        ContextRepository(ctx).query_observations(
-            project_id=project_id,
-            experiment_id=experiment_id,
-            run_id=run_id,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_observations(
+                project_id=project_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="observations",
+            ctx=ctx,
         )
     )
 
@@ -915,14 +979,18 @@ async def query_decisions(
 ) -> PageResponse[DecisionOut]:
     """Query explicit project decisions."""
     return page_response(
-        ContextRepository(ctx).query_decisions(
-            project_id=project_id,
-            experiment_id=experiment_id,
-            run_id=run_id,
-            status=status_value,
-            tags=tags,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_decisions(
+                project_id=project_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                status=status_value,
+                tags=tags,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="decisions",
+            ctx=ctx,
         )
     )
 
@@ -962,13 +1030,17 @@ async def query_metrics(
 ) -> PageResponse[MetricSnapshotOut]:
     """Query supplied metric snapshots as data, without ranking or decisions."""
     return page_response(
-        ContextRepository(ctx).query_metrics(
-            project_id=project_id,
-            metric_key=metric_key,
-            source_type=source_type,
-            source_id=source_id,
-            limit=page.limit,
-            after_id=page.after,
+        _project_server_safe_page(
+            ContextRepository(ctx).query_metrics(
+                project_id=project_id,
+                metric_key=metric_key,
+                source_type=source_type,
+                source_id=source_id,
+                limit=page.limit,
+                after_id=page.after,
+            ),
+            source="metrics",
+            ctx=ctx,
         )
     )
 

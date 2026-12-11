@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from contextlib import suppress
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,6 +22,7 @@ from stackos.artifacts.files import (
 )
 from stackos.execution_context import ExecutionContext, bind_execution_context
 from stackos.logging import get_logger
+from stackos.repositories.base import RepositoryError
 from stackos.repositories.resources import ArtifactOut
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/files", tags=["files"])
@@ -83,15 +86,11 @@ async def download_project_file(
             duration_ms=duration_ms,
             error_type=type(exc).__name__,
         )
+        if isinstance(exc, RepositoryError):
+            with suppress(AttributeError, TypeError):
+                cast(Any, exc)._operation_dispatch_logged = True
         raise
-    bound_ctx = ExecutionContext(
-        actor=scoped_ctx.actor,
-        surface=scoped_ctx.surface,
-        trace_id=scoped_ctx.trace_id,
-        project_id=project_id,
-        run_id=scoped_ctx.run_id,
-        session=None,
-    )
+    bound_ctx = scoped_ctx.without_session()
 
     def _log_download_completed() -> None:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
@@ -157,6 +156,9 @@ async def upload_project_file_route(
             duration_ms=duration_ms,
             error_type=type(exc).__name__,
         )
+        if isinstance(exc, RepositoryError):
+            with suppress(AttributeError, TypeError):
+                cast(Any, exc)._operation_dispatch_logged = True
         raise
     duration_ms = int((time.perf_counter() - started) * 1000)
     artifact_data = payload.get("data") if isinstance(payload, dict) else None

@@ -13,6 +13,7 @@ from sqlmodel import Session, col, select
 from stackos.db.model_auth import UserSession
 from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import BaseRepository
+from stackos.repositories.project_access import server_environment_id
 
 
 class UserSessionRepository(BaseRepository):
@@ -22,7 +23,11 @@ class UserSessionRepository(BaseRepository):
         super().__init__(session_or_ctx)
 
     def get_by_digest(self, token_digest: str) -> UserSession | None:
-        return self._s.get(UserSession, token_digest)
+        env_id = server_environment_id(self._target)
+        query = select(UserSession).where(col(UserSession.token_digest) == token_digest)
+        if env_id is not None:
+            query = query.where(col(UserSession.environment_id) == env_id)
+        return self._s.exec(query).first()
 
     def lock_by_digest(
         self,
@@ -31,9 +36,12 @@ class UserSessionRepository(BaseRepository):
         environment_id: str | None = None,
         server_origin: str | None = None,
     ) -> list[UserSession]:
+        scoped_env = (
+            environment_id if environment_id is not None else server_environment_id(self._target)
+        )
         query = select(UserSession).where(col(UserSession.token_digest) == token_digest)
-        if environment_id is not None:
-            query = query.where(col(UserSession.environment_id) == environment_id)
+        if scoped_env is not None:
+            query = query.where(col(UserSession.environment_id) == scoped_env)
         if server_origin is not None:
             query = query.where(col(UserSession.server_origin) == server_origin)
         return self.lock_rows(query)
@@ -114,7 +122,7 @@ class UserSessionRepository(BaseRepository):
         return row
 
     def delete_by_digest(self, token_digest: str) -> bool:
-        row = self._s.get(UserSession, token_digest)
+        row = self.get_by_digest(token_digest)
         if row is None:
             return False
         self._s.delete(row)
@@ -137,7 +145,11 @@ class UserSessionRepository(BaseRepository):
 
     def delete_expired(self, *, now: float | None = None) -> int:
         cutoff = int(time.time() if now is None else now)
-        result = self._s.exec(delete(UserSession).where(col(UserSession.expires_at) <= cutoff))
+        env_id = server_environment_id(self._target)
+        stmt = delete(UserSession).where(col(UserSession.expires_at) <= cutoff)
+        if env_id is not None:
+            stmt = stmt.where(col(UserSession.environment_id) == env_id)
+        result = self._s.exec(stmt)
         self._s.commit()
         return int(getattr(result, "rowcount", 0) or 0)
 

@@ -7,6 +7,7 @@ from sqlalchemy.sql.selectable import Subquery
 from sqlmodel import Session, col
 
 from stackos.db.models import Project, TaskTracker, TrackerItemStatus, TrackerTicket
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.tracker.schema import TrackerTicketCountsOut
 from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
 
@@ -34,25 +35,29 @@ def ticket_counts_projection(*, project_id: int | None = None) -> Subquery:
 
 
 def query_ticket_counts(
-    session: Session, *, project_id: int | None = None, is_active: bool | None = None
+    session_or_ctx: Session | ExecutionContext,
+    *,
+    project_id: int | None = None,
+    is_active: bool | None = None,
 ) -> TrackerTicketCountsOut:
     from stackos.repositories.project_access import (
         project_owner_filter,
         require_project,
-        user_principal,
     )
 
-    principal = user_principal(session)
-    if principal is not None and project_id is not None:
-        require_project(session, project_id)
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
+    owner_filter = project_owner_filter(target)
+    if owner_filter is not True and project_id is not None:
+        require_project(target, project_id)
     counts = ticket_counts_projection(project_id=project_id)
     statement = select(
         *(func.coalesce(func.sum(counts.c[status.value]), 0) for status in TrackerItemStatus)
     ).select_from(counts)
-    if is_active is not None or principal is not None:
+    if is_active is not None or owner_filter is not True:
         statement = statement.join(Project, col(Project.id) == counts.c.project_id)
-        if principal is not None:
-            statement = statement.where(project_owner_filter(session))
+        if owner_filter is not True:
+            statement = statement.where(owner_filter)
         if is_active is not None:
             statement = statement.where(col(Project.is_active).is_(is_active))
     row = session.execute(statement).one()

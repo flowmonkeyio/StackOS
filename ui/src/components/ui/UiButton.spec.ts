@@ -1,9 +1,9 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, ref } from 'vue'
 
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
-import { h } from 'vue'
 
 describe('UiButton', () => {
   it('uses one alignment choice while keeping ordinary and icon-only buttons centered', async () => {
@@ -78,17 +78,79 @@ describe('UiButton', () => {
     expect(wrapper.get('.ui-button__label').element).toBe(label)
     for (const icon of icons) expect(button.contains(icon)).toBe(true)
     expect(wrapper.get('button').attributes('aria-busy')).toBe('true')
-    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('.ui-button__spinner').attributes('aria-hidden')).toBe('true')
     expect(wrapper.text()).toBe('Back up now')
     await wrapper.trigger('click')
     expect(wrapper.emitted('click')).toBeUndefined()
     await wrapper.setProps({ loading: false })
     expect(wrapper.get('button').attributes('aria-busy')).toBeUndefined()
+    expect(wrapper.get('button').attributes('aria-disabled')).toBeUndefined()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('.ui-button__label').element).toBe(label)
     await wrapper.trigger('click')
     expect(wrapper.emitted('click')).toHaveLength(1)
+    await wrapper.setProps({ disabled: true })
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button').attributes('aria-disabled')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('retains keyboard focus during loading and blocks click, Enter/Space keydown, and form submit', async () => {
+    const onSubmit = vi.fn()
+    const onClick = vi.fn()
+    const Host = defineComponent({
+      components: { UiButton },
+      setup() {
+        const loading = ref(false)
+        return { loading, onSubmit, onClick }
+      },
+      template: `
+        <form @submit.prevent="onSubmit">
+          <UiButton type="submit" variant="primary" :loading="loading" @click="onClick">
+            Save
+          </UiButton>
+        </form>
+      `,
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+    try {
+      const button = wrapper.get<HTMLButtonElement>('button')
+      button.element.focus()
+      expect(document.activeElement).toBe(button.element)
+
+      wrapper.vm.loading = true
+      await wrapper.vm.$nextTick()
+
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(button.attributes('aria-disabled')).toBe('true')
+      expect(button.attributes('aria-busy')).toBe('true')
+      expect(document.activeElement).toBe(button.element)
+
+      const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true })
+      button.element.dispatchEvent(clickEvent)
+      expect(clickEvent.defaultPrevented).toBe(true)
+      expect(onClick).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+
+      for (const key of ['Enter', ' ']) {
+        const keyEvent = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        button.element.dispatchEvent(keyEvent)
+        expect(keyEvent.defaultPrevented).toBe(true)
+      }
+      expect(onClick).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(button.element)
+
+      wrapper.vm.loading = false
+      await wrapper.vm.$nextTick()
+      button.element.click()
+      expect(onClick).toHaveBeenCalledTimes(1)
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('preserves icon-only content and its accessible name across loading', async () => {

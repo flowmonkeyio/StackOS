@@ -13,7 +13,7 @@ import json
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -74,6 +74,20 @@ def _reject_webhook(
         http_status=http_status,
     )
     raise HTTPException(status_code=http_status, detail=detail)
+
+
+def _reject_validation(detail: str, *, cause: Exception | None = None) -> NoReturn:
+    _log.warning(
+        "ingress.webhook.rejected",
+        provider="slack",
+        reason_code="invalid_payload",
+        http_status=422,
+    )
+    err = ValidationError(detail)
+    cast(Any, err)._operation_dispatch_logged = True
+    if cause is not None:
+        raise err from cause
+    raise err
 
 
 _REPLAY_WINDOW_SECONDS = 60 * 5
@@ -255,41 +269,17 @@ def _parse_payload(raw_body: bytes, *, content_type: str | None) -> dict[str, An
             try:
                 parsed = json.loads(payload_values[0])
             except json.JSONDecodeError as exc:
-                _log.warning(
-                    "ingress.webhook.rejected",
-                    provider="slack",
-                    reason_code="invalid_payload",
-                    http_status=422,
-                )
-                raise ValidationError("Slack interaction payload must be JSON") from exc
+                _reject_validation("Slack interaction payload must be JSON", cause=exc)
             if not isinstance(parsed, dict):
-                _log.warning(
-                    "ingress.webhook.rejected",
-                    provider="slack",
-                    reason_code="invalid_payload",
-                    http_status=422,
-                )
-                raise ValidationError("Slack interaction payload must be an object")
+                _reject_validation("Slack interaction payload must be an object")
             return parsed
         return {key: values[-1] if values else "" for key, values in form.items()}
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        _log.warning(
-            "ingress.webhook.rejected",
-            provider="slack",
-            reason_code="invalid_payload",
-            http_status=422,
-        )
-        raise ValidationError("Slack payload must be JSON or form encoded") from exc
+        _reject_validation("Slack payload must be JSON or form encoded", cause=exc)
     if not isinstance(parsed, dict):
-        _log.warning(
-            "ingress.webhook.rejected",
-            provider="slack",
-            reason_code="invalid_payload",
-            http_status=422,
-        )
-        raise ValidationError("Slack payload must be an object")
+        _reject_validation("Slack payload must be an object")
     return parsed
 
 
@@ -332,13 +322,7 @@ def _parse_slack_event(
     if top_type == "event_callback":
         event = payload.get("event")
         if not isinstance(event, dict):
-            _log.warning(
-                "ingress.webhook.rejected",
-                provider="slack",
-                reason_code="invalid_payload",
-                http_status=422,
-            )
-            raise ValidationError("Slack event_callback payload requires event")
+            _reject_validation("Slack event_callback payload requires event")
         event_type = str(event.get("type") or "event")[:64]
         channel_id = _safe_text(event.get("channel"))
         message_ts = _safe_text(event.get("ts") or event.get("event_ts"))
@@ -425,13 +409,7 @@ def _parse_slack_event(
             "text": _safe_text(action.get("text") or action_id or value),
             "content_type": "interaction",
         }
-    _log.warning(
-        "ingress.webhook.rejected",
-        provider="slack",
-        reason_code="invalid_payload",
-        http_status=422,
-    )
-    raise ValidationError("Slack payload type is required")
+    _reject_validation("Slack payload type is required")
 
 
 def _policy_decision(

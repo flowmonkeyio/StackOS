@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from threading import Lock
 from typing import Any
 
 from stackos.actions.connectors import ActionProgressCallback
+from stackos.execution_context import bind_execution_context, current_execution_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
-from stackos.logging import get_logger
+from stackos.logging import get_logger, request_id_var
 
 BackgroundWorker = Callable[[ActionProgressCallback], Coroutine[Any, Any, None]]
 
@@ -54,7 +56,12 @@ class BackgroundActionTasks:
             with self._lock:
                 self._progress[action_call_id] = dict(progress)
 
-        task: asyncio.Task[None] = asyncio.create_task(
+        caller_ctx = current_execution_context()
+        detached_ctx = caller_ctx.without_session() if caller_ctx is not None else None
+        caller_request_id = request_id_var.get()
+        empty_ctx = contextvars.Context()
+        task: asyncio.Task[None] = empty_ctx.run(
+            asyncio.create_task,
             worker(report),
             name=f"stackos-action-{action_call_id}",
         )
@@ -70,13 +77,31 @@ class BackgroundActionTasks:
             try:
                 done.result()
             except Exception as exc:
-                get_logger("stackos.actions.background").error(
-                    "action.background.failed",
-                    action_call_id=action_call_id,
-                    error_type=type(exc).__name__,
-                )
+                if detached_ctx is not None:
+                    with bind_execution_context(detached_ctx):
+                        get_logger("stackos.actions.background").error(
+                            "action.background.failed",
+                            action_call_id=action_call_id,
+                            error_type=type(exc).__name__,
+                        )
+                elif caller_request_id is not None:
+                    tok = request_id_var.set(caller_request_id)
+                    try:
+                        get_logger("stackos.actions.background").error(
+                            "action.background.failed",
+                            action_call_id=action_call_id,
+                            error_type=type(exc).__name__,
+                        )
+                    finally:
+                        request_id_var.reset(tok)
+                else:
+                    get_logger("stackos.actions.background").error(
+                        "action.background.failed",
+                        action_call_id=action_call_id,
+                        error_type=type(exc).__name__,
+                    )
 
-        task.add_done_callback(completed)
+        task.add_done_callback(completed, context=contextvars.Context())
 
     def progress(self, action_call_id: int) -> dict[str, Any] | None:
         with self._lock:

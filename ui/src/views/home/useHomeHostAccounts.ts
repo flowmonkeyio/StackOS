@@ -178,7 +178,7 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     await action(host, async current => {
       // Preserve the signed-in native identity before starting another login.
       if (!hosts.value[host]?.accounts.length) {
-        try { await callOperation('hostMcp.adoptAccount', { host_key: host }) } catch (error) {
+        try { await callOperation<Envelope<Account>>('hostMcp.adoptAccount', { host_key: host }) } catch (error) {
           if (!needsSignIn(error)) throw error
         }
         if (!current()) return

@@ -76,6 +76,11 @@ def operation_specs() -> list[OperationSpec]:
                     "Connection lifetime is the transport; JSON compact/ack cannot represent it."
                 ),
             ),
-            server_access=ServerAccessPolicy(mode="standalone_only"),
+            server_access=ServerAccessPolicy(
+                mode="runtime_exchange",
+                forbid_run_token=True,
+                require_direct_rest=True,
+                forbid_idempotency_and_etag=True,
+            ),
         )
     ]

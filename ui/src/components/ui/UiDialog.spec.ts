@@ -51,6 +51,24 @@ describe('UiDialog', () => {
     opener.remove()
   })
 
+  it('moves focus to the dialog frame when an active dialog control dynamically becomes disabled', async () => {
+    const w = mount(defineComponent({
+      components: { UiDialog },
+      setup: () => ({ open: ref(true), off: ref(false) }),
+      template: '<UiDialog v-model="open" title="Dynamic disable"><button id="dyn-btn" :disabled="off" @click="off = true">Run</button></UiDialog>',
+    }), { attachTo: document.body })
+    await nextTick()
+    const frame = dialogs().at(-1)!
+    const btn = document.querySelector<HTMLButtonElement>('#dyn-btn')!
+    btn.focus()
+    btn.click()
+    await nextTick()
+    await nextTick()
+    expect(btn.disabled).toBe(true)
+    expect(document.activeElement).toBe(frame)
+    w.unmount()
+  })
+
   it('opens, closes and reopens with a Teleport stub without render-driven stack registration', async () => {
     const w = mount(defineComponent({
       components: { UiConfirmDialog },

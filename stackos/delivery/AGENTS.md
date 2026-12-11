@@ -90,10 +90,13 @@ Read with the [root guide](../../AGENTS.md),
 
 - Lock ordering is fixed: `managed_launch_lock` -> `InvocationExchange._lock`.
   Never acquire `managed_launch_lock` inside `InvocationExchange._lock`.
-- Database admission locks (`LOCK TABLE tracker_tasks` / `BEGIN IMMEDIATE`) and
-  `managed_launch_lock` guard durable admission/publication transitions only —
-  never hold them across subprocess execution, scheduler `add_job`, or
-  `retire_invocation` waits.
+- Database admission locks follow the fixed deadlock-free hierarchy
+  `STKD(owner)` -> `STKT(project_id)` (`pg_advisory_xact_lock` on PostgreSQL;
+  `BEGIN IMMEDIATE` on SQLite) and share `STKD(owner)` with
+  `TaskCapacityRepository.save_limits`. Together with `managed_launch_lock`,
+  they guard durable admission/publication transitions only — never hold them
+  across subprocess execution, scheduler `add_job`, or `retire_invocation`
+  waits.
 - Background jobs spawned from server mode must carry a verified owner
   `ExecutionContext` via `bound_session_factory` so server engines fail closed.
 - Extracted modules resolve mutable seam attributes (such as `managed_launch_lock`,

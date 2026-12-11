@@ -22,6 +22,7 @@ from stackos.operations.handlers.projects import (
     _project_list,
 )
 from stackos.operations.handlers.workspaces import (
+    WorkspaceBindingListOut,
     WorkspaceBootstrapInput,
     WorkspaceConnectInput,
     WorkspaceListBindingsInput,
@@ -469,7 +470,7 @@ def operation_specs() -> list[OperationSpec]:
             name="workspace.listBindings",
             summary="List daemon-owned workspace bindings.",
             input_model=WorkspaceListBindingsInput,
-            output_model=list[WorkspaceBindingOut],
+            output_model=WorkspaceBindingListOut,
             handler=_workspace_list_bindings,
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=True),

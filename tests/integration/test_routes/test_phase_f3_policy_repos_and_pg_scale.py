@@ -1513,6 +1513,8 @@ def test_system_worker_delivery_env_isolation_and_unified_pg_advisory_lock(
     monkeypatch.setattr(delivery_capacity_mod, "lock_tenant_delivery_admission", _spy_tenant_lock)
     monkeypatch.setattr("stackos.task_delivery._lock_delivery_admission", lambda _s: None)
 
+    pg_advisory_locks: list[tuple[int, int]] = []
+
     def _pg_dialected_sys_factory() -> Session:
         s = Session(engine)
         _sys_ctx(s, environment_id="env-a")
@@ -1520,9 +1522,19 @@ def test_system_worker_delivery_env_isolation_and_unified_pg_advisory_lock(
 
         def _fake_dialect_conn(**kwargs: Any) -> Any:
             conn = real_conn(**kwargs)
+
+            def _execute(
+                stmt: Any, params: dict[str, Any] | None = None, *a: Any, **kw: Any
+            ) -> Any:
+                if "pg_advisory_xact_lock" in str(stmt):
+                    p = params or {}
+                    pg_advisory_locks.append((int(p["ns"]), int(p["key"])))
+                    return None
+                return conn.execute(stmt, params, *a, **kw)
+
             return SimpleNamespace(
                 dialect=SimpleNamespace(name="postgresql"),
-                execute=conn.execute,
+                execute=_execute,
                 exec_driver_sql=conn.exec_driver_sql,
             )
 
@@ -1531,6 +1543,8 @@ def test_system_worker_delivery_env_isolation_and_unified_pg_advisory_lock(
 
     reserved = reserve_delivery(_pg_dialected_sys_factory, scheduler)  # type: ignore[arg-type]
     assert tenant_lock_calls == [("env-a", u1)]
+    assert len(pg_advisory_locks) == 1
+    assert pg_advisory_locks[0][0] == 0x53544B54  # STKT acquired after STKD
     assert reserved is None
 
     # 5) continue_delivery under system_worker on PG also acquires lock_tenant_delivery_admission.
@@ -1633,7 +1647,8 @@ def test_task_capacity_save_limits_acquires_sqlite_begin_immediate_after_select(
             assert (
                 "pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:key AS integer))" in pg_sql[0][0]
             )
-            assert pg_sql[0][1]["ns"] == 0x53544B43
+            assert pg_sql[0][1]["ns"] == 0x53544B44
+            assert pg_sql[0][1]["key"] == _delivery_admission_lock_key(session)
     finally:
         engine.dispose()
 

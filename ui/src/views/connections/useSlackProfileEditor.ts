@@ -1,5 +1,6 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 
+import type { SchemaWriteEnvelopeCommunicationProfileOut } from '@/api'
 import { formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 
@@ -109,7 +110,7 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
     }
     options.busyAction.value = 'slack-profile:save'
     try {
-      await callOperation(
+      await callOperation<SchemaWriteEnvelopeCommunicationProfileOut>(
         'communicationProfile.upsert',
         buildSlackProfilePayload({
           projectId: options.projectId.value,

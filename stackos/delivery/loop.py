@@ -1174,11 +1174,14 @@ def run_delivery(
     handoff_id: str,
     scheduler: BaseScheduler | None = None,
     local_invocations: InvocationExchange | None = None,
+    execution_context: ExecutionContext | None = None,
 ) -> None:
     """Bind detached project execution context and run the delivery controller loop."""
     with ExitStack() as ctx_stack:
         session_ctx_bound = False
-        active_ctx = current_execution_context()
+        active_ctx = (
+            execution_context if execution_context is not None else current_execution_context()
+        )
         if active_ctx is not None:
             ctx_stack.enter_context(
                 bind_execution_context(detached_delivery_ctx(active_ctx, project_id=project_id))

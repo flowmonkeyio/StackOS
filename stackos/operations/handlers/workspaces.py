@@ -13,7 +13,7 @@ from pydantic import ConfigDict, Field
 
 from stackos.config import get_settings
 from stackos.mcp.context import MCPContext, context_target
-from stackos.mcp.contract import MCPInput, WriteEnvelope
+from stackos.mcp.contract import ItemsEnvelope, MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import ValidationError
 from stackos.repositories.projects import ProjectRepository
@@ -303,10 +303,16 @@ async def _workspace_bootstrap(
     )
 
 
+class WorkspaceBindingListOut(ItemsEnvelope[WorkspaceBindingOut]):
+    """Concrete items envelope for ``workspace.listBindings``."""
+
+
 async def _workspace_list_bindings(
     inp: WorkspaceListBindingsInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[WorkspaceBindingOut]:
-    return WorkspaceRepository(context_target(ctx)).list_bindings(project_id=inp.project_id)
+) -> WorkspaceBindingListOut:
+    return WorkspaceBindingListOut(
+        items=WorkspaceRepository(context_target(ctx)).list_bindings(project_id=inp.project_id)
+    )
 
 
 async def _workspace_update_profile(

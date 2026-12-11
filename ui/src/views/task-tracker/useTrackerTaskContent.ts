@@ -1,24 +1,27 @@
 import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
 import { getActivePinia } from 'pinia'
+import type {
+  SchemaTrackerUpdateTaskContentInput,
+  SchemaWriteEnvelopeTrackerTaskContentOut,
+} from '@/api'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { TrackerTask } from '@/lib/task-tracker/types'
 import { useAuthStore } from '@/stores/auth'
 
-interface ContentIntent {
-  project_id: number
-  task_key: string
-  expected_updated_at: string
-  idempotency_key: string
-  description?: string
-  additional_input?: string
+type ContentIntent = Pick<
+  SchemaTrackerUpdateTaskContentInput,
+  'project_id' | 'task_key' | 'expected_updated_at' | 'idempotency_key'
+> & {
+  description?: Exclude<SchemaTrackerUpdateTaskContentInput['description'], null>
+  additional_input?: Exclude<SchemaTrackerUpdateTaskContentInput['additional_input'], null>
 }
 
 function captureAuthIdentity(): string {
   if (!getActivePinia()) return 'standalone'
   const auth = useAuthStore()
   if (auth.mode !== 'server') return `standalone:${auth.mode}`
-  return JSON.stringify([auth.mode, auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+  return JSON.stringify([auth.mode, auth.environmentId, auth.userId, auth.csrfToken, auth.hasActiveSession])
 }
 
 export function useTrackerTaskContent(options: {
@@ -122,7 +125,10 @@ export function useTrackerTaskContent(options: {
     notice.value = null
     let saved = false
     try {
-      await callOperation('tracker.updateTaskContent', { ...intent, response_mode: 'raw' })
+      await callOperation<SchemaWriteEnvelopeTrackerTaskContentOut>(
+        'tracker.updateTaskContent',
+        { ...intent, response_mode: 'raw' },
+      )
       if (!isCurrent()) return
       saved = true
       // Mutation receipts (including replays) are snapshots, not the current task index.

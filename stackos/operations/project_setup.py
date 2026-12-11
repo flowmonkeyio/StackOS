@@ -15,6 +15,7 @@ from stackos.operations._helpers import operation_spec
 from stackos.operations.access_policy import ServerAccessPolicy
 from stackos.operations.handlers.projects import (
     BudgetListInput,
+    BudgetListOut,
     BudgetQueryProjectInput,
     BudgetSetInput,
     BudgetUpdateInput,
@@ -22,6 +23,7 @@ from stackos.operations.handlers.projects import (
     ProjectMoveInput,
     ProjectUpdateInput,
     ScheduleListInput,
+    ScheduleListOut,
     ScheduleRemoveInput,
     ScheduleRunsInput,
     ScheduleSetInput,
@@ -307,7 +309,7 @@ def operation_specs() -> list[OperationSpec]:
             name="budget.list",
             summary="List integration budgets configured for one project.",
             input_model=BudgetListInput,
-            output_model=list[IntegrationBudgetOut],
+            output_model=BudgetListOut,
             handler=_budget_list,
             purpose="Use this during setup or workflow readiness checks to inspect spend limits.",
             when_to_use=("A workflow/action may use a budgeted provider.",),
@@ -396,7 +398,7 @@ def operation_specs() -> list[OperationSpec]:
             name="schedule.list",
             summary="List project scheduled jobs.",
             input_model=ScheduleListInput,
-            output_model=list[ScheduledJobOut],
+            output_model=ScheduleListOut,
             handler=_schedule_list,
             purpose="Use this to inspect daemon-managed recurring project jobs.",
             examples=(OperationExample(title="List schedules", arguments={"project_id": 1}),),

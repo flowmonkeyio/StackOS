@@ -71,6 +71,30 @@ REAPER_MISFIRE_GRACE_SECONDS = 600  # 10 min — reaper should run promptly
 RUNNER_MISFIRE_GRACE_SECONDS = 7200  # 2h
 
 
+class IsolatedAsyncIOScheduler(AsyncIOScheduler):
+    """``AsyncIOScheduler`` whose wakeups and timers always run in an empty context."""
+
+    def _run_wakeup(self) -> None:
+        self._stop_timer()
+        wait_seconds = self._process_jobs()
+        self._start_timer(wait_seconds)
+
+    def wakeup(self) -> None:
+        self._eventloop.call_soon_threadsafe(
+            self._run_wakeup,
+            context=contextvars.Context(),
+        )
+
+    def _start_timer(self, wait_seconds: float | None) -> None:
+        self._stop_timer()
+        if wait_seconds is not None:
+            self._timeout = self._eventloop.call_later(
+                wait_seconds,
+                self.wakeup,
+                context=contextvars.Context(),
+            )
+
+
 class ContextAPSchedulerThreadPoolExecutor(ThreadPoolExecutor):
     """APScheduler ``ThreadPoolExecutor`` that copies contextvars into worker threads."""
 
@@ -128,7 +152,7 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         "max_instances": 1,
         "misfire_grace_time": JOB_DEFAULT_MISFIRE_GRACE_SECONDS,
     }
-    scheduler = AsyncIOScheduler(
+    scheduler = IsolatedAsyncIOScheduler(
         executors=executors,
         jobstores=jobstores,
         job_defaults=job_defaults,
@@ -189,5 +213,6 @@ __all__ = [
     "RUNNER_JOB_PREFIX",
     "RUNNER_MISFIRE_GRACE_SECONDS",
     "RUNS_REAPER_JOB_ID",
+    "IsolatedAsyncIOScheduler",
     "build_scheduler",
 ]

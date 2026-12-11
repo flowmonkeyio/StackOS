@@ -18,7 +18,6 @@ from sqlmodel import col, select
 from stackos.artifacts import redact_secrets
 from stackos.db.models import (
     TRACKER_ITEM_STATUS_TRANSITIONS,
-    IdempotencyKey,
     Run,
     RunPlan,
     RunPlanStatus,
@@ -34,6 +33,7 @@ from stackos.db.models import (
 from stackos.repositories.base import (
     ConflictError,
     Envelope,
+    IdempotencyReplayError,
     NotFoundError,
     ValidationError,
     validate_transition,
@@ -201,10 +201,11 @@ def _tracker_project_lock_key(project_id: int) -> int:
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
-    def _lock_project_write(self, project_id: int) -> None:
+    def _lock_project_write(self, project_id: int, *, upgrade_sqlite_tx: bool = True) -> None:
         from stackos.repositories.project_access import require_project
 
         require_project(self._target, project_id)
+        has_dirty = bool(self._s.new or self._s.dirty or self._s.deleted)
         connection = self._s.connection()
         if connection.dialect.name == "postgresql":
             connection.execute(
@@ -214,11 +215,16 @@ class TrackerMutationMixin:
                     "key": _tracker_project_lock_key(project_id),
                 },
             )
-        else:
+            if not has_dirty:
+                self._s.expire_all()
+        elif upgrade_sqlite_tx and not has_dirty:
             if self._s.in_transaction():
                 self._s.rollback()
-            self._s.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        self._s.expire_all()
+            conn = self._s.connection()
+            driver = conn.connection.driver_connection
+            if driver is None or not driver.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            self._s.expire_all()
 
     def create_task(
         self,
@@ -478,6 +484,7 @@ class TrackerMutationMixin:
         actor: str | None = None,
         commit: bool = True,
     ) -> Envelope[TrackerMutationOut]:
+        self._lock_project_write(project_id, upgrade_sqlite_tx=False)
         tracker = self.ensure_tracker(project_id=project_id)
         task = self._task_by_key(tracker.id, task_key)
         before = self._task_snapshot(task)
@@ -602,20 +609,34 @@ class TrackerMutationMixin:
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})
             task = self._task_by_key(tracker.id, task_key)
-            prior = self._s.exec(
-                select(IdempotencyKey).where(
-                    IdempotencyKey.project_id == project_id,
-                    IdempotencyKey.tool_name == operation,
-                    IdempotencyKey.idempotency_key == idempotency_key,
+            from stackos.repositories.runs import IdempotencyKeyRepository
+
+            idempotency_repo = IdempotencyKeyRepository(self._target)
+            try:
+                idempotency_repo.check_or_create(
+                    project_id=project_id,
+                    tool_name=operation,
+                    idempotency_key=idempotency_key,
+                    request_digest=fingerprint,
+                    commit=False,
                 )
-            ).first()
-            if prior is not None:
-                saved = prior.response_json or {}
-                if saved.get("data", {}).get("request_sha256") != fingerprint:
+            except ConflictError as exc:
+                if exc.data.get("payload_mismatch"):
                     raise ConflictError(
                         "idempotency key belongs to a different Board intent",
                         data={"task_key": task_key, "next_operations": ["tracker.get"]},
-                    )
+                    ) from exc
+                raise
+            except IdempotencyReplayError as exc:
+                saved = exc.data.get("response_json") or {}
+                if (
+                    not isinstance(saved, dict)
+                    or saved.get("data", {}).get("request_sha256") != fingerprint
+                ):
+                    raise ConflictError(
+                        "idempotency key belongs to a different Board intent",
+                        data={"task_key": task_key, "next_operations": ["tracker.get"]},
+                    ) from exc
                 replay = Envelope[TrackerTaskBoardOut].model_validate(saved)
                 replay.data.replayed = True
                 self._s.commit()
@@ -762,13 +783,13 @@ class TrackerMutationMixin:
                 ),
                 project_id=project_id,
             )
-            self._s.add(
-                IdempotencyKey(
-                    project_id=project_id,
-                    tool_name=operation,
-                    idempotency_key=idempotency_key,
-                    response_json=result.model_dump(mode="json"),
-                )
+            idempotency_repo.update_response(
+                project_id=project_id,
+                tool_name=operation,
+                idempotency_key=idempotency_key,
+                response_json=result.model_dump(mode="json"),
+                request_digest=fingerprint,
+                commit=False,
             )
             self._s.commit()
             return result
@@ -833,26 +854,37 @@ class TrackerMutationMixin:
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})
             task = self._task_by_key(tracker.id, task_key)
-            prior = self._s.exec(
-                select(IdempotencyKey).where(
-                    IdempotencyKey.project_id == project_id,
-                    IdempotencyKey.tool_name == operation,
-                    IdempotencyKey.idempotency_key == idempotency_key,
+            from stackos.repositories.runs import IdempotencyKeyRepository
+
+            idempotency_repo = IdempotencyKeyRepository(self._target)
+            try:
+                idempotency_repo.check_or_create(
+                    project_id=project_id,
+                    tool_name=operation,
+                    idempotency_key=idempotency_key,
+                    request_digest=fingerprint,
+                    commit=False,
                 )
-            ).first()
-            if prior is not None:
-                saved = prior.response_json or {}
-                receipt = saved.get("data", {})
-                if receipt.get("request_sha256") != fingerprint:
+            except ConflictError as exc:
+                if exc.data.get("payload_mismatch"):
                     raise ConflictError(
                         "idempotency key belongs to a different task content submission",
                         data={"task_key": task_key, "idempotency_key": idempotency_key},
-                    )
+                    ) from exc
+                raise
+            except IdempotencyReplayError as exc:
+                saved = exc.data.get("response_json") or {}
+                receipt = saved.get("data", {}) if isinstance(saved, dict) else {}
+                if not isinstance(saved, dict) or receipt.get("request_sha256") != fingerprint:
+                    raise ConflictError(
+                        "idempotency key belongs to a different task content submission",
+                        data={"task_key": task_key, "idempotency_key": idempotency_key},
+                    ) from exc
                 replay = Envelope[TrackerTaskContentOut].model_validate(saved)
                 if principal is not None and not isinstance(
                     replay.data.task, TrackerServerTaskContentOut
                 ):
-                    raise ConflictError("invalid server task content receipt")
+                    raise ConflictError("invalid server task content receipt") from exc
                 replay.data.replayed = True
                 self._s.commit()
                 return replay
@@ -932,13 +964,13 @@ class TrackerMutationMixin:
                 ),
                 project_id=project_id,
             )
-            self._s.add(
-                IdempotencyKey(
-                    project_id=project_id,
-                    tool_name=operation,
-                    idempotency_key=idempotency_key,
-                    response_json=result.model_dump(mode="json"),
-                )
+            idempotency_repo.update_response(
+                project_id=project_id,
+                tool_name=operation,
+                idempotency_key=idempotency_key,
+                response_json=result.model_dump(mode="json"),
+                request_digest=fingerprint,
+                commit=False,
             )
             self._s.commit()
             return result
@@ -955,6 +987,7 @@ class TrackerMutationMixin:
         actor: str | None = None,
         commit: bool = True,
     ) -> Envelope[TrackerReopenOut]:
+        self._lock_project_write(project_id, upgrade_sqlite_tx=False)
         tracker = self.ensure_tracker(project_id=project_id)
         task = self._task_by_key(tracker.id, task_key)
         workflow_run_plan_id = self._workflow_task_run_plan_id(task)
@@ -1051,6 +1084,7 @@ class TrackerMutationMixin:
         allow_workflow_reject: bool = False,
         commit: bool = True,
     ) -> Envelope[TrackerMutationOut]:
+        self._lock_project_write(project_id, upgrade_sqlite_tx=False)
         tracker = self.ensure_tracker(project_id=project_id)
         if (
             task_key is not None

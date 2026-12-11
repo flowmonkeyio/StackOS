@@ -17,6 +17,7 @@ import type {
   SchemaCapabilityOut,
   SchemaPluginOut,
   SchemaProviderOut,
+  SchemaWriteEnvelopeProjectPluginOut,
   SchemaWriteResponseAuthCredentialSetOut,
   SchemaWriteResponseAuthRevokeOut,
   SchemaWriteResponseAuthStartOut,
@@ -35,11 +36,10 @@ export type TelegramAccountSessionStatus = SchemaAccountSessionOut
 
 function catalogAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
   if (auth.mode !== 'server') return `mode:${auth.mode}`
-  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
   return JSON.stringify([
     auth.mode,
     auth.clientMode,
-    hasActiveSession,
+    auth.hasActiveSession,
     auth.environmentId,
     auth.userId,
     auth.csrfToken,
@@ -305,7 +305,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     }
 
     try {
-      await callOperation(enabled ? 'plugin.enable' : 'plugin.disable', {
+      await callOperation<SchemaWriteEnvelopeProjectPluginOut>(enabled ? 'plugin.enable' : 'plugin.disable', {
         project_id: projectId,
         plugin_slug: slug,
       })

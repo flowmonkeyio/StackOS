@@ -315,6 +315,7 @@ def configure_logging(*, log_path: Path, level: str = "INFO") -> None:
     # or 1s runtime poll chatter) into the structured log sink at INFO/DEBUG.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    logging.getLogger("apscheduler").setLevel(logging.WARNING)
     # Route uvicorn error/lifecycle logs through root's ProcessorFormatter + sanitizer
     # and silence uvicorn.access so OAuth/callback query strings can never be logged.
     for uvicorn_name in ("uvicorn", "uvicorn.error"):

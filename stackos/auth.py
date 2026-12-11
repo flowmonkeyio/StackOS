@@ -1000,6 +1000,14 @@ async def _server_dispatch(
                 )
                 auth = ServerAuth(settings, auth_lookup_ctx)
                 row = auth.resolve(request)
+                user_ctx = ExecutionContext.for_verified_user(
+                    user_id=row.user_id,
+                    environment_id=row.environment_id,
+                    trace_id=trace_id,
+                    surface=surface,
+                    auth_scope="verified-user",
+                )
+                request.state.execution_context = user_ctx
                 if method not in {"GET", "HEAD", "OPTIONS"}:
                     auth.csrf(request, row)
                 # Refresh/logout must remain usable after the access JWT expires;
@@ -1026,6 +1034,14 @@ async def _server_dispatch(
                         row = auth.resolve(request, lock=True)
                         principal = await auth.renew(row)
                     request.state.principal = principal
+                    user_ctx = ExecutionContext.for_verified_user(
+                        user_id=principal.user_id,
+                        environment_id=principal.environment_id,
+                        trace_id=trace_id,
+                        surface=surface,
+                        auth_scope="verified-user",
+                    )
+                    request.state.execution_context = user_ctx
                     if request.state.principal.user_id != row.user_id:
                         raise HTTPException(401, {"code": "session_invalid"})
                 request.state.auth_scope = "verified-user"
@@ -1036,14 +1052,6 @@ async def _server_dispatch(
                 }:
                     raise HTTPException(403, {"code": "password_reset_required"})
                 request.state.user_session_digest = row.token_digest
-                user_ctx = ExecutionContext.for_verified_user(
-                    user_id=principal.user_id,
-                    environment_id=principal.environment_id,
-                    trace_id=trace_id,
-                    surface=surface,
-                    auth_scope="verified-user",
-                )
-                request.state.execution_context = user_ctx
                 if path not in {
                     f"/api/v1/auth/{name}"
                     for name in (

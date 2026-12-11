@@ -493,7 +493,7 @@ describe('Finance management', () => {
       })
       const { wrapper, router } = await mounted()
       await wrapper.get('[data-test="enable-finance"]').trigger('click')
-      expect(wrapper.get('[data-test="enable-finance"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-test="enable-finance"]').attributes('aria-disabled')).toBe('true')
       expect(wrapper.get('[data-test="enable-finance"]').attributes('aria-busy')).toBe('true')
       await wrapper.get('[data-test="enable-finance"]').trigger('click')
       expect(

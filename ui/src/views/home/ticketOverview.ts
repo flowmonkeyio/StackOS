@@ -1,3 +1,9 @@
+import type {
+  SchemaPageProjectPortfolioItemOut,
+  SchemaPortfolioTaskOut,
+  SchemaProjectPortfolioItemOut,
+  SchemaTrackerTicketCountsOut,
+} from '@/api'
 import { trackerStatus } from '@/design/status'
 import type { TrackerStatus } from '@/lib/task-tracker/types'
 import { boardTicketEntry } from '@/views/task-tracker/boardFilters'
@@ -5,40 +11,26 @@ import { boardTicketEntry } from '@/views/task-tracker/boardFilters'
 export const ticketStatuses = Object.keys(trackerStatus) as TrackerStatus[]
 export type TicketCounts = Record<TrackerStatus, number>
 
-export interface TicketCountSummary {
-  project_id: number | null
-  is_active: boolean | null
-  as_of: string
-  total_count: number
+export type TicketCountSummary = Omit<SchemaTrackerTicketCountsOut, 'ticket_counts'> & {
   ticket_counts: TicketCounts
 }
 
-export interface RecordedTask {
-  id: number
-  key: string
-  title: string
-  status: string
-  updated_at: string
-}
+export type RecordedTask = SchemaPortfolioTaskOut
 
-export interface PortfolioProject {
-  id: number
-  slug: string
-  name: string
-  domain: string
-  is_active: boolean
-  created_at: string
-  updated_at: string
+export type PortfolioProject = Omit<
+  SchemaProjectPortfolioItemOut,
+  'latest_task' | 'ticket_counts'
+> & {
   latest_task: RecordedTask | null
-  last_activity_at: string | null
-  ticket_count: number
   ticket_counts: TicketCounts
 }
 
-export interface OverviewPage<T> {
+export type OverviewPage<T = PortfolioProject> = Omit<
+  SchemaPageProjectPortfolioItemOut,
+  'items' | 'total_estimate'
+> & {
   items: T[]
-  next_cursor: number | null
-  total_estimate?: number | null
+  total_estimate?: SchemaPageProjectPortfolioItemOut['total_estimate'] | null
 }
 
 export interface ConfiguredWorkflow {

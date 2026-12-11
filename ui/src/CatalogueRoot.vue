@@ -20,9 +20,7 @@ const router = useRouter()
 const navigation = useProjectNavigation()
 const schedules = useSchedulesStore()
 const runAbort = useRunAbort()
-const hasActiveSession = computed(
-  () => auth.state.kind === 'ready' || auth.state.kind === 'renewing',
-)
+const hasActiveSession = computed(() => auth.hasActiveSession)
 const isAuthorityLossError = computed(
   () => projects.errorStatus !== null && [401, 403, 404].includes(projects.errorStatus),
 )
@@ -59,7 +57,7 @@ async function reconnect(): Promise<void> {
   projects.clearCatalogue()
   await router.replace('/')
   await auth.bootstrap()
-  if (auth.ready) await projects.readCataloguePage()
+  if (auth.hasActiveSession) await projects.readCataloguePage()
 }
 async function signIn(): Promise<void> {
   if (busy.value) return
@@ -106,7 +104,7 @@ async function openAccount(flow: 'register' | 'recover'): Promise<void> {
 function dismissToast(id: number): void {
   toasts.dismiss(id)
 }
-onMounted(() => { if (auth.ready) void projects.readCataloguePage() })
+onMounted(() => { if (auth.hasActiveSession) void projects.readCataloguePage() })
 </script>
 
 <template>

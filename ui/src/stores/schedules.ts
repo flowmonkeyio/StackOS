@@ -48,7 +48,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
   })
   const runRequests = createProjectRequestGate()
   const auth = useAuthStore()
-  const identity = () => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready])
+  const identity = () => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.hasActiveSession])
   let currentIdentity = identity()
   auth.$subscribe(() => {
     const next = identity()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import text
@@ -21,7 +21,6 @@ from stackos.repositories.project_access import (
 DEFAULT_TASK_CAPACITY = 3
 MAX_TASK_CAPACITY = 32
 MAX_CAPACITY_UPDATES = 100
-_TASK_CAPACITY_LOCK_NAMESPACE = 0x53544B43  # "STKC"
 
 
 class TaskCapacityRepository(BaseRepository):
@@ -46,7 +45,7 @@ class TaskCapacityRepository(BaseRepository):
             if type(limit) is not int or not 1 <= limit <= MAX_TASK_CAPACITY:
                 raise ValidationError("max_concurrent_tasks must be an integer from 1 through 32")
         try:
-            self._lock_capacity_updates()
+            self._lock_capacity_updates(list(updates.keys()))
             current = {project_id: self.configured_limit(project_id) for project_id in updates}
             changed = [
                 project_id for project_id, limit in updates.items() if current[project_id] != limit
@@ -69,29 +68,49 @@ class TaskCapacityRepository(BaseRepository):
             self._s.rollback()
             raise
 
-    def _lock_capacity_updates(self) -> None:
-        """Serialize read/compare/write across concurrent sessions."""
+    def _lock_capacity_updates(self, project_ids: Sequence[int] = ()) -> None:
+        """Serialize read/compare/write across concurrent sessions.
+
+        Uses the same per-owner PostgreSQL advisory lock namespace and key
+        (``STKD`` / ``delivery-admission:...``) as delivery admission so
+        capacity updates serialize against ``queue_delivery`` and
+        ``reserve_delivery``.
+        """
+        from stackos.db.models import Project
+        from stackos.delivery.capacity import lock_tenant_delivery_admission
+
         bind = self._s.get_bind()
         if bind.dialect.name == "postgresql":
-            connection = self._s.connection()
             principal = user_principal(self._target)
             env_id = server_environment_id(self._target)
-            scope = (
-                f"task-capacity:{principal.environment_id}:{principal.user_id}"
-                if principal is not None
-                else f"task-capacity:env:{env_id}"
-                if env_id is not None
-                else "task-capacity:standalone"
-            )
-            scope_key = int.from_bytes(
-                hashlib.blake2b(scope.encode("utf-8"), digest_size=4).digest(),
-                "big",
-                signed=True,
-            )
-            connection.execute(
-                text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), CAST(:key AS integer))"),
-                {"ns": _TASK_CAPACITY_LOCK_NAMESPACE, "key": scope_key},
-            )
+            if principal is not None:
+                lock_tenant_delivery_admission(
+                    self._s,
+                    environment_id=principal.environment_id,
+                    owner_user_id=principal.user_id,
+                )
+            elif env_id is not None:
+                owners = sorted(
+                    {
+                        (project.environment_id, project.owner_user_id)
+                        for pid in sorted(set(project_ids))
+                        if (project := self._s.get(Project, pid)) is not None
+                        and project.environment_id
+                        and project.owner_user_id
+                    }
+                )
+                for owner_env, owner_user in owners:
+                    lock_tenant_delivery_admission(
+                        self._s,
+                        environment_id=owner_env,
+                        owner_user_id=owner_user,
+                    )
+            else:
+                lock_tenant_delivery_admission(
+                    self._s,
+                    environment_id=None,
+                    owner_user_id=None,
+                )
         else:
             has_dirty = bool(self._s.new or self._s.dirty or self._s.deleted)
             if not has_dirty and self._s.in_transaction():

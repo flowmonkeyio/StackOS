@@ -3,12 +3,14 @@ import { defineComponent, onBeforeUnmount, onMounted } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import App from '@/App.vue'
 import CatalogueRoot from '@/CatalogueRoot.vue'
 import { clearAuthStore } from '@/lib/client'
 import { openTrackerStatusStream } from '@/lib/task-tracker/liveEvents'
 import { registerAuthStoreWithClient, useAuthStore } from '@/stores/auth'
 import { useProjectsStore } from '@/stores/projects'
 import { useStackOsCatalogStore } from '@/stores/plugins'
+import { useSchedulesStore } from '@/stores/schedules'
 import ConnectionsView from '@/views/ConnectionsView.vue'
 import HomeView from '@/views/HomeView.vue'
 import SchedulesTab from '@/views/project-detail/SchedulesTab.vue'
@@ -120,8 +122,10 @@ describe('Phase F4 UI continuity, skeleton, and project-switch scope fixes', () 
       template: '<div data-active-view>Mounted task route</div>',
     })
 
+    const pendingRefresh = deferred<Response>()
     globalThis.fetch = vi.fn(async (input) => {
       const path = String(input)
+      if (path === '/api/v1/auth/refresh') return pendingRefresh.promise
       if (path.endsWith('ui-token')) {
         return json({ detail: { code: 'sign_in_required', client_mode: 'desktop-catalogue' } }, 401)
       }
@@ -165,15 +169,19 @@ describe('Phase F4 UI continuity, skeleton, and project-switch scope fixes', () 
     const projects = useProjectsStore(pinia)
 
     // Silent token renewal: ready -> renewing -> ready must keep view mounted and avoid sign-in flash
-    auth.state = { kind: 'renewing' }
+    const renewal = auth.refreshSession()
     await flushPromises()
+    expect(auth.state.kind).toBe('renewing')
+    expect(auth.hasActiveSession).toBe(true)
     expect(wrapper.find('[data-active-view]').exists()).toBe(true)
     expect(wrapper.find('input[type="password"]').exists()).toBe(false)
     expect(projects.items).toHaveLength(1)
     expect(unmounts).toBe(0)
 
-    auth.state = { kind: 'ready' }
+    pendingRefresh.resolve(json({ status: 'authenticated', csrf_token: 'csrf-a' }))
+    expect(await renewal).toBe(true)
     await flushPromises()
+    expect(auth.state.kind).toBe('ready')
     expect(wrapper.find('[data-active-view]').exists()).toBe(true)
     expect(mounts).toBe(1)
     expect(unmounts).toBe(0)
@@ -388,6 +396,295 @@ describe('Phase F4 UI continuity, skeleton, and project-switch scope fixes', () 
     retryIngress.resolve(json({ configured: true, ready: true, routes: [] }))
     await flushPromises()
     expect(summarySection.text()).toContain('Reachable')
+    wrapper.unmount()
+  })
+
+  it('App.vue, schedules, and projects stay continuous across silent ready -> renewing -> ready, while recovery stays outside the private shell', async () => {
+    let mounts = 0
+    let unmounts = 0
+    const PrivateRoute = defineComponent({
+      setup() {
+        onMounted(() => { mounts += 1 })
+        onBeforeUnmount(() => { unmounts += 1 })
+        return {}
+      },
+      template: '<div data-private-route>Private workspace content</div>',
+    })
+
+    const readyRefresh = deferred<Response>()
+    const recoveryRefresh = deferred<Response>()
+    let sessionStatus: 'authenticated' | 'recovery_required' = 'authenticated'
+    let refreshAttempt = 0
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = String(input)
+      if (path === '/api/v1/auth/ui-token') {
+        return json({ detail: { code: 'sign_in_required' } }, 401)
+      }
+      if (path === '/api/v1/auth/session') {
+        return json({
+          status: sessionStatus,
+          user_id: 'u1',
+          environment_id: 'e1',
+          csrf_token: 'csrf-1',
+        })
+      }
+      if (path === '/api/v1/auth/refresh') {
+        refreshAttempt += 1
+        return refreshAttempt === 1 ? readyRefresh.promise : recoveryRefresh.promise
+      }
+      if (path.startsWith('/api/v1/projects?')) {
+        return json({
+          items: [{
+            id: 7,
+            name: 'Alpha Server',
+            slug: 'alpha-server',
+            domain: 'alpha.test',
+            locale: 'en-US',
+            niche: null,
+            is_active: true,
+            order_index: 1,
+            schedule_json: null,
+            created_at: '2026-12-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+          }],
+          next_cursor: null,
+          total_estimate: 1,
+        })
+      }
+      if (path.includes('schedule.list')) {
+        return json({
+          items: [{
+            id: 11,
+            project_id: 7,
+            kind: 'weekly-review',
+            cron_expr: '0 2 * * *',
+            next_run_at: '2026-12-02T02:00:00Z',
+            last_run_at: null,
+            last_run_status: null,
+            enabled: true,
+          }],
+        })
+      }
+      return json([])
+    }) as typeof fetch
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    registerAuthStoreWithClient(auth)
+    await auth.bootstrap()
+    expect(auth.state.kind).toBe('ready')
+    expect(auth.ready).toBe(true)
+    expect(auth.hasActiveSession).toBe(true)
+
+    const projects = useProjectsStore(pinia)
+    const schedules = useSchedulesStore(pinia)
+    await projects.refresh()
+    await schedules.refresh(7)
+    expect(projects.items).toHaveLength(1)
+    expect(projects.catalogLoaded).toBe(true)
+    expect(schedules.items).toHaveLength(1)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/projects/:id', component: PrivateRoute },
+      ],
+    })
+    await router.push('/projects/7')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: { plugins: [pinia, router] },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-private-route]').exists()).toBe(true)
+    expect(wrapper.find('aside').exists()).toBe(true)
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+
+    // Silent renewal from ready must keep App shell, active view, projects, and schedules intact.
+    const silentRenewal = auth.refreshSession()
+    await flushPromises()
+    expect(auth.state.kind).toBe('renewing')
+    expect(auth.ready).toBe(false)
+    expect(auth.hasActiveSession).toBe(true)
+    expect(wrapper.find('[data-private-route]').exists()).toBe(true)
+    expect(wrapper.find('aside').exists()).toBe(true)
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Authenticating with the daemon')
+    expect(schedules.items).toHaveLength(1)
+    expect(projects.items).toHaveLength(1)
+    expect(unmounts).toBe(0)
+
+    // A catalog refresh resolving while renewing must also succeed rather than wiping items.
+    await projects.refresh()
+    expect(projects.items).toHaveLength(1)
+    expect(projects.catalogLoaded).toBe(true)
+
+    readyRefresh.resolve(json({ status: 'authenticated', csrf_token: 'csrf-1' }))
+    expect(await silentRenewal).toBe(true)
+    await flushPromises()
+    expect(auth.state.kind).toBe('ready')
+    expect(auth.hasActiveSession).toBe(true)
+    expect(mounts).toBe(1)
+    expect(unmounts).toBe(0)
+    expect(schedules.items).toHaveLength(1)
+    wrapper.unmount()
+
+    // Recovery invariant: recovery MUST stay outside the private shell, including during renewing.
+    sessionStatus = 'recovery_required'
+    const recoveryPinia = createPinia()
+    setActivePinia(recoveryPinia)
+    const recoveryAuth = useAuthStore(recoveryPinia)
+    registerAuthStoreWithClient(recoveryAuth)
+    await recoveryAuth.bootstrap()
+    expect(recoveryAuth.state.kind).toBe('recovery')
+    expect(recoveryAuth.ready).toBe(false)
+    expect(recoveryAuth.hasActiveSession).toBe(false)
+
+    const recoveryRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/projects/:id', component: PrivateRoute },
+      ],
+    })
+    await recoveryRouter.push('/projects/7')
+    await recoveryRouter.isReady()
+
+    const recoveryWrapper = mount(App, {
+      attachTo: document.body,
+      global: { plugins: [recoveryPinia, recoveryRouter] },
+    })
+    await flushPromises()
+    expect(recoveryWrapper.find('[data-private-route]').exists()).toBe(false)
+    expect(recoveryWrapper.find('aside').exists()).toBe(false)
+
+    const recoveryRenewal = recoveryAuth.refreshSession()
+    await flushPromises()
+    expect(recoveryAuth.state.kind).toBe('renewing')
+    expect(recoveryAuth.ready).toBe(false)
+    expect(recoveryAuth.hasActiveSession).toBe(false)
+    expect(recoveryWrapper.find('[data-private-route]').exists()).toBe(false)
+    expect(recoveryWrapper.find('aside').exists()).toBe(false)
+
+    recoveryRefresh.resolve(json({ status: 'authenticated', csrf_token: 'csrf-1' }))
+    expect(await recoveryRenewal).toBe(true)
+    await flushPromises()
+    expect(recoveryAuth.state.kind).toBe('recovery')
+    expect(recoveryAuth.hasActiveSession).toBe(false)
+    expect(recoveryWrapper.find('[data-private-route]').exists()).toBe(false)
+    expect(recoveryWrapper.find('aside').exists()).toBe(false)
+
+    // Even after a transient 503 renewal error + reconnect retry, a recovery session must NEVER promote to ready!
+    globalThis.fetch = vi.fn(async () => json({ detail: 'unavailable' }, 503)) as typeof fetch
+    expect(await recoveryAuth.refreshSession()).toBe(false)
+    expect(recoveryAuth.state.kind).toBe('error')
+    expect(recoveryAuth.hasActiveSession).toBe(false)
+
+    globalThis.fetch = vi.fn(async () => json({ status: 'authenticated', csrf_token: 'csrf-1' })) as typeof fetch
+    expect(await recoveryAuth.refreshSession()).toBe(true)
+    await flushPromises()
+    expect(recoveryAuth.state.kind).toBe('recovery')
+    expect(recoveryAuth.ready).toBe(false)
+    expect(recoveryAuth.hasActiveSession).toBe(false)
+    expect(recoveryWrapper.find('[data-private-route]').exists()).toBe(false)
+    recoveryWrapper.unmount()
+
+    // Reactive authority loss on useProjectsStore clears retained items immediately on expire().
+    auth.expire()
+    expect(projects.items).toEqual([])
+    expect(projects.catalogLoaded).toBe(false)
+  })
+
+  it('HomeView auto-loads unloaded catalog on mount, shows skeleton while pending, and opens server projects via router.push without <a href>', async () => {
+    let projectRows: unknown[] = []
+    let firstProjectsRead: ReturnType<typeof deferred<Response>> | null = deferred<Response>()
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = String(input)
+      if (path === '/api/v1/auth/accounts?summary_only=true') {
+        return json({ accounts: [], providers: [], summary_only: true })
+      }
+      if (path.startsWith('/api/v1/projects?')) {
+        if (firstProjectsRead) {
+          const pendingRead = firstProjectsRead
+          firstProjectsRead = null
+          return pendingRead.promise
+        }
+        return json({ items: projectRows, next_cursor: null, total_estimate: projectRows.length })
+      }
+      return json({})
+    }) as typeof fetch
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    const projects = useProjectsStore(pinia)
+    expect(projects.catalogLoaded).toBe(false)
+    expect(projects.loading).toBe(false)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: HomeView },
+        { path: '/projects/:id', component: { template: '<div data-project-detail>Project {{ $route.params.id }}</div>' } },
+      ],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const initialPending = firstProjectsRead!
+    const wrapper = mount(RouterView, {
+      global: { plugins: [pinia, router], stubs: { teleport: true } },
+    })
+    await flushPromises()
+
+    // HomeView auto-triggers projects.refresh() on mount and renders skeleton rather than flashing "No projects yet".
+    expect(projects.loading).toBe(true)
+    expect(wrapper.find('[aria-label="Loading projects"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('No projects yet')
+
+    // Once the zero-item catalog load completes, catalogLoaded flips true and renders empty state.
+    initialPending.resolve(json({ items: [], next_cursor: null, total_estimate: 0 }))
+    await flushPromises()
+    expect(projects.catalogLoaded).toBe(true)
+    expect(wrapper.find('[aria-label="Loading projects"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No projects yet')
+
+    // When projects load, "Open" navigates via router.push and never renders <a href="/projects/42">.
+    projectRows = [{
+      id: 42,
+      name: 'Workspace Forty-Two',
+      slug: 'workspace-42',
+      domain: 'forty-two.test',
+      locale: 'en-US',
+      niche: null,
+      is_active: true,
+      order_index: 1,
+      schedule_json: null,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }]
+    await projects.refresh()
+    await flushPromises()
+
+    expect(wrapper.find('a[href="/projects/42"]').exists()).toBe(false)
+    const openBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === 'Open')
+    expect(openBtn).toBeDefined()
+
+    const pushSpy = vi.spyOn(router, 'push')
+    await openBtn!.trigger('click')
+    await flushPromises()
+
+    expect(pushSpy).toHaveBeenCalledWith('/projects/42')
+    expect(router.currentRoute.value.path).toBe('/projects/42')
+    expect(wrapper.get('[data-project-detail]').text()).toContain('Project 42')
     wrapper.unmount()
   })
 })

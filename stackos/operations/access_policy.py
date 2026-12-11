@@ -303,7 +303,6 @@ _STANDALONE_ONLY_OPERATIONS: frozenset[str] = frozenset(
         "communicationTarget.upsert",
         "cost.queryAll",
         "cost.queryProject",
-        "desktop.availability",
         "executionContext.artifact.list",
         "executionContext.artifact.read",
         "executionContext.create",
@@ -497,6 +496,15 @@ def _build_policy_table() -> dict[str, ServerAccessPolicy]:
             require_direct_rest=True,
             forbid_idempotency_and_etag=True,
             local_runtime_connection=True,
+        ),
+    )
+    register(
+        frozenset({"desktop.availability"}),
+        ServerAccessPolicy(
+            mode="runtime_exchange",
+            forbid_run_token=True,
+            require_direct_rest=True,
+            forbid_idempotency_and_etag=True,
         ),
     )
     register(
@@ -741,6 +749,8 @@ class OperationAccessEvaluator:
         )
         if runtime_id is not None and policy.mode not in {"runtime_shared", "runtime_exchange"}:
             raise ToolNotGrantedError("computer credential cannot access this operation")
+        if policy.mode == "runtime_exchange" and runtime_id is None:
+            raise ToolNotGrantedError("operation requires bound local runtime authority")
         if policy.mode == "standalone_only":
             raise ToolNotGrantedError("operation requires an adapted owner boundary")
         if policy.mode == "public_contract":

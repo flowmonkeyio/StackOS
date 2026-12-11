@@ -5,6 +5,7 @@ import type {
   SchemaFinanceAccessOut,
   SchemaFinanceProjectionOut,
   SchemaFinanceStatusOut,
+  SchemaWriteEnvelopeProjectPluginOut,
 } from '@/api'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
@@ -228,7 +229,7 @@ async function enableFinance() {
   enabling.value = true
   error.value = ''
   try {
-    await callOperation('plugin.enable', { project_id: id, plugin_slug: 'finance' })
+    await callOperation<SchemaWriteEnvelopeProjectPluginOut>('plugin.enable', { project_id: id, plugin_slug: 'finance' })
     if (!active || sequence !== scopeSequence || id !== projectId.value) return
     void catalog.refreshPlugins(id, { silent: true, force: true })
     await loadStatus()

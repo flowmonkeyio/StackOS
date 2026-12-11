@@ -13,6 +13,7 @@ import type {
 } from '@/lib/localRuntime'
 
 type StartDeliveryEnvelope = components['schemas']['WriteEnvelope_TrackerStartDeliveryOut_']
+type TrackerMutationEnvelope = components['schemas']['WriteEnvelope_TrackerMutationOut_']
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import type { TaskPriority } from './taskPriority'
@@ -513,7 +514,7 @@ export function useServerWorkControls(options: {
     createError.value = null
     createUncertain.value = false
     try {
-      await callOperation(
+      await callOperation<TrackerMutationEnvelope>(
         'tracker.createTask',
         {
           project_id: projectId,
@@ -723,7 +724,7 @@ export function useServerWorkControls(options: {
     stopError.value = null
     stopNotice.value = null
     try {
-      await callOperation(
+      await callOperation<TrackerMutationEnvelope>(
         'tracker.rejectTask',
         {
           project_id: projectId,

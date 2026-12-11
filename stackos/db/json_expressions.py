@@ -2,7 +2,8 @@
 
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, String
+from sqlalchemy import JSON, Boolean, String, func
+from sqlalchemy import cast as sa_cast
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 from sqlalchemy.sql.functions import FunctionElement
@@ -194,3 +195,71 @@ def _postgres_text_regexp_fullmatch(
     sql = compiler.process(column, **kwargs)
     pattern = compiler.render_literal_value(element.pattern, String())
     return f"({sql} ~ {pattern})"
+
+
+def _dialect_name(session_or_dialect: Any) -> str:
+    if isinstance(session_or_dialect, str):
+        return session_or_dialect
+    if hasattr(session_or_dialect, "require_session"):
+        session_or_dialect = session_or_dialect.require_session()
+    if hasattr(session_or_dialect, "get_bind"):
+        bind = session_or_dialect.get_bind()
+        return str(bind.dialect.name)
+    if hasattr(session_or_dialect, "dialect"):
+        return str(session_or_dialect.dialect.name)
+    if hasattr(session_or_dialect, "name"):
+        return str(session_or_dialect.name)
+    return "sqlite"
+
+
+def json_is_object(session_or_dialect: Any, column: Any) -> Any:
+    """Dialect-safe predicate checking whether a JSON column stores a JSON object."""
+    if _dialect_name(session_or_dialect) == "postgresql":
+        return func.json_typeof(sa_cast(column, JSON)) == "object"
+    return func.json_type(column) == "object"
+
+
+class json_text(FunctionElement):
+    """Extract a JSON member as text on both SQLite and PostgreSQL.
+
+    Works uniformly on both ``JSON`` and serialized-JSON ``Text`` columns.
+    """
+
+    type = String()
+    inherit_cache = True
+    _traverse_internals = FunctionElement._traverse_internals.copy()
+    _traverse_internals.append(("path", InternalTraversal.dp_plain_obj))
+
+    def __init__(self, column: Any, *path: str | int) -> None:
+        self.path = tuple(path)
+        super().__init__(column)
+
+
+@compiles(json_text)
+def _sqlite_json_text(element: json_text, compiler: SQLCompiler, **kwargs: Any) -> str:
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    if element.path:
+        import json as _json
+
+        selected = "$" + "".join(
+            f"[{key}]" if isinstance(key, int) else "." + _json.dumps(key) for key in element.path
+        )
+        path_sql = compiler.render_literal_value(selected, String())
+        return f"CAST(json_extract({sql}, {path_sql}) AS TEXT)"
+    return f"CAST({sql} AS TEXT)"
+
+
+@compiles(json_text, "postgresql")
+def _postgres_json_text(element: json_text, compiler: SQLCompiler, **kwargs: Any) -> str:
+    (column,) = element.clauses
+    sql = compiler.process(column, **kwargs)
+    col_type = getattr(column, "type", None)
+    json_sql = sql if isinstance(col_type, JSON) else f"CAST({sql} AS JSON)"
+    if element.path:
+        import json as _json
+
+        path_elems = ",".join(_json.dumps(str(key)) for key in element.path)
+        path_literal = compiler.render_literal_value("{" + path_elems + "}", String())
+        return f"({json_sql} #>> {path_literal})"
+    return f"({json_sql} #>> '{{}}')"

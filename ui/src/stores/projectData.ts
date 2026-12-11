@@ -7,8 +7,7 @@ import { useStackOsResourcesStore } from './stackosResources'
 
 function projectDataAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
   if (auth.mode !== 'server') return `mode:${auth.mode}`
-  const hasActiveSession = auth.state.kind === 'ready' || auth.state.kind === 'renewing'
-  return JSON.stringify([auth.mode, auth.clientMode, hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
+  return JSON.stringify([auth.mode, auth.clientMode, auth.hasActiveSession, auth.environmentId, auth.userId, auth.csrfToken])
 }
 
 export const useProjectDataStore = defineStore('projectData', () => {

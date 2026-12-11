@@ -70,7 +70,7 @@ export function useProjectNavigation() {
   }
 
   function synchronizeSuccessfulRoute(to: RouteLocationNormalized): void {
-    if (auth.mode === 'server' && !auth.ready) return
+    if (auth.mode === 'server' && !auth.hasActiveSession) return
     const projectId = projectIdFromRoute(to)
     if (projectId !== null && !projects.isProjectDeleted(projectId)) projects.setActiveProjectId(projectId)
     const navigationId = to.path.startsWith('/projects/')
@@ -118,7 +118,7 @@ export function useProjectNavigation() {
 
   async function selectProject(projectId: number): Promise<boolean> {
     if (projects.isProjectDeleted(projectId)) return false
-    if (auth.clientMode === 'desktop-catalogue' && (!auth.ready || !projects.catalogueLoaded || !projects.getById(projectId))) return false
+    if (auth.clientMode === 'desktop-catalogue' && (!auth.hasActiveSession || !projects.catalogueLoaded || !projects.getById(projectId))) return false
     const destination = auth.clientMode === 'desktop-catalogue'
       ? { path: `/projects/${projectId}/tasks` } : projectSwitchDestination(route, projectId)
     if (destination) {

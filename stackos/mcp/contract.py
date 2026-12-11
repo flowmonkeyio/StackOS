@@ -230,6 +230,12 @@ class MCPOutput(BaseModel):
     """
 
 
+class ItemsEnvelope(BaseModel, Generic[T]):  # noqa: UP046 — explicit Generic for SDK schema gen
+    """Concrete list-operation wrapper matching ``{"items": [...]}`` wire payloads."""
+
+    items: list[T]
+
+
 class WriteEnvelope(BaseModel, Generic[T]):  # noqa: UP046 — explicit Generic for SDK schema gen
     """Mutating-tool return wrapper per PLAN.md L758-L763.
 
@@ -248,6 +254,7 @@ __all__ = [
     "MUTATING_VERBS",
     "READ_ONLY_TOOL_NAMES",
     "READ_VERBS",
+    "ItemsEnvelope",
     "MCPInput",
     "MCPOutput",
     "WriteEnvelope",

@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from stackos.db.models import RunKind, RunStatus
 from stackos.mcp.context import MCPContext, context_target
-from stackos.mcp.contract import MCPInput, WriteEnvelope
+from stackos.mcp.contract import ItemsEnvelope, MCPInput, WriteEnvelope
 from stackos.mcp.permissions import INVALID_SKILL, SYSTEM_SKILL, TEST_SKILL
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.handlers.cost import ProjectCostOut
@@ -241,10 +241,26 @@ async def _run_get(inp: RunGetInput, ctx: MCPContext, _emit: ProgressEmitter) ->
     return RunRepository(context_target(ctx)).get(inp.run_id, project_id=inp.project_id)
 
 
+class RunChildrenOut(ItemsEnvelope[RunOut]):
+    """Concrete items envelope for ``run.children``."""
+
+
+class RunStepListOut(ItemsEnvelope[RunStepOut]):
+    """Concrete items envelope for ``run.listSteps``."""
+
+
+class RunStepCallListOut(ItemsEnvelope[RunStepCallOut]):
+    """Concrete items envelope for ``run.listStepCalls``."""
+
+
 async def _run_children(
     inp: RunChildrenInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[RunOut]:
-    return RunRepository(context_target(ctx)).children(inp.parent_run_id, project_id=inp.project_id)
+) -> RunChildrenOut:
+    return RunChildrenOut(
+        items=RunRepository(context_target(ctx)).children(
+            inp.parent_run_id, project_id=inp.project_id
+        )
+    )
 
 
 async def _run_cost(inp: RunCostInput, ctx: MCPContext, _emit: ProgressEmitter) -> ProjectCostOut:
@@ -324,8 +340,12 @@ async def _run_step_insert(
 
 async def _run_step_list(
     inp: RunStepListInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[RunStepOut]:
-    return RunStepRepository(context_target(ctx)).list_steps(inp.run_id, project_id=inp.project_id)
+) -> RunStepListOut:
+    return RunStepListOut(
+        items=RunStepRepository(context_target(ctx)).list_steps(
+            inp.run_id, project_id=inp.project_id
+        )
+    )
 
 
 async def _run_step_call_record(
@@ -348,7 +368,9 @@ async def _run_step_call_record(
 
 async def _run_step_call_list(
     inp: RunStepCallListInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[RunStepCallOut]:
-    return RunStepCallRepository(context_target(ctx)).list(
-        inp.run_step_id, project_id=inp.project_id
+) -> RunStepCallListOut:
+    return RunStepCallListOut(
+        items=RunStepCallRepository(context_target(ctx)).list(
+            inp.run_step_id, project_id=inp.project_id
+        )
     )

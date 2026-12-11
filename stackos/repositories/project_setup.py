@@ -26,6 +26,7 @@ from stackos.db.models import (
     AgentRequestAttentionStatus,
     AgentRequestStatus,
     AgentSession,
+    Project,
     ProjectSetupReceipt,
     ProjectWorkflowTemplate,
     RunPlan,
@@ -45,6 +46,7 @@ from stackos.repositories.base import (
     RepositoryError,
     ValidationError,
 )
+from stackos.repositories.project_access import project_owner_filter, require_project
 from stackos.repositories.projects import ProjectRepository
 from stackos.skill_presets.loader import SkillPresetLoader
 from stackos.workflows.authoring_guide import PROJECT_SETUP_NOTICES, SETUP_ROLE_MAPPING_RULE
@@ -669,6 +671,9 @@ class ProjectSetupRepository(BaseRepository):
         order; a job filter selects an exact recovery target. Neither reads
         report, snapshot or native-result bodies, nor grants a writer claim.
         """
+        owner_filter = project_owner_filter(self._target)
+        if project_id is not None and owner_filter is not True:
+            require_project(self._target, project_id)
         metadata = AgentRequest.metadata_json
         status = json_value(metadata, "project_setup", "status").as_string()
         reservation = json_kind(metadata, "project_setup", "managed", "slot_reserved")
@@ -753,6 +758,10 @@ class ProjectSetupRepository(BaseRepository):
             )
             .order_by(col(AgentRequest.id))
         )
+        if owner_filter is not True:
+            query = query.join(Project, col(Project.id) == col(AgentRequest.project_id)).where(
+                owner_filter
+            )
         if project_id is not None:
             query = query.where(col(AgentRequest.project_id) == project_id)
         if admission_id is not None:

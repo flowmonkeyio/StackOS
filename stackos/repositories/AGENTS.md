@@ -26,9 +26,9 @@ predictable, and fast.
   `ResourceRepository`, `RunRepository`, `RunPlanRepository`,
   `IntegrationBudgetRepository`, `ScheduledJobRepository`, `BrowserRepository`,
   `PayloadSecretRepository`, `ExecutionContextRepository`, `WorkflowTemplateLoader`,
-  `ContextRepositoryBase`, `TrackerSetupMixin`, `ActionAuditMixin`,
-  `ProjectCleanupService`, `query_ticket_counts`, and `delivery_capacity`) must
-  enforce `require_project` / `project_owner_filter` rather than raw
+  `ContextRepositoryBase`, `TrackerSetupMixin`, `TaskCapacityRepository`,
+  `ActionAuditMixin`, `ProjectCleanupService`, `query_ticket_counts`, and
+  `delivery_capacity`) must enforce `require_project` / `project_owner_filter` rather than raw
   `session.get(Project, project_id)` when a server `user_principal` is bound.
 - `Project.slug` and `order_index` are scoped per `(environment_id, owner_user_id)`
   in server mode and across `owner_user_id IS NULL` rows in standalone mode

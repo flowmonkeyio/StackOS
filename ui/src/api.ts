@@ -6614,7 +6614,7 @@ export interface components {
             /** Client Mode */
             client_mode?: "desktop-catalogue" | null;
             /** Provider Revoked */
-            provider_revoked: boolean;
+            provider_revoked?: boolean | null;
             /**
              * Status
              * @constant
@@ -7518,6 +7518,14 @@ export interface components {
             run_token: string | null;
         };
         /**
+         * BudgetListOut
+         * @description Concrete items envelope for ``budget.list``.
+         */
+        BudgetListOut: {
+            /** Items */
+            items: components["schemas"]["IntegrationBudgetOut"][];
+        };
+        /**
          * BudgetQueryProjectInput
          * @example {
          *       "kind": "openai",
@@ -7765,6 +7773,14 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * CapabilityListOut
+         * @description Concrete items envelope for ``capability.list``.
+         */
+        CapabilityListOut: {
+            /** Items */
+            items: components["schemas"]["CapabilityOut"][];
+        };
         /** CapabilityOut */
         CapabilityOut: {
             /** Config Json */
@@ -7785,11 +7801,6 @@ export interface components {
             plugin_id: number;
             /** Plugin Slug */
             plugin_slug: string;
-        };
-        /** CapabilityOutListEnvelope */
-        CapabilityOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["CapabilityOut"][];
         };
         /** CapabilityRequirementSpec */
         CapabilityRequirementSpec: {
@@ -14467,11 +14478,6 @@ export interface components {
              */
             updated_at: string;
         };
-        /** IntegrationBudgetOutListEnvelope */
-        IntegrationBudgetOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["IntegrationBudgetOut"][];
-        };
         /**
          * IntegrationListInput
          * @example {
@@ -17206,6 +17212,14 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * PluginListOut
+         * @description Concrete items envelope for ``plugin.list``.
+         */
+        PluginListOut: {
+            /** Items */
+            items: components["schemas"]["PluginOut"][];
+        };
         /** PluginOut */
         PluginOut: {
             /**
@@ -17235,11 +17249,6 @@ export interface components {
             updated_at: string;
             /** Version */
             version: string;
-        };
-        /** PluginOutListEnvelope */
-        PluginOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["PluginOut"][];
         };
         /**
          * PluginSource
@@ -18599,6 +18608,14 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * ProviderListOut
+         * @description Concrete items envelope for ``provider.list``.
+         */
+        ProviderListOut: {
+            /** Items */
+            items: components["schemas"]["ProviderOut"][];
+        };
         /** ProviderOut */
         ProviderOut: {
             /** Auth Type */
@@ -18619,11 +18636,6 @@ export interface components {
             plugin_id: number;
             /** Plugin Slug */
             plugin_slug: string;
-        };
-        /** ProviderOutListEnvelope */
-        ProviderOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["ProviderOut"][];
         };
         /**
          * ProviderSetupOut
@@ -19540,6 +19552,14 @@ export interface components {
             run_token: string | null;
         };
         /**
+         * RunChildrenOut
+         * @description Concrete items envelope for ``run.children``.
+         */
+        RunChildrenOut: {
+            /** Items */
+            items: components["schemas"]["RunOut"][];
+        };
+        /**
          * RunCostInput
          * @description Sum cost_cents per run kind for a project + month.
          * @example {
@@ -19793,11 +19813,6 @@ export interface components {
              */
             started_at: string;
             status: components["schemas"]["RunStatus"];
-        };
-        /** RunOutListEnvelope */
-        RunOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["RunOut"][];
         };
         /**
          * RunPlanAbortInput
@@ -21325,6 +21340,14 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * RunStepCallListOut
+         * @description Concrete items envelope for ``run.listStepCalls``.
+         */
+        RunStepCallListOut: {
+            /** Items */
+            items: components["schemas"]["RunStepCallOut"][];
+        };
         /** RunStepCallOut */
         RunStepCallOut: {
             /** Cost Cents */
@@ -21347,11 +21370,6 @@ export interface components {
             } | null;
             /** Run Step Id */
             run_step_id: number;
-        };
-        /** RunStepCallOutListEnvelope */
-        RunStepCallOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["RunStepCallOut"][];
         };
         /**
          * RunStepCallRecordInput
@@ -21509,6 +21527,14 @@ export interface components {
              */
             run_token: string | null;
         };
+        /**
+         * RunStepListOut
+         * @description Concrete items envelope for ``run.listSteps``.
+         */
+        RunStepListOut: {
+            /** Items */
+            items: components["schemas"]["RunStepOut"][];
+        };
         /** RunStepOut */
         RunStepOut: {
             /** Cost Cents */
@@ -21540,11 +21566,6 @@ export interface components {
             status: components["schemas"]["RunStepStatus"];
             /** Step Index */
             step_index: number;
-        };
-        /** RunStepOutListEnvelope */
-        RunStepOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["RunStepOut"][];
         };
         /**
          * RunStepStatus
@@ -21595,6 +21616,14 @@ export interface components {
              * @default null
              */
             run_token: string | null;
+        };
+        /**
+         * ScheduleListOut
+         * @description Concrete items envelope for ``schedule.list``.
+         */
+        ScheduleListOut: {
+            /** Items */
+            items: components["schemas"]["ScheduledJobOut"][];
         };
         /** ScheduleRemovalOut */
         ScheduleRemovalOut: {
@@ -21851,11 +21880,6 @@ export interface components {
             template_key: string | null;
             /** Timezone */
             timezone: string | null;
-        };
-        /** ScheduledJobOutListEnvelope */
-        ScheduledJobOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["ScheduledJobOut"][];
         };
         /** ScheduledNativeExecutionOut */
         ScheduledNativeExecutionOut: {
@@ -28423,6 +28447,14 @@ export interface components {
             /** Warnings */
             warnings?: components["schemas"]["WorkflowTemplateIssue"][];
         };
+        /**
+         * WorkspaceBindingListOut
+         * @description Concrete items envelope for ``workspace.listBindings``.
+         */
+        WorkspaceBindingListOut: {
+            /** Items */
+            items: components["schemas"]["WorkspaceBindingOut"][];
+        };
         /** WorkspaceBindingOut */
         WorkspaceBindingOut: {
             /**
@@ -28465,11 +28497,6 @@ export interface components {
              * @default null
              */
             workspace_alias: string | null;
-        };
-        /** WorkspaceBindingOutListEnvelope */
-        WorkspaceBindingOutListEnvelope: {
-            /** Items */
-            items: components["schemas"]["WorkspaceBindingOut"][];
         };
         /**
          * WorkspaceBootstrapInput
@@ -30513,6 +30540,7 @@ export type SchemaBrowserSessionOut = components['schemas']['BrowserSessionOut']
 export type SchemaBrowserSessionRefInput = components['schemas']['BrowserSessionRefInput'];
 export type SchemaBrowserSessionStartInput = components['schemas']['BrowserSessionStartInput'];
 export type SchemaBudgetListInput = components['schemas']['BudgetListInput'];
+export type SchemaBudgetListOut = components['schemas']['BudgetListOut'];
 export type SchemaBudgetQueryProjectInput = components['schemas']['BudgetQueryProjectInput'];
 export type SchemaBudgetSetInput = components['schemas']['BudgetSetInput'];
 export type SchemaBudgetUpdateInput = components['schemas']['BudgetUpdateInput'];
@@ -30520,8 +30548,8 @@ export type SchemaBudgetUpsertRequest = components['schemas']['BudgetUpsertReque
 export type SchemaCandidateReconciliation = components['schemas']['CandidateReconciliation'];
 export type SchemaCapabilityDescribeInput = components['schemas']['CapabilityDescribeInput'];
 export type SchemaCapabilityListInput = components['schemas']['CapabilityListInput'];
+export type SchemaCapabilityListOut = components['schemas']['CapabilityListOut'];
 export type SchemaCapabilityOut = components['schemas']['CapabilityOut'];
-export type SchemaCapabilityOutListEnvelope = components['schemas']['CapabilityOutListEnvelope'];
 export type SchemaCapabilityRequirementSpec = components['schemas']['CapabilityRequirementSpec'];
 export type SchemaCatalogDescribeInput = components['schemas']['CatalogDescribeInput'];
 export type SchemaCatalogListInput = components['schemas']['CatalogListInput'];
@@ -30683,7 +30711,6 @@ export type SchemaIngressRouteNextActionOut = components['schemas']['IngressRout
 export type SchemaIngressRouteOut = components['schemas']['IngressRouteOut'];
 export type SchemaIntegrationActionSummaryOut = components['schemas']['IntegrationActionSummaryOut'];
 export type SchemaIntegrationBudgetOut = components['schemas']['IntegrationBudgetOut'];
-export type SchemaIntegrationBudgetOutListEnvelope = components['schemas']['IntegrationBudgetOutListEnvelope'];
 export type SchemaIntegrationListInput = components['schemas']['IntegrationListInput'];
 export type SchemaIntegrationListItemOut = components['schemas']['IntegrationListItemOut'];
 export type SchemaIntegrationListOut = components['schemas']['IntegrationListOut'];
@@ -30791,8 +30818,8 @@ export type SchemaPluginDisableInput = components['schemas']['PluginDisableInput
 export type SchemaPluginEnableInput = components['schemas']['PluginEnableInput'];
 export type SchemaPluginEnableRequest = components['schemas']['PluginEnableRequest'];
 export type SchemaPluginListInput = components['schemas']['PluginListInput'];
+export type SchemaPluginListOut = components['schemas']['PluginListOut'];
 export type SchemaPluginOut = components['schemas']['PluginOut'];
-export type SchemaPluginOutListEnvelope = components['schemas']['PluginOutListEnvelope'];
 export type SchemaPolicySpec = components['schemas']['PolicySpec'];
 export type SchemaPollInput = components['schemas']['PollInput'];
 export type SchemaPortfolioTaskOut = components['schemas']['PortfolioTaskOut'];
@@ -30832,8 +30859,8 @@ export type SchemaProjectUpdateInput = components['schemas']['ProjectUpdateInput
 export type SchemaProjectUpdateRequest = components['schemas']['ProjectUpdateRequest'];
 export type SchemaProviderDescribeInput = components['schemas']['ProviderDescribeInput'];
 export type SchemaProviderListInput = components['schemas']['ProviderListInput'];
+export type SchemaProviderListOut = components['schemas']['ProviderListOut'];
 export type SchemaProviderOut = components['schemas']['ProviderOut'];
-export type SchemaProviderOutListEnvelope = components['schemas']['ProviderOutListEnvelope'];
 export type SchemaProviderSetupOut = components['schemas']['ProviderSetupOut'];
 export type SchemaProviderSetupUrlOut = components['schemas']['ProviderSetupUrlOut'];
 export type SchemaReadinessActionOut = components['schemas']['ReadinessActionOut'];
@@ -30861,13 +30888,13 @@ export type SchemaReviewReplacement = components['schemas']['ReviewReplacement']
 export type SchemaReviewReplacementSource = components['schemas']['ReviewReplacementSource'];
 export type SchemaRunAbortInput = components['schemas']['RunAbortInput'];
 export type SchemaRunChildrenInput = components['schemas']['RunChildrenInput'];
+export type SchemaRunChildrenOut = components['schemas']['RunChildrenOut'];
 export type SchemaRunCostInput = components['schemas']['RunCostInput'];
 export type SchemaRunFinishInput = components['schemas']['RunFinishInput'];
 export type SchemaRunGetInput = components['schemas']['RunGetInput'];
 export type SchemaRunHeartbeatInput = components['schemas']['RunHeartbeatInput'];
 export type SchemaRunListInput = components['schemas']['RunListInput'];
 export type SchemaRunOut = components['schemas']['RunOut'];
-export type SchemaRunOutListEnvelope = components['schemas']['RunOutListEnvelope'];
 export type SchemaRunPlanAbortInput = components['schemas']['RunPlanAbortInput'];
 export type SchemaRunPlanAbortOut = components['schemas']['RunPlanAbortOut'];
 export type SchemaRunPlanApprovalSpec = components['schemas']['RunPlanApprovalSpec'];
@@ -30899,15 +30926,16 @@ export type SchemaRunPlanWorkflowContractOut = components['schemas']['RunPlanWor
 export type SchemaRunStartInput = components['schemas']['RunStartInput'];
 export type SchemaRunStartOutput = components['schemas']['RunStartOutput'];
 export type SchemaRunStepCallListInput = components['schemas']['RunStepCallListInput'];
+export type SchemaRunStepCallListOut = components['schemas']['RunStepCallListOut'];
 export type SchemaRunStepCallOut = components['schemas']['RunStepCallOut'];
-export type SchemaRunStepCallOutListEnvelope = components['schemas']['RunStepCallOutListEnvelope'];
 export type SchemaRunStepCallRecordInput = components['schemas']['RunStepCallRecordInput'];
 export type SchemaRunStepInsertInput = components['schemas']['RunStepInsertInput'];
 export type SchemaRunStepListInput = components['schemas']['RunStepListInput'];
+export type SchemaRunStepListOut = components['schemas']['RunStepListOut'];
 export type SchemaRunStepOut = components['schemas']['RunStepOut'];
-export type SchemaRunStepOutListEnvelope = components['schemas']['RunStepOutListEnvelope'];
 export type SchemaScheduleExecution = components['schemas']['ScheduleExecution'];
 export type SchemaScheduleListInput = components['schemas']['ScheduleListInput'];
+export type SchemaScheduleListOut = components['schemas']['ScheduleListOut'];
 export type SchemaScheduleRemovalOut = components['schemas']['ScheduleRemovalOut'];
 export type SchemaScheduleRemoveInput = components['schemas']['ScheduleRemoveInput'];
 export type SchemaScheduleRunsInput = components['schemas']['ScheduleRunsInput'];
@@ -30915,7 +30943,6 @@ export type SchemaScheduleSetInput = components['schemas']['ScheduleSetInput'];
 export type SchemaScheduleToggleInput = components['schemas']['ScheduleToggleInput'];
 export type SchemaScheduleUpsertRequest = components['schemas']['ScheduleUpsertRequest'];
 export type SchemaScheduledJobOut = components['schemas']['ScheduledJobOut'];
-export type SchemaScheduledJobOutListEnvelope = components['schemas']['ScheduledJobOutListEnvelope'];
 export type SchemaScheduledNativeExecutionOut = components['schemas']['ScheduledNativeExecutionOut'];
 export type SchemaScheduledRunOut = components['schemas']['ScheduledRunOut'];
 export type SchemaSchemaGetInput = components['schemas']['SchemaGetInput'];
@@ -31098,8 +31125,8 @@ export type SchemaWorkflowTemplateSpec = components['schemas']['WorkflowTemplate
 export type SchemaWorkflowTemplateSummaryOut = components['schemas']['WorkflowTemplateSummaryOut'];
 export type SchemaWorkflowTemplateValidateInput = components['schemas']['WorkflowTemplateValidateInput'];
 export type SchemaWorkflowTemplateValidationOut = components['schemas']['WorkflowTemplateValidationOut'];
+export type SchemaWorkspaceBindingListOut = components['schemas']['WorkspaceBindingListOut'];
 export type SchemaWorkspaceBindingOut = components['schemas']['WorkspaceBindingOut'];
-export type SchemaWorkspaceBindingOutListEnvelope = components['schemas']['WorkspaceBindingOutListEnvelope'];
 export type SchemaWorkspaceBootstrapInput = components['schemas']['WorkspaceBootstrapInput'];
 export type SchemaWorkspaceBootstrapOut = components['schemas']['WorkspaceBootstrapOut'];
 export type SchemaWorkspaceConnectInput = components['schemas']['WorkspaceConnectInput'];

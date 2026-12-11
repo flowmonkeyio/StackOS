@@ -9,6 +9,7 @@ from typing import Any, cast
 
 from sqlmodel import Session, col, select
 
+from stackos.db.json_expressions import json_text
 from stackos.db.model_runtime import LocalRuntimeConnection
 from stackos.db.models import Project, TrackerTask
 from stackos.delivery._seam import facade_module, resolve_seam
@@ -89,7 +90,12 @@ def mark_interrupted_connected_deliveries(session_or_ctx: Session | ExecutionCon
     principal = user_principal(session_or_ctx)
     sys_env = system_environment_id(session_or_ctx)
     repo = TrackerRepository(session_or_ctx)
-    stmt = select(TrackerTask)
+    stmt = select(TrackerTask).where(
+        col(TrackerTask.metadata_json).is_not(None),
+        json_text(col(TrackerTask.metadata_json), "delivery", "connection_id").is_not(None),
+        json_text(col(TrackerTask.metadata_json), "delivery", "connection_id") != "",
+        json_text(col(TrackerTask.metadata_json), "delivery", "status").in_(("queued", "running")),
+    )
     if principal is not None or sys_env is not None:
         stmt = stmt.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
             project_owner_filter(session_or_ctx)

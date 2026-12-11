@@ -54,7 +54,11 @@ onMounted(() => {
   // and usage readers coalesce synchronous mount callers across one microtask,
   // so queue quotas after that microtask boundary with zero timer delay.
   void catalog.refreshHomeAccounts()
-  if (auth.mode !== 'server') {
+  if (auth.mode === 'server') {
+    if (auth.hasActiveSession && !projects.catalogLoaded && !projects.loading && !projects.error) {
+      void projects.refresh()
+    }
+  } else {
     void agents.load()
     void loadHealth()
     void loadHostStatuses()
@@ -171,10 +175,10 @@ function confirmRepair(): void {
             </p>
           </div>
           <UiButton
-            :href="`/projects/${project.id}`"
             size="sm"
             variant="secondary"
             icon-right="arrow-right"
+            @click="router.push(`/projects/${project.id}`)"
           >
             Open
           </UiButton>
@@ -182,7 +186,7 @@ function confirmRepair(): void {
       </ul>
     </UiCard>
     <UiCard
-      v-else-if="isServerMode && projects.loading && projects.items.length === 0 && !projects.error"
+      v-else-if="isServerMode && (projects.loading || !projects.catalogLoaded) && projects.items.length === 0 && !projects.error"
       section
       aria-label="Loading projects"
       aria-busy="true"
@@ -200,7 +204,7 @@ function confirmRepair(): void {
       </div>
     </UiCard>
     <UiEmptyState
-      v-else-if="isServerMode && !projects.loading && !projects.error"
+      v-else-if="isServerMode && projects.catalogLoaded && !projects.loading && !projects.error"
       title="No projects yet"
       description="Create your first project to organize work, connections, and automations."
       icon="folder"

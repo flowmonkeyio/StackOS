@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 
-import { UiIcon } from '@/components/ui'
+import { UiButton, UiIcon } from '@/components/ui'
 import ConnectionCredentialField from '@/views/connections/ConnectionCredentialField.vue'
 import type { AuthField } from '@/views/connections/types'
 
@@ -126,23 +126,27 @@ function updateField(fieldKey: string, value: string | number | null): void {
     v-if="enabledField"
     class="rounded-md border border-default bg-bg-surface"
   >
-    <button
-      type="button"
-      class="flex w-full items-center justify-between gap-3 rounded-md px-4 py-3 text-left hover:bg-bg-surface-alt focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+    <UiButton
+      variant="ghost"
+      block
+      align="start"
+      class="!h-auto !justify-between gap-3 rounded-md px-4 py-3 text-left hover:bg-bg-surface-alt"
       :aria-expanded="detailsVisible"
       :aria-controls="detailsId"
       @click="expanded = !detailsVisible"
     >
-      <span class="min-w-0">
+      <span class="block min-w-0">
         <span class="block text-sm font-medium text-fg-default">Proxy settings (optional)</span>
-        <span class="mt-0.5 block truncate text-xs text-fg-muted">{{ proxySummary }}</span>
+        <span class="mt-0.5 block truncate text-xs font-normal text-fg-muted">{{ proxySummary }}</span>
       </span>
-      <UiIcon
-        name="chevron-down"
-        class="h-4 w-4 text-fg-muted"
-        :class="detailsVisible ? 'rotate-180' : ''"
-      />
-    </button>
+      <template #iconRight>
+        <UiIcon
+          name="chevron-down"
+          class="h-4 w-4 shrink-0 text-fg-muted"
+          :class="detailsVisible ? 'rotate-180' : ''"
+        />
+      </template>
+    </UiButton>
 
     <div
       v-if="detailsVisible"
@@ -196,21 +200,26 @@ function updateField(fieldKey: string, value: string | number | null): void {
           v-if="advancedFields.length"
           class="border-t border-subtle pt-3"
         >
-          <button
-            type="button"
-            class="flex w-full items-center justify-between gap-2 rounded-sm py-1 text-left text-xs font-medium text-fg-default hover:text-fg-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          <UiButton
+            variant="ghost"
+            size="sm"
+            block
+            align="start"
+            class="!h-auto !justify-between gap-2 rounded-sm px-0 py-1 text-left text-xs font-medium text-fg-default hover:bg-transparent hover:text-fg-strong"
             :aria-label="advancedVisible ? 'Hide advanced proxy options' : 'Show advanced proxy options'"
             :aria-expanded="advancedVisible"
             :aria-controls="advancedId"
             @click="advancedExpanded = !advancedVisible"
           >
             <span>Advanced proxy options</span>
-            <UiIcon
-              name="chevron-down"
-              class="h-4 w-4 text-fg-muted"
-              :class="advancedVisible ? 'rotate-180' : ''"
-            />
-          </button>
+            <template #iconRight>
+              <UiIcon
+                name="chevron-down"
+                class="h-4 w-4 shrink-0 text-fg-muted"
+                :class="advancedVisible ? 'rotate-180' : ''"
+              />
+            </template>
+          </UiButton>
           <div
             v-if="advancedVisible"
             :id="advancedId"

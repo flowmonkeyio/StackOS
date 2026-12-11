@@ -156,8 +156,10 @@ describe('store authority fencing, silent refresh, and sourcePager denial cleari
 
     const pendingHome = deferred<Response>()
     const pendingAbort = deferred<Response>()
+    const pendingRefresh = deferred<Response>()
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input)
+      if (url === '/api/v1/auth/refresh') return pendingRefresh.promise
       if (url === '/api/v1/auth/accounts?summary_only=true') return pendingHome.promise
       if (url.endsWith('/operations/runPlan.abort/call')) return pendingAbort.promise
       if (url.includes('/plugins?')) return json([{ slug: 'seo', enabled_for_project: true }])
@@ -181,7 +183,9 @@ describe('store authority fencing, silent refresh, and sourcePager denial cleari
     const inFlightAbort = runAbort.abort()
 
     // Silent token renewal: ready -> renewing -> ready for the same user must NOT clear or fence
-    auth.state = { kind: 'renewing' }
+    const renewal = auth.refreshSession()
+    expect(auth.state.kind).toBe('renewing')
+    expect(auth.hasActiveSession).toBe(true)
     expect(catalog.plugins).toHaveLength(1)
     expect(catalog.pluginProjectId).toBe(1)
     expect(resources.resources).toHaveLength(1)
@@ -189,7 +193,9 @@ describe('store authority fencing, silent refresh, and sourcePager denial cleari
     expect(projectData.learnings).toHaveLength(1)
     expect(projectData.currentProjectId).toBe(1)
 
-    auth.state = { kind: 'ready' }
+    pendingRefresh.resolve(json({ status: 'authenticated', csrf_token: 'csrf-a' }))
+    expect(await renewal).toBe(true)
+    expect(auth.state.kind).toBe('ready')
     pendingHome.resolve(json({ project_id: null, provider_key: null, providers: [], accounts: [{ credential_ref: 'cred_a' }] }))
     pendingAbort.resolve(json({ data: { cancellation: { status: 'managed_stopped' } } }))
     await inFlightHome

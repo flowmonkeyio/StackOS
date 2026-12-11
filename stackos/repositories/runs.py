@@ -1448,16 +1448,13 @@ class IdempotencyKeyRepository(BaseRepository):
             response_json=stored_initial,
         )
         try:
+            self._s.add(row)
             if commit:
-                self._s.add(row)
                 self._s.commit()
             else:
-                with self._s.begin_nested():
-                    self._s.add(row)
-                    self._s.flush()
+                self._s.flush()
         except IntegrityError as exc:
-            if commit:
-                self._s.rollback()
+            self._s.rollback()
             raced = self._s.exec(
                 select(IdempotencyKey).where(
                     IdempotencyKey.project_id == project_id,

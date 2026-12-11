@@ -713,8 +713,30 @@ class ProjectRepository(BaseRepository):
 class IntegrationCredentialRepository(BaseRepository):
     """Encrypted backing storage for global Accounts."""
 
+    def _require_server_owner(self, credential_id: int) -> None:
+        from stackos.auth_providers.repository.access import require_account_owner
+
+        from .project_access import server_environment_id
+
+        if server_environment_id(self._target) is None:
+            return
+        account = self._s.exec(
+            select(Credential).where(col(Credential.integration_credential_id) == credential_id)
+        ).first()
+        require_account_owner(self._target, account)
+
     def list(self) -> list[IntegrationCredentialOut]:
+        from stackos.auth_providers.repository.access import account_owner_filter
+
+        from .project_access import server_environment_id
+
         stmt = select(IntegrationCredential)
+        if server_environment_id(self._target) is not None:
+            owner_filter = account_owner_filter(self._target)
+            stmt = stmt.join(
+                Credential,
+                col(Credential.integration_credential_id) == col(IntegrationCredential.id),
+            ).where(owner_filter)
         rows = self._s.exec(stmt.order_by(col(IntegrationCredential.id).asc())).all()
         return [IntegrationCredentialOut.model_validate(row) for row in rows]
 
@@ -727,12 +749,26 @@ class IntegrationCredentialRepository(BaseRepository):
         integration_credential_id: int | None = None,
         commit: bool = True,
     ) -> Envelope[IntegrationCredentialOut]:
+        from stackos.auth_providers.repository.access import (
+            account_owner_filter,
+            require_account_owner,
+        )
         from stackos.crypto.aes_gcm import encrypt_account
+
+        from .project_access import server_environment_id
+
+        is_server = server_environment_id(self._target) is not None
+        if is_server:
+            # Fail closed on unauthenticated server sessions before reading/writing backing rows.
+            account_owner_filter(self._target)
 
         account = self._s.exec(
             select(Credential).where(col(Credential.credential_ref) == credential_ref)
         ).first()
         if integration_credential_id is not None:
+            if is_server:
+                self._require_server_owner(integration_credential_id)
+                require_account_owner(self._target, account)
             row = self._s.get(IntegrationCredential, integration_credential_id)
             if row is None:
                 raise NotFoundError(f"credential backing {integration_credential_id} not found")
@@ -791,7 +827,7 @@ class IntegrationCredentialRepository(BaseRepository):
                 "Account identity for encrypted credential backing not found",
                 data={"integration_credential_id": credential_id},
             )
-        require_account_owner(self._s, account)
+        require_account_owner(self._target, account)
         return decrypt_account(
             row.encrypted_payload,
             nonce=row.nonce,
@@ -800,6 +836,7 @@ class IntegrationCredentialRepository(BaseRepository):
         )
 
     def mark_refreshed(self, credential_id: int) -> None:
+        self._require_server_owner(credential_id)
         row = self._s.get(IntegrationCredential, credential_id)
         if row is None:
             raise NotFoundError(f"credential {credential_id} not found")
@@ -813,6 +850,7 @@ class IntegrationCredentialRepository(BaseRepository):
         *,
         commit: bool = True,
     ) -> Envelope[IntegrationCredentialOut]:
+        self._require_server_owner(credential_id)
         row = self._s.get(IntegrationCredential, credential_id)
         if row is None:
             raise NotFoundError(f"credential {credential_id} not found")
@@ -825,6 +863,7 @@ class IntegrationCredentialRepository(BaseRepository):
         return Envelope(data=out)
 
     def fetch_row(self, credential_id: int) -> IntegrationCredential:
+        self._require_server_owner(credential_id)
         row = self._s.get(IntegrationCredential, credential_id)
         if row is None:
             raise NotFoundError(f"credential {credential_id} not found")

@@ -16,9 +16,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from stackos.logging import append_json_log
@@ -40,7 +42,7 @@ CONSUMER_TIMEOUT_SECONDS = 0.2
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def record(path: Path, attempt: str, actor: str, event: str, origin: float, **facts) -> None:
+def record(path: Path, attempt: str, actor: str, event: str, origin: float, **facts: Any) -> None:
     append_json_log(
         path,
         {
@@ -59,7 +61,7 @@ def record(path: Path, attempt: str, actor: str, event: str, origin: float, **fa
 def consumer(path: Path, attempt: str, origin: float, control_fd: int) -> int:
     """One bounded synthetic initialize exchange; never persist response bodies."""
 
-    def emit(event: str, **facts) -> None:
+    def emit(event: str, **facts: Any) -> None:
         record(path, attempt, "consumer", event, origin, **facts)
 
     emit("started")
@@ -131,7 +133,7 @@ def consumer(path: Path, attempt: str, origin: float, control_fd: int) -> int:
                     return 24
 
 
-def exercise(destination: Path, scenario: str) -> dict:
+def exercise(destination: Path, scenario: str) -> dict[str, Any]:
     if scenario not in SCENARIOS:
         raise ValueError("unsupported exercise scenario")
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -146,25 +148,25 @@ def exercise(destination: Path, scenario: str) -> dict:
     origin = time.monotonic()
     deadline = origin + ATTEMPT_SECONDS
     received, release = threading.Event(), threading.Event()
-    processes: dict[str, subprocess.Popen] = {}
+    processes: dict[str, subprocess.Popen[bytes]] = {}
     control_read = control_write = -1
-    server = None
-    server_thread = None
+    server: ThreadingHTTPServer | None = None
+    server_thread: threading.Thread | None = None
     cleanup_errors: list[str] = []
     completed = False
 
-    def emit(actor: str, event: str, **facts) -> None:
+    def emit(actor: str, event: str, **facts: Any) -> None:
         record(log, attempt, actor, event, origin, **facts)
 
     class Handler(BaseHTTPRequestHandler):
-        def setup(self):
+        def setup(self) -> None:
             self.request.settimeout(ATTEMPT_SECONDS)
             super().setup()
 
-        def log_message(self, *_args):
-            pass
+        def log_message(self, format: str, *args: Any) -> None:
+            _ = (format, args)
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 65536:
                 self.send_error(400)
@@ -234,14 +236,14 @@ def exercise(destination: Path, scenario: str) -> dict:
                 signal=-code if code < 0 else None,
             )
 
-    def cleanup(operation, *args, **kwargs) -> None:
+    def cleanup(operation: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         # An unavailable receipt sink must never strand an owned child or FD.
         try:
             operation(*args, **kwargs)
         except Exception:
             cleanup_errors.append("cleanup_or_persistence_failed")
 
-    def retire(actor: str, process: subprocess.Popen) -> None:
+    def retire(actor: str, process: subprocess.Popen[bytes]) -> None:
         if process.poll() is None:
             cleanup(emit, "supervisor", "cleanup_terminate_sent", child=actor)
             cleanup(process.terminate)
@@ -309,6 +311,8 @@ def exercise(destination: Path, scenario: str) -> dict:
         processes["consumer"] = reader
         emit("supervisor", "child_spawned", child="consumer", pid=reader.pid)
         # Closing the parent's copies is essential: only the consumer owns the read end.
+        assert producer.stdout is not None
+        assert producer.stdin is not None
         producer.stdout.close()
         producer.stdin.close()
         os.close(control_read)
@@ -376,7 +380,8 @@ def exercise(destination: Path, scenario: str) -> dict:
         if control_read >= 0:
             cleanup(os.close, control_read)
         if server_thread is not None and server_thread.is_alive():
-            cleanup(server.shutdown)
+            if server is not None:
+                cleanup(server.shutdown)
             cleanup(server_thread.join, timeout=CLEANUP_SECONDS)
         if server is not None:
             cleanup(server.server_close)

@@ -2,6 +2,8 @@ import type {
   components,
   SchemaActiveExecutionOut,
   SchemaAgentStatsMetricsOut,
+  SchemaTaskDeliveryAgentOverride,
+  SchemaTaskDeliveryDefaults,
   SchemaTrackerTaskOut,
   SchemaWorkDurationOut,
 } from '@/api'
@@ -24,18 +26,13 @@ export type TrackerEdgeKind = `${ApiTrackerGraphEdge['type']}`
 
 export type ActiveExecution = SchemaActiveExecutionOut
 
-export interface DeliveryAgentDefaults {
-  name?: string | null
-  instructions?: string | null
-  host_key?: string | null
-  model?: string | null
-  provider?: string | null
-  profile?: string | null
+export type DeliveryAgentDefaults = Partial<SchemaTaskDeliveryAgentOverride> & {
   [key: string]: unknown
 }
 
-export interface DeliveryDefaults {
-  host_key?: string | null
+export type DeliveryDefaults = Partial<
+  Omit<SchemaTaskDeliveryDefaults, 'delivery_agent' | 'review_agent'>
+> & {
   delivery_agent?: DeliveryAgentDefaults | null
   review_agent?: DeliveryAgentDefaults | null
   [key: string]: unknown

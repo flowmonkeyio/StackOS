@@ -56,28 +56,53 @@ const props = withDefaults(defineProps<UiButtonProps>(), {
   ariaLabel: undefined,
 })
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'click', ev: MouseEvent): void
 }>()
 
 const isDisabled = computed(() => props.disabled || props.loading)
 
-const variantClass = computed(
-  () =>
-    ({
-      primary:
-        'bg-accent text-fg-on-accent shadow-xs hover:bg-accent-hover active:bg-accent-active disabled:bg-fg-disabled disabled:text-fg-inverse disabled:shadow-none',
-      secondary:
-        'bg-bg-surface text-fg-default border border-default shadow-xs hover:bg-bg-surface-alt hover:border-strong active:bg-bg-sunken disabled:bg-bg-surface disabled:text-fg-disabled disabled:hover:border-default disabled:shadow-none',
-      ghost:
-        'bg-transparent text-fg-muted hover:bg-bg-sunken hover:text-fg-default active:bg-bg-sunken disabled:text-fg-disabled disabled:hover:bg-transparent',
-      danger:
-        'bg-danger text-fg-on-accent shadow-xs hover:bg-danger-fg active:bg-danger-fg disabled:bg-fg-disabled disabled:shadow-none',
-      'danger-ghost':
-        'bg-transparent text-danger-fg hover:bg-danger-subtle active:bg-danger-subtle disabled:text-fg-disabled disabled:hover:bg-transparent',
-      link: 'bg-transparent text-fg-link hover:underline underline-offset-2 px-0 py-0 h-auto disabled:text-fg-disabled disabled:no-underline',
-    })[props.variant],
-)
+function handleClick(ev: MouseEvent): void {
+  if (isDisabled.value) {
+    ev.preventDefault()
+    ev.stopPropagation()
+    return
+  }
+  emit('click', ev)
+}
+
+function handleKeydown(ev: KeyboardEvent): void {
+  if (isDisabled.value && (ev.key === 'Enter' || ev.key === ' ')) {
+    ev.preventDefault()
+    ev.stopPropagation()
+  }
+}
+
+const variantClass = computed(() => {
+  if (isDisabled.value) {
+    return {
+      primary: 'bg-fg-disabled text-fg-inverse shadow-none',
+      secondary: 'bg-bg-surface text-fg-disabled border border-default shadow-none',
+      ghost: 'bg-transparent text-fg-disabled',
+      danger: 'bg-fg-disabled text-fg-on-accent shadow-none',
+      'danger-ghost': 'bg-transparent text-fg-disabled',
+      link: 'bg-transparent text-fg-disabled px-0 py-0 h-auto no-underline',
+    }[props.variant]
+  }
+  return {
+    primary:
+      'bg-accent text-fg-on-accent shadow-xs hover:bg-accent-hover active:bg-accent-active disabled:bg-fg-disabled disabled:text-fg-inverse disabled:shadow-none',
+    secondary:
+      'bg-bg-surface text-fg-default border border-default shadow-xs hover:bg-bg-surface-alt hover:border-strong active:bg-bg-sunken disabled:bg-bg-surface disabled:text-fg-disabled disabled:hover:border-default disabled:shadow-none',
+    ghost:
+      'bg-transparent text-fg-muted hover:bg-bg-sunken hover:text-fg-default active:bg-bg-sunken disabled:text-fg-disabled disabled:hover:bg-transparent',
+    danger:
+      'bg-danger text-fg-on-accent shadow-xs hover:bg-danger-fg active:bg-danger-fg disabled:bg-fg-disabled disabled:shadow-none',
+    'danger-ghost':
+      'bg-transparent text-danger-fg hover:bg-danger-subtle active:bg-danger-subtle disabled:text-fg-disabled disabled:hover:bg-transparent',
+    link: 'bg-transparent text-fg-link hover:underline underline-offset-2 px-0 py-0 h-auto disabled:text-fg-disabled disabled:no-underline',
+  }[props.variant]
+})
 
 const sizeClass = computed(
   () =>
@@ -95,7 +120,7 @@ const sizeClass = computed(
     :href="href"
     :form="form"
     :type="href ? undefined : type"
-    :disabled="!href && isDisabled"
+    :disabled="!href && disabled"
     :aria-disabled="isDisabled || undefined"
     :aria-busy="loading || undefined"
     :aria-label="ariaLabel"
@@ -107,7 +132,8 @@ const sizeClass = computed(
       block && 'w-full',
       isDisabled && 'cursor-not-allowed',
     ]"
-    @click="(ev: MouseEvent) => !isDisabled && $emit('click', ev)"
+    @click="handleClick"
+    @keydown="handleKeydown"
   >
     <span
       v-if="loading"
@@ -128,7 +154,7 @@ const sizeClass = computed(
     </slot>
     <span
       v-if="!iconOnly"
-      class="ui-button__label"
+      class="ui-button__label min-w-0"
     >
       <slot />
     </span>

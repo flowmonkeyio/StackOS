@@ -23,7 +23,7 @@ _PROJECT_READ = re.compile(
     r"/api/v1/projects/(?P<project_id>[1-9][0-9]*)(?:/"
     r"(?:runs|run-plans|resource-records|artifacts|schedules|action-calls|"
     r"workflow-template-extensions|"
-    r"workflow-templates(?:/[^/]+(?:/extension)?)?|cost|budgets(?:/[^/]+)?|"
+    r"workflow-templates(?:/[^/]+(?:/extension)?)?|"
     r"context/(?:timeline(?:/stream)?|snapshots)|learnings|experiments(?:/observations)?|decisions))?"
 )
 _CHILD_READ = re.compile(
@@ -62,17 +62,21 @@ def bind_user_session(
     principal = getattr(request.state, "principal", None)
     existing_ctx = getattr(request.state, "execution_context", None)
     auth_scope = getattr(request.state, "auth_scope", None)
+    is_server = settings.process_role == "server"
     is_public_or_webhook = (
         (
             isinstance(existing_ctx, ExecutionContext)
-            and existing_ctx.actor.kind in {"public_auth", "webhook_ingress"}
+            and (
+                existing_ctx.actor.kind == "public_auth"
+                or (not is_server and existing_ctx.actor.kind == "webhook_ingress")
+            )
         )
         or auth_scope == "public-auth"
-        or webhook_provider_for_path(_request_path(request)) is not None
+        or (not is_server and webhook_provider_for_path(_request_path(request)) is not None)
     )
-    if settings.process_role == "server":
+    if is_server:
         session.info["server_environment_id"] = settings.environment_id
-    if settings.process_role != "server" or principal is not None or is_public_or_webhook:
+    if not is_server or principal is not None or is_public_or_webhook:
         return build_request_execution_context(request, session=session, settings=settings)
     session.info["user_principal"] = None
     session.info["local_runtime_connection_id"] = getattr(

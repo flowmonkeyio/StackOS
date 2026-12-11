@@ -17,6 +17,7 @@ from sqlmodel import Session
 from stackos.config import Settings
 from stackos.execution_context import (
     ExecutionContext,
+    _session_info_matches_context,
     bind_execution_context,
     resolve_session_and_context,
 )
@@ -75,24 +76,29 @@ class OperationDispatcher:
     ) -> OperationDispatchResult:
         dispatch_started = time.perf_counter()
         emitted = False
+        handler_completed = False
 
         def emit_terminal(
             outcome: DispatchOutcome,
             *,
             error_code: int | None = None,
             error_type: str | None = None,
+            post_handler: bool | None = None,
         ) -> None:
             nonlocal emitted
             if emitted:
                 return
             emitted = True
             duration_ms = int((time.perf_counter() - dispatch_started) * 1000)
+            is_post_handler = handler_completed if post_handler is None else post_handler
             fields: dict[str, Any] = {
                 "operation": name,
                 "surface": surface,
                 "outcome": outcome,
                 "duration_ms": duration_ms,
             }
+            if is_post_handler and outcome != "ok":
+                fields["post_handler"] = True
             if error_code is not None:
                 fields["error_code"] = error_code
             if error_type is not None:
@@ -109,6 +115,14 @@ class OperationDispatcher:
                 cast(Any, exc)._operation_dispatch_logged = True
 
         db_session, existing_ctx = resolve_session_and_context(session)
+        session_info = getattr(db_session, "info", None)
+        raw_prior_session_ctx = (
+            session_info.get("execution_context") if isinstance(session_info, dict) else None
+        )
+        prior_session_ctx = (
+            raw_prior_session_ctx if isinstance(raw_prior_session_ctx, ExecutionContext) else None
+        )
+        dispatched_exec_ctx: ExecutionContext | None = None
         try:
             if trusted_local_admin and surface != "rest":
                 raise ValueError("trusted local-admin dispatch is REST-only")
@@ -142,6 +156,7 @@ class OperationDispatcher:
             if settings is not None and settings.process_role == "server":
                 db_session.info["server_environment_id"] = settings.environment_id
             ctx = build_context(arguments, session)
+            dispatched_exec_ctx = ctx.execution_context
             ctx.extras["surface"] = surface
             ctx.extras["client_surface"] = response_surface
             ctx.extras["trusted_local_admin"] = trusted_local_admin
@@ -229,6 +244,7 @@ class OperationDispatcher:
                     try:
                         started = time.perf_counter()
                         result = await spec.handler(parsed, ctx, ProgressEmitter(None, None))
+                        handler_completed = True
                         duration_ms = int((time.perf_counter() - started) * 1000)
                     except asyncio.CancelledError:
                         # Cancellation during an awaited handler has an uncertain external
@@ -337,6 +353,18 @@ class OperationDispatcher:
             emit_terminal("failed", error_type=type(exc).__name__)
             mark_logged(exc)
             raise
+        finally:
+            if isinstance(session_info, dict):
+                if prior_session_ctx is not None:
+                    if _session_info_matches_context(session_info, prior_session_ctx):
+                        session_info["execution_context"] = prior_session_ctx
+                elif dispatched_exec_ctx is not None:
+                    current_session_ctx = session_info.get("execution_context")
+                    if (
+                        isinstance(current_session_ctx, ExecutionContext)
+                        and current_session_ctx.actor == dispatched_exec_ctx.actor
+                    ):
+                        session_info.pop("execution_context", None)
 
     def _idempotency_check(
         self,

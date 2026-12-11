@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from stackos.config import Settings
 from stackos.mcp.context import MCPContext, context_target
-from stackos.mcp.contract import MCPInput, WriteEnvelope
+from stackos.mcp.contract import ItemsEnvelope, MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.project_cleanup import ProjectCleanupResult, ProjectCleanupService
@@ -304,10 +304,20 @@ async def _project_delete(
     return WriteEnvelope[ProjectCleanupResult](data=result, run_id=None, project_id=inp.project_id)
 
 
+class BudgetListOut(ItemsEnvelope[IntegrationBudgetOut]):
+    """Concrete items envelope for ``budget.list``."""
+
+
+class ScheduleListOut(ItemsEnvelope[ScheduledJobOut]):
+    """Concrete items envelope for ``schedule.list``."""
+
+
 async def _budget_list(
     inp: BudgetListInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[IntegrationBudgetOut]:
-    return IntegrationBudgetRepository(context_target(ctx)).list(inp.project_id)
+) -> BudgetListOut:
+    return BudgetListOut(
+        items=IntegrationBudgetRepository(context_target(ctx)).list(inp.project_id)
+    )
 
 
 async def _budget_set(
@@ -340,8 +350,8 @@ async def _budget_query_project(
 
 async def _schedule_list(
     inp: ScheduleListInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> list[ScheduledJobOut]:
-    return ScheduledJobRepository(context_target(ctx)).list(inp.project_id)
+) -> ScheduleListOut:
+    return ScheduleListOut(items=ScheduledJobRepository(context_target(ctx)).list(inp.project_id))
 
 
 async def _schedule_set(

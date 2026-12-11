@@ -1047,7 +1047,7 @@ describe('AccountsView', () => {
     await vi.waitFor(() => expect(testCount).toBe(1))
     await vi.waitFor(() =>
       expect(
-        wrapper.findAll('button').find((button) => button.text() === 'Test')?.attributes('disabled'),
+        wrapper.findAll('button').find((button) => button.text() === 'Test')?.attributes('aria-busy'),
       ).toBeUndefined(),
     )
     expect(wrapper.text().split('Telegram Account authorization is incomplete.').length - 1).toBe(1)

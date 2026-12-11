@@ -553,8 +553,11 @@ class ActionExecutionMixin:
                 asset_dir = self._asset_dir
                 action_call_id = row.id
                 caller_ctx = getattr(self, "_ctx", None) or self._s.info.get("execution_context")
-                if not isinstance(caller_ctx, ExecutionContext):
-                    caller_ctx = None
+                detached_caller_ctx = (
+                    caller_ctx.without_session()
+                    if isinstance(caller_ctx, ExecutionContext)
+                    else None
+                )
                 caller_principal = self._s.info.get("user_principal")
                 BACKGROUND_ACTION_TASKS.start(
                     action_call_id,
@@ -566,7 +569,7 @@ class ActionExecutionMixin:
                         prepared=prepared,
                         action_call_id=action_call_id,
                         progress_callback=report,
-                        execution_context=caller_ctx,
+                        execution_context=detached_caller_ctx,
                         caller_principal=caller_principal,
                     ),
                 )
@@ -1229,10 +1232,14 @@ async def _execute_background_action(
                 run_id=prepared.run_id,
             ).with_session(session)
         elif execution_context is not None:
-            bg_ctx = execution_context.with_scope(
-                project_id=prepared.project_id,
-                run_id=prepared.run_id,
-            ).with_session(session)
+            bg_ctx = (
+                replace(execution_context.without_session(), surface="worker")
+                .with_scope(
+                    project_id=prepared.project_id,
+                    run_id=prepared.run_id,
+                )
+                .with_session(session)
+            )
         repository = repository_type(
             bg_ctx if bg_ctx is not None else session,
             connectors=connectors,

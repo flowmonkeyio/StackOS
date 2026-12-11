@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -41,6 +42,17 @@ class _WorkerFencedError(ValueError):
     """Internal ``ValueError`` marker indicating ``local_runtime.worker.fenced`` was logged."""
 
     _stackos_worker_fenced_logged = True
+
+
+def _runner_accepts_on_spawned(runner: Any) -> bool:
+    try:
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if "on_spawned" in params:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 class OutboundWorker:
@@ -204,15 +216,33 @@ class OutboundWorker:
                         if getattr(self.runner, "accepts_invocation_command", False)
                         else command.model_dump()
                     )
+                    started_logged = False
+
+                    def _emit_started() -> None:
+                        nonlocal started_logged
+                        if started_logged:
+                            return
+                        started_logged = True
+                        _log.info(
+                            "local_runtime.invocation.started",
+                            connection_id=binding.connection_id,
+                            project_id=binding.project_id,
+                            invocation_id=invocation_id,
+                            attempt=scope.attempt,
+                        )
+
                     started = time.perf_counter()
-                    _log.info(
-                        "local_runtime.invocation.started",
-                        connection_id=binding.connection_id,
-                        project_id=binding.project_id,
-                        invocation_id=invocation_id,
-                        attempt=scope.attempt,
-                    )
-                    result = self.runner(command_arg, root, binding.model_copy(deep=True))
+                    if _runner_accepts_on_spawned(self.runner):
+                        result = cast(Any, self.runner)(
+                            command_arg,
+                            root,
+                            binding.model_copy(deep=True),
+                            on_spawned=_emit_started,
+                        )
+                    else:
+                        result = self.runner(command_arg, root, binding.model_copy(deep=True))
+                        if getattr(result, "status", None) != "fenced":
+                            _emit_started()
                 finally:
                     if started is not None:
                         self._last_duration_ms = int((time.perf_counter() - started) * 1000)

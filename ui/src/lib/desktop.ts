@@ -10,17 +10,15 @@
 
 import type { components } from '@/api'
 
+type ApiHealthResponse = components['schemas']['HealthResponse']
 type ApiHostMcpAgentExecution = components['schemas']['HostMcpAgentExecutionOut']
 type ApiHostMcpStatusItem = components['schemas']['HostMcpStatusItemOut']
 
 export type DesktopAvailability = components['schemas']['DesktopAvailabilityOut']
 export type DesktopAuthSession = components['schemas']['AuthSessionResponse']
 
-export interface DesktopHealth {
-  db_status?: string
-  scheduler_running?: boolean
-  version?: string
-  daemon_uptime_s?: number
+export type DesktopHealth = Partial<Omit<ApiHealthResponse, 'db_status'>> & {
+  db_status?: `${ApiHealthResponse['db_status']}` | string
   [key: string]: unknown
 }
 

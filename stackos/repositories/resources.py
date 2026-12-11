@@ -709,7 +709,8 @@ class ArtifactRepository(BaseRepository):
         self._sync_catalog()
         if self._s.new or self._s.dirty or self._s.deleted:
             raise ValidationError("artifact upload requires a clean repository transaction")
-        if self._s.in_transaction():
+        is_postgresql = self._s.connection().dialect.name == "postgresql"
+        if not is_postgresql and self._s.in_transaction():
             self._s.rollback()
 
         from stackos.repositories.project_access import require_project
@@ -717,7 +718,7 @@ class ArtifactRepository(BaseRepository):
 
         try:
             connection = self._s.connection()
-            if connection.dialect.name != "postgresql":
+            if not is_postgresql:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
             ProjectRepository(self._target).require_available(project_id, reserve=True)

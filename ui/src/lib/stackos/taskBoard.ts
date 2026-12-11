@@ -25,13 +25,13 @@ export type TaskPlacementIntent = Omit<SchemaTrackerPlaceTaskInput,
 }
 
 export function saveTaskPriority(intent: TaskPriorityIntent, signal?: AbortSignal): Promise<SchemaWriteEnvelopeTrackerTaskBoardOut> {
-  return callOperation('tracker.updateTaskPriority', intent, signal ? { signal } : undefined)
+  return callOperation<SchemaWriteEnvelopeTrackerTaskBoardOut>('tracker.updateTaskPriority', intent, signal ? { signal } : undefined)
 }
 
 export function reorderTask(intent: TaskReorderIntent, signal?: AbortSignal): Promise<SchemaWriteEnvelopeTrackerTaskBoardOut> {
-  return callOperation('tracker.reorderTask', intent, signal ? { signal } : undefined)
+  return callOperation<SchemaWriteEnvelopeTrackerTaskBoardOut>('tracker.reorderTask', intent, signal ? { signal } : undefined)
 }
 
 export function placeTask(intent: TaskPlacementIntent, signal?: AbortSignal): Promise<SchemaWriteEnvelopeTrackerTaskBoardOut> {
-  return callOperation('tracker.placeTask', intent, signal ? { signal } : undefined)
+  return callOperation<SchemaWriteEnvelopeTrackerTaskBoardOut>('tracker.placeTask', intent, signal ? { signal } : undefined)
 }

@@ -62,7 +62,6 @@ class FinanceStatusInput(MCPInput):
 
 class FinanceComparisonInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    model_config = ConfigDict(extra="forbid")
     start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     end: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     clamped: bool | None = None

@@ -20,7 +20,7 @@ import typer
 from stackos.config import Settings, get_settings
 from stackos.execution_context import normalize_trace_id
 from stackos.host_mcp.bridge import WORKSPACE_ROOT_ENV
-from stackos.logging import request_id_var
+from stackos.logging import configure_logging, get_logger, request_id_var
 from stackos.mcp.bridge import AgentBridgeProxy, bridge_error
 from stackos.mcp.bridge.diagnostics import (
     BridgeLifecycle,
@@ -91,6 +91,8 @@ def serve(
         settings = get_settings()
         _require_selected_listener(settings, host, port, log_level)
         host, port, log_level = settings.host, settings.port, settings.log_level
+        settings.ensure_dirs()
+        configure_logging(log_path=settings.log_path, level=settings.log_level)
         # Late-import uvicorn so `--help` is fast and the heavy import only
         # happens on actual serve.
         import uvicorn
@@ -135,7 +137,15 @@ def serve(
                 if not sockets:
                     raise OSError("no available loopback address")
             except OSError as exc:
-                typer.echo(f"error: cannot listen on {host}:{port}: {exc}", err=True)
+                if _stderr_is_log_file(settings.log_path):
+                    get_logger("stackos.daemon").error(
+                        "daemon.listen.failed",
+                        host=host,
+                        port=port,
+                        error_type=type(exc).__name__,
+                    )
+                else:
+                    typer.echo(f"error: cannot listen on {host}:{port}: {exc}", err=True)
                 raise typer.Exit(code=3) from exc
             settings = get_settings()
             settings.ensure_dirs()
@@ -158,6 +168,17 @@ def serve(
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+
+
+def _stderr_is_log_file(log_path: Path) -> bool:
+    try:
+        if sys.stderr.isatty():
+            return False
+        stderr_stat = os.fstat(sys.stderr.fileno())
+        log_stat = log_path.stat()
+    except (OSError, ValueError, AttributeError):
+        return False
+    return stderr_stat.st_ino == log_stat.st_ino and stderr_stat.st_dev == log_stat.st_dev
 
 
 def _require_selected_listener(

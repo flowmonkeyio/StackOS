@@ -38,6 +38,7 @@ function currentAuthorityKey(auth: ReturnType<typeof useAuthStore>): string {
   return JSON.stringify([
     auth.mode,
     auth.clientMode,
+    auth.hasActiveSession,
     auth.environmentId,
     auth.userId,
     auth.csrfToken,
@@ -68,6 +69,7 @@ export const useProjectsStore = defineStore('projects', () => {
   const error = ref<string | null>(null)
   const errorStatus = ref<number | null>(null)
   const activeProjectId = ref<number | null>(null)
+  const catalogLoaded = ref(false)
   const catalogComplete = ref(false)
   const managementPending = ref(false)
   // Session-local exclusion of confirmed missing IDs fences reads that began
@@ -77,6 +79,14 @@ export const useProjectsStore = defineStore('projects', () => {
   let refreshRequest: { key: string; authorityKey: string; promise: Promise<boolean> } | null = null
   let loadedAuthorityKey: string | null = null
   let catalogGeneration = 0
+  const authStore = useAuthStore()
+  authStore.$subscribe(() => {
+    if (loadedAuthorityKey === null) return
+    const next = currentAuthorityKey(authStore)
+    if (next !== loadedAuthorityKey) {
+      clearCatalogue()
+    }
+  }, { flush: 'sync', detached: true })
 
   function isProjectDeleted(id: number): boolean { return removedIds.value.has(id) }
 
@@ -118,19 +128,20 @@ export const useProjectsStore = defineStore('projects', () => {
     error.value = null
     errorStatus.value = null
     catalogueLoaded.value = false
+    catalogLoaded.value = false
     catalogComplete.value = false
   }
 
   async function readCataloguePage(append = false): Promise<void> {
     const auth = useAuthStore()
-    if (!auth.ready || auth.clientMode !== 'desktop-catalogue' || loading.value || (append && nextCursor.value === null)) return
+    if (!auth.hasActiveSession || auth.clientMode !== 'desktop-catalogue' || loading.value || (append && nextCursor.value === null)) return
     const authorityKey = currentAuthorityKey(auth)
     const authorityChanged = loadedAuthorityKey !== null && loadedAuthorityKey !== authorityKey
     const identity = auth.csrfToken
     const generation = ++catalogueGeneration
     const current = () =>
       generation === catalogueGeneration &&
-      auth.ready &&
+      auth.hasActiveSession &&
       identity === auth.csrfToken &&
       currentAuthorityKey(auth) === authorityKey
     loading.value = true
@@ -159,7 +170,7 @@ export const useProjectsStore = defineStore('projects', () => {
       if (generation === catalogueGeneration) {
         const status = err instanceof ApiError ? err.status : null
         const authLost =
-          !auth.ready ||
+          !auth.hasActiveSession ||
           currentAuthorityKey(auth) !== authorityKey ||
           (status !== null && [401, 403, 404].includes(status))
         if (authLost) {
@@ -200,6 +211,7 @@ export const useProjectsStore = defineStore('projects', () => {
       totalEstimate.value = 0
       nextCursor.value = null
       activeProjectId.value = null
+      catalogLoaded.value = false
       catalogComplete.value = false
       loadedAuthorityKey = null
       loading.value = false
@@ -221,7 +233,7 @@ export const useProjectsStore = defineStore('projects', () => {
     const stillCurrent = () =>
       readGeneration === catalogGeneration &&
       currentAuthorityKey(auth) === authorityKey &&
-      (auth.mode !== 'server' || auth.ready)
+      (auth.mode !== 'server' || auth.hasActiveSession)
 
     const request: { key: string; authorityKey: string; promise: Promise<boolean> } = {
       key,
@@ -251,6 +263,7 @@ export const useProjectsStore = defineStore('projects', () => {
         // replace an already displayed catalog with a misleading first page.
         page = { ...page, items: rows }
         _ingestPage(page, false)
+        catalogLoaded.value = true
         catalogComplete.value = !activeOnly && page.next_cursor == null
         loadedAuthorityKey = authorityKey
         return true
@@ -259,12 +272,13 @@ export const useProjectsStore = defineStore('projects', () => {
           if (
             (err instanceof ApiError && [401, 403].includes(err.status)) ||
             currentAuthorityKey(auth) !== authorityKey ||
-            (auth.mode === 'server' && !auth.ready)
+            (auth.mode === 'server' && !auth.hasActiveSession)
           ) {
             items.value = []
             totalEstimate.value = 0
             nextCursor.value = null
             activeProjectId.value = null
+            catalogLoaded.value = false
             catalogComplete.value = false
             loadedAuthorityKey = null
           }
@@ -293,7 +307,9 @@ export const useProjectsStore = defineStore('projects', () => {
   async function loadMore(): Promise<void> {
     if (nextCursor.value === null || loading.value || managementPending.value) return
     const auth = useAuthStore()
+    if (auth.mode === 'server' && !auth.hasActiveSession) return
     const authorityKey = currentAuthorityKey(auth)
+    if (loadedAuthorityKey !== null && loadedAuthorityKey !== authorityKey) return
     const readGeneration = ++catalogGeneration
     const request = { key: `more:${nextCursor.value}`, authorityKey, promise: Promise.resolve(false) }
     request.promise = (async () => {
@@ -302,18 +318,30 @@ export const useProjectsStore = defineStore('projects', () => {
       try {
         const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT), after: String(nextCursor.value) })
         const page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
-        if (readGeneration !== catalogGeneration || currentAuthorityKey(auth) !== authorityKey) return false
+        if (
+          readGeneration !== catalogGeneration ||
+          currentAuthorityKey(auth) !== authorityKey ||
+          (auth.mode === 'server' && !auth.hasActiveSession)
+        ) {
+          return false
+        }
         _ingestPage(page, true)
+        catalogLoaded.value = true
         catalogComplete.value = page.next_cursor == null
         loadedAuthorityKey = authorityKey
         return true
       } catch (err) {
         if (readGeneration === catalogGeneration) {
-          if (err instanceof ApiError && [401, 403].includes(err.status)) {
+          if (
+            (err instanceof ApiError && [401, 403].includes(err.status)) ||
+            currentAuthorityKey(auth) !== authorityKey ||
+            (auth.mode === 'server' && !auth.hasActiveSession)
+          ) {
             items.value = []
             totalEstimate.value = 0
             nextCursor.value = null
             activeProjectId.value = null
+            catalogLoaded.value = false
             catalogComplete.value = false
             loadedAuthorityKey = null
           }
@@ -334,7 +362,7 @@ export const useProjectsStore = defineStore('projects', () => {
     if (auth.mode !== 'server') {
       throw new Error('Project creation is available only in server mode.')
     }
-    if (!auth.ready) {
+    if (!auth.hasActiveSession) {
       throw new Error('Sign in before creating a project.')
     }
     const name = input.name.trim()
@@ -369,7 +397,7 @@ export const useProjectsStore = defineStore('projects', () => {
       if (
         generation === catalogGeneration &&
         currentAuthorityKey(auth) === authorityKey &&
-        auth.ready &&
+        auth.hasActiveSession &&
         !isProjectDeleted(created.id)
       ) {
         const existed = items.value.some((project) => project.id === created.id)
@@ -382,6 +410,7 @@ export const useProjectsStore = defineStore('projects', () => {
         if (!existed) {
           totalEstimate.value = Math.max(items.value.length, totalEstimate.value + 1)
         }
+        catalogLoaded.value = true
         loadedAuthorityKey = authorityKey
       }
       return created
@@ -497,6 +526,7 @@ export const useProjectsStore = defineStore('projects', () => {
     errorStatus,
     activeProjectId,
     activeProject,
+    catalogLoaded,
     catalogComplete,
     managementPending,
     refresh,

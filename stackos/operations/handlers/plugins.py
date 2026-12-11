@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import ConfigDict
 
 from stackos.mcp.context import MCPContext, context_target
-from stackos.mcp.contract import MCPInput, WriteEnvelope
+from stackos.mcp.contract import ItemsEnvelope, MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.plugins import (
     CapabilityOut,
@@ -109,12 +109,26 @@ class ProviderDescribeInput(MCPInput):
     plugin_slug: str | None = None
 
 
+class PluginListOut(ItemsEnvelope[PluginOut]):
+    """Concrete items envelope for ``plugin.list``."""
+
+
+class CapabilityListOut(ItemsEnvelope[CapabilityOut]):
+    """Concrete items envelope for ``capability.list``."""
+
+
+class ProviderListOut(ItemsEnvelope[ProviderOut]):
+    """Concrete items envelope for ``provider.list``."""
+
+
 async def _plugin_list(
     inp: PluginListInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> list[PluginOut]:
-    return PluginRepository(context_target(ctx)).list_plugins(project_id=inp.project_id)
+) -> PluginListOut:
+    return PluginListOut(
+        items=PluginRepository(context_target(ctx)).list_plugins(project_id=inp.project_id)
+    )
 
 
 async def _plugin_enable(
@@ -173,10 +187,12 @@ async def _capability_list(
     inp: CapabilityListInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> list[CapabilityOut]:
-    return PluginRepository(context_target(ctx)).list_capabilities(
-        plugin_slug=inp.plugin_slug,
-        project_id=inp.project_id,
+) -> CapabilityListOut:
+    return CapabilityListOut(
+        items=PluginRepository(context_target(ctx)).list_capabilities(
+            plugin_slug=inp.plugin_slug,
+            project_id=inp.project_id,
+        )
     )
 
 
@@ -195,10 +211,12 @@ async def _provider_list(
     inp: ProviderListInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> list[ProviderOut]:
-    return PluginRepository(context_target(ctx)).list_providers(
-        plugin_slug=inp.plugin_slug,
-        project_id=inp.project_id,
+) -> ProviderListOut:
+    return ProviderListOut(
+        items=PluginRepository(context_target(ctx)).list_providers(
+            plugin_slug=inp.plugin_slug,
+            project_id=inp.project_id,
+        )
     )
 
 

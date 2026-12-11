@@ -14,10 +14,11 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 import typer
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, select
 from sqlmodel import Session, col
 
 from stackos.config import Settings, get_settings
+from stackos.db.json_expressions import json_text
 
 from .api_client import DaemonAPIError, _api_request, _echo_json
 from .app import app
@@ -92,7 +93,7 @@ def _offline_state(settings: Settings) -> tuple[dict[str, Any] | None, list[str]
             )
             tasks = session.execute(
                 select(col(TrackerTask.project_id), col(TrackerTask.key)).where(
-                    func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
+                    json_text(col(TrackerTask.metadata_json), "delivery", "status").in_(
                         ("queued", "running")
                     ),
                     col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),

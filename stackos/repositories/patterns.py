@@ -10,6 +10,7 @@ from typing import Any, Literal, NoReturn, cast
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import JSON, delete, func, literal, or_, update
+from sqlalchemy import cast as sa_cast
 from sqlalchemy import select as sa_select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -193,7 +194,12 @@ class PatternRepository(BaseRepository):
             col(Pattern.content_hash),
         )
         text_query = (query or "").strip()
-        tag_values = func.json_each(Pattern.tags_json).table_valued("value")
+        if self._s.connection().dialect.name == "postgresql":
+            tag_values = func.json_array_elements_text(
+                sa_cast(Pattern.tags_json, JSON)
+            ).table_valued("value")
+        else:
+            tag_values = func.json_each(Pattern.tags_json).table_valued("value")
         if text_query:
             statement = statement.where(
                 or_(

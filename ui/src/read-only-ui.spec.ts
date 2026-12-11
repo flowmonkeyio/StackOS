@@ -108,12 +108,12 @@ describe('restricted UI write contract', () => {
           expect(allowedOwners.has(file)).toBe(true)
           found.push(file)
           if (file === finance) {
-            expect(source).toContain("callOperation('plugin.enable', { project_id: id, plugin_slug: 'finance' })")
+            expect(source).toMatch(/callOperation(?:<[^\n]+>)?\('plugin\.enable', \{ project_id: id, plugin_slug: 'finance' \}\)/)
             expect(source).toContain('if (!pluginDisabled.value || enabling.value || loading.value) return')
             expect(source).not.toContain("'plugin.disable'")
           }
           if (file === AUTH_SETUP_STORE) {
-            expect(source).toContain("callOperation(enabled ? 'plugin.enable' : 'plugin.disable', {")
+            expect(source).toMatch(/callOperation(?:<[^\n]+>)?\(enabled \? 'plugin\.enable' : 'plugin\.disable', \{/)
             expect(source).not.toContain('config_json')
           }
         }

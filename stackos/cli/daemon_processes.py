@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from stackos.config import Settings, get_settings
+from stackos.logging import _open_private_log
 
 from .constants import _LOOPBACK_HOSTS
 
@@ -117,7 +118,14 @@ def _spawn_detached_daemon(
         env["STACKOS_LOG_LEVEL"] = log_level
     args = _daemon_args(host, port, log_level)
     try:
-        with log_path.open("ab", buffering=0) as log:
+        log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = _open_private_log(log_path, nonblock=False)
+        try:
+            log = os.fdopen(fd, "ab", buffering=0)
+        except BaseException:
+            os.close(fd)
+            raise
+        with log:
             process = subprocess.Popen(
                 args,
                 stdin=subprocess.DEVNULL,

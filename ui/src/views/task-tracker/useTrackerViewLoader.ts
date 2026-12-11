@@ -1,4 +1,5 @@
 import { ref, type Ref } from 'vue'
+import type { SchemaTrackerMetricDemand } from '@/api'
 import { ApiError } from '@/lib/client'
 import type { TrackerSnapshot } from '@/lib/task-tracker/types'
 import { patchUsageAfter, patchUsageSnapshot, usageCheckpoint, type UsageProjection } from '@/lib/usageUpdates'
@@ -13,10 +14,7 @@ export type TrackerLoadOptions = {
   metricsOnly?: boolean
 }
 
-export interface TrackerIndexMetricDemand {
-  task_keys: string[]
-  ticket_keys: string[]
-}
+export type TrackerIndexMetricDemand = Required<SchemaTrackerMetricDemand>
 
 interface LoadRequest {
   options: TrackerLoadOptions

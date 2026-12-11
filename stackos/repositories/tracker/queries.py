@@ -11,13 +11,14 @@ from typing import (
     overload,
 )
 
-from sqlalchemy import and_, false, func, or_, true
+from sqlalchemy import and_, false, or_, true
 from sqlalchemy import select as sa_select
 from sqlmodel import (
     col,
     select,
 )
 
+from stackos.db.json_expressions import json_is_object
 from stackos.db.models import (
     Project,
     RunPlan,
@@ -116,12 +117,14 @@ class TrackerQueryMixin:
         self, *, project_id: int | None = None, limit: int = 100, after_id: int | None = None
     ) -> ActiveTasksOut:
         """Bounded Home membership with the same batched facts as the task index."""
+        from stackos.repositories.project_access import project_owner_filter
         from stackos.repositories.projects import ProjectRepository
         from stackos.repositories.tracker.agent_stats import usage_read_token
 
         if project_id is not None:
             ProjectRepository(self._target).require_available(project_id)
-        read_token = usage_read_token(self._s, project_id)
+        owner_filter = project_owner_filter(self._target)
+        read_token = usage_read_token(self._target, project_id)
         rows = list(
             self._s.exec(
                 select(TrackerTask, Project)
@@ -134,8 +137,9 @@ class TrackerQueryMixin:
                     col(Project.id) == project_id
                     if project_id is not None
                     else col(Project.is_active).is_(True),
-                    func.json_type(Project.cleanup_json).is_(None)
-                    | (func.json_type(Project.cleanup_json) == "null"),
+                    owner_filter if owner_filter is not True else true(),
+                    col(Project.cleanup_json).is_(None)
+                    | ~json_is_object(self._s, Project.cleanup_json),
                 )
                 .order_by(col(TrackerTask.id))
                 .limit(limit + 1)
@@ -176,7 +180,7 @@ class TrackerQueryMixin:
     ) -> TrackerAgentStatsOut:
         self._require_project(project_id)
         return query_agent_stats(
-            self._s,
+            self._target,
             project_id=project_id,
             group_by=group_by,
             start_date=start_date,
@@ -194,7 +198,7 @@ class TrackerQueryMixin:
         timezone: str = "UTC",
     ) -> TrackerAgentStatsOut:
         return query_agent_stats(
-            self._s,
+            self._target,
             is_active=is_active,
             group_by=group_by,
             start_date=start_date,
@@ -204,10 +208,10 @@ class TrackerQueryMixin:
 
     def ticket_counts(self, *, project_id: int) -> TrackerTicketCountsOut:
         self._tracker_or_none(project_id=project_id)
-        return query_ticket_counts(self._s, project_id=project_id)
+        return query_ticket_counts(self._target, project_id=project_id)
 
     def ticket_counts_all(self, *, is_active: bool | None = True) -> TrackerTicketCountsOut:
-        return query_ticket_counts(self._s, is_active=is_active)
+        return query_ticket_counts(self._target, is_active=is_active)
 
     def status(self, *, project_id: int) -> TrackerStatusOut:
         tracker = self._tracker_or_none(project_id=project_id)

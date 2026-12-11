@@ -13,7 +13,6 @@ from pydantic import ValidationError as PydanticValidationError
 from stackos.api.deps import get_execution_context, get_operation_registry, get_settings
 from stackos.config import Settings
 from stackos.execution_context import ExecutionContext
-from stackos.logging import get_logger
 from stackos.operations.access_policy import OperationAccessEvaluator
 from stackos.operations.dispatcher import OperationDispatcher
 from stackos.operations.registry import OperationRegistry
@@ -170,13 +169,6 @@ async def call_operation(
         trusted_local_admin=trusted_local_admin,
         auth_scope=auth_scope,
     )
-    if result.duration_ms >= 100:
-        get_logger("stackos.api.operations").warning(
-            "operation.request.slow",
-            operation=operation_name,
-            duration_ms=result.duration_ms,
-            response_mode=(payload.arguments or {}).get("response_mode"),
-        )
     return JSONResponse(
         content=jsonable_encoder(result.payload),
         headers={

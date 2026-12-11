@@ -41,7 +41,7 @@ const isCatalogue = computed(() => Boolean(props.catalogueMode || props.readOnly
 const isServerMode = computed(() => auth.mode === 'server' || isCatalogue.value)
 const serverWorkEnabled = computed(() => !isReadOnly.value && isServerMode.value)
 const sessionIdentity = JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken])
-const currentSessionKey = computed(() => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.ready]))
+const currentSessionKey = computed(() => JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken, auth.hasActiveSession]))
 const route = useRoute()
 const router = useRouter()
 const { projectId } = useProjectRouteScope(route)
@@ -51,7 +51,7 @@ let alive = true
 
 function currentScope(): boolean {
   return alive && projectId.value === viewProjectId && route.path === viewPath
-    && (!isServerMode.value || (auth.ready && JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken]) === sessionIdentity))
+    && (!isServerMode.value || (auth.hasActiveSession && JSON.stringify([auth.environmentId, auth.userId, auth.csrfToken]) === sessionIdentity))
 }
 
 const mapTaskStorageKey = `stackos:work-map-task:${projectId.value}`

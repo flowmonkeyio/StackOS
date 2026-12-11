@@ -20,6 +20,7 @@ from stackos.db.models import (
     TrackerTask,
     TrackerTicket,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.host_mcp import service as host_service
 from stackos.host_mcp.result import normalize_model_observation, usage_snapshot
 from stackos.host_mcp.service import ProvisionalUsage, active_execution, provisional_usage
@@ -41,7 +42,9 @@ from stackos.repositories.tracker.schema import (
 from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
 
 
-def usage_read_token(session: Session, project_id: int | None) -> str | None:
+def usage_read_token(
+    session_or_ctx: Session | ExecutionContext, project_id: int | None
+) -> str | None:
     """Equality fence for Home reads and the stream's initial baseline only.
 
     Keep the existing durable event position (including non-reused project
@@ -53,9 +56,11 @@ def usage_read_token(session: Session, project_id: int | None) -> str | None:
     from stackos.repositories.base import NotFoundError
     from stackos.repositories.project_access import project_owner_filter
 
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     live = host_service.usage_executions(project_id)
     try:
-        position = ContextRepository(session).event_position(project_id=project_id)
+        position = ContextRepository(target).event_position(project_id=project_id)
     except NotFoundError:
         # The pure aggregate also serves deleted-source reconciliation. Its
         # existing empty result is useful, but cannot acknowledge a live scope.
@@ -75,7 +80,7 @@ def usage_read_token(session: Session, project_id: int | None) -> str | None:
         )
         .where(
             col(Project.id) == project_id if project_id is not None else true(),
-            project_owner_filter(session),
+            project_owner_filter(target),
         )
         .order_by(col(Project.id))
     ).all()
@@ -1329,7 +1334,7 @@ def _group_rows(
 
 
 def query_agent_stats(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     *,
     project_id: int | None = None,
     is_active: bool | None = None,
@@ -1338,7 +1343,14 @@ def query_agent_stats(
     end_date: date | None = None,
     timezone: str = "UTC",
 ) -> TrackerAgentStatsOut:
-    read_token = usage_read_token(session, project_id)
+    from stackos.repositories.project_access import project_owner_filter, require_project
+
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
+    owner_filter = project_owner_filter(target)
+    if project_id is not None and owner_filter is not True:
+        require_project(target, project_id)
+    read_token = usage_read_token(target, project_id)
     zone = stats_timezone(start_date, end_date, timezone)
     if group_by not in ("agent", "model", "agent_model"):
         raise ValueError("group_by must be agent, model or agent_model")
@@ -1363,6 +1375,8 @@ def query_agent_stats(
         .where(col(TaskTracker.key) == DEFAULT_TRACKER_KEY)
         .where(col(table.inventory) == "usage")
     )
+    if owner_filter is not True:
+        statement = statement.where(owner_filter)
     if project_id is not None:
         statement = statement.where(col(TrackerTicket.project_id) == project_id)
     if is_active is not None:

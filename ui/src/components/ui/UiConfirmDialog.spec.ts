@@ -8,7 +8,7 @@ afterEach(() => { wrapper?.unmount(); wrapper = undefined })
 function dialog() { return new DOMWrapper(document.querySelector<HTMLElement>('[role="dialog"]')!) }
 
 describe('UiConfirmDialog', () => {
-  it('contains focus when the active confirmation action becomes disabled, including outside Tab recovery', async () => {
+  it('retains focus on the active confirmation action while loading and recovers outside Tab into the dialog', async () => {
     wrapper = mount(defineComponent({
       components: { UiConfirmDialog },
       setup: () => ({ open: ref(false), pending: ref(false) }),
@@ -19,16 +19,17 @@ describe('UiConfirmDialog', () => {
     const frame = dialog()
     const confirm = frame.get<HTMLButtonElement>('.ui-dialog__footer button:last-child').element
     confirm.focus(); confirm.click(); await flushPromises()
-    expect(confirm.disabled).toBe(true)
-    expect(document.activeElement).toBe(frame.element)
+    expect(confirm.disabled).toBe(false)
+    expect(confirm.getAttribute('aria-disabled')).toBe('true')
+    expect(confirm.getAttribute('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(confirm)
     const close = frame.get('[aria-label="Close dialog"]').element
     for (const shiftKey of [false, true]) {
-      // Native browsers can move focus to BODY when a focused action disables.
       opener.focus()
       const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
       window.dispatchEvent(tab)
       expect(tab.defaultPrevented).toBe(true)
-      expect(document.activeElement).toBe(close)
+      expect(document.activeElement).toBe(shiftKey ? confirm : close)
     }
     await frame.get('[aria-label="Close dialog"]').trigger('click')
     await flushPromises()
@@ -64,7 +65,8 @@ describe('UiConfirmDialog', () => {
     wrapper = mount(UiConfirmDialog, { props: { modelValue: true, title: 'Confirm', description: 'Explanation', loading: true } })
     await nextTick()
     const actions = dialog().findAll('.ui-dialog__footer button')
-    expect(actions.every(button => button.attributes('disabled') !== undefined)).toBe(true)
+    expect(actions[0]!.attributes('disabled')).toBeDefined()
+    expect(actions[1]!.attributes('aria-disabled')).toBe('true')
     expect(actions[1]!.attributes('aria-busy')).toBe('true')
     for (const action of actions) await action.trigger('click')
     expect(wrapper.emitted('confirm')).toBeUndefined()

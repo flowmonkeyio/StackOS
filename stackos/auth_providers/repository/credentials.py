@@ -712,6 +712,8 @@ class CredentialStorageMixin:
         credential.status = "revoked"
         if provider_key == "cfobooth":
             self._invalidate_cfobooth_identity(credential)
+        if row.id is not None:
+            IntegrationCredentialRepository(self._target).remove(int(row.id), commit=False)
         credential.revoked_at = now
         credential.expires_at = None
         credential.integration_credential_id = None
@@ -736,8 +738,6 @@ class CredentialStorageMixin:
                 application = self._s.get(TelegramApplication, 1)
                 if application is not None:
                     self._s.delete(application)
-        if row.id is not None:
-            IntegrationCredentialRepository(self._target).remove(int(row.id), commit=False)
         try:
             self._s.commit()
         except IntegrityError as exc:

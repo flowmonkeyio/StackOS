@@ -265,34 +265,38 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
           <div class="agent-columns bg-bg-surface-alt px-4 py-2 text-xs font-semibold uppercase text-fg-muted">
             <span>Agent</span><span>App</span>
           </div>
-          <button
+          <UiButton
             v-for="row in visible"
             :key="agentIdentity(row.source_ref)"
-            type="button"
-            class="agent-columns agent-row focus-ring w-full border-t border-subtle px-4 py-3 text-left"
+            variant="ghost"
+            block
+            align="start"
+            class="agent-row !h-auto !rounded-none border-t border-subtle px-4 py-3 text-left font-normal whitespace-normal"
             :class="{ 'agent-row--selected': selected && agentIdentity(selected.source_ref) === agentIdentity(row.source_ref) }"
             :aria-pressed="Boolean(selected && agentIdentity(selected.source_ref) === agentIdentity(row.source_ref))"
             :disabled="reading || saving || !ready"
             @click="select(row)"
           >
-            <span class="min-w-0"><span
-              class="block truncate font-semibold text-fg-strong"
-              :title="row.source_ref.native_name"
-            >{{ title(row.source_ref.native_name) }}</span><span
-              class="block truncate text-xs text-fg-muted"
-              :title="row.fields?.description ?? row.source_ref.source_path"
-            >{{ row.fields?.description ?? row.source_ref.source_path }}</span><span
-              v-for="(diagnostic, i) in row.diagnostics"
-              :key="i"
-              class="block text-xs text-warning-fg"
-            >{{ diagnostic.code }} {{ diagnostic.repair }}</span></span>
-            <span class="flex items-center gap-2 text-sm text-fg-default"><img
-              v-if="codexLogo"
-              :src="codexLogo"
-              alt=""
-              class="h-5 w-5 shrink-0"
-            >Codex</span>
-          </button>
+            <span class="agent-columns w-full">
+              <span class="min-w-0"><span
+                class="block truncate font-semibold text-fg-strong"
+                :title="row.source_ref.native_name"
+              >{{ title(row.source_ref.native_name) }}</span><span
+                class="block truncate text-xs text-fg-muted"
+                :title="row.fields?.description ?? row.source_ref.source_path"
+              >{{ row.fields?.description ?? row.source_ref.source_path }}</span><span
+                v-for="(diagnostic, i) in row.diagnostics"
+                :key="i"
+                class="block text-xs text-warning-fg"
+              >{{ diagnostic.code }} {{ diagnostic.repair }}</span></span>
+              <span class="flex items-center gap-2 text-sm text-fg-default"><img
+                v-if="codexLogo"
+                :src="codexLogo"
+                alt=""
+                class="h-5 w-5 shrink-0"
+              >Codex</span>
+            </span>
+          </UiButton>
         </div>
         <p
           v-else-if="projectDir && (loaded || !error)"
@@ -558,6 +562,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
 .agents-layout--editing { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); align-items: start; }
 .agent-columns { display: grid; grid-template-columns: minmax(0, 1fr) 80px; align-items: center; gap: 16px; }
 .agent-row { position: relative; background: var(--color-bg-surface); }
+.agent-row > :deep(.ui-button__label) { width: 100%; min-width: 0; }
 .agent-row:hover { background: var(--color-bg-surface-alt); }
 .agent-row--selected { background: var(--color-accent-primary-subtle); box-shadow: inset 4px 0 var(--color-accent-primary); }
 .agent-editor { margin-top: -12px; min-height: calc(100dvh - 136px); padding: 16px; border: 1px solid var(--color-border-default); border-radius: 8px; background: var(--color-bg-surface); min-width: 0; overflow-wrap: anywhere; }

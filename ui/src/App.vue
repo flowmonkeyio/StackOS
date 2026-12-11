@@ -166,7 +166,7 @@ async function signOut(): Promise<void> {
 </script>
 
 <template>
-  <SignInView v-if="auth.mode === 'server' && (!auth.ready || route.name === 'sign-in')" />
+  <SignInView v-if="auth.mode === 'server' && (!auth.hasActiveSession || route.name === 'sign-in')" />
   <div
     v-else
     class="flex min-h-screen flex-col bg-bg-app text-fg-default md:flex-row"
@@ -457,7 +457,7 @@ async function signOut(): Promise<void> {
       </ul>
 
       <div
-        v-if="!auth.ready && !isAuthErrorRoute"
+        v-if="!auth.hasActiveSession && !isAuthErrorRoute"
         class="mb-4 flex items-center gap-2.5 rounded-lg border border-warning-border bg-warning-subtle p-3 text-sm text-warning-fg"
         role="alert"
       >

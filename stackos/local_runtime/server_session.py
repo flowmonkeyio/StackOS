@@ -1448,17 +1448,10 @@ class ServerSession:
                         }
                     )
                 return safe({"items": items})
-            encoded: str | bytes
-            if name == "schedule.list":
-                # The registered dispatcher serializes list handlers as {items: [...]};
-                # validate the actual wire contract as well as its canonical row model.
-                if not isinstance(raw, dict) or set(raw) != {"items"}:
-                    raise ValueError
-                encoded = json.dumps(raw["items"])
-            else:
-                encoded = response.content
+            if name == "schedule.list" and (not isinstance(raw, dict) or set(raw) != {"items"}):
+                raise ValueError
             result = TypeAdapter(catalogue_schedule_spec(path).output_model).validate_json(
-                encoded, strict=True
+                response.content, strict=True
             )
             value = TypeAdapter(catalogue_schedule_spec(path).output_model).dump_python(
                 result, mode="json"
@@ -1478,13 +1471,7 @@ class ServerSession:
                         "include_shadowed": False,
                     }
                 )
-            rows = (
-                value
-                if name == "schedule.list"
-                else value["items"]
-                if name == "schedule.runs"
-                else []
-            )
+            rows = value["items"] if name in {"schedule.list", "schedule.runs"} else []
             if name in {"schedule.set", "schedule.toggle", "schedule.remove"}:
                 if value["project_id"] != args["project_id"]:
                     raise ValueError
@@ -1528,7 +1515,7 @@ class ServerSession:
                     row["execution_json"] = {
                         k: v for k, v in execution.items() if k in {"connection_id", "host_key"}
                     }
-            return safe({"items": value} if name == "schedule.list" else value)
+            return safe(value)
         except (ValueError, TypeError, KeyError, AttributeError):
             raise SessionFailure(503, "server_unavailable") from None
 

@@ -75,7 +75,12 @@ class NativeAgentRunner:
         return "unconfirmed"
 
     def __call__(
-        self, request: InvocationCommand | dict[str, Any], root: Path, binding: LocalBinding
+        self,
+        request: InvocationCommand | dict[str, Any],
+        root: Path,
+        binding: LocalBinding,
+        *,
+        on_spawned: Callable[[], None] | None = None,
     ) -> AgentRunResult:
         command = (
             request
@@ -125,6 +130,10 @@ class NativeAgentRunner:
             with self._stop_lock:
                 self._call = call
 
+        def process_started(_call: hosts.ActiveInvocation) -> None:
+            if on_spawned is not None:
+                on_spawned()
+
         result = hosts.run_agent(
             command.host_key,
             root,
@@ -155,6 +164,7 @@ class NativeAgentRunner:
             # process handle checks it again immediately before spawning.
             launch_allowed=launch_allowed,
             on_execution_change=execution_changed,
+            on_process_started=process_started if on_spawned is not None else None,
         )
         if result.ok and (
             not result.thread_id

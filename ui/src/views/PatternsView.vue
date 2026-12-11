@@ -273,15 +273,16 @@ onBeforeUnmount(() => {
         </UiPageHeader>
         <div class="flex flex-wrap items-center gap-2">
           <UiBadge>{{ detail.source_label }}</UiBadge>
-          <button
+          <UiButton
             v-for="tag in detail.tags"
             :key="tag"
-            type="button"
-            class="focus-ring rounded-xs bg-bg-sunken px-2 py-1 text-xs text-fg-default"
+            size="sm"
+            variant="ghost"
+            class="!h-auto rounded-xs bg-bg-sunken px-2 py-1 text-xs font-normal text-fg-default"
             @click="browseTag(tag)"
           >
             {{ tag }}
-          </button>
+          </UiButton>
           <span class="text-xs text-fg-muted">Updated {{ formatAbsoluteDateTime(detail.updated_at) }}</span>
         </div>
         <article
@@ -408,16 +409,17 @@ onBeforeUnmount(() => {
           </template>
           <template #cell:tags="{ row }">
             <div class="flex flex-wrap gap-1">
-              <button
+              <UiButton
                 v-for="tag in row.tags"
                 :key="tag"
-                type="button"
-                class="focus-ring max-w-40 truncate rounded-xs bg-bg-sunken px-2 py-1 text-xs"
+                size="sm"
+                variant="ghost"
+                class="!h-auto max-w-40 rounded-xs bg-bg-sunken px-2 py-1 text-xs font-normal text-fg-default"
                 :title="tag"
                 @click="addTag(tag)"
               >
-                {{ tag }}
-              </button>
+                <span class="block truncate">{{ tag }}</span>
+              </UiButton>
             </div>
           </template>
           <template #cell:updated_at="{ row }">

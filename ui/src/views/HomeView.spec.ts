@@ -476,7 +476,12 @@ it('shows an error callout with Retry instead of No projects yet when initial pr
 
 async function mountHome(server = false) {
   const pinia = createPinia()
-  if (server) { const auth = useAuthStore(pinia); auth.mode = 'server'; auth.state = {kind:'ready'} }
+  if (server) {
+    const auth = useAuthStore(pinia)
+    auth.mode = 'server'
+    auth.state = { kind: 'ready' }
+    useProjectsStore(pinia).catalogLoaded = true
+  }
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: HomeView }, { path: '/projects/:id/tasks', component: { template: '<div>Task graph</div>' } }, { path: '/projects/:id', component: { template: '<p>Opened private project</p>' } }],
