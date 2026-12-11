@@ -20,6 +20,7 @@ from sqlmodel import Session, col, or_, select
 
 from stackos.db.models import AgentSession, LocalRuntimeConnection, Project, WorkspaceBinding
 from stackos.execution_context import ExecutionContext
+from stackos.logging import get_logger
 from stackos.repositories.base import BaseRepository, Envelope, NotFoundError, ValidationError
 from stackos.repositories.project_access import (
     project_owner_filter,
@@ -66,6 +67,7 @@ from stackos.workspace_identity import (
 )
 
 RUNTIME_CREDENTIAL_PREFIX = "stackos_runtime_"
+_log = get_logger("stackos.local_runtime")
 
 
 class LocalRuntimeConnectionRepository(BaseRepository):
@@ -97,7 +99,14 @@ class LocalRuntimeConnectionRepository(BaseRepository):
             raise NotFoundError("connection not found")
         self._s.add(row)
         self._s.commit()
-        return self.public(row) | {"credential": credential}
+        public = self.public(row)
+        _log.info(
+            "local_runtime.connection.authorized",
+            project_id=row.project_id,
+            connection_id=row.id,
+            status=public["status"],
+        )
+        return public | {"credential": credential}
 
     def owned(self, project_id: int, connection_id: str) -> LocalRuntimeConnection:
         require_project(self._target, project_id)
@@ -143,11 +152,20 @@ class LocalRuntimeConnectionRepository(BaseRepository):
 
     def revoke(self, project_id: int, connection_id: str) -> dict[str, Any]:
         row = self.owned(project_id, connection_id)
-        if row.revoked_at is None:
+        revoked_now = row.revoked_at is None
+        if revoked_now:
             row.revoked_at = _utcnow()
             self._s.add(row)
             self._s.commit()
-        return self.public(row)
+        public = self.public(row)
+        if revoked_now:
+            _log.info(
+                "local_runtime.connection.revoked",
+                project_id=row.project_id,
+                connection_id=row.id,
+                status=public["status"],
+            )
+        return public
 
     def list_rows(self, project_id: int) -> list[LocalRuntimeConnection]:
         require_project(self._target, project_id)

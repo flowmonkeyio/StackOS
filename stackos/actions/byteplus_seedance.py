@@ -13,6 +13,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.media_artifacts import (
     artifact_path,
@@ -287,7 +288,7 @@ class BytePlusSeedanceVideoActionConnector:
                         asset_dir,
                         str(ref),
                         label="input_image_refs",
-                        session=request.target,
+                        session=request_target(request),
                         project_id=request.project_id,
                     )
                     for ref in refs
@@ -404,7 +405,7 @@ class BytePlusSeedanceVideoActionConnector:
                     asset_dir,
                     str(ref),
                     label="input_image_refs",
-                    session=request.target,
+                    session=request_target(request),
                     project_id=request.project_id,
                 )
                 for ref in refs

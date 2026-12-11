@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -50,12 +50,15 @@ from stackos.host_mcp.service import (
     uncheckpointed_invocations,
 )
 from stackos.host_mcp.toml_config import read_mcp_config_ref
+from stackos.logging import get_logger
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 from stackos.repositories.run_plans import RunPlanRepository
 from stackos.repositories.tracker import TrackerRepository
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 from stackos.task_candidates import archive_candidate
+
+_log = get_logger("stackos.delivery.upgrade")
 
 
 def upgrade_checkpoint(task: TrackerTask, handoff_id: str | None) -> dict[str, Any] | None:
@@ -585,6 +588,24 @@ def prepare_managed_upgrade(
         row.updated_at = datetime.now(UTC).replace(tzinfo=None)
         session.add(row)
         session.commit()
+        project_ids = sorted({ref["project_id"] for ref in refs})
+        project_id_val = project_ids[0] if len(project_ids) == 1 else None
+        if held:
+            _log.warning(
+                "managed_upgrade.prepared",
+                upgrade_id=upgrade_id,
+                project_id=project_id_val,
+                checkpoint_count=len(refs),
+                outcome="held",
+            )
+        else:
+            _log.info(
+                "managed_upgrade.prepared",
+                upgrade_id=upgrade_id,
+                project_id=project_id_val,
+                checkpoint_count=len(refs),
+                outcome="quiesced",
+            )
         result = ManagedUpgradeRepository(target).status(upgrade_id)
         if held:
             checkpoint_issues: list[dict[str, Any]] = []
@@ -1032,6 +1053,24 @@ def finish_managed_upgrade(
             row.updated_at = datetime.now(UTC).replace(tzinfo=None)
             session.add(row)
             session.commit()
+            refs_list = (
+                row.checkpoint_refs_json if isinstance(row.checkpoint_refs_json, list) else []
+            )
+            project_ids = sorted(
+                {
+                    ref["project_id"]
+                    for ref in refs_list
+                    if isinstance(ref, Mapping) and isinstance(ref.get("project_id"), int)
+                }
+            )
+            project_id_val = project_ids[0] if len(project_ids) == 1 else None
+            _log.info(
+                "managed_upgrade.finished",
+                upgrade_id=upgrade_id,
+                project_id=project_id_val,
+                checkpoint_count=len(refs_list),
+                outcome=row.status,
+            )
     drain_requester = resolve_seam(
         request_delivery_drain, "_request_delivery_drain", "request_delivery_drain"
     )

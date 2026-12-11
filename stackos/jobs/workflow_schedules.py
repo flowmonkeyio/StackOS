@@ -157,9 +157,10 @@ class WorkflowScheduleRuntime:
 
     def connect(self, *, connection_id: str | None = None) -> object:
         # The newest main-process stream owns presence. Superseded cleanup is inert.
+        was_connected = connection_id in self.connections
         previous = self.connections.get(connection_id)
         if previous is not None:
-            self.disconnect(previous)
+            self._disconnect_internal(previous, emit_log=False)
         connection = self.connections[connection_id] = object()
         with self.session_factory() as session:
             sys_ctx = self._bind_system(session, purpose="schedule_connect")
@@ -173,15 +174,32 @@ class WorkflowScheduleRuntime:
                 for row in rows:
                     if (row.execution_json or {}).get("connection_id") == connection_id:
                         self._arm(row)
+                if not was_connected:
+                    _log.info(
+                        "schedule.availability.changed",
+                        connected=True,
+                        scheduled_jobs=len(self.registrations),
+                        **({"connection_id": connection_id} if connection_id is not None else {}),
+                    )
         return connection
 
     def disconnect(self, connection: object) -> None:
+        self._disconnect_internal(connection, emit_log=True)
+
+    def _disconnect_internal(self, connection: object, *, emit_log: bool) -> None:
         for key, current in list(self.connections.items()):
             if connection is current:
                 del self.connections[key]
                 for row_id, registration in list(self.registrations.items()):
                     if registration.connection is connection:
                         self._remove(row_id)
+                if emit_log:
+                    _log.info(
+                        "schedule.availability.changed",
+                        connected=False,
+                        scheduled_jobs=len(self.registrations),
+                        **({"connection_id": key} if key is not None else {}),
+                    )
 
     def _remove(self, row_id: int) -> None:
         self.registrations.pop(row_id, None)
@@ -298,6 +316,7 @@ class WorkflowScheduleRuntime:
         launch_ctx: ExecutionContext | None = None
         handoffs: list[Any] = []
         persisted = False
+        launch_started = time.perf_counter()
 
         def execution_session() -> Session:
             session = self.session_factory()
@@ -352,6 +371,12 @@ class WorkflowScheduleRuntime:
                         return
                     if self._unfinished(session, current):
                         self._result(session, current, due, "overlap")
+                        _log.info(
+                            "schedule.launch.skipped_overlap",
+                            project_id=row.project_id,
+                            job_id=row_id,
+                            kind=current.kind,
+                        )
                         return
                     connection_id = (current.execution_json or {}).get("connection_id")
                     connection: LocalRuntimeConnection | None = None
@@ -360,15 +385,16 @@ class WorkflowScheduleRuntime:
 
                         project = session.get(Project, row.project_id)
                         if not connection_id:
+                            if project is not None and project.environment_id == server_env_id:
+                                self._result(session, current, due, "unavailable")
                             _log.warning(
                                 "schedule.launch.denied",
+                                job_id=row_id,
                                 schedule_id=row_id,
                                 project_id=row.project_id,
                                 connection_id=None,
                                 reason="missing_connection_id",
                             )
-                            if project is not None and project.environment_id == server_env_id:
-                                self._result(session, current, due, "unavailable")
                             return
                         connection = session.get(LocalRuntimeConnection, connection_id)
                         server = self.operation_services.get("settings")
@@ -382,14 +408,17 @@ class WorkflowScheduleRuntime:
                             or connection.environment_id != project.environment_id
                             or connection.environment_id != server_env_id
                         ):
+                            if project is not None and project.environment_id == server_env_id:
+                                self._result(session, current, due, "unavailable")
                             _log.warning(
                                 "schedule.launch.denied",
+                                job_id=row_id,
                                 schedule_id=row_id,
                                 project_id=row.project_id,
                                 connection_id=connection_id,
                                 reason="invalid_connection_or_owner",
                             )
-                            raise ValueError("Computer authorization unavailable")
+                            return
                         principal = UserPrincipal(
                             connection.owner_user_id, connection.environment_id
                         )
@@ -402,14 +431,16 @@ class WorkflowScheduleRuntime:
                         )
                         session_launch_ctx = launch_ctx.with_session(session)
                     elif connection_id:
+                        self._result(session, current, due, "unavailable")
                         _log.warning(
                             "schedule.launch.denied",
+                            job_id=row_id,
                             schedule_id=row_id,
                             project_id=row.project_id,
                             connection_id=connection_id,
                             reason="connection_requires_server",
                         )
-                        raise ValueError("Computer authorization unavailable")
+                        return
                     else:
                         launch_ctx = ExecutionContext.for_standalone(
                             trace_id=trace_id,
@@ -473,6 +504,15 @@ class WorkflowScheduleRuntime:
                 if server_env_id is not None and (principal is None or not connection_id):
                     # Hard fail-closed guard: server mode can never fall back to standalone host.
                     raise ValueError("Computer authorization unavailable")
+                launch_started = time.perf_counter()
+                _log.info(
+                    "schedule.launch.started",
+                    project_id=row.project_id,
+                    job_id=row_id,
+                    kind=row.kind,
+                    mode="connected" if connection_id else "local",
+                    **({"connection_id": connection_id} if connection_id else {}),
+                )
                 prompt = json.dumps(
                     {
                         **context,
@@ -611,6 +651,14 @@ class WorkflowScheduleRuntime:
                     if current is not None and current.last_request_id == request_id:
                         self._result(session, current, due, outcome)
                     persisted = True
+                    _log.info(
+                        "schedule.launch.completed",
+                        project_id=row.project_id,
+                        job_id=row_id,
+                        kind=row.kind,
+                        status=outcome,
+                        duration_ms=int((time.perf_counter() - launch_started) * 1000),
+                    )
             except Exception as error:
                 # Never retry. Preserve unobserved native exit / persistence failures as unresolved.
                 with execution_session() as session:
@@ -647,15 +695,22 @@ class WorkflowScheduleRuntime:
                     if server_env_id is not None:
                         proj = session.get(Project, row.project_id)
                         project_ok = proj is not None and proj.environment_id == server_env_id
+                    fail_status = "failed" if request_id else "unavailable"
                     if (
                         project_ok
                         and current is not None
                         and (request_id is None or current.last_request_id == request_id)
                     ):
-                        self._result(
-                            session, current, due, "failed" if request_id else "unavailable"
-                        )
+                        self._result(session, current, due, fail_status)
                     persisted = True
+                    _log.error(
+                        "schedule.launch.failed",
+                        project_id=row.project_id,
+                        job_id=row_id,
+                        kind=row.kind,
+                        status=fail_status,
+                        error_type=type(error).__name__,
+                    )
             if persisted:
                 for connection, call, handoff in handoffs:
                     if handoff.state == "completed" and call.finished:
@@ -720,4 +775,10 @@ class WorkflowScheduleRuntime:
                 with bind_execution_context(sys_ctx):
                     row = session.get(ScheduledJob, row_id)
                     if row is not None and self._current(row_id, registration) is not None:
+                        _log.warning(
+                            "schedule.launch.missed",
+                            project_id=row.project_id,
+                            job_id=row_id,
+                            kind=row.kind,
+                        )
                         self._arm(row)

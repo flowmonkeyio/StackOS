@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from stackos.config import Settings
 from stackos.execution_context import ExecutionContext, bind_execution_context
+from stackos.logging import get_logger
 
 from . import limits
 from .envelope import archive_header, encrypt_payload, fingerprint
@@ -58,6 +59,8 @@ KEY_EXCLUSIONS_FILE = "backup-key-exclusions.json"
 PRIVATE_PEM_BEGIN = b"-----BEGIN PRIVATE KEY-----"
 PRIVATE_PEM_END = b"-----END PRIVATE KEY-----"
 MAX_PRIVATE_PEM_BYTES = 8192
+
+_log = get_logger("stackos.backups")
 
 
 def load_policy(settings: Settings) -> BackupPolicy:
@@ -1043,9 +1046,31 @@ def run_due_backup(settings: Settings, *, now: datetime | None = None) -> dict[s
                         now=now,
                     )
                 except BackupError as exc:
+                    _log.error(
+                        "backup.scheduled.failed",
+                        error_type=type(exc).__name__,
+                        error_code=exc.code,
+                    )
                     return {"status": "failed", "error": exc.as_dict()}
+                _log.info(
+                    "backup.scheduled.completed",
+                    backup_id=str(result["sha256"])[:16],
+                    created=True,
+                    bytes=result["bytes"],
+                )
                 return {"status": "success", **result}
         except BackupError as exc:
             if exc.code == "backup_busy":
                 return {"status": "skipped", "reason": "busy"}
+            _log.error(
+                "backup.scheduled.failed",
+                error_type=type(exc).__name__,
+                error_code=exc.code,
+            )
+            raise
+        except Exception as exc:
+            _log.error(
+                "backup.scheduled.failed",
+                error_type=type(exc).__name__,
+            )
             raise

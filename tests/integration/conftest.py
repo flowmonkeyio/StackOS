@@ -31,6 +31,15 @@ def emitted_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
     """Use the daemon's actual processor chain and file sink, with isolated output."""
     root = logging.getLogger()
     previous_handlers, previous_level = list(root.handlers), root.level
+    managed_names = ("httpx", "httpcore", "uvicorn", "uvicorn.error", "uvicorn.access")
+    previous_managed = {
+        name: (
+            list(logging.getLogger(name).handlers),
+            logging.getLogger(name).level,
+            logging.getLogger(name).propagate,
+        )
+        for name in managed_names
+    }
     previous_config = structlog.get_config()
     monkeypatch.setattr(stackos_logging, "_configured", False)
     path = tmp_path / "diagnostics" / "daemon.log"
@@ -44,4 +53,9 @@ def emitted_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
             handler.close()
         root.handlers = previous_handlers
         root.setLevel(previous_level)
+        for name, (handlers, prev_level, prev_propagate) in previous_managed.items():
+            logger = logging.getLogger(name)
+            logger.handlers = handlers
+            logger.setLevel(prev_level)
+            logger.propagate = prev_propagate
         structlog.configure(**previous_config)

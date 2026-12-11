@@ -14,6 +14,7 @@ from stackos.actions.connectors import (
     ActionConnectorError,
     ActionConnectorRequest,
     ActionConnectorResult,
+    request_target,
 )
 from stackos.actions.media_artifacts import artifact_path
 from stackos.artifacts import redact_secrets
@@ -140,7 +141,7 @@ def _artifact_path(request: ActionConnectorRequest, artifact_ref: str) -> Path:
         root,
         artifact_ref,
         label="file.artifact_ref",
-        session=request.target,
+        session=request_target(request),
         project_id=request.project_id,
     )
 

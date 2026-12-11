@@ -44,6 +44,8 @@ from stackos.repositories.tracker import TrackerRepository
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 from stackos.task_capacity import DEFAULT_TASK_CAPACITY, MAX_TASK_CAPACITY
 
+_log = get_logger("stackos.delivery")
+
 
 def bound_session_factory(
     base_factory: Callable[[], Session],
@@ -273,6 +275,13 @@ def queue_delivery(
             task_key,
             **changes,
         )
+        _log.info(
+            "delivery.queued",
+            project_id=project_id,
+            task_id=task.id,
+            mode="connected" if remote else "local",
+            **({"connection_id": remote} if remote else {}),
+        )
         return updated, True
     except Exception:
         session.rollback()
@@ -391,6 +400,16 @@ def continue_delivery_task(
             runtime_continuation_event=event,
             handoff_id=uuid4().hex,
         )
+        _log.warning(
+            "delivery.stopped",
+            project_id=task.project_id,
+            task_id=task.id,
+            run_id=state.get("controller_run_id"),
+            mode="connected" if state.get("connection_id") else "local",
+            outcome="stopped",
+            reason_code="continuation_held",
+            error_type=type(error).__name__,
+        )
         return
     handoff = uuid4().hex
     state.update(
@@ -435,6 +454,13 @@ def continue_delivery_task(
         save_evidence = resolve_seam(td._save_evidence, "_save_evidence")
         save_evidence(repo, task.project_id, intent["ticket_key"], evidence)
     session.commit()
+    _log.info(
+        "delivery.continued",
+        project_id=task.project_id,
+        task_id=task.id,
+        run_id=state.get("controller_run_id"),
+        continuation_event=event,
+    )
 
 
 def continue_delivery(*, session_factory: Callable[[], Session], scheduler: BaseScheduler) -> None:
@@ -787,6 +813,16 @@ def drain_delivery(*, session_factory: Callable[[], Session], scheduler: BaseSch
                             status="stopped",
                             reason=str(error),
                         )
+                        _log.error(
+                            "delivery.failed",
+                            project_id=project_id,
+                            task_id=task.id,
+                            run_id=state.get("controller_run_id"),
+                            mode="connected" if state.get("connection_id") else "local",
+                            outcome="failed",
+                            reason_code="scheduler_registration_failed",
+                            error_type=type(error).__name__,
+                        )
                     with suppress(JobLookupError):
                         scheduler.remove_job(state["job_ref"], jobstore="memory")
                 raise
@@ -922,6 +958,7 @@ def missed_delivery_job(
             if (task.metadata_json or {})["delivery"].get("continuation_intent"):
                 continue_task_fn(target, task, scheduler, event="missed_launch")
             else:
+                delivery_state = (task.metadata_json or {}).get("delivery", {})
                 td._update_delivery(
                     TrackerRepository(target),
                     task.project_id,
@@ -929,6 +966,15 @@ def missed_delivery_job(
                     slot_reserved=False,
                     status="stopped",
                     reason="Task job missed its launch window.",
+                )
+                _log.warning(
+                    "delivery.stopped",
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    run_id=delivery_state.get("controller_run_id"),
+                    mode="connected" if delivery_state.get("connection_id") else "local",
+                    outcome="stopped",
+                    reason_code="missed_launch",
                 )
     drain_requester = resolve_seam(
         request_delivery_drain, "_request_delivery_drain", "request_delivery_drain"

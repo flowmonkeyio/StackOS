@@ -12,6 +12,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.media_artifacts import (
     artifact_path,
@@ -244,7 +245,7 @@ class GoogleVeoVideoActionConnector:
                     asset_dir,
                     ref,
                     label=path_key,
-                    session=request.target,
+                    session=request_target(request),
                     project_id=request.project_id,
                 )
                 if (
@@ -326,7 +327,7 @@ class GoogleVeoVideoActionConnector:
                         asset_dir,
                         str(payload["input_image_ref"]),
                         label="input_image_ref",
-                        session=request.target,
+                        session=request_target(request),
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("input_image_ref"), str)
@@ -335,7 +336,7 @@ class GoogleVeoVideoActionConnector:
                         asset_dir,
                         str(payload["last_frame_ref"]),
                         label="last_frame_ref",
-                        session=request.target,
+                        session=request_target(request),
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("last_frame_ref"), str)

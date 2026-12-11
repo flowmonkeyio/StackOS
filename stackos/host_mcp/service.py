@@ -5,7 +5,6 @@ from __future__ import annotations
 import atexit
 import hashlib
 import json
-import logging
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
@@ -71,6 +70,9 @@ from stackos.host_mcp.subscription_antigravity import read_antigravity
 from stackos.host_mcp.subscription_claude import read_claude
 from stackos.host_mcp.subscription_codex import read_codex
 from stackos.host_mcp.subscription_grok import read_grok
+from stackos.logging import get_logger
+
+_log = get_logger(__name__)
 
 Action = Literal["inspect", "register", "repair", "remove"]
 if TYPE_CHECKING:
@@ -318,12 +320,18 @@ def _sample_invocations(now: datetime | None = None) -> None:
             try:
                 assert call.request_execution is not None
                 call.request_execution.renew(call)
-            except Exception:
+            except Exception as exc:
                 # Fence ownership loss before completion can cross this boundary.
                 call.cancelled.set()
                 call.process_control.cancelled.set()
                 stop = True
-                logging.getLogger(__name__).exception("Could not renew native request ownership")
+                _log.error(
+                    "host_mcp.request_ownership.renew_failed",
+                    project_id=call.scope.project_id,
+                    agent_request_id=call.scope.request_id,
+                    invocation_id=call.invocation_id,
+                    error_type=type(exc).__name__,
+                )
         if stop:
             # Native I/O must not hold the launch or registry lock.
             retire_invocation(call)
@@ -689,9 +697,15 @@ def _notify_execution(
     if callback is not None:
         try:
             callback(call, active)
-        except Exception:
+        except Exception as exc:
             # Observability must not change native execution/result semantics.
-            logging.getLogger(__name__).exception("Could not notify agent execution transition")
+            _log.error(
+                "host_mcp.execution_transition.notify_failed",
+                project_id=call.scope.project_id,
+                invocation_id=call.invocation_id,
+                active=active,
+                error_type=type(exc).__name__,
+            )
 
 
 class HostMcpAdapter(Protocol):

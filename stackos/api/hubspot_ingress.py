@@ -32,10 +32,32 @@ from stackos.communications import (
     process_inbound_event,
 )
 from stackos.db.models import Credential, CredentialAccount
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    resolve_session_and_context,
+)
+from stackos.logging import get_logger
 from stackos.repositories.provider_refs import ProviderObjectReferenceRepository
 
+_log = get_logger("stackos.ingress.hubspot")
 router = APIRouter(prefix="/api/v1/ingress/hubspot", tags=["hubspot-ingress"])
+
+
+def _reject_webhook(
+    reason_code: str,
+    *,
+    http_status: int,
+    detail: str,
+) -> NoReturn:
+    _log.warning(
+        "ingress.webhook.rejected",
+        provider="hubspot",
+        reason_code=reason_code,
+        http_status=http_status,
+    )
+    raise HTTPException(status_code=http_status, detail=detail)
+
 
 _MAX_BODY_BYTES = 1_000_000
 _MAX_BATCH_EVENTS = 100
@@ -117,56 +139,60 @@ async def ingest_hubspot_payload(
     agent requests; it never creates, selects, starts, or executes a run plan.
     """
 
-    _validate_content_length(content_length)
-    raw_body = await request.body()
-    if len(raw_body) > _MAX_BODY_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="HubSpot payload is too large",
-        )
-    if content_type is not None and "application/json" not in content_type.lower():
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="HubSpot payload must use application/json",
-        )
     scoped_ctx = ctx.with_scope(project_id=project_id)
-    profile = await _require_hubspot_profile(
-        scoped_ctx,
-        project_id=project_id,
-        profile_key=profile_key,
-    )
-    canonical_uri = _canonical_public_uri(
-        scoped_ctx,
-        project_id=project_id,
-        profile_key=profile_key,
-        request=request,
-    )
-    _verify_signature(
-        profile=profile,
-        raw_body=raw_body,
-        canonical_uri=canonical_uri,
-        signature_v3=signature_v3,
-        request_timestamp=request_timestamp,
-    )
-    payload = _parse_json_payload(raw_body)
-    if isinstance(payload, list):
-        return _store_subscription_batch(
+    with bind_execution_context(scoped_ctx):
+        _validate_content_length(content_length)
+        raw_body = await request.body()
+        if len(raw_body) > _MAX_BODY_BYTES:
+            _reject_webhook(
+                "payload_too_large",
+                http_status=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="HubSpot payload is too large",
+            )
+        if content_type is not None and "application/json" not in content_type.lower():
+            _reject_webhook(
+                "unsupported_media_type",
+                http_status=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="HubSpot payload must use application/json",
+            )
+        profile = await _require_hubspot_profile(
             scoped_ctx,
             project_id=project_id,
-            profile=profile,
-            payload=payload,
+            profile_key=profile_key,
         )
-    if isinstance(payload, dict):
-        return _store_workflow_action(
+        canonical_uri = _canonical_public_uri(
             scoped_ctx,
             project_id=project_id,
-            profile=profile,
-            payload=payload,
+            profile_key=profile_key,
+            request=request,
         )
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="HubSpot payload does not match its signature contract",
-    )
+        _verify_signature(
+            profile=profile,
+            raw_body=raw_body,
+            canonical_uri=canonical_uri,
+            signature_v3=signature_v3,
+            request_timestamp=request_timestamp,
+        )
+        payload = _parse_json_payload(raw_body)
+        if isinstance(payload, list):
+            return _store_subscription_batch(
+                scoped_ctx,
+                project_id=project_id,
+                profile=profile,
+                payload=payload,
+            )
+        if isinstance(payload, dict):
+            return _store_workflow_action(
+                scoped_ctx,
+                project_id=project_id,
+                profile=profile,
+                payload=payload,
+            )
+        _reject_webhook(
+            "invalid_payload",
+            http_status=status.HTTP_400_BAD_REQUEST,
+            detail="HubSpot payload does not match its signature contract",
+        )
 
 
 def _validate_content_length(value: str | None) -> None:
@@ -174,19 +200,22 @@ def _validate_content_length(value: str | None) -> None:
         return
     try:
         length = int(value)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+    except ValueError:
+        _reject_webhook(
+            "invalid_content_length",
+            http_status=status.HTTP_400_BAD_REQUEST,
             detail="HubSpot Content-Length is invalid",
-        ) from exc
+        )
     if length < 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+        _reject_webhook(
+            "invalid_content_length",
+            http_status=status.HTTP_400_BAD_REQUEST,
             detail="HubSpot Content-Length is invalid",
         )
     if length > _MAX_BODY_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        _reject_webhook(
+            "payload_too_large",
+            http_status=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="HubSpot payload is too large",
         )
 
@@ -261,9 +290,10 @@ async def _require_hubspot_profile(
     )
 
 
-def _invalid_ingress_target() -> NoReturn:
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
+def _invalid_ingress_target(reason_code: str = "invalid_target") -> NoReturn:
+    _reject_webhook(
+        reason_code,
+        http_status=status.HTTP_403_FORBIDDEN,
         detail="invalid HubSpot ingress target",
     )
 
@@ -316,25 +346,26 @@ def _verify_signature(
 ) -> None:
     if signature_v3:
         if not request_timestamp:
-            _invalid_signature()
+            _invalid_signature("missing_timestamp")
         try:
             timestamp_ms = int(request_timestamp)
         except (TypeError, ValueError):
-            _invalid_signature()
+            _invalid_signature("invalid_timestamp")
         if abs(int(time.time() * 1_000) - timestamp_ms) > _REPLAY_WINDOW_MS:
-            _invalid_signature()
+            _invalid_signature("timestamp_expired")
         if not verify_signature_v3(
             profile.client_secret, "POST", canonical_uri, request_timestamp, raw_body, signature_v3
         ):
-            _invalid_signature()
+            _invalid_signature("invalid_signature")
         return
-    _invalid_signature()
+    _invalid_signature("missing_signature")
     raise AssertionError("unreachable")
 
 
-def _invalid_signature() -> NoReturn:
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
+def _invalid_signature(reason_code: str = "invalid_signature") -> NoReturn:
+    _reject_webhook(
+        reason_code,
+        http_status=status.HTTP_403_FORBIDDEN,
         detail="invalid HubSpot signature",
     )
 
@@ -342,14 +373,16 @@ def _invalid_signature() -> NoReturn:
 def _parse_json_payload(raw_body: bytes) -> list[Any] | dict[str, Any]:
     try:
         parsed = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        _reject_webhook(
+            "invalid_json",
+            http_status=status.HTTP_400_BAD_REQUEST,
             detail="HubSpot payload must be valid JSON",
-        ) from exc
+        )
     if not isinstance(parsed, list | dict):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+        _reject_webhook(
+            "invalid_payload",
+            http_status=status.HTTP_400_BAD_REQUEST,
             detail="HubSpot payload must be an object or array",
         )
     return parsed
@@ -364,8 +397,9 @@ def _store_subscription_batch(
 ) -> dict[str, Any]:
     events = [_validated_subscription_event(item, profile=profile) for item in payload]
     if not events or len(events) > _MAX_BATCH_EVENTS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+        _reject_webhook(
+            "invalid_batch_size",
+            http_status=status.HTTP_400_BAD_REQUEST,
             detail="HubSpot webhook batch must contain 1 to 100 events",
         )
     outcomes = [
@@ -789,8 +823,9 @@ def _string_set(value: Any) -> set[str]:
 
 
 def _invalid_payload() -> NoReturn:
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
+    _reject_webhook(
+        "invalid_payload",
+        http_status=status.HTTP_400_BAD_REQUEST,
         detail="invalid HubSpot payload",
     )
 

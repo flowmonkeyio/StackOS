@@ -2528,22 +2528,27 @@ correlation (`trace_id`) from verified execution authority (`ExecutionActor`).
 - **Terminal structured events**:
   - `OperationDispatcher` emits one terminal `operation.dispatch` event per call
     (`operation`, `surface`, `outcome`: `ok | replayed | denied | failed | aborted`,
-    `duration_ms`, and `error_code`/`error_type` on failure). Unhandled handler
-    errors return `data={"operation": name, "error_type": type(exc).__name__}`
-    without exposing raw `str(exc)`.
-  - `MCPDispatcher._dispatch_operation` emits `mcp.dispatch.ok` matching legacy
-    tool dispatch.
+    `duration_ms`, and `error_code`/`error_type` on failure) across both MCP and
+    REST. Unhandled handler errors return
+    `data={"operation": name, "error_type": type(exc).__name__}` without
+    exposing raw `str(exc)`, and `MCPDispatcher` does not emit a duplicate
+    `mcp.dispatch.ok` for operation-backed tools or leak `str(exc)` on
+    unexpected tool errors.
   - Auth middleware and routes emit `auth.denied`, `auth.register`, `auth.login`,
-    `auth.refresh`, and `auth.logout` outcomes without emails, passwords,
-    cookies, or tokens.
+    `auth.verify`, `auth.callback`, `auth.recover`, `auth.resend`,
+    `auth.refresh`, `auth.logout`, `auth.password_reset`, and
+    `auth.oauth.callback` outcomes without emails, passwords, cookies, codes, or
+    tokens.
   - Managed file routes emit `files.upload.completed` / `files.upload.rejected`
     and `files.download.completed` / `files.download.rejected` with
-    `project_id`, `artifact_id`, `size_bytes`, and `duration_ms`.
-  - Local runtime workers emit `local_runtime.started`, `local_runtime.stopped`,
-    `local_runtime.worker.started`, `local_runtime.worker.fenced`,
-    `local_runtime.supervisor.fenced`, `local_runtime.invocation.launched`,
-    `local_runtime.invocation.reported`, and `local_runtime.invocation.failed`
-    under the shared exchange `trace_id`.
+    `project_id`, `artifact_id`, `record_id`, `size_bytes`, and `duration_ms`.
+  - Local runtime workers and exchange emit `local_runtime.started`,
+    `local_runtime.stopped`, `local_runtime.worker.started`,
+    `local_runtime.worker.retired`, `local_runtime.worker.fenced`,
+    `local_runtime.supervisor.fenced`, `local_runtime.invocation.started`,
+    `local_runtime.invocation.completed`, `local_runtime.invocation.failed`,
+    `local_runtime.connection.*`, and `local_runtime.exchange.*` under the
+    shared exchange `trace_id`.
   - Server schedule launches without a verified owned computer connection emit
     `schedule.launch.denied` and fail closed without falling back to standalone
     host execution.

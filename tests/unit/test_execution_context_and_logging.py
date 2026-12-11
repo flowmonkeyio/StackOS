@@ -100,6 +100,15 @@ def jsonl_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     """Capture actual structlog JSONL output to an isolated file sink."""
     root = logging.getLogger()
     previous_handlers, previous_level = list(root.handlers), root.level
+    managed_names = ("httpx", "httpcore", "uvicorn", "uvicorn.error", "uvicorn.access")
+    previous_managed = {
+        name: (
+            list(logging.getLogger(name).handlers),
+            logging.getLogger(name).level,
+            logging.getLogger(name).propagate,
+        )
+        for name in managed_names
+    }
     previous_config = structlog.get_config()
     monkeypatch.setattr(stackos_logging, "_configured", False)
     path = tmp_path / "logs" / "stackos.jsonl"
@@ -113,6 +122,11 @@ def jsonl_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
             handler.close()
         root.handlers = previous_handlers
         root.setLevel(previous_level)
+        for name, (handlers, prev_level, prev_propagate) in previous_managed.items():
+            logger = logging.getLogger(name)
+            logger.handlers = handlers
+            logger.setLevel(prev_level)
+            logger.propagate = prev_propagate
         structlog.configure(**previous_config)
 
 
@@ -120,9 +134,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.startswith("{")
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
 
 
@@ -2166,10 +2178,12 @@ def test_invocation_command_propagates_trace_id_through_outbound_worker_and_retr
     assert runner_trace == [origin_trace]
     assert seen_report_traces == [origin_trace, origin_trace]
     records = _read_jsonl(jsonl_log)
-    launched = [e for e in records if e.get("event") == "local_runtime.invocation.launched"]
-    reported_logs = [e for e in records if e.get("event") == "local_runtime.invocation.reported"]
-    assert launched and launched[-1]["trace_id"] == origin_trace
-    assert reported_logs and reported_logs[-1]["trace_id"] == origin_trace
+    started_logs = [e for e in records if e.get("event") == "local_runtime.invocation.started"]
+    completed_logs = [e for e in records if e.get("event") == "local_runtime.invocation.completed"]
+    assert started_logs and started_logs[-1]["trace_id"] == origin_trace
+    assert completed_logs and completed_logs[-1]["trace_id"] == origin_trace
+    assert completed_logs[-1]["state"] == "completed"
+    assert isinstance(completed_logs[-1]["duration_ms"], int)
 
 
 def test_mcp_bridge_propagates_trace_id_to_mcp_files_and_diagnostics(
@@ -3183,3 +3197,1282 @@ def test_outbound_worker_refuses_command_trace_id_containing_binding_credential(
     assert len(report_headers) == 1
     assert cred_secret not in report_headers[0]["x-trace-id"]
     assert report_headers[0]["x-trace-id"] == runner_trace[0]
+
+
+# ---------------------------------------------------------------------------
+# Phase F2: Pure JSONL Sink, Zero Exception/Traceback Leaks & Lifecycle Logs
+# ---------------------------------------------------------------------------
+
+
+def test_pure_jsonl_sink_formats_stdlib_and_structlog_exceptions_without_leaks(
+    jsonl_log: Path,
+) -> None:
+    """Every line written by stdlib logging or structlog is single-line JSON with zero leaks."""
+    ctx = ExecutionContext.for_verified_user(
+        user_id="user-f2",
+        environment_id="env-f2",
+        trace_id="stdlib-trace-f2-99",
+        surface="rest",
+        project_id=17,
+    )
+    with bind_execution_context(ctx):
+        logging.getLogger("uvicorn.error").error(
+            "boom", exc_info=RuntimeError("SECRET_DB_PASSWORD")
+        )
+        try:
+            raise ValueError("SECRET_AUTH_HEADER_LEAK")
+        except ValueError:
+            logging.getLogger("apscheduler.executors").exception("job crashed")
+        logging.getLogger("sqlalchemy.engine").warning("line-one\nline-two", stack_info=True)
+        get_logger("test.f2.structlog").error(
+            "structlog.boom", exc_info=KeyError("SECRET_STRUCTLOG_EXC")
+        )
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    for secret in (
+        "SECRET_DB_PASSWORD",
+        "SECRET_AUTH_HEADER_LEAK",
+        "SECRET_STRUCTLOG_EXC",
+        "Traceback (most recent call last)",
+        "Stack (most recent call last)",
+    ):
+        assert secret not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+    by_event = {rec["event"]: rec for rec in records}
+
+    boom = by_event["boom"]
+    assert boom["error_type"] == "RuntimeError"
+    assert boom["trace_id"] == "stdlib-trace-f2-99"
+    assert boom["actor_kind"] == "verified_user"
+    assert boom["project_id"] == 17
+    assert "exc_info" not in boom and "exception" not in boom and "stack_info" not in boom
+
+    crashed = by_event["job crashed"]
+    assert crashed["error_type"] == "ValueError"
+    assert crashed["trace_id"] == "stdlib-trace-f2-99"
+    assert "exc_info" not in crashed and "exception" not in crashed
+
+    multiline = by_event["line-one\nline-two"]
+    assert multiline["trace_id"] == "stdlib-trace-f2-99"
+    assert "stack_info" not in multiline and "stack" not in multiline
+
+    sl_boom = by_event["structlog.boom"]
+    assert sl_boom["error_type"] == "KeyError"
+    assert sl_boom["trace_id"] == "stdlib-trace-f2-99"
+    assert "exc_info" not in sl_boom and "exception" not in sl_boom
+
+
+@pytest.mark.asyncio
+async def test_mcp_dispatcher_hides_unexpected_error_and_avoids_duplicate_op_logs(
+    jsonl_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stackos.mcp import dispatcher as mcp_dispatcher_mod
+    from stackos.mcp.dispatcher import MCPDispatcher
+    from stackos.mcp.errors import JSONRPC_INTERNAL
+    from stackos.mcp.tool_registry import ToolRegistry, ToolSpec
+    from stackos.operations import dispatcher as op_dispatcher_mod
+
+    monkeypatch.setattr(mcp_dispatcher_mod, "check_call_grant", lambda *_a, **_k: None)
+    monkeypatch.setattr(op_dispatcher_mod, "check_call_grant", lambda *_a, **_k: None)
+
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+
+    secret_msg = "RAW_DB_DSN_SECRET_999"
+
+    async def boom_tool(_inp: _EchoIn, _ctx: Any, _emitter: Any) -> _EchoOut:
+        raise RuntimeError(secret_msg)
+
+    async def ok_op(inp: _EchoIn, _ctx: Any, _emitter: Any) -> _EchoOut:
+        return _EchoOut(value=inp.value)
+
+    op_registry = _make_test_registry(ok_op, name="test.echo")
+    tool_registry = ToolRegistry()
+    tool_registry.register(
+        ToolSpec(
+            name="direct.boom",
+            description="Explodes directly",
+            input_model=_EchoIn,
+            output_model=_EchoOut,
+            handler=boom_tool,
+            read_only=True,
+        )
+    )
+    tool_registry.register(
+        ToolSpec(
+            name="test.echo",
+            description="Operation-backed echo",
+            input_model=_EchoIn,
+            output_model=_EchoOut,
+            handler=ok_op,
+            read_only=True,
+            operation_name="test.echo",
+        )
+    )
+    dispatcher = MCPDispatcher(
+        tool_registry,
+        engine_resolver=lambda: engine,
+        operation_registry=op_registry,
+    )
+
+    with bind_execution_context(
+        ExecutionContext.for_standalone(trace_id="mcp-f2-trace-1", surface="mcp")
+    ):
+        err_res = await dispatcher.dispatch("direct.boom", {"value": "x"})
+        ok_res = await dispatcher.dispatch("test.echo", {"value": "hello"})
+
+    assert err_res.is_error is True
+    assert err_res.payload == {
+        "error": {
+            "code": JSONRPC_INTERNAL,
+            "message": "RepositoryError",
+            "data": {
+                "detail": "internal tool error",
+                "tool": "direct.boom",
+                "error_type": "RuntimeError",
+            },
+        }
+    }
+    assert secret_msg not in json.dumps(err_res.payload)
+    assert ok_res.is_error is False
+    assert ok_res.payload == {"value": "hello"}
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    assert secret_msg not in raw_text
+    assert "Traceback" not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+    unexpected = [r for r in records if r.get("event") == "mcp.dispatch.unexpected_error"]
+    assert len(unexpected) == 1
+    assert unexpected[0]["tool"] == "direct.boom"
+    assert unexpected[0]["error_type"] == "RuntimeError"
+    assert unexpected[0]["trace_id"] == "mcp-f2-trace-1"
+
+    op_dispatches = [
+        r
+        for r in records
+        if r.get("event") == "operation.dispatch" and r.get("operation") == "test.echo"
+    ]
+    assert len(op_dispatches) == 1
+    assert op_dispatches[0]["surface"] == "mcp"
+    assert op_dispatches[0]["outcome"] == "ok"
+    assert [r for r in records if r.get("event") == "mcp.dispatch.ok"] == []
+
+
+def test_rest_errors_avoid_duplicate_operation_logs_and_data_dumps(
+    jsonl_log: Path,
+) -> None:
+    from stackos.api.errors import register_error_handlers
+    from stackos.repositories.base import BudgetExceededError, ValidationError
+
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+
+    async def failing_op(_inp: _EchoIn, _ctx: Any, _emitter: Any) -> _EchoOut:
+        raise ValidationError("OP_SECRET_DETAIL_1", data={"leaked_field": "OP_SECRET_DATA_1"})
+
+    op_registry = _make_test_registry(failing_op, name="test.fail")
+    app = FastAPI()
+    app.add_middleware(RequestIdMiddleware)
+    register_error_handlers(app)
+
+    @app.post("/api/v1/operations/test.fail/call")
+    async def call_fail() -> dict[str, Any]:
+        with Session(engine) as session:
+            ctx = ExecutionContext.for_standalone(
+                trace_id=request_id_var.get(), surface="rest"
+            ).with_session(session)
+            with bind_execution_context(ctx):
+                res = await OperationDispatcher(op_registry).dispatch(
+                    "test.fail", {}, session=ctx, surface="rest", trusted_local_admin=True
+                )
+                return res.payload
+
+    @app.get("/api/v1/custom/budget")
+    async def fail_budget() -> dict[str, Any]:
+        raise BudgetExceededError(
+            "BUDGET_SECRET_DETAIL_2",
+            data={"secret_token": "BUDGET_SECRET_DATA_2"},
+        )
+
+    @app.get("/api/v1/custom/internal")
+    async def fail_internal() -> dict[str, Any]:
+        raise RepositoryError(
+            "INTERNAL_SECRET_DETAIL_3",
+            data={"secret_token": "INTERNAL_SECRET_DATA_3"},
+        )
+
+    with TestClient(app, base_url="http://127.0.0.1:18515") as client:
+        r1 = client.post(
+            "/api/v1/operations/test.fail/call", headers={"X-Trace-Id": "rest-op-trace-1"}
+        )
+        assert r1.status_code == 422
+        r2 = client.get("/api/v1/custom/budget", headers={"X-Trace-Id": "rest-budget-trace-2"})
+        assert r2.status_code == 402
+        r3 = client.get("/api/v1/custom/internal", headers={"X-Trace-Id": "rest-internal-trace-3"})
+        assert r3.status_code == 500
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    for forbidden in (
+        "OP_SECRET_DETAIL_1",
+        "OP_SECRET_DATA_1",
+        "BUDGET_SECRET_DETAIL_2",
+        "BUDGET_SECRET_DATA_2",
+        "INTERNAL_SECRET_DETAIL_3",
+        "INTERNAL_SECRET_DATA_3",
+    ):
+        assert forbidden not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+    op_events = [r for r in records if r.get("trace_id") == "rest-op-trace-1"]
+    assert [r["event"] for r in op_events] == ["operation.dispatch"]
+    assert op_events[0]["outcome"] == "failed"
+    assert op_events[0]["surface"] == "rest"
+
+    budget_events = [
+        r
+        for r in records
+        if r.get("event") == "repository.budget_exceeded"
+        and r.get("trace_id") == "rest-budget-trace-2"
+    ]
+    assert len(budget_events) == 1
+    assert budget_events[0]["error_type"] == "BudgetExceededError"
+    assert budget_events[0]["http_status"] == 402
+    assert "data" not in budget_events[0] and "detail" not in budget_events[0]
+
+    internal_events = [
+        r
+        for r in records
+        if r.get("event") == "repository.error.internal"
+        and r.get("trace_id") == "rest-internal-trace-3"
+    ]
+    assert len(internal_events) == 1
+    assert internal_events[0]["error_type"] == "RepositoryError"
+    assert internal_events[0]["http_status"] == 500
+    assert "data" not in internal_events[0] and "detail" not in internal_events[0]
+
+
+@pytest.mark.asyncio
+async def test_phase_f2_ingress_oauth_cleanup_and_exchange_lifecycle_logs(
+    tmp_path: Path,
+    jsonl_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stackos.communications.contracts import (
+        CommunicationDecision,
+        NormalizedInboundEvent,
+        NormalizedResourceWrite,
+    )
+    from stackos.communications.processor import process_inbound_event
+    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
+    from stackos.local_runtime.exchange import (
+        InvocationExchange,
+        InvocationReport,
+        NativeLaunch,
+        NativeResult,
+    )
+    from stackos.project_cleanup import ProjectCleanupService
+    from stackos.server import create_app
+
+    settings = Settings(
+        data_dir=tmp_path / "f2-data",
+        state_dir=tmp_path / "f2-state",
+        process_role="standalone",
+        host="127.0.0.1",
+        port=18520,
+    )
+    app = create_app(settings)
+
+    async def _explode_oauth(_self: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("SECRET_OAUTH_PROVIDER_BODY_XYZ")
+
+    monkeypatch.setattr(AuthRepository, "complete_oauth_callback", _explode_oauth)
+
+    with TestClient(app, base_url="http://127.0.0.1:18520") as client:
+        engine = app.state.engine
+
+        with Session(engine) as session:
+            proj = ProjectRepository(
+                ExecutionContext.for_standalone(
+                    trace_id="f2-setup-proj", surface="system"
+                ).with_session(session)
+            ).create(slug="f2-cleanup-proj", name="F2 Cleanup", domain="f2.test")
+            pid = proj.data.id
+
+        # 1. Slack webhook rejected (missing profile/signature) -> ingress.webhook.rejected
+        slack_resp = client.post(
+            f"/api/v1/ingress/slack/{pid}/default",
+            content=b"{}",
+            headers={"X-Trace-Id": "f2-slack-rej-1"},
+        )
+        assert slack_resp.status_code == 403
+
+        # 2. HubSpot webhook rejected (unsupported content-type) -> ingress.webhook.rejected
+        hs_resp = client.post(
+            f"/api/v1/ingress/hubspot/{pid}/default",
+            content=b"not-json",
+            headers={"Content-Type": "text/plain", "X-Trace-Id": "f2-hs-rej-1"},
+        )
+        assert hs_resp.status_code == 415
+
+        # 3. OAuth callback exception -> auth.oauth.callback warning with error_type, zero secret
+        oauth_resp = client.get(
+            "/api/v1/auth/oauth/callback?state=st-1&code=SECRET_OAUTH_CODE_123",
+            headers={"X-Trace-Id": "f2-oauth-cb-1"},
+            follow_redirects=False,
+        )
+        assert oauth_resp.status_code == 303
+
+        # 4. process_inbound_event -> ingress.event.processed
+
+        with Session(engine) as session:
+            wh_ctx = ExecutionContext.for_webhook_ingress(
+                provider="slack",
+                process_role="standalone",
+                trace_id="f2-inbound-proc-1",
+                project_id=pid,
+                session=session,
+            )
+            with bind_execution_context(wh_ctx):
+                process_inbound_event(
+                    wh_ctx,
+                    project_id=pid,
+                    event=NormalizedInboundEvent(
+                        provider_key="slack-bot",
+                        profile_key="default",
+                        event_key="evt-1",
+                        update_type="message",
+                        source_kind="slack-message",
+                        request_key="req-1",
+                        request_title="Hello",
+                        body_preview="hi",
+                        event=NormalizedResourceWrite(
+                            resource_key="communication-event",
+                            external_id="evt:1",
+                            title="Event",
+                            data_json={},
+                            provenance_json={"source": "test"},
+                        ),
+                    ),
+                    decision=CommunicationDecision(
+                        status="ignored",
+                        store=False,
+                        create_request=False,
+                    ),
+                )
+
+        # 5. Project cleanup -> project.cleanup.deleted with count & zero paths
+        project_dir = settings.data_dir / "projects" / str(pid)
+        project_dir.mkdir(parents=True, exist_ok=True)
+        secret_filename = "SECRET_LOCAL_FILENAME_DO_NOT_LOG.txt"
+        (project_dir / secret_filename).write_text("data", encoding="utf-8")
+
+        with Session(engine) as session:
+            clean_ctx = ExecutionContext.for_standalone(
+                trace_id="f2-cleanup-1",
+                surface="rest",
+                project_id=pid,
+                session=session,
+            )
+            with bind_execution_context(clean_ctx):
+                res = await ProjectCleanupService(clean_ctx, settings).delete(
+                    pid,
+                    confirmation={
+                        "permanent": True,
+                        "project_id": pid,
+                        "project_slug": "f2-cleanup-proj",
+                    },
+                )
+                assert res.status == "deleted"
+
+    # 6. LocalRuntimeConnection authorize/revoke + InvocationExchange transitions
+    srv_engine = _make_server_engine("env-ex")
+    with Session(srv_engine) as session:
+        user_ctx = ExecutionContext.for_verified_user(
+            user_id="u-ex",
+            environment_id="env-ex",
+            trace_id="f2-conn-trace-1",
+            surface="rest",
+            session=session,
+        )
+        with bind_execution_context(user_ctx):
+            p = ProjectRepository(user_ctx).create(slug="ex-proj", name="Ex", domain="ex.test")
+            conn_repo = LocalRuntimeConnectionRepository(user_ctx)
+            authorized = conn_repo.authorize(p.data.id, "https://srv.test")
+            conn_secret = authorized["credential"]
+            conn_id = authorized["connection_id"]
+            conn_row = conn_repo.owned(p.data.id, conn_id)
+
+            exchange = InvocationExchange()
+            # Idle poll must emit ZERO exchange logs.
+            assert exchange.poll(conn_row, None)["state"] == "idle"
+            call = ActiveInvocation(
+                invocation_id="inv-ex-1",
+                scope=AgentExecutionScope(
+                    project_id=p.data.id,
+                    task_key="t-1",
+                    ticket_key="tk-1",
+                    agent="delivery",
+                    attempt=1,
+                    phase="delivery",
+                ),
+                host_key="codex",
+                model="gpt-5",
+                started_at=datetime.now(UTC).isoformat(),
+            )
+            exchange.offer(
+                conn_row,
+                call,
+                NativeLaunch(instructions="i", prompt="p", output_schema={}),
+            )
+            polled = exchange.poll(conn_row, None)
+            assert polled["state"] == "launch"
+            # Missing invocation_id on dispatched handoff triggers uncertain ONCE (no spam).
+            assert exchange.poll(conn_row, None)["needs_attention"] is True
+            assert exchange.poll(conn_row, None)["needs_attention"] is True
+            exchange.report(
+                conn_row,
+                InvocationReport(
+                    invocation_id="inv-ex-1",
+                    attempt=1,
+                    state="completed",
+                    outcome=NativeResult(exit_code=0, result={"ok": True}),
+                ),
+            )
+            conn_repo.revoke(p.data.id, conn_id)
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    for secret in (
+        "SECRET_OAUTH_PROVIDER_BODY_XYZ",
+        "SECRET_OAUTH_CODE_123",
+        secret_filename,
+        str(project_dir),
+        conn_secret,
+    ):
+        assert secret not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+
+    slack_rej = [
+        r
+        for r in records
+        if r.get("event") == "ingress.webhook.rejected" and r.get("trace_id") == "f2-slack-rej-1"
+    ]
+    assert len(slack_rej) == 1
+    assert slack_rej[0]["provider"] == "slack"
+    assert slack_rej[0]["actor_kind"] == "webhook_ingress"
+    assert slack_rej[0]["http_status"] == 403
+
+    hs_rej = [
+        r
+        for r in records
+        if r.get("event") == "ingress.webhook.rejected" and r.get("trace_id") == "f2-hs-rej-1"
+    ]
+    assert len(hs_rej) == 1
+    assert hs_rej[0]["provider"] == "hubspot"
+    assert hs_rej[0]["actor_kind"] == "webhook_ingress"
+    assert hs_rej[0]["http_status"] == 415
+
+    oauth_ev = [
+        r
+        for r in records
+        if r.get("event") == "auth.oauth.callback" and r.get("trace_id") == "f2-oauth-cb-1"
+    ]
+    assert len(oauth_ev) == 1
+    assert oauth_ev[0]["outcome"] == "error"
+    assert oauth_ev[0]["error_type"] == "RuntimeError"
+
+    inbound_ev = [
+        r
+        for r in records
+        if r.get("event") == "ingress.event.processed" and r.get("trace_id") == "f2-inbound-proc-1"
+    ]
+    assert len(inbound_ev) == 1
+    assert inbound_ev[0]["provider_key"] == "slack-bot"
+    assert inbound_ev[0]["stored"] is False
+    assert inbound_ev[0]["actor_kind"] == "webhook_ingress"
+
+    cleanup_ev = [
+        r
+        for r in records
+        if r.get("event") == "project.cleanup.deleted" and r.get("trace_id") == "f2-cleanup-1"
+    ]
+    assert len(cleanup_ev) == 1
+    assert cleanup_ev[0]["deleted_files_count"] >= 1
+    assert cleanup_ev[0]["actor_kind"] == "standalone_admin"
+
+    conn_events = [r["event"] for r in records if r.get("trace_id") == "f2-conn-trace-1"]
+    assert "local_runtime.connection.authorized" in conn_events
+    assert "local_runtime.connection.revoked" in conn_events
+    assert conn_events.count("local_runtime.exchange.offered") == 1
+    assert conn_events.count("local_runtime.exchange.dispatched") == 1
+    assert conn_events.count("local_runtime.exchange.uncertain") == 1
+    assert conn_events.count("local_runtime.exchange.reported") == 1
+
+
+@pytest.mark.asyncio
+async def test_phase_f2_schedule_delivery_backup_and_background_lifecycle_logs(
+    tmp_path: Path,
+    jsonl_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stackos.actions.repository.background import BACKGROUND_ACTION_TASKS
+    from stackos.backups.models import BackupPolicy
+    from stackos.backups.service import run_due_backup, save_policy
+    from stackos.delivery.capacity import queue_delivery
+    from stackos.delivery.connected import mark_interrupted_connected_deliveries
+    from stackos.host_mcp.service import (
+        ActiveInvocation,
+        AgentExecutionScope,
+        _notify_execution,
+    )
+    from stackos.repositories.tracker import TrackerRepository
+
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+
+    # 1. Schedule availability + overlap + launch lifecycle logs
+    sched_settings = Settings(
+        data_dir=tmp_path / "sched-data",
+        state_dir=tmp_path / "sched-state",
+        process_role="standalone",
+    )
+    scheduler = build_scheduler(sched_settings, engine)
+    scheduler.start()
+    try:
+        with Session(engine) as session:
+            sa_ctx = ExecutionContext.for_standalone(
+                trace_id="f2-sched-setup", surface="system", session=session
+            )
+            proj = ProjectRepository(sa_ctx).create(
+                slug="sched-f2", name="Sched F2", domain="sched.test"
+            )
+            pid = proj.data.id
+            job = ScheduledJob(
+                project_id=pid,
+                name="nightly",
+                kind="workflow",
+                cron_expr="0 3 * * *",
+                timezone="UTC",
+                goal="check status",
+                enabled=True,
+                execution_json={},
+            )
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            job_id = job.id
+            assert job_id is not None
+
+        runtime = WorkflowScheduleRuntime(scheduler, lambda: Session(engine))
+        conn = runtime.connect()
+        runtime.disconnect(conn)
+
+        # Trigger _launch failure (no project_dir configured) -> schedule.launch.failed
+        with Session(engine) as session:
+            loaded_job = session.get(ScheduledJob, job_id)
+            assert loaded_job is not None
+            await runtime._launch(loaded_job, datetime.now(UTC), lambda: True)
+    finally:
+        scheduler.shutdown(wait=False)
+
+    # 2. Task delivery queue & interrupted fencing logs
+    with Session(engine) as session:
+        del_ctx = ExecutionContext.for_standalone(
+            trace_id="f2-delivery-trace-1",
+            surface="worker",
+            project_id=pid,
+            session=session,
+        )
+        with bind_execution_context(del_ctx):
+            tracker_repo = TrackerRepository(del_ctx)
+            created_task = tracker_repo.create_task(
+                project_id=pid,
+                key="f2-task-1",
+                title="F2 Task",
+            ).data
+            work_dir = tmp_path / "work-repo"
+            work_dir.mkdir()
+            queue_delivery(
+                del_ctx,
+                tracker_repo,
+                pid,
+                "f2-task-1",
+                status="queued",
+                admission_id="adm-f2",
+                slot_reserved=False,
+                project_dir=str(work_dir),
+                host_key="codex",
+                agents={},
+            )
+            # Mark a connected delivery task as running and fence it on startup.
+            t_conn = tracker_repo.create_task(
+                project_id=pid,
+                key="f2-conn-task",
+                title="Connected Task",
+            ).data
+            row_conn = session.get(TrackerTask, t_conn.task.id)
+            assert row_conn is not None
+            row_conn.metadata_json = {
+                "delivery": {"connection_id": "conn-f2-1", "status": "running"}
+            }
+            session.add(row_conn)
+            session.commit()
+            assert mark_interrupted_connected_deliveries(del_ctx) == 1
+            assert created_task.task.id is not None
+
+    # 3. Backup scheduled failure (enabled policy missing source files -> backup.scheduled.failed)
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    b_settings = Settings(
+        data_dir=tmp_path / "b-data",
+        state_dir=tmp_path / "b-state",
+        process_role="standalone",
+    )
+    b_settings.ensure_dirs()
+    pub_pem = (
+        X25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+    save_policy(
+        b_settings,
+        BackupPolicy(enabled=True, recipient_public_key=pub_pem, interval_hours=24, keep_last=2),
+    )
+    b_result = run_due_backup(b_settings, now=datetime.now(UTC))
+    assert b_result["status"] == "failed"
+
+    # 4. host_mcp _notify_execution and BackgroundActionTasks.start emit bounded error_type
+    with bind_execution_context(
+        ExecutionContext.for_standalone(trace_id="f2-bg-trace-1", surface="worker", project_id=pid)
+    ):
+        sample_call = ActiveInvocation(
+            invocation_id="inv-notify-1",
+            scope=AgentExecutionScope(
+                project_id=pid,
+                task_key="f2-task-1",
+                ticket_key="tk-1",
+                agent="delivery",
+            ),
+            host_key="codex",
+            model="gpt-5",
+            started_at=datetime.now(UTC).isoformat(),
+        )
+
+        def _bad_cb(_c: Any, _active: bool) -> None:
+            raise RuntimeError("SECRET_CALLBACK_FAILURE_XYZ")
+
+        _notify_execution(_bad_cb, sample_call, True)
+
+        async def _bad_bg(_report: Any) -> None:
+            raise ValueError("SECRET_BACKGROUND_ACTION_XYZ")
+
+        BACKGROUND_ACTION_TASKS.start(4242, _bad_bg)
+        await asyncio.sleep(0.05)
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    assert "SECRET_CALLBACK_FAILURE_XYZ" not in raw_text
+    assert "SECRET_BACKGROUND_ACTION_XYZ" not in raw_text
+    assert "Traceback" not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+    avail_events = [r for r in records if r.get("event") == "schedule.availability.changed"]
+    assert [e["connected"] for e in avail_events] == [True, False]
+    assert avail_events[0]["scheduled_jobs"] == 1
+    assert avail_events[1]["scheduled_jobs"] == 0
+
+    sched_failed = [r for r in records if r.get("event") == "schedule.launch.failed"]
+    assert len(sched_failed) == 1
+    assert sched_failed[0]["job_id"] == job_id
+    assert sched_failed[0]["project_id"] == pid
+
+    queued_ev = [
+        r
+        for r in records
+        if r.get("event") == "delivery.queued" and r.get("trace_id") == "f2-delivery-trace-1"
+    ]
+    assert len(queued_ev) == 1
+    assert queued_ev[0]["mode"] == "local"
+    assert queued_ev[0]["actor_kind"] == "standalone_admin"
+
+    fenced_ev = [
+        r
+        for r in records
+        if r.get("event") == "delivery.interrupted_fenced"
+        and r.get("trace_id") == "f2-delivery-trace-1"
+    ]
+    assert len(fenced_ev) == 1
+    assert fenced_ev[0]["fenced_count"] == 1
+
+    backup_failed = [r for r in records if r.get("event") == "backup.scheduled.failed"]
+    assert len(backup_failed) == 1
+    assert backup_failed[0]["error_type"] == "BackupError"
+
+    notify_failed = [
+        r for r in records if r.get("event") == "host_mcp.execution_transition.notify_failed"
+    ]
+    assert len(notify_failed) == 1
+    assert notify_failed[0]["error_type"] == "RuntimeError"
+    assert notify_failed[0]["trace_id"] == "f2-bg-trace-1"
+
+    bg_failed = [r for r in records if r.get("event") == "action.background.failed"]
+    assert len(bg_failed) == 1
+    assert bg_failed[0]["action_call_id"] == 4242
+    assert bg_failed[0]["error_type"] == "ValueError"
+    assert bg_failed[0]["trace_id"] == "f2-bg-trace-1"
+
+
+# ---------------------------------------------------------------------------
+# Phase F2 Audit Remediation Regression Tests (P0-1 through P2-10)
+# ---------------------------------------------------------------------------
+
+
+def test_phase_f2_uvicorn_routing_base_exception_sanitization_and_private_permissions(
+    jsonl_log: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify P0-1, P0-2, P1-4, and P1-6: uvicorn routing, BaseException scrubbing, 0o600/0o700."""
+    import stat
+
+    # P1-6: Log directory is 0o700 and log file is 0o600.
+    assert stat.S_IMODE(jsonl_log.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(jsonl_log.stat().st_mode) == 0o600
+
+    # P0-1: uvicorn/uvicorn.error propagate cleanly; uvicorn.access is silenced.
+    assert logging.getLogger("uvicorn").handlers == []
+    assert logging.getLogger("uvicorn").propagate is True
+    assert logging.getLogger("uvicorn.error").handlers == []
+    assert logging.getLogger("uvicorn.error").propagate is True
+    assert not any(
+        type(h).__name__ != "LogCaptureHandler"
+        for h in logging.getLogger("uvicorn.access").handlers
+    )
+    assert logging.getLogger("uvicorn.access").propagate is False
+    assert logging.getLogger("uvicorn.access").level == logging.CRITICAL
+
+    ctx = ExecutionContext.for_verified_user(
+        user_id="user-remed",
+        environment_id="env-remed",
+        trace_id="f2-remed-trace-1",
+        surface="rest",
+        project_id=23,
+    )
+    with bind_execution_context(ctx):
+        # P0-1 & P0-2: BaseException passed as stdlib msg with exc_info=True
+        logging.getLogger("uvicorn.error").error(
+            RuntimeError("SECRET_UVICORN_CRASH"), exc_info=True
+        )
+        # P0-1: uvicorn.access must never emit query strings
+        logging.getLogger("uvicorn.access").info(
+            "GET /api/v1/auth/oauth/callback?code=SECRET_ACCESS_QUERY_TOKEN"
+        )
+        # P0-2: BaseException passed as structlog event or kwarg
+        get_logger("test.f2.remed").error(KeyError("SECRET_STRUCTLOG_EVENT_EXC"))
+        get_logger("test.f2.remed").error("kwarg.exc", cause=ValueError("SECRET_KWARG_EXC"))
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    for secret in (
+        "SECRET_UVICORN_CRASH",
+        "SECRET_ACCESS_QUERY_TOKEN",
+        "SECRET_STRUCTLOG_EVENT_EXC",
+        "SECRET_KWARG_EXC",
+        "Traceback (most recent call last)",
+    ):
+        assert secret not in raw_text
+
+    # Every line is valid single-line JSON.
+    records = _read_jsonl(jsonl_log)
+    uvicorn_recs = [
+        r
+        for r in records
+        if r.get("event") == "RuntimeError" and r.get("trace_id") == "f2-remed-trace-1"
+    ]
+    assert len(uvicorn_recs) == 1
+    assert uvicorn_recs[0]["error_type"] == "RuntimeError"
+    assert "exc_info" not in uvicorn_recs[0] and "exception" not in uvicorn_recs[0]
+
+    event_exc_recs = [
+        r
+        for r in records
+        if r.get("event") == "KeyError" and r.get("trace_id") == "f2-remed-trace-1"
+    ]
+    assert len(event_exc_recs) == 1
+    assert event_exc_recs[0]["error_type"] == "KeyError"
+
+    kwarg_exc_recs = [r for r in records if r.get("event") == "kwarg.exc"]
+    assert len(kwarg_exc_recs) == 1
+    assert kwarg_exc_recs[0]["cause"] == "ValueError"
+    assert kwarg_exc_recs[0]["error_type"] == "ValueError"
+
+    # P1-4 & P0-1: cache_logger_on_first_use=False, case-insensitive level normalization,
+    # and configure_logging clears pre-existing handlers on uvicorn loggers.
+    early_log = get_logger("test.f2.reconfig")
+    reconfig_path = tmp_path / "reconfig-logs" / "stackos.jsonl"
+    reconfig_handlers: list[logging.Handler] = []
+    try:
+        for uvicorn_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+            logging.getLogger(uvicorn_name).addHandler(logging.StreamHandler())
+        monkeypatch.setattr(stackos_logging, "_configured", False)
+        stackos_logging.configure_logging(log_path=reconfig_path, level="info")
+        for uvicorn_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+            assert logging.getLogger(uvicorn_name).handlers == []
+        reconfig_handlers.extend(logging.getLogger().handlers)
+        early_log.debug("reconfig.hidden_at_info")
+        monkeypatch.setattr(stackos_logging, "_configured", False)
+        stackos_logging.configure_logging(log_path=reconfig_path, level="debug")
+        reconfig_handlers.extend(logging.getLogger().handlers)
+        early_log.debug("reconfig.visible_at_debug")
+    finally:
+        for handler in dict.fromkeys(reconfig_handlers):
+            logging.getLogger().removeHandler(handler)
+            handler.close()
+
+    assert stat.S_IMODE(reconfig_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(reconfig_path.stat().st_mode) == 0o600
+    reconfig_events = [r.get("event") for r in _read_jsonl(reconfig_path)]
+    assert "reconfig.hidden_at_info" not in reconfig_events
+    assert "reconfig.visible_at_debug" in reconfig_events
+
+
+@pytest.mark.asyncio
+async def test_phase_f2_mcp_dispatch_operation_hides_non_repository_exception_outside_handler(
+    jsonl_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify P0-2: MCPDispatcher._dispatch_operation contains non-RepositoryError exceptions."""
+    from stackos.mcp.dispatcher import MCPDispatcher
+    from stackos.mcp.errors import JSONRPC_INTERNAL
+    from stackos.mcp.tool_registry import ToolRegistry, ToolSpec
+    from stackos.operations.access_policy import OperationAccessEvaluator
+    from stackos.operations.dispatcher import OperationDispatcher as RealOperationDispatcher
+
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+
+    async def ok_op(inp: _EchoIn, _ctx: Any, _emitter: Any) -> _EchoOut:
+        return _EchoOut(value=inp.value)
+
+    op_registry = _make_test_registry(ok_op, name="test.echo")
+    tool_registry = ToolRegistry()
+    tool_registry.register(
+        ToolSpec(
+            name="test.echo",
+            description="Operation-backed echo",
+            input_model=_EchoIn,
+            output_model=_EchoOut,
+            handler=ok_op,
+            read_only=True,
+            operation_name="test.echo",
+        )
+    )
+    dispatcher = MCPDispatcher(
+        tool_registry,
+        engine_resolver=lambda: engine,
+        operation_registry=op_registry,
+    )
+
+    # Case A: Non-RepositoryError raised in preflight inside OperationDispatcher.dispatch
+    # (outside spec.handler). OperationDispatcher logs once and stamps _operation_dispatch_logged,
+    # so MCPDispatcher returns bounded JSONRPC_INTERNAL without double-logging.
+    preflight_secret = "SECRET_PREFLIGHT_LEAK_404"
+
+    def _boom_preflight(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError(preflight_secret)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperationAccessEvaluator, "preflight_raw_arguments", _boom_preflight)
+        with bind_execution_context(
+            ExecutionContext.for_standalone(trace_id="mcp-op-preflight-1", surface="mcp")
+        ):
+            res_a = await dispatcher.dispatch("test.echo", {"value": "x"})
+
+    assert res_a.is_error is True
+    assert res_a.payload == {
+        "error": {
+            "code": JSONRPC_INTERNAL,
+            "message": "RepositoryError",
+            "data": {
+                "detail": "internal tool error",
+                "tool": "test.echo",
+                "error_type": "RuntimeError",
+            },
+        }
+    }
+    assert preflight_secret not in json.dumps(res_a.payload)
+
+    # Case B: Non-RepositoryError raised before OperationDispatcher emits a terminal log.
+    unlogged_secret = "SECRET_UNLOGGED_DISPATCH_909"
+
+    async def _boom_dispatch(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError(unlogged_secret)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(RealOperationDispatcher, "dispatch", _boom_dispatch)
+        with bind_execution_context(
+            ExecutionContext.for_standalone(trace_id="mcp-op-unlogged-2", surface="mcp")
+        ):
+            res_b = await dispatcher.dispatch("test.echo", {"value": "x"})
+
+    assert res_b.is_error is True
+    assert res_b.payload == {
+        "error": {
+            "code": JSONRPC_INTERNAL,
+            "message": "RepositoryError",
+            "data": {
+                "detail": "internal tool error",
+                "tool": "test.echo",
+                "error_type": "ValueError",
+            },
+        }
+    }
+    assert unlogged_secret not in json.dumps(res_b.payload)
+
+    raw_text = jsonl_log.read_text(encoding="utf-8")
+    assert preflight_secret not in raw_text
+    assert unlogged_secret not in raw_text
+    assert "Traceback" not in raw_text
+
+    records = _read_jsonl(jsonl_log)
+    trace_a = [r for r in records if r.get("trace_id") == "mcp-op-preflight-1"]
+    assert [r["event"] for r in trace_a] == ["operation.dispatch"]
+    assert trace_a[0]["outcome"] == "failed"
+    assert trace_a[0]["error_type"] == "RuntimeError"
+
+    trace_b = [r for r in records if r.get("trace_id") == "mcp-op-unlogged-2"]
+    assert [r["event"] for r in trace_b] == ["mcp.dispatch.unexpected_error"]
+    assert trace_b[0]["tool"] == "test.echo"
+    assert trace_b[0]["operation"] == "test.echo"
+    assert trace_b[0]["error_type"] == "ValueError"
+
+
+def test_phase_f2_operation_dispatch_logged_dedupes_auth_routes_and_logs_pre_dispatcher_errors(
+    tmp_path: Path,
+    jsonl_log: Path,
+) -> None:
+    """Verify P1-5 & P2-10: exact _operation_dispatch_logged deduplication and file record_id."""
+    from stackos.server import create_app
+
+    settings = Settings(
+        data_dir=tmp_path / "f2-err-data",
+        state_dir=tmp_path / "f2-err-state",
+        process_role="standalone",
+        host="127.0.0.1",
+        port=18525,
+    )
+    app = create_app(settings)
+    base_url = "http://127.0.0.1:18525"
+
+    with TestClient(app, base_url=base_url) as client:
+        admin_token = settings.token_path.read_text(encoding="utf-8").strip()
+        admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+        # 1. auth_providers.py route calling OperationDispatcher -> ONLY operation.dispatch,
+        # NO duplicate repository.not_found.
+        r_auth = client.post(
+            "/api/v1/auth/accounts/unknown-provider-xyz/start",
+            json={},
+            headers={**admin_headers, "X-Trace-Id": "f2-auth-op-dedupe-1"},
+        )
+        assert r_auth.status_code == 404
+
+        # 2. Pre-dispatcher 404 on GET /api/v1/operations/{unknown} IS logged.
+        r_unknown = client.get(
+            "/api/v1/operations/nonexistent.operation.xyz",
+            headers={**admin_headers, "X-Trace-Id": "f2-pre-op-404"},
+        )
+        assert r_unknown.status_code == 404
+
+        # 3. Pre-dispatcher 403 on POST /api/v1/operations/plugin.enable/call
+        # (check_forbidden_arguments under ui-plugin-enable scope) IS logged.
+        ui_token_resp = client.get(
+            "/api/v1/auth/ui-token",
+            headers={"Origin": base_url},
+        )
+        assert ui_token_resp.status_code == 200, ui_token_resp.text
+        ui_token = ui_token_resp.json()["token"]
+        r_forbidden = client.post(
+            "/api/v1/operations/plugin.enable/call",
+            json={
+                "arguments": {
+                    "project_id": 1,
+                    "plugin_slug": "utils",
+                    "config_json": {"forbidden": True},
+                }
+            },
+            headers={
+                "Authorization": f"Bearer {ui_token}",
+                "Origin": base_url,
+                "X-Trace-Id": "f2-pre-op-403",
+            },
+        )
+        assert r_forbidden.status_code == 403
+
+        # 4. P2-10: files.download.rejected includes record_id matching files.download.completed.
+        r_file = client.get(
+            "/api/v1/projects/99999/files/artifact/777",
+            headers={**admin_headers, "X-Trace-Id": "f2-file-rej-record-id"},
+        )
+        assert r_file.status_code == 404
+
+    records = _read_jsonl(jsonl_log)
+
+    auth_events = [
+        r["event"]
+        for r in records
+        if r.get("trace_id") == "f2-auth-op-dedupe-1"
+        and r.get("event") not in {"http.request", "http.request.slow"}
+    ]
+    assert auth_events == ["operation.dispatch"]
+
+    pre_404 = [
+        r
+        for r in records
+        if r.get("trace_id") == "f2-pre-op-404" and r.get("event") == "repository.not_found"
+    ]
+    assert len(pre_404) == 1
+    assert pre_404[0]["http_status"] == 404
+    assert pre_404[0]["error_type"] == "NotFoundError"
+
+    pre_403 = [
+        r
+        for r in records
+        if r.get("trace_id") == "f2-pre-op-403" and r.get("event") == "repository.error.internal"
+    ]
+    assert len(pre_403) == 1
+    assert pre_403[0]["http_status"] == 403
+    assert pre_403[0]["error_type"] == "ToolNotGrantedError"
+
+    file_rej = [
+        r
+        for r in records
+        if r.get("trace_id") == "f2-file-rej-record-id"
+        and r.get("event") == "files.download.rejected"
+    ]
+    assert len(file_rej) == 1
+    assert file_rej[0]["record_id"] == 777
+    assert file_rej[0]["artifact_id"] == 777
+
+
+@pytest.mark.asyncio
+async def test_phase_f2_exchange_poll_binds_originating_trace_and_compat_seams(
+    jsonl_log: Path,
+) -> None:
+    """Verify P1-8 (handoff.trace_id across HTTP polls), P0-3 seams, and P1-7 schedule denial."""
+    from types import SimpleNamespace
+
+    from stackos.actions.connectors import request_target
+    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
+    from stackos.local_runtime.exchange import (
+        InvocationExchange,
+        InvocationReport,
+        NativeLaunch,
+        NativeResult,
+    )
+
+    srv_engine = _make_server_engine("env-remed-ex")
+    with Session(srv_engine) as session:
+        user_ctx = ExecutionContext.for_verified_user(
+            user_id="u-remed-ex",
+            environment_id="env-remed-ex",
+            trace_id="orig-handoff-trace-777",
+            surface="rest",
+            session=session,
+        )
+        # P0-3 seam 2: request_target supports SimpleNamespace(session=...) stubs
+        assert request_target(SimpleNamespace(session=session)) is session
+        assert request_target(SimpleNamespace(execution_context=user_ctx, session=session)) is (
+            user_ctx
+        )
+
+        with bind_execution_context(user_ctx):
+            proj = ProjectRepository(user_ctx).create(
+                slug="remed-ex-proj", name="Remed Ex", domain="remed-ex.test"
+            )
+            conn_repo = LocalRuntimeConnectionRepository(user_ctx)
+            authorized = conn_repo.authorize(proj.data.id, "https://srv.test")
+            conn_id = authorized["connection_id"]
+            conn_row = conn_repo.owned(proj.data.id, conn_id)
+
+            exchange = InvocationExchange()
+            call = ActiveInvocation(
+                invocation_id="inv-remed-1",
+                scope=AgentExecutionScope(
+                    project_id=proj.data.id,
+                    task_key="t-remed",
+                    ticket_key="tk-remed",
+                    agent="delivery",
+                    attempt=1,
+                    phase="delivery",
+                ),
+                host_key="codex",
+                model="gpt-5",
+                started_at=datetime.now(UTC).isoformat(),
+            )
+            handoff = exchange.offer(
+                conn_row,
+                call,
+                NativeLaunch(instructions="i", prompt="p", output_schema={}),
+            )
+            assert handoff.trace_id == "orig-handoff-trace-777"
+
+        # P1-8: Poll under a DIFFERENT HTTP poll ExecutionContext with throwaway trace_id.
+        poll_ctx = ExecutionContext.for_local_runtime(
+            user_id="u-remed-ex",
+            environment_id="env-remed-ex",
+            connection_id=conn_id,
+            trace_id="poll-http-throwaway-111",
+            surface="rest",
+            project_id=proj.data.id,
+        )
+        with bind_execution_context(poll_ctx):
+            polled = exchange.poll(conn_row, None)
+            assert polled["state"] == "launch"
+            assert polled["trace_id"] == "orig-handoff-trace-777"
+            assert current_execution_context() == poll_ctx
+            # Missing invocation_id on dispatched handoff triggers uncertain with originating trace.
+            uncertain_res = exchange.poll(conn_row, None)
+            assert uncertain_res["needs_attention"] is True
+            assert current_execution_context() == poll_ctx
+
+        # Report under a DIFFERENT HTTP report ExecutionContext.
+        report_ctx = ExecutionContext.for_local_runtime(
+            user_id="u-remed-ex",
+            environment_id="env-remed-ex",
+            connection_id=conn_id,
+            trace_id="report-http-throwaway-222",
+            surface="rest",
+            project_id=proj.data.id,
+        )
+        with bind_execution_context(report_ctx):
+            exchange.report(
+                conn_row,
+                InvocationReport(
+                    invocation_id="inv-remed-1",
+                    attempt=1,
+                    state="completed",
+                    outcome=NativeResult(exit_code=0, result={"ok": True}),
+                ),
+            )
+            assert current_execution_context() == report_ctx
+
+        # P0-3 seam 1: InvocationExchange.invoke handles legacy 3-arg monkeypatched offer doubles.
+        legacy_exchange = InvocationExchange()
+        legacy_exchange.poll(conn_row, None)
+        real_offer = legacy_exchange.offer
+        legacy_called = False
+
+        def legacy_three_arg_offer(selected: Any, active_call: Any, launch_obj: Any) -> Any:
+            nonlocal legacy_called
+            legacy_called = True
+            h = real_offer(selected, active_call, launch_obj)
+            legacy_exchange.poll(selected, None)
+            legacy_exchange.report(
+                selected,
+                InvocationReport(
+                    invocation_id=active_call.invocation_id,
+                    attempt=active_call.scope.attempt,
+                    state="completed",
+                    outcome=NativeResult(exit_code=0, result={"ok": True}),
+                ),
+            )
+            return h
+
+        legacy_exchange.offer = legacy_three_arg_offer  # type: ignore[method-assign]
+        call2 = ActiveInvocation(
+            invocation_id="inv-remed-2",
+            scope=AgentExecutionScope(
+                project_id=proj.data.id,
+                task_key="t-remed-2",
+                ticket_key="tk-remed-2",
+                agent="delivery",
+                attempt=1,
+                phase="delivery",
+            ),
+            host_key="codex",
+            model="gpt-5",
+            started_at=datetime.now(UTC).isoformat(),
+        )
+        res = legacy_exchange.invoke(
+            conn_row,
+            call2,
+            NativeLaunch(instructions="i", prompt="p", output_schema={}),
+            launch_allowed=lambda: True,
+            trace_id="legacy-invoke-trace-333",
+        )
+        assert legacy_called is True
+        assert res.exit_code == 0
+
+        # P1-7: Schedule denial for invalid connection commits 'unavailable' and emits ONLY
+        # schedule.launch.denied (with job_id) and ZERO schedule.launch.failed.
+        bad_job = ScheduledJob(
+            project_id=proj.data.id,
+            kind="nightly",
+            cron_expr="* * * * *",
+            enabled=True,
+            name="BadConn",
+            timezone="UTC",
+            goal="Run report",
+            execution_json={"connection_id": "nonexistent-conn-id"},
+        )
+        session.add(bad_job)
+        session.commit()
+        session.refresh(bad_job)
+        bad_job_id = bad_job.id
+        assert bad_job_id is not None
+        session.expunge(bad_job)
+
+    sched_settings = Settings().model_copy(
+        update={"process_role": "server", "environment_id": "env-remed-ex"}
+    )
+    sched = build_scheduler(sched_settings, srv_engine)
+    sched_runtime = WorkflowScheduleRuntime(
+        sched,
+        lambda: Session(srv_engine),
+        operation_services={"settings": sched_settings},
+    )
+    await sched_runtime._launch(bad_job, datetime.now(UTC), lambda: True)
+
+    with Session(srv_engine) as verify:
+        refreshed = verify.get(ScheduledJob, bad_job_id)
+        assert refreshed is not None
+        assert refreshed.last_run_status == "unavailable"
+
+    records = _read_jsonl(jsonl_log)
+    for event_name in (
+        "local_runtime.exchange.offered",
+        "local_runtime.exchange.dispatched",
+        "local_runtime.exchange.uncertain",
+        "local_runtime.exchange.reported",
+    ):
+        matched = [
+            r
+            for r in records
+            if r.get("event") == event_name and r.get("invocation_id") == "inv-remed-1"
+        ]
+        assert len(matched) == 1, f"expected 1 {event_name}, got {matched}"
+        assert matched[0]["trace_id"] == "orig-handoff-trace-777"
+        assert matched[0]["request_id"] == "orig-handoff-trace-777"
+        if event_name != "local_runtime.exchange.offered":
+            assert matched[0]["actor_kind"] == "local_runtime"
+
+    denied = [
+        r
+        for r in records
+        if r.get("event") == "schedule.launch.denied" and r.get("job_id") == bad_job_id
+    ]
+    assert len(denied) == 1
+    assert denied[0]["reason"] == "invalid_connection_or_owner"
+    failed_for_bad_job = [
+        r
+        for r in records
+        if r.get("event") == "schedule.launch.failed" and r.get("job_id") == bad_job_id
+    ]
+    assert failed_for_bad_job == []

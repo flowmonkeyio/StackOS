@@ -45,9 +45,13 @@ Read with the [root guide](../../AGENTS.md),
   for the same `connection_id`.
 - Emit bounded structured events (`local_runtime.started`,
   `local_runtime.stopped`, `local_runtime.worker.started`,
-  `local_runtime.worker.fenced`, `local_runtime.supervisor.fenced`,
-  `local_runtime.invocation.launched`, `local_runtime.invocation.reported`,
-  `local_runtime.invocation.failed`) using safe identifiers and `error_type`
+  `local_runtime.worker.retired`, `local_runtime.worker.fenced`,
+  `local_runtime.supervisor.fenced`, `local_runtime.invocation.started`,
+  `local_runtime.invocation.completed`, `local_runtime.invocation.failed`,
+  `local_runtime.connection.authorized`, `local_runtime.connection.revoked`,
+  `local_runtime.connection.reconciled`, `local_runtime.exchange.offered`,
+  `local_runtime.exchange.dispatched`, `local_runtime.exchange.reported`,
+  `local_runtime.exchange.uncertain`) using safe identifiers and `error_type`
   only — never credentials, local secrets, or raw exception messages.
 - Forward only validated, non-secret correlation headers (`X-Request-Id` /
   `X-Trace-Id`) upstream through `ServerSession`; never weaken catalogue

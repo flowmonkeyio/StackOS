@@ -10,6 +10,7 @@ from stackos.db.model_runtime import LocalRuntimeConnection
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import AgentExecutionScope
 from stackos.local_runtime.exchange import InvocationCommand, InvocationReport
+from stackos.logging import get_logger
 from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
@@ -23,6 +24,8 @@ from stackos.operations.spec import (
 )
 from stackos.repositories.base import ValidationError
 from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
+
+_log = get_logger("stackos.local_runtime")
 
 SETUP_OPERATIONS = frozenset(
     {
@@ -223,6 +226,12 @@ async def reconcile(
         handoff_id=inp.handoff_id,
         invocation_id=inp.invocation_id,
         outcome_note=inp.outcome_note,
+    )
+    _log.info(
+        "local_runtime.connection.reconciled",
+        project_id=row.project_id,
+        connection_id=row.id,
+        status=LocalRuntimeConnectionRepository.public(row)["status"],
     )
     return LocalRuntimeReconcileOut.model_validate(raw)
 

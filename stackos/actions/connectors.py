@@ -5,13 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from stackos.auth_providers import ResolvedCredential
 from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import NotFoundError
+
+if TYPE_CHECKING:
+    from sqlmodel import Session
 
 ActionProgressCallback = Callable[[dict[str, Any]], None]
 
@@ -68,6 +71,16 @@ class ActionConnectorRequest:
         if self.execution_context is not None and self.execution_context.session is not None:
             return self.execution_context
         return self.session
+
+
+def request_target(request: Any) -> ExecutionContext | Session:
+    """Return the bound ``ExecutionContext`` or ``Session`` for real requests and stubs."""
+    if isinstance(request, ActionConnectorRequest):
+        return cast("ExecutionContext | Session", request.target)
+    exec_ctx = getattr(request, "execution_context", None)
+    if isinstance(exec_ctx, ExecutionContext) and exec_ctx.session is not None:
+        return exec_ctx
+    return cast("ExecutionContext | Session", getattr(request, "session", None))
 
 
 class ActionConnectorResult(BaseModel):
@@ -173,4 +186,5 @@ __all__ = [
     "ActionConnectorResult",
     "ActionProgressCallback",
     "ActionValidationIssue",
+    "request_target",
 ]

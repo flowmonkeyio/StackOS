@@ -37,6 +37,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.package_bridge import PackageActionConnector
 from stackos.actions.provider_utils import (
@@ -184,7 +185,7 @@ def _ref_context(request: ActionConnectorRequest) -> tuple[ProviderObjectReferen
         raise ValidationError("HubSpot safe references require a resolved project credential")
     return (
         ProviderObjectReferenceRepository(
-            request.target,
+            request_target(request),
             project_id=request.project_id,
         ),
         request.credential.credential,
@@ -2168,7 +2169,7 @@ def _transactional_email_result(
         output["request_id"] = request_id
 
     if request.session is not None:
-        ResourceRepository(request.target).upsert_record(
+        ResourceRepository(request_target(request)).upsert_record(
             project_id=request.project_id,
             plugin_slug="communications",
             resource_key="communication-message",
@@ -3307,7 +3308,7 @@ async def _download_bulk_export_artifact(
         )
         relative = Path("hubspot-exports") / digest_hex[:16] / filename
         final_path = generated_output_path(
-            root, relative, session=request.target, project_id=request.project_id
+            root, relative, session=request_target(request), project_id=request.project_id
         )
         if root != final_path and root not in final_path.parents:
             raise ValidationError("HubSpot export artifact path must stay inside generated assets")
@@ -3320,7 +3321,7 @@ async def _download_bulk_export_artifact(
         artifact_id: int | None = None
         if request.session is not None:
             artifact = (
-                ArtifactRepository(request.target)
+                ArtifactRepository(request_target(request))
                 .create_generated_file(
                     asset_root=root,
                     path=final_path,

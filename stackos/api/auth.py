@@ -308,13 +308,43 @@ async def login(
 
 @router.post("/resend", response_model=AuthResendResponse)
 async def resend(body: EmailInput, auth: Auth) -> AuthResendResponse:
-    await auth.call("POST", "resend", payload={"email": body.email, "type": "signup"})
+    try:
+        await auth.call("POST", "resend", payload={"email": body.email, "type": "signup"})
+    except HTTPException as exc:
+        _log.warning(
+            "auth.resend",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
+    _log.info(
+        "auth.resend",
+        outcome="ok",
+        environment_id=auth.settings.environment_id,
+    )
     return AuthResendResponse(status="verification_pending")
 
 
 @router.post("/recover", response_model=AuthRecoverResponse)
 async def recover(body: EmailInput, auth: Auth) -> AuthRecoverResponse:
-    await auth.call("POST", "recover", payload={"email": body.email})
+    try:
+        await auth.call("POST", "recover", payload={"email": body.email})
+    except HTTPException as exc:
+        _log.warning(
+            "auth.recover",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
+    _log.info(
+        "auth.recover",
+        outcome="ok",
+        environment_id=auth.settings.environment_id,
+    )
     return AuthRecoverResponse(status="recovery_email_sent")
 
 
@@ -349,10 +379,26 @@ async def verify(
             exc, body.type, verification_completed=verification_completed
         )
         detail["retryable"] = detail["callback"]["retryable"]
+        _log.warning(
+            "auth.verify",
+            outcome="failed",
+            purpose=body.type,
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
         raise HTTPException(exc.status_code, detail) from exc
-    return AuthVerifyResponse.model_validate(
+    verified = AuthVerifyResponse.model_validate(
         {**result, "callback": _callback_result(body.type, "success")}
     )
+    _log.info(
+        "auth.verify",
+        outcome="ok",
+        purpose=body.type,
+        user_id=verified.user_id,
+        environment_id=verified.environment_id,
+    )
+    return verified
 
 
 @router.get("/callback", response_class=RedirectResponse, status_code=303)
@@ -362,6 +408,14 @@ async def verification_callback(request: Request, auth: Auth) -> RedirectRespons
     token = request.query_params.get("token_hash", "")
     kind = request.query_params.get("type", "")
     if kind not in {"signup", "recovery"}:
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="GET",
+            purpose="unknown",
+            callback_outcome="invalid",
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect("unknown", "invalid")
     purpose: Literal["signup", "recovery"] = "signup" if kind == "signup" else "recovery"
     if (
@@ -370,19 +424,62 @@ async def verification_callback(request: Request, auth: Auth) -> RedirectRespons
         or len(request.query_params.getlist("type")) != 1
         or len(request.query_params.getlist("token_hash")) != 1
     ):
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="GET",
+            purpose=purpose,
+            callback_outcome="invalid",
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect(purpose, "invalid")
+    _log.info(
+        "auth.callback",
+        outcome="ok",
+        method="GET",
+        purpose=purpose,
+        callback_outcome="pending",
+        environment_id=auth.settings.environment_id,
+    )
     return _callback_redirect(purpose, "pending", token)
 
 
 @router.post("/callback")
 async def consume_callback(request: Request, auth: Auth) -> Response:
-    check_server_origin(request, auth.settings, required=True)
+    try:
+        check_server_origin(request, auth.settings, required=True)
+    except HTTPException as exc:
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="POST",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
     raw = await request.body()
     if len(raw) > 4096:
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="POST",
+            purpose="unknown",
+            callback_outcome="invalid",
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect("unknown", "invalid")
     values = parse_qs(raw.decode("utf-8", errors="replace"))
     token, kind = values.get("token_hash", [""])[0], values.get("type", [""])[0]
     if kind not in {"signup", "recovery"}:
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="POST",
+            purpose="unknown",
+            callback_outcome="invalid",
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect("unknown", "invalid")
     purpose: Literal["signup", "recovery"] = "signup" if kind == "signup" else "recovery"
     if (
@@ -391,6 +488,14 @@ async def consume_callback(request: Request, auth: Auth) -> Response:
         or len(values.get("token_hash", [])) != 1
         or len(values.get("type", [])) != 1
     ):
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="POST",
+            purpose=purpose,
+            callback_outcome="invalid",
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect(purpose, "invalid")
     response = _callback_redirect(purpose, "success")
     try:
@@ -401,7 +506,23 @@ async def consume_callback(request: Request, auth: Auth) -> Response:
         # Preserve the producer's exchange-phase classification, rather than
         # inferring retryability again from the local failure's HTTP status.
         result = cast(dict[str, Any], exc.detail)["callback"]
+        _log.warning(
+            "auth.callback",
+            outcome="failed",
+            method="POST",
+            purpose=purpose,
+            callback_outcome=result["outcome"],
+            environment_id=auth.settings.environment_id,
+        )
         return _callback_redirect(purpose, result["outcome"], token)
+    _log.info(
+        "auth.callback",
+        outcome="ok",
+        method="POST",
+        purpose=purpose,
+        callback_outcome="success",
+        environment_id=auth.settings.environment_id,
+    )
     return response
 
 
@@ -482,26 +603,45 @@ async def logout(request: Request, response: Response, auth: Auth) -> AuthLogout
 async def reset_password(
     body: PasswordInput, request: Request, response: Response, auth: Auth
 ) -> AuthPasswordResetResponse:
-    row = auth.resolve(request, lock=True)
-    auth.csrf(request, row)
-    if not row.recovery:
-        raise HTTPException(403, {"code": "recovery_required"})
-    auth.sessions.lock_for_user(
-        user_id=row.user_id,
-        environment_id=row.environment_id,
-    )
-    await auth.call(
-        "PUT",
-        "user",
-        payload={"password": _password(body.password)},
-        access_token=auth.tokens(row)["access_token"],
-    )
-    auth.invalidate_principal_user(row.user_id)
-    auth.sessions.delete_for_user(
-        user_id=row.user_id,
-        environment_id=row.environment_id,
-    )
+    try:
+        row = auth.resolve(request, lock=True)
+        auth.csrf(request, row)
+        if not row.recovery:
+            raise HTTPException(403, {"code": "recovery_required"})
+        user_id = row.user_id
+        environment_id = row.environment_id
+        auth.sessions.lock_for_user(
+            user_id=user_id,
+            environment_id=environment_id,
+        )
+        await auth.call(
+            "PUT",
+            "user",
+            payload={"password": _password(body.password)},
+            access_token=auth.tokens(row)["access_token"],
+        )
+        auth.invalidate_principal_user(user_id)
+        revoked_sessions = auth.sessions.delete_for_user(
+            user_id=user_id,
+            environment_id=environment_id,
+        )
+    except HTTPException as exc:
+        _log.warning(
+            "auth.password_reset",
+            outcome="failed",
+            status_code=exc.status_code,
+            reason_code=_safe_auth_reason(exc),
+            environment_id=auth.settings.environment_id,
+        )
+        raise
     response.delete_cookie(
         session_cookie_name(auth.settings), path="/", httponly=True, samesite="strict"
+    )
+    _log.info(
+        "auth.password_reset",
+        outcome="ok",
+        user_id=user_id,
+        environment_id=environment_id,
+        revoked_sessions=revoked_sessions,
     )
     return AuthPasswordResetResponse(status="password_reset_sign_in_required")

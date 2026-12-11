@@ -84,7 +84,7 @@ def test_publication_and_execution_read_are_coherent(
     monkeypatch.setattr(local_runtime, "managed_launch_lock", lock)
     original_offer, original_snapshot = exchange.offer, exchange.snapshot
 
-    def offering(connection, invocation, launch):
+    def offering(connection, invocation, launch, *, trace_id: str | None = None):
         # invoke has already committed before_offer's durable marker.
         with Session(client.app.state.engine) as session:
             state = (
@@ -97,7 +97,7 @@ def test_publication_and_execution_read_are_coherent(
         if ordering == "marker-before-offer":
             paused.set()
             assert progress.wait(8), "reader neither completed nor contended for publication lock"
-        handoff = original_offer(connection, invocation, launch)
+        handoff = original_offer(connection, invocation, launch, trace_id=trace_id)
         published.append(invocation.invocation_id)
         if ordering == "snapshot-before-marker":
             progress.set()

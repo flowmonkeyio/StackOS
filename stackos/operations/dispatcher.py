@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_origin
 
@@ -105,6 +105,10 @@ class OperationDispatcher:
                 _log.warning("operation.dispatch", **fields)
             else:
                 _log.error("operation.dispatch", **fields)
+
+        def mark_logged(exc: BaseException) -> None:
+            with suppress(AttributeError, TypeError):
+                cast(Any, exc)._operation_dispatch_logged = True
 
         db_session, existing_ctx = resolve_session_and_context(session)
         try:
@@ -249,6 +253,7 @@ class OperationDispatcher:
                             error_code=exc.code,
                             error_type=type(exc).__name__,
                         )
+                        mark_logged(exc)
                         raise
                     except Exception as exc:
                         ctx.session.rollback()
@@ -264,10 +269,12 @@ class OperationDispatcher:
                             error_code=RepositoryError.code,
                             error_type=type(exc).__name__,
                         )
-                        raise RepositoryError(
+                        wrapped = RepositoryError(
                             "operation handler failed",
                             data={"operation": name, "error_type": type(exc).__name__},
-                        ) from exc
+                        )
+                        mark_logged(wrapped)
+                        raise wrapped from exc
 
                     payload = _result_to_json(result)
                     if run_project_id is not None:
@@ -299,24 +306,30 @@ class OperationDispatcher:
                     raise
                 except ToolNotGrantedError as exc:
                     emit_terminal("denied", error_code=exc.code, error_type=type(exc).__name__)
+                    mark_logged(exc)
                     raise
                 except RepositoryError as exc:
                     emit_terminal("failed", error_code=exc.code, error_type=type(exc).__name__)
+                    mark_logged(exc)
                     raise
                 except Exception as exc:
                     emit_terminal("failed", error_type=type(exc).__name__)
+                    mark_logged(exc)
                     raise
         except asyncio.CancelledError:
             emit_terminal("aborted", error_type="CancelledError")
             raise
         except ToolNotGrantedError as exc:
             emit_terminal("denied", error_code=exc.code, error_type=type(exc).__name__)
+            mark_logged(exc)
             raise
         except RepositoryError as exc:
             emit_terminal("failed", error_code=exc.code, error_type=type(exc).__name__)
+            mark_logged(exc)
             raise
         except Exception as exc:
             emit_terminal("failed", error_type=type(exc).__name__)
+            mark_logged(exc)
             raise
 
     def _idempotency_check(

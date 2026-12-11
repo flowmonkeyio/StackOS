@@ -103,6 +103,7 @@ def serve(
             port=port,
             factory=True,
             log_level=log_level.lower(),
+            log_config=None,
             reload=False,
             # OAuth callbacks carry one-time values in the query string.
             # RequestTimingMiddleware provides path-only request diagnostics.

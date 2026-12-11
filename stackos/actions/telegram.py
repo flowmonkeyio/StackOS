@@ -30,6 +30,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.telegram_payloads import (
     formatted_text,
@@ -346,7 +347,7 @@ class TelegramActionConnector:
                 client,
                 payload.content,
                 asset_dir=request.asset_dir,
-                session=request.target,
+                session=request_target(request),
                 project_id=request.project_id,
             )
         elif isinstance(payload, TelegramAlbumSend):
@@ -355,7 +356,7 @@ class TelegramActionConnector:
                     client,
                     content,
                     asset_dir=request.asset_dir,
-                    session=request.target,
+                    session=request_target(request),
                     project_id=request.project_id,
                 )
         destination_ref = surface_ref
@@ -626,7 +627,7 @@ class TelegramActionConnector:
             client,
             payload.content,
             asset_dir=request.asset_dir,
-            session=request.target,
+            session=request_target(request),
             project_id=request.project_id,
         )
         items = []
@@ -669,7 +670,7 @@ class TelegramActionConnector:
 
     @staticmethod
     def _target(request: ActionConnectorRequest) -> ExecutionContext | Session:
-        target = request.target
+        target = request_target(request)
         if target is None:
             raise ValidationError("Telegram actions require a project-scoped session")
         return cast(ExecutionContext | Session, target)
@@ -720,7 +721,7 @@ class TelegramActionConnector:
             return request.credential.credential.auth_method_key == "tdlib-bot-token"
         if request.credential_ref is None or request.session is None:
             return None
-        account = AuthRepository(request.target).require_attached_account(
+        account = AuthRepository(request_target(request)).require_attached_account(
             project_id=request.project_id,
             credential_ref=request.credential_ref,
             provider_key="telegram",
@@ -819,7 +820,10 @@ class TelegramActionConnector:
                         data={"artifact_ref": artifact_ref},
                     )
                 input_file(
-                    file, request.asset_dir, session=request.target, project_id=request.project_id
+                    file,
+                    request.asset_dir,
+                    session=request_target(request),
+                    project_id=request.project_id,
                 )
 
     def _assert_native_file_ownership(self, request: ActionConnectorRequest, payload: Any) -> None:
@@ -1512,7 +1516,7 @@ class TelegramActionConnector:
                             client,
                             content,
                             asset_dir=request.asset_dir,
-                            session=request.target,
+                            session=request_target(request),
                             project_id=request.project_id,
                         )
                         for content in payload.contents
@@ -1526,7 +1530,7 @@ class TelegramActionConnector:
                     client,
                     payload.content,
                     asset_dir=request.asset_dir,
-                    session=request.target,
+                    session=request_target(request),
                     project_id=request.project_id,
                 ),
             }
@@ -1569,7 +1573,7 @@ class TelegramActionConnector:
                     client,
                     payload.content,
                     asset_dir=request.asset_dir,
-                    session=request.target,
+                    session=request_target(request),
                     project_id=request.project_id,
                 ),
             }
@@ -1588,7 +1592,7 @@ class TelegramActionConnector:
                 client,
                 payload.location,
                 asset_dir=request.asset_dir,
-                session=request.target,
+                session=request_target(request),
                 project_id=request.project_id,
             )
             if content["@type"] != "inputMessageLiveLocation":

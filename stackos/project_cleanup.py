@@ -50,9 +50,12 @@ from stackos.db.models import (
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import usage_executions
+from stackos.logging import get_logger
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.project_access import project_owner_filter, require_project
 from stackos.repositories.projects import ScheduledJobRepository
+
+_log = get_logger("stackos.project_cleanup")
 
 
 class ProjectFileOwnershipRequired(ValueError):
@@ -165,10 +168,17 @@ class ProjectCleanupService:
                     blockers.append("browser_session")
                 if blockers:
                     self.session.rollback()
+                    unique_blockers = sorted(set(blockers))
+                    _log.warning(
+                        "project.cleanup.blocked",
+                        project_id=project_id,
+                        error_code=unique_blockers[0],
+                        blocker_count=len(unique_blockers),
+                    )
                     return ProjectCleanupResult(
                         project_id=project_id,
                         status="blocked",
-                        blockers=sorted(set(blockers)),
+                        blockers=unique_blockers,
                         operation_id=(row.cleanup_json or {}).get("operation_id"),
                     )
                 operation_id = (row.cleanup_json or {}).get("operation_id") or uuid4().hex
@@ -192,7 +202,7 @@ class ProjectCleanupService:
                 self.session.commit()
                 for job in jobs:
                     ScheduledJobRepository(self._target)._reconcile(project_id, job.id)
-                self._clean_files(project_id)
+                deleted_files_count = self._clean_files(project_id)
                 self._purge(project_id, operation_id=operation_id)
                 # Retire the pathname only after purge commits. A failed purge
                 # must keep the same inode locked through rollback and error
@@ -217,6 +227,11 @@ class ProjectCleanupService:
                     retained.cleanup_json["ownership_required_artifact_ids"] = missing_custody
                 self.session.add(retained)
                 self.session.commit()
+                _log.warning(
+                    "project.cleanup.incomplete",
+                    project_id=project_id,
+                    error_code=type(exc).__name__,
+                )
                 return ProjectCleanupResult(
                     project_id=project_id,
                     status="incomplete",
@@ -225,6 +240,11 @@ class ProjectCleanupService:
                     error_code=type(exc).__name__,
                     ownership_required_artifact_ids=missing_custody,
                 )
+        _log.info(
+            "project.cleanup.deleted",
+            project_id=project_id,
+            deleted_files_count=deleted_files_count,
+        )
         return ProjectCleanupResult(
             project_id=project_id, status="deleted", operation_id=operation_id
         )
@@ -484,7 +504,7 @@ class ProjectCleanupService:
             self.session.add(survivor)
         self.session.flush()
 
-    def _clean_files(self, project_id: int) -> None:
+    def _clean_files(self, project_id: int) -> int:
         from stackos.plugins.builtin_finance import FinanceConsole
 
         artifacts = self.session.exec(select(Artifact)).all()
@@ -511,9 +531,12 @@ class ProjectCleanupService:
                 protected.add(path)
         protected.update(path.resolve() for path in list(protected))
 
+        deleted_files_count = 0
+
         def remove_managed(path: Path) -> None:
+            nonlocal deleted_files_count
             _check_ancestors(path, self.settings.data_dir)
-            _remove_owned(path, protected, self.settings.data_dir)
+            deleted_files_count += _remove_owned(path, protected, self.settings.data_dir)
 
         paths = self._roots(project_id)
         files = []
@@ -564,12 +587,13 @@ class ProjectCleanupService:
         )
         for path, identity, prune_to in files:
             _check_ancestors(path, self.settings.data_dir)
-            _remove_owned(
+            deleted_files_count += _remove_owned(
                 path, protected, self.settings.data_dir, identity=identity, prune_to=prune_to
             )
         for path in paths:
             _check_ancestors(path, self.settings.data_dir)
-            _remove_owned(path, protected, self.settings.data_dir)
+            deleted_files_count += _remove_owned(path, protected, self.settings.data_dir)
+        return deleted_files_count
 
     def _purge(self, project_id: int, *, operation_id: str) -> None:
         # Pins RESTRICT artifact deletion. Retire owned jobs/pins before the
@@ -620,7 +644,7 @@ def _remove_owned(
     *,
     identity: tuple[int, int, int] | None = None,
     prune_to: Path | None = None,
-) -> None:
+) -> int:
     """Walk by held descriptors, never following a replaced directory or parent."""
     relative = path.relative_to(root)
     with ExitStack() as opened:
@@ -635,8 +659,8 @@ def _remove_owned(
                 parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 opened.callback(os.close, parent)
         except FileNotFoundError:
-            return
-        _remove_at(parent, relative.name, path, protected, identity=identity)
+            return 0
+        deleted = _remove_at(parent, relative.name, path, protected, identity=identity)
         # Retired source roots may outlive their project while shared bytes are
         # retained. Prune only empty parents, never recursively delete new files.
         if prune_to is not None:
@@ -651,6 +675,7 @@ def _remove_owned(
                     if exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
                         break
                     raise
+        return deleted
 
 
 def _remove_at(
@@ -660,26 +685,29 @@ def _remove_at(
     protected: set[Path],
     *,
     identity: tuple[int, int, int] | None = None,
-) -> None:
+) -> int:
     if path in protected or any(ancestor in protected for ancestor in path.parents):
-        return
+        return 0
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
-        return
+        return 0
     if identity is not None and (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)) != identity:
         raise ValueError("producer-owned file was replaced")
     if stat.S_ISDIR(info.st_mode):
+        deleted = 0
         directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             for child in os.listdir(directory):
-                _remove_at(directory, child, path / child, protected)
+                deleted += _remove_at(directory, child, path / child, protected)
             if not os.listdir(directory):
                 os.rmdir(name, dir_fd=parent)
         finally:
             os.close(directory)
+        return deleted
     else:
         os.unlink(name, dir_fd=parent)  # Unlink a leaf alias, never its target.
+        return 1
 
 
 def _owned_leaves(path: Path, root: Path) -> list[tuple[Path, os.stat_result]]:

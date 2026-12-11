@@ -14,6 +14,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.package_bridge import PackageActionConnector
 from stackos.actions.vendor_utils import issue, unknown_operation
@@ -198,7 +199,7 @@ class LinearActionConnector:
             raise ValidationError("Linear action requires a repository session")
 
         refs = ProviderObjectReferenceRepository(
-            request.target,
+            request_target(request),
             project_id=request.project_id,
         )
         variables = _variables_for_action(request, refs)

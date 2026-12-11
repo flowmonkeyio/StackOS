@@ -29,12 +29,14 @@ from stackos.auth_providers import (
 )
 from stackos.config import Settings
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.logging import get_logger
 from stackos.operations.auth_handlers import TelegramApplicationStatusOut
 from stackos.operations.dispatcher import OperationDispatcher
 from stackos.operations.registry import build_operation_registry
 from stackos.repositories.base import RepositoryError
 from stackos.repositories.project_access import user_principal
 
+_log = get_logger("stackos.auth.oauth")
 router = APIRouter(prefix="/api/v1", tags=["auth-providers"])
 
 
@@ -364,6 +366,7 @@ async def auth_oauth_callback(
             },
         )
     result = None
+    err_type: str | None = None
     if state_value is not None:
         session = ctx.require_session()
         try:
@@ -374,10 +377,12 @@ async def auth_oauth_callback(
                 realm_ids=realm_ids,
                 settings=settings,
             )
-        except RepositoryError:
+        except RepositoryError as exc:
+            err_type = type(exc).__name__
             session.rollback()
-        except Exception:
+        except Exception as exc:
             # Provider/library exceptions are deliberately collapsed here.
+            err_type = type(exc).__name__
             session.rollback()
     callback_status = result.status if result is not None else "error"
     if callback_status not in {
@@ -392,6 +397,20 @@ async def auth_oauth_callback(
         "repair-required": "repair-required",
         "stale-attempt": "expired",
     }.get(callback_status, callback_status)
+    provider_key = result.provider_key if result is not None else None
+    if err_type is not None or status_label == "error":
+        _log.warning(
+            "auth.oauth.callback",
+            outcome=status_label,
+            provider_key=provider_key,
+            error_type=err_type or ("missing_state" if state_value is None else None),
+        )
+    else:
+        _log.info(
+            "auth.oauth.callback",
+            outcome=status_label,
+            provider_key=provider_key,
+        )
     query: dict[str, str] = {"oauth_status": status_label}
     if result is not None and result.provider_key is not None:
         query["provider_key"] = result.provider_key

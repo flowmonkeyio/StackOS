@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
@@ -183,13 +184,22 @@ class MCPDispatcher:
                         and ctx.project_id is not None
                     ):
                         self._idempotency_forget(spec, ctx)
-                    _log.exception("mcp.dispatch.unexpected_error", tool=name, **ctx.to_log_dict())
+                    _log.error(
+                        "mcp.dispatch.unexpected_error",
+                        tool=name,
+                        error_type=type(exc).__name__,
+                        **ctx.to_log_dict(),
+                    )
                     return _CallResult(
                         payload={
                             "error": {
                                 "code": JSONRPC_INTERNAL,
                                 "message": "RepositoryError",
-                                "data": {"detail": f"{type(exc).__name__}: {exc}"},
+                                "data": {
+                                    "detail": "internal tool error",
+                                    "tool": name,
+                                    "error_type": type(exc).__name__,
+                                },
                             }
                         },
                         is_error=True,
@@ -261,17 +271,32 @@ class MCPDispatcher:
                     surface="mcp",
                     settings=settings,
                 )
+            except asyncio.CancelledError:
+                raise
             except RepositoryError as exc:
                 return self._repo_error(exc)
-            log_fields: dict[str, Any] = {
-                "tool": spec.name,
-                "operation": operation_name,
-                "duration_ms": result.duration_ms,
-                "streaming": spec.streaming,
-            }
-            if isinstance(arguments, dict) and type(arguments.get("project_id")) is int:
-                log_fields["project_id"] = arguments["project_id"]
-            _log.info("mcp.dispatch.ok", **log_fields)
+            except Exception as exc:
+                if not getattr(exc, "_operation_dispatch_logged", False):
+                    _log.error(
+                        "mcp.dispatch.unexpected_error",
+                        tool=spec.name,
+                        operation=operation_name,
+                        error_type=type(exc).__name__,
+                    )
+                return _CallResult(
+                    payload={
+                        "error": {
+                            "code": JSONRPC_INTERNAL,
+                            "message": "RepositoryError",
+                            "data": {
+                                "detail": "internal tool error",
+                                "tool": spec.name,
+                                "error_type": type(exc).__name__,
+                            },
+                        }
+                    },
+                    is_error=True,
+                )
             return _CallResult(payload=result.payload)
 
     @staticmethod
@@ -428,7 +453,8 @@ class MCPDispatcher:
             _log.warning(
                 "mcp.idempotency.record_failed",
                 tool=spec.name,
-                detail=exc.detail,
+                error_code=exc.code,
+                error_type=type(exc).__name__,
                 **ctx.to_log_dict(),
             )
 

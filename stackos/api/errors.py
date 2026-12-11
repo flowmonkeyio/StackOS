@@ -163,12 +163,14 @@ async def repository_error_handler(request: Request, exc: Exception) -> Response
         return await budget_handler(request, exc)
     # Generic RepositoryError — internal.
     if isinstance(exc, RepositoryError):
-        _log.error(
-            "repository.error.internal",
-            detail=exc.detail,
-            data=exc.data,
-            path=request.url.path,
-        )
+        if not getattr(exc, "_operation_dispatch_logged", False):
+            _log.error(
+                "repository.error.internal",
+                error_code=exc.code,
+                error_type=type(exc).__name__,
+                http_status=exc.http_status,
+                path=request.url.path,
+            )
         return JSONResponse(
             status_code=exc.http_status,
             content=_payload(exc),
@@ -179,7 +181,14 @@ async def repository_error_handler(request: Request, exc: Exception) -> Response
 async def not_found_handler(request: Request, exc: Exception) -> Response:
     """404 for ``NotFoundError`` (-32004)."""
     assert isinstance(exc, NotFoundError)
-    _log.info("repository.not_found", detail=exc.detail, path=request.url.path)
+    if not getattr(exc, "_operation_dispatch_logged", False):
+        _log.info(
+            "repository.not_found",
+            error_code=exc.code,
+            error_type=type(exc).__name__,
+            http_status=404,
+            path=request.url.path,
+        )
     return JSONResponse(status_code=404, content=_payload(exc))
 
 
@@ -194,19 +203,29 @@ async def conflict_handler(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, ConflictError)
     is_etag_mismatch = "expected_etag" in exc.data and "current_etag" in exc.data
     status_code = 412 if is_etag_mismatch else 409
-    _log.info(
-        "repository.conflict",
-        detail=exc.detail,
-        etag_mismatch=is_etag_mismatch,
-        path=request.url.path,
-    )
+    if not getattr(exc, "_operation_dispatch_logged", False):
+        _log.info(
+            "repository.conflict",
+            error_code=exc.code,
+            error_type=type(exc).__name__,
+            http_status=status_code,
+            etag_mismatch=is_etag_mismatch,
+            path=request.url.path,
+        )
     return JSONResponse(status_code=status_code, content=_payload(exc))
 
 
 async def validation_handler(request: Request, exc: Exception) -> Response:
     """422 for ``ValidationError`` (-32602)."""
     assert isinstance(exc, ValidationError)
-    _log.info("repository.validation", detail=exc.detail, path=request.url.path)
+    if not getattr(exc, "_operation_dispatch_logged", False):
+        _log.info(
+            "repository.validation",
+            error_code=exc.code,
+            error_type=type(exc).__name__,
+            http_status=422,
+            path=request.url.path,
+        )
     return JSONResponse(status_code=422, content=_payload(exc))
 
 
@@ -219,12 +238,14 @@ async def budget_handler(request: Request, exc: Exception) -> Response:
     rollover); the daemon does not automatically retry budget breaches.
     """
     assert isinstance(exc, BudgetExceededError)
-    _log.warning(
-        "repository.budget_exceeded",
-        detail=exc.detail,
-        data=exc.data,
-        path=request.url.path,
-    )
+    if not getattr(exc, "_operation_dispatch_logged", False):
+        _log.warning(
+            "repository.budget_exceeded",
+            error_code=exc.code,
+            error_type=type(exc).__name__,
+            http_status=402,
+            path=request.url.path,
+        )
     return JSONResponse(status_code=402, content=_payload(exc))
 
 

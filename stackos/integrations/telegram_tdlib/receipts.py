@@ -18,9 +18,10 @@ def reconcile_telegram_receipt(
     *,
     credential_ref: str,
     update: dict[str, Any],
-) -> None:
+) -> dict[int, int]:
     raw_session, ctx = resolve_session_and_context(session)
     target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    updated_by_project: dict[int, int] = {}
     message = update.get("message") or {}
     old_id, chat_id = update.get("old_message_id"), message.get("chat_id")
     if (
@@ -29,14 +30,14 @@ def reconcile_telegram_receipt(
         or not isinstance(chat_id, int)
         or isinstance(chat_id, bool)
     ):
-        return
+        return updated_by_project
     kind = update.get("@type")
     if kind not in {"updateMessageSendSucceeded", "updateMessageSendFailed"}:
-        return
+        return updated_by_project
     succeeded = kind == "updateMessageSendSucceeded"
     final_id = message.get("id")
     if succeeded and (not isinstance(final_id, int) or isinstance(final_id, bool) or final_id <= 0):
-        return
+        return updated_by_project
     receipt = (
         {"status": "sent", "message_ref": f"telegram-message:{chat_id}:{final_id}"}
         if succeeded
@@ -61,6 +62,7 @@ def reconcile_telegram_receipt(
             attempt_ref=item.attempt_ref,
             progress_json={"provider_receipts": {str(old_id): receipt}},
         )
+        updated_by_project[item.project_id] = updated_by_project.get(item.project_id, 0) + 1
         if succeeded:
             _store_outbound_history(
                 target,
@@ -98,6 +100,7 @@ def reconcile_telegram_receipt(
                 "retry_safe": False,
             },
         )
+    return updated_by_project
 
 
 def _store_outbound_history(

@@ -69,10 +69,11 @@ class BackgroundActionTasks:
                 return
             try:
                 done.result()
-            except Exception:
-                get_logger("stackos.actions.background").exception(
+            except Exception as exc:
+                get_logger("stackos.actions.background").error(
                     "action.background.failed",
                     action_call_id=action_call_id,
+                    error_type=type(exc).__name__,
                 )
 
         task.add_done_callback(completed)

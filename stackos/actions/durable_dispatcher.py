@@ -23,7 +23,7 @@ from stackos.actions.repository import ActionRepository
 from stackos.actions.repository.durable_artifacts import validate_durable_action_artifact_pins
 from stackos.artifacts import redact_secret_text
 from stackos.db.connection import engine_server_environment_id
-from stackos.db.models import ActionCall, Project
+from stackos.db.models import ActionCall, DurableActionJob, DurableActionJobStatus, Project
 from stackos.execution_context import (
     ExecutionContext,
     bind_execution_context,
@@ -215,6 +215,7 @@ class DurableActionDispatcher:
                 reason="dispatcher-stopped-during-provider-effect",
                 now=_transition_now(kwargs["now"]),
                 trace_id=trace_id,
+                action_ref=kwargs["action_ref"],
             )
             raise
         except Exception as exc:
@@ -225,6 +226,7 @@ class DurableActionDispatcher:
                 reason=_safe_error(str(exc), ()),
                 now=_transition_now(kwargs["now"]),
                 trace_id=trace_id,
+                action_ref=kwargs["action_ref"],
             )
 
     def _claim_one(
@@ -358,6 +360,7 @@ class DurableActionDispatcher:
                 result_json=redact_secret_values(result.output_json, sensitive_values),
                 now=_transition_now(now),
                 trace_id=item_trace_id,
+                action_ref=action_ref,
             )
         except ActionConnectorError as exc:
             output = redact_secret_values(exc.output_json, sensitive_values)
@@ -371,6 +374,7 @@ class DurableActionDispatcher:
                     result_json=output,
                     now=_transition_now(now),
                     trace_id=item_trace_id,
+                    action_ref=action_ref,
                 )
                 return
             retry_after = _retry_after_seconds(output)
@@ -407,6 +411,8 @@ class DurableActionDispatcher:
                 cooldown_scope=retry_scope,
                 now=transition_now,
                 trace_id=item_trace_id,
+                action_ref=action_ref,
+                error_type=type(exc).__name__,
             )
         except asyncio.CancelledError:
             raise
@@ -419,6 +425,7 @@ class DurableActionDispatcher:
                     reason=_safe_error(str(exc), sensitive_values),
                     now=_transition_now(now),
                     trace_id=item_trace_id,
+                    action_ref=action_ref,
                 )
                 return
             if isinstance(exc, ToolNotGrantedError):
@@ -439,6 +446,8 @@ class DurableActionDispatcher:
                 pause_remaining_reason=pause_remaining_reason,
                 now=_transition_now(now),
                 trace_id=item_trace_id,
+                action_ref=action_ref,
+                error_type=type(exc).__name__,
             )
 
     def _record_progress(
@@ -459,12 +468,23 @@ class DurableActionDispatcher:
                 progress_json=progress_json,
             )
 
-    def _complete(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
+    def _complete(
+        self, *, action_ref: str = "", trace_id: str | None = None, **kwargs: Any
+    ) -> None:
         with self._session_factory() as session:
             owner_ctx = self._bind_owner_session(
                 session, project_id=kwargs["project_id"], trace_id=trace_id
             )
-            self._repo(owner_ctx).complete_durable_action_item(**kwargs)
+            with bind_execution_context(owner_ctx):
+                item_out = self._repo(owner_ctx).complete_durable_action_item(**kwargs)
+                job = session.get(DurableActionJob, item_out.job_id)
+                if job is not None and job.state == DurableActionJobStatus.COMPLETED:
+                    _log.info(
+                        "durable_action.job.completed",
+                        job_id=job.id,
+                        project_id=kwargs["project_id"],
+                        action_ref=action_ref or job.action_ref,
+                    )
 
     def _defer(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
         with self._session_factory() as session:
@@ -473,7 +493,14 @@ class DurableActionDispatcher:
             )
             self._repo(owner_ctx).defer_durable_action_item(**kwargs)
 
-    def _fail(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
+    def _fail(
+        self,
+        *,
+        action_ref: str = "",
+        error_type: str = "Exception",
+        trace_id: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         with self._session_factory() as session:
             ctx = self._bind_owner_or_same_env_system_session(
                 session,
@@ -483,9 +510,21 @@ class DurableActionDispatcher:
             )
             if ctx is None:
                 return
-            self._repo(ctx).fail_durable_action_item(**kwargs)
+            with bind_execution_context(ctx):
+                item_out = self._repo(ctx).fail_durable_action_item(**kwargs)
+                job = session.get(DurableActionJob, item_out.job_id)
+                if job is not None and job.state == DurableActionJobStatus.FAILED:
+                    _log.error(
+                        "durable_action.job.failed",
+                        job_id=job.id,
+                        project_id=kwargs["project_id"],
+                        action_ref=action_ref or job.action_ref,
+                        error_type=error_type,
+                    )
 
-    def _hold_unknown(self, *, trace_id: str | None = None, **kwargs: Any) -> None:
+    def _hold_unknown(
+        self, *, action_ref: str = "", trace_id: str | None = None, **kwargs: Any
+    ) -> None:
         with self._session_factory() as session:
             ctx = self._bind_owner_or_same_env_system_session(
                 session,
@@ -495,13 +534,22 @@ class DurableActionDispatcher:
             )
             if ctx is None:
                 return
-            repo = self._repo(ctx)
-            try:
-                repo.hold_durable_action_item_unknown(**kwargs)
-            except (ConflictError, NotFoundError):
-                # A concurrent explicit operator transition already produced
-                # the authoritative receipt; never overwrite it.
-                return
+            with bind_execution_context(ctx):
+                repo = self._repo(ctx)
+                try:
+                    item_out = repo.hold_durable_action_item_unknown(**kwargs)
+                except (ConflictError, NotFoundError):
+                    # A concurrent explicit operator transition already produced
+                    # the authoritative receipt; never overwrite it.
+                    return
+                job = session.get(DurableActionJob, item_out.job_id)
+                _log.warning(
+                    "durable_action.item.unknown_hold",
+                    job_id=item_out.job_id,
+                    project_id=kwargs["project_id"],
+                    ordinal=item_out.ordinal,
+                    action_ref=action_ref or (job.action_ref if job is not None else ""),
+                )
 
     def _server_env_id(self, session: Session) -> str | None:
         try:

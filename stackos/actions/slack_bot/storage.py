@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from stackos.actions.connectors import ActionConnectorRequest
+from stackos.actions.connectors import ActionConnectorRequest, request_target
 from stackos.communications import (
     communication_record_by_external_id,
     communication_surface_binding_external_id,
@@ -49,7 +49,7 @@ def _store_outbound_message(
     team_id = _team_id(request, provider_body)
     text = str(sent_payload.get("text") or _nested(provider_body, "message.text") or "")
     thread_ts = str(sent_payload.get("thread_ts") or ts)
-    resources = ResourceRepository(request.target)
+    resources = ResourceRepository(request_target(request))
     _upsert_channel(
         resources,
         request.project_id,
@@ -163,7 +163,7 @@ def _store_reaction_add(
     credential_ref = _credential_ref(request)
     message_ref = _message_ref(channel, timestamp)
     digest = _reaction_digest(message_ref=message_ref, reaction_name=reaction_name)
-    ResourceRepository(request.target).upsert_record(
+    ResourceRepository(request_target(request)).upsert_record(
         project_id=request.project_id,
         plugin_slug="communications",
         resource_key="communication-interaction",
@@ -205,7 +205,7 @@ def _store_file_upload(
     message_ts = _first_file_share_ts(provider_body, channel=channel)
     files = _uploaded_file_refs(provider_body, sent_payload)
     digest = _file_upload_digest(channel=channel, file_refs=[item["file_ref"] for item in files])
-    resources = ResourceRepository(request.target)
+    resources = ResourceRepository(request_target(request))
     _upsert_channel(
         resources,
         request.project_id,
@@ -264,7 +264,7 @@ def _mark_message_deleted(
     profile_key = _communication_profile_key(request)
     external_id = f"slack-message:{profile_key}:{channel}:{timestamp}"
     record = communication_record_by_external_id(
-        request.target,
+        request_target(request),
         project_id=request.project_id,
         resource_key="communication-message",
         external_id=external_id,
@@ -378,7 +378,7 @@ def _source_button_scope(
     request_id = request.input_json.get("source_agent_request_id")
     if not isinstance(request_id, int) or isinstance(request_id, bool):
         return scope
-    source = AgentRequestRepository(request.target).get(
+    source = AgentRequestRepository(request_target(request)).get(
         project_id=request.project_id,
         request_id=request_id,
     )
@@ -399,7 +399,7 @@ def _store_conversation_from_body(request: ActionConnectorRequest, provider_body
     if not channel:
         return
     _upsert_channel(
-        ResourceRepository(request.target),
+        ResourceRepository(request_target(request)),
         request.project_id,
         profile_key=_communication_profile_key(request),
         credential_ref=_credential_ref(request),
@@ -415,7 +415,7 @@ def _store_conversation_list(request: ActionConnectorRequest, provider_body: Any
     channels = provider_body.get("channels")
     if not isinstance(channels, list):
         return
-    resources = ResourceRepository(request.target)
+    resources = ResourceRepository(request_target(request))
     profile_key = _communication_profile_key(request)
     credential_ref = _credential_ref(request)
     for channel in channels:
@@ -439,7 +439,7 @@ def _store_memberships_from_body(request: ActionConnectorRequest, provider_body:
         return
     channel_ref = request.input_json.get("channel_ref") or request.input_json.get("surface_ref")
     channel = _channel_id(request, channel_ref)
-    resources = ResourceRepository(request.target)
+    resources = ResourceRepository(request_target(request))
     profile_key = _communication_profile_key(request)
     credential_ref = _credential_ref(request)
     for member in members:

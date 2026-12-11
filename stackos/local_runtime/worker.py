@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict
@@ -64,6 +65,8 @@ class OutboundWorker:
         self._acknowledged = False
         self._stop_outcome: StopOutcome | None = None
         self._active_trace_id: str | None = None
+        self._last_duration_ms: int | None = None
+        self._last_failed: bool = False
 
     def _fence(
         self,
@@ -173,9 +176,12 @@ class OutboundWorker:
             self._active_trace_id = worker_ctx.trace_id
             self._acknowledged = False
             self._stop_outcome = None
+            self._last_duration_ms = None
+            self._last_failed = False
             self._report = InvocationReport(
                 invocation_id=invocation_id, attempt=scope.attempt, state="unknown"
             )
+            started: float | None = None
             try:
                 root = self.store.require_binding(binding)
                 prepare = getattr(self.runner, "prepare", None)
@@ -192,21 +198,24 @@ class OutboundWorker:
                     ctx=worker_ctx,
                 )
                 presence.start()
-                _log.info(
-                    "local_runtime.invocation.launched",
-                    connection_id=binding.connection_id,
-                    project_id=binding.project_id,
-                    invocation_id=invocation_id,
-                    attempt=scope.attempt,
-                )
                 try:
                     command_arg: InvocationCommand | dict[str, Any] = (
                         command
                         if getattr(self.runner, "accepts_invocation_command", False)
                         else command.model_dump()
                     )
+                    started = time.perf_counter()
+                    _log.info(
+                        "local_runtime.invocation.started",
+                        connection_id=binding.connection_id,
+                        project_id=binding.project_id,
+                        invocation_id=invocation_id,
+                        attempt=scope.attempt,
+                    )
                     result = self.runner(command_arg, root, binding.model_copy(deep=True))
                 finally:
+                    if started is not None:
+                        self._last_duration_ms = int((time.perf_counter() - started) * 1000)
                     stop_presence.set()
                     presence.join(4)
                 if presence.is_alive():
@@ -231,6 +240,7 @@ class OutboundWorker:
             except Exception as exc:
                 # No guessed process identity, signals, or second launch. Report
                 # uncertainty without sending exception text or local paths.
+                self._last_failed = True
                 if self._stop_outcome is not None:
                     self._report = InvocationReport(
                         invocation_id=invocation_id,
@@ -245,7 +255,11 @@ class OutboundWorker:
                     invocation_id=invocation_id,
                     attempt=scope.attempt,
                     state=self._report.state,
-                    error_type=type(exc).__name__,
+                    stop_outcome=self._report.stop_outcome,
+                    duration_ms=self._last_duration_ms,
+                    error_type="ValueError"
+                    if isinstance(exc, _WorkerFencedError)
+                    else type(exc).__name__,
                 )
                 self._send_report(binding, identity)
                 raise
@@ -320,12 +334,15 @@ class OutboundWorker:
             )
         self._acknowledged = True
         self._active_trace_id = None
-        _log.info(
-            "local_runtime.invocation.reported",
-            connection_id=binding.connection_id,
-            project_id=binding.project_id,
-            invocation_id=self._report.invocation_id,
-            attempt=self._report.attempt,
-            state=self._report.state,
-        )
+        if not self._last_failed:
+            _log.info(
+                "local_runtime.invocation.completed",
+                connection_id=binding.connection_id,
+                project_id=binding.project_id,
+                invocation_id=self._report.invocation_id,
+                attempt=self._report.attempt,
+                state=self._report.state,
+                stop_outcome=self._report.stop_outcome,
+                duration_ms=self._last_duration_ms,
+            )
         return response

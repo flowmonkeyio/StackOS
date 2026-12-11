@@ -223,8 +223,8 @@ async def test_dispatched_native_snapshot_survives_future_changes(
     reporter = ThreadPoolExecutor(max_workers=1)
     original_offer = exchange.offer
 
-    def native_boundary(selected, call, launch):
-        handoff = original_offer(selected, call, launch)
+    def native_boundary(selected, call, launch, *, trace_id: str | None = None):
+        handoff = original_offer(selected, call, launch, trace_id=trace_id)
         command = exchange.poll(selected, None)
         commands.append(command)
         original_identity = handoff.identity
@@ -440,8 +440,8 @@ async def test_ready_connected_schedule_runs_project_main_without_creating_workf
     commands = []
     offer = exchange.offer
 
-    def report_native_result(connection, call, launch):
-        handoff = offer(connection, call, launch)
+    def report_native_result(connection, call, launch, *, trace_id: str | None = None):
+        handoff = offer(connection, call, launch, trace_id=trace_id)
         commands.append(exchange.poll(connection, None))
         exchange.report(
             connection,

@@ -11,6 +11,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.media_artifacts import (
     artifact_path,
@@ -204,7 +205,7 @@ class OpenAIImagesActionConnector:
                                 artifact_path(
                                     asset_dir,
                                     str(ref),
-                                    session=request.target,
+                                    session=request_target(request),
                                     project_id=request.project_id,
                                 )
                                 for ref in payload["input_image_refs"]
@@ -266,7 +267,7 @@ def _register_generated_image_artifacts(
     if not isinstance(items, list):
         return output_json
     asset_dir = (request.asset_dir or Settings().generated_assets_dir).resolve()
-    repository = ArtifactRepository(request.target)
+    repository = ArtifactRepository(request_target(request))
     registered_items: list[Any] = []
     artifact_refs: list[str] = []
     for item in items:
@@ -277,7 +278,9 @@ def _register_generated_image_artifacts(
         if not isinstance(uri, str) or not uri.startswith("/generated-assets/"):
             registered_items.append(item)
             continue
-        path = artifact_path(asset_dir, uri, session=request.target, project_id=request.project_id)
+        path = artifact_path(
+            asset_dir, uri, session=request_target(request), project_id=request.project_id
+        )
         file_format = str(item.get("file_format") or path.suffix.removeprefix(".") or "webp")
         artifact = repository.create_generated_file(
             asset_root=asset_dir,

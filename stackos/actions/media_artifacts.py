@@ -12,7 +12,11 @@ from sqlmodel import Session
 from stackos_connectors import CallOptions
 from stackos_connectors.shared.base import IntegrationCallResult
 
-from stackos.actions.connectors import ActionConnectorError, ActionConnectorRequest
+from stackos.actions.connectors import (
+    ActionConnectorError,
+    ActionConnectorRequest,
+    request_target,
+)
 from stackos.actions.package_bridge import PackageActionConnector
 from stackos.artifacts.files import generated_file_path, generated_output_path
 from stackos.config import Settings
@@ -80,7 +84,10 @@ async def execute_media_native(
     prepared = {key: plain(value) for key, value in data.items() if value is not None}
     asset_root = (request.asset_dir or Settings().generated_assets_dir).resolve()
     output_dir = generated_output_path(
-        asset_root, Path(output_subdir), session=request.target, project_id=request.project_id
+        asset_root,
+        Path(output_subdir),
+        session=request_target(request),
+        project_id=request.project_id,
     )
     bridge = PackageActionConnector(
         connector,
@@ -225,7 +232,7 @@ def register_generated_media_artifacts(
     if not isinstance(items, list):
         return output_json
     asset_dir = (request.asset_dir or Settings().generated_assets_dir).resolve()
-    repository = ArtifactRepository(request.target)
+    repository = ArtifactRepository(request_target(request))
     registered_items: list[Any] = []
     artifact_refs: list[str] = []
     for item in items:
@@ -236,7 +243,9 @@ def register_generated_media_artifacts(
         if not isinstance(uri, str) or not uri.startswith("/generated-assets/"):
             registered_items.append(item)
             continue
-        path = artifact_path(asset_dir, uri, session=request.target, project_id=request.project_id)
+        path = artifact_path(
+            asset_dir, uri, session=request_target(request), project_id=request.project_id
+        )
         file_format = str(item.get("file_format") or path.suffix.removeprefix(".") or "bin")
         metadata = {
             "provider_key": provider_key,

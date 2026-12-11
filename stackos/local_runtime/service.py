@@ -113,8 +113,14 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                     )
                     return  # Whole-store integrity failure fences all admissions.
                 for binding, retired, _ in consumers.values():
-                    if binding not in bindings:
+                    if binding not in bindings and not retired.is_set():
                         retired.set()  # Never signal an active native process.
+                        _log.info(
+                            "local_runtime.worker.retired",
+                            connection_id=binding.connection_id,
+                            project_id=binding.project_id,
+                            environment_id=binding.environment_id,
+                        )
                 for binding in bindings:
                     if binding.connection_id in consumers:
                         continue
@@ -139,13 +145,13 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                         ctx=worker_ctx,
                     )
                     consumers[binding.connection_id] = (pinned, retired, thread)
+                    thread.start()
                     _log.info(
                         "local_runtime.worker.started",
                         connection_id=pinned.connection_id,
                         project_id=pinned.project_id,
                         environment_id=pinned.environment_id,
                     )
-                    thread.start()
                 stop.wait(1)
         finally:
             for _, retired, _ in consumers.values():

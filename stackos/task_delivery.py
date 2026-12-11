@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from copy import deepcopy
@@ -181,6 +182,7 @@ from stackos.host_mcp.service import (
 from stackos.host_mcp.service import (
     agent_selection_error as agent_selection_error,
 )
+from stackos.logging import get_logger
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.run_plan_output_contracts import validate_step_expected_outputs
 from stackos.repositories.run_plans import RunPlanRepository, RunPlanSecretValidationError
@@ -264,6 +266,13 @@ _snapshot_integrity = snapshot_integrity
 _worktree_snapshot = worktree_snapshot
 
 
+_log = get_logger("stackos.delivery")
+
+
+def _delivery_mode(state: Mapping[str, Any]) -> str:
+    return "connected" if state.get("connection_id") else "local"
+
+
 def _session_target(
     session_or_ctx: Session | ExecutionContext,
 ) -> tuple[Session, ExecutionContext | Session]:
@@ -345,6 +354,15 @@ def abort_run_plan(
                     if state.get("connection_id")
                     else {}
                 ),
+            )
+            _log.warning(
+                "delivery.aborted",
+                project_id=project_id,
+                task_id=task.id if task else None,
+                run_id=state.get("controller_run_id"),
+                mode=_delivery_mode(state),
+                outcome="aborted",
+                reason_code="run_aborted",
             )
     outcomes = [retire_invocation(call) for call in calls]
     retired = all(
@@ -505,6 +523,15 @@ def _begin_manual_task_rejection(
                     if state.get("connection_id")
                     else {}
                 ),
+            )
+            _log.warning(
+                "delivery.aborted",
+                project_id=project_id,
+                task_id=task.id if task else None,
+                run_id=state.get("controller_run_id"),
+                mode=_delivery_mode(state),
+                outcome="aborted",
+                reason_code="task_rejected",
             )
     return env, state, calls, expected
 
@@ -2196,6 +2223,30 @@ def _run_delivery_body(
     evidence: dict[str, Any] = {}
     phase = None
     failure_code = "unknown"
+    delivery_started_logged = False
+    last_state: dict[str, Any] = {}
+
+    def _log_agent_completed(
+        task_id_val: int | None,
+        state_val: Mapping[str, Any],
+        phase_val: str | None,
+        attempt_val: Any,
+        exit_code_val: int | None,
+        outcome_val: str,
+        duration_ms_val: int,
+    ) -> None:
+        _log.info(
+            "delivery.agent.completed",
+            project_id=project_id,
+            task_id=task_id_val,
+            run_id=state_val.get("controller_run_id"),
+            role="review" if phase_val == "review" else "delivery",
+            attempt=attempt_val,
+            exit_code=exit_code_val,
+            outcome=outcome_val,
+            duration_ms=duration_ms_val,
+        )
+
     try:
         while True:
             with managed_launch_lock, session_factory() as session:
@@ -2207,6 +2258,7 @@ def _run_delivery_body(
                 ):
                     return
                 state = (task.metadata_json or {})["delivery"]
+                last_state = state
                 runtime_cursor = state.get("runtime_continuation") or {}
                 if runtime_cursor.get("handoff_id") == handoff_id:
                     _validate_upgrade_checkpoint(
@@ -2226,6 +2278,16 @@ def _run_delivery_body(
                         _update_delivery(
                             repo, project_id, task_key, status="stopped", reason=str(error)
                         )
+                        _log.warning(
+                            "delivery.stopped",
+                            project_id=project_id,
+                            task_id=task.id,
+                            run_id=state.get("controller_run_id"),
+                            mode=_delivery_mode(state),
+                            outcome="stopped",
+                            reason_code="upgrade_checkpoint_held",
+                            error_type=type(error).__name__,
+                        )
                         return
                 snapshot = repo.get(project_id=project_id, task_key=task_key, include_graph=False)
                 tickets_by_key = {t.key: t for t in snapshot.tickets}
@@ -2235,6 +2297,14 @@ def _run_delivery_body(
                 ):
                     _update_delivery(
                         repo, project_id, task_key, status="complete", ticket_key=None, reason=None
+                    )
+                    _log.info(
+                        "delivery.completed",
+                        project_id=project_id,
+                        task_id=task.id,
+                        run_id=state.get("controller_run_id"),
+                        mode=_delivery_mode(state),
+                        outcome="complete",
                     )
                     return
                 if task.status == TrackerItemStatus.COMPLETE:
@@ -2263,6 +2333,15 @@ def _run_delivery_body(
                         ticket_key=None,
                         reason="No pending ticket is ready for delivery.",
                         stop_context=_no_ready_context(snapshot.tickets, plans, state, project_id),
+                    )
+                    _log.info(
+                        "delivery.stopped",
+                        project_id=project_id,
+                        task_id=task.id,
+                        run_id=state.get("controller_run_id"),
+                        mode=_delivery_mode(state),
+                        outcome="stopped",
+                        reason_code="no_ready_work",
                     )
                     return
                 ticket_key = selected.key
@@ -2397,6 +2476,20 @@ def _run_delivery_body(
                 _update_delivery(
                     repo, project_id, task_key, status="running", ticket_key=ticket_key
                 )
+                if not delivery_started_logged:
+                    delivery_started_logged = True
+                    _log.info(
+                        "delivery.started",
+                        project_id=project_id,
+                        task_id=task.id,
+                        run_id=state.get("controller_run_id"),
+                        mode=_delivery_mode(state),
+                        **(
+                            {"connection_id": state["connection_id"]}
+                            if state.get("connection_id")
+                            else {}
+                        ),
+                    )
 
             phase = upgrade_phase or (
                 "review"
@@ -2752,6 +2845,7 @@ def _run_delivery_body(
                     if state.get("connection_id")
                     else run_agent
                 )
+                agent_started = time.perf_counter()
                 result = runner(
                     host_key,
                     state["project_dir"] or "",
@@ -2873,6 +2967,7 @@ def _run_delivery_body(
                     ),
                     **({"resume_thread_id": resume_thread_id} if resume_thread_id else {}),
                 )
+                agent_duration_ms = int((time.perf_counter() - agent_started) * 1000)
                 # The shared schema owner also protects controlled/injected harnesses.
                 remote_handoff = handoffs[0] if handoffs else None
                 result = validate_agent_result(result, schema, host_key)
@@ -3283,6 +3378,26 @@ def _run_delivery_body(
                                     uncertain_invocation=None,
                                     needs_attention=False,
                                 )
+                        _log_agent_completed(
+                            task.id,
+                            state,
+                            phase,
+                            evidence.get("attempt"),
+                            result.exit_code,
+                            "cancelled",
+                            agent_duration_ms,
+                        )
+                        _log.warning(
+                            "delivery.aborted",
+                            project_id=project_id,
+                            task_id=task.id,
+                            run_id=state.get("controller_run_id"),
+                            mode=_delivery_mode(state),
+                            outcome="aborted",
+                            reason_code="upgrade_interruption"
+                            if _upgrade_checkpoint(task, handoff_id)
+                            else "cancelled",
+                        )
                         return
                     _workflow_scope(
                         repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
@@ -3427,6 +3542,15 @@ def _run_delivery_body(
                                     ).tickets
                                 )
                             ):
+                                _log_agent_completed(
+                                    task.id,
+                                    state,
+                                    phase,
+                                    evidence.get("attempt"),
+                                    result.exit_code,
+                                    "superseded",
+                                    agent_duration_ms,
+                                )
                                 break
                             _update_delivery(
                                 repo,
@@ -3448,6 +3572,24 @@ def _run_delivery_body(
                                 )
                                 or "Workflow occurrence changed without valid "
                                 "reopened dependency work",
+                            )
+                            _log_agent_completed(
+                                task.id,
+                                state,
+                                phase,
+                                evidence.get("attempt"),
+                                result.exit_code,
+                                "superseded",
+                                agent_duration_ms,
+                            )
+                            _log.warning(
+                                "delivery.stopped",
+                                project_id=project_id,
+                                task_id=task.id,
+                                run_id=state.get("controller_run_id"),
+                                mode=_delivery_mode(state),
+                                outcome="stopped",
+                                reason_code="workflow_changed",
                             )
                             return
                         # Only the run-plan owner can validate outputs and advance mirrors.
@@ -3576,6 +3718,15 @@ def _run_delivery_body(
                                     value,
                                     setup_context=setup_context,
                                 )
+                                _log_agent_completed(
+                                    task.id,
+                                    state,
+                                    phase,
+                                    evidence.get("attempt"),
+                                    result.exit_code,
+                                    "correction_requested",
+                                    agent_duration_ms,
+                                )
                                 continue
                             failure_code = "output_validation"
                             raise
@@ -3621,6 +3772,15 @@ def _run_delivery_body(
                                     value,
                                     setup_context=setup_context,
                                 )
+                                _log_agent_completed(
+                                    task.id,
+                                    state,
+                                    phase,
+                                    evidence.get("attempt"),
+                                    result.exit_code,
+                                    "correction_requested",
+                                    agent_duration_ms,
+                                )
                                 continue
                             failure_code = "output_validation"
                             if structure_diagnostics is not None:
@@ -3655,6 +3815,24 @@ def _run_delivery_body(
                         _save_evidence(
                             repo, project_id, ticket_key, evidence, accepted=accepted, **patch
                         )
+                    agent_outcome = (
+                        "success"
+                        if accepted
+                        else "repair"
+                        if repair
+                        else decision
+                        if valid and isinstance(decision, str)
+                        else failure_code
+                    )
+                    _log_agent_completed(
+                        task.id,
+                        state,
+                        phase,
+                        evidence.get("attempt"),
+                        result.exit_code,
+                        agent_outcome,
+                        agent_duration_ms,
+                    )
                     # Clear uncertainty only after the owning attempt receipt is durable.
                     if remote_handoff is not None and remote_handoff[2].state == "completed":
                         _update_delivery(repo, project_id, task_key, uncertain_invocation=None)
@@ -3677,6 +3855,26 @@ def _run_delivery_body(
                                 failure_code, ticket=selected, phase=phase, evidence=evidence
                             ),
                         )
+                        if failure_code == "agent_blocked":
+                            _log.warning(
+                                "delivery.stopped",
+                                project_id=project_id,
+                                task_id=task.id,
+                                run_id=state.get("controller_run_id"),
+                                mode=_delivery_mode(state),
+                                outcome="blocked",
+                                reason_code=failure_code,
+                            )
+                        else:
+                            _log.error(
+                                "delivery.failed",
+                                project_id=project_id,
+                                task_id=task.id,
+                                run_id=state.get("controller_run_id"),
+                                mode=_delivery_mode(state),
+                                outcome="failed",
+                                reason_code=failure_code,
+                            )
                         return
                 if repair:
                     rejected_archive = (
@@ -3703,11 +3901,18 @@ def _run_delivery_body(
             target = bind_from_session(session)
             repo = TrackerRepository(target)
             task = _task(repo, project_id, task_key)
+            raw_meta = task.metadata_json if isinstance(task.metadata_json, Mapping) else {}
+            raw_delivery = raw_meta.get("delivery")
+            err_state: Mapping[str, Any] = (
+                raw_delivery
+                if isinstance(raw_delivery, Mapping)
+                else (last_state if isinstance(last_state, Mapping) else {})
+            )
             if invocation_cancelled() or not _delivery_active(task, handoff_id):
                 if (
                     ticket_key is not None
-                    and (task.metadata_json or {}).get("delivery", {}).get("handoff_id")
-                    == handoff_id
+                    and isinstance(raw_delivery, Mapping)
+                    and raw_delivery.get("handoff_id") == handoff_id
                 ):
                     if checkpoint := _upgrade_checkpoint(task, handoff_id):
                         evidence["upgrade_interruption"] = {
@@ -3717,6 +3922,15 @@ def _run_delivery_body(
                     else:
                         evidence["cancellation"] = {"status": "aborted", "error": str(error)}
                     _save_evidence(repo, project_id, ticket_key, evidence)
+                _log.warning(
+                    "delivery.aborted",
+                    project_id=project_id,
+                    task_id=task.id,
+                    run_id=err_state.get("controller_run_id"),
+                    mode=_delivery_mode(err_state),
+                    outcome="aborted",
+                    error_type=type(error).__name__,
+                )
                 return
             if ticket_key is not None:
                 if isinstance(error, ValidationError) and (error.data or {}).get("code") == (
@@ -3772,6 +3986,16 @@ def _run_delivery_body(
                     phase=phase,
                     evidence=evidence,
                 ),
+            )
+            _log.error(
+                "delivery.failed",
+                project_id=project_id,
+                task_id=task.id,
+                run_id=err_state.get("controller_run_id"),
+                mode=_delivery_mode(err_state),
+                outcome="failed",
+                reason_code=failure_code,
+                error_type=type(error).__name__,
             )
     finally:
         if scheduler is not None:

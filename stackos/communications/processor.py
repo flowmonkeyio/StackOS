@@ -20,8 +20,11 @@ from stackos.communications.contracts import (
 )
 from stackos.communications.resources import communication_record_by_external_id
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.logging import get_logger
 from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.resources import ResourceRepository
+
+_log = get_logger("stackos.communications")
 
 
 def process_inbound_event(
@@ -36,7 +39,7 @@ def process_inbound_event(
     target: Session | ExecutionContext = ctx if ctx is not None else session
 
     if not decision.store:
-        return CommunicationProcessingResult(
+        result = CommunicationProcessingResult(
             ok=True,
             provider_key=event.provider_key,
             profile_key=event.profile_key,
@@ -45,6 +48,16 @@ def process_inbound_event(
             policy_status=decision.status,
             response_json=event.response_json,
         )
+        _log.info(
+            "ingress.event.processed",
+            provider_key=event.provider_key,
+            project_id=project_id,
+            update_type=event.update_type,
+            policy_status=result.policy_status,
+            agent_request_id=result.agent_request_id,
+            stored=decision.store,
+        )
+        return result
 
     request_repo = AgentRequestRepository(target)
     existing_request = (
@@ -138,7 +151,7 @@ def process_inbound_event(
         for patch in event.state_patches:
             _apply_patch(session, project_id=project_id, patch=patch)
 
-    return CommunicationProcessingResult(
+    result = CommunicationProcessingResult(
         ok=True,
         provider_key=event.provider_key,
         profile_key=event.profile_key,
@@ -151,6 +164,16 @@ def process_inbound_event(
         agent_request_id=request_id,
         response_json=event.response_json,
     )
+    _log.info(
+        "ingress.event.processed",
+        provider_key=event.provider_key,
+        project_id=project_id,
+        update_type=event.update_type,
+        policy_status=result.policy_status,
+        agent_request_id=result.agent_request_id,
+        stored=decision.store,
+    )
+    return result
 
 
 def _policy_fields(

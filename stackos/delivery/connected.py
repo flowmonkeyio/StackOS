@@ -21,7 +21,7 @@ from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.result import AgentRunResult
 from stackos.host_mcp.service import ActiveInvocation, run_agent
 from stackos.local_runtime.exchange import InvocationExchange, InvocationHandoff, NativeLaunch
-from stackos.logging import request_id_var
+from stackos.logging import get_logger, request_id_var
 from stackos.repositories.base import ConflictError
 from stackos.repositories.project_access import (
     project_owner_filter,
@@ -29,6 +29,8 @@ from stackos.repositories.project_access import (
     user_principal,
 )
 from stackos.repositories.tracker import TrackerRepository
+
+_log = get_logger("stackos.delivery")
 
 
 def connection_execution_state(
@@ -105,6 +107,8 @@ def mark_interrupted_connected_deliveries(session_or_ctx: Session | ExecutionCon
                 reason="Server restarted; confirm native outcome before explicit reconciliation",
             )
             changed += 1
+    if changed > 0:
+        _log.warning("delivery.interrupted_fenced", fenced_count=changed)
     return changed
 
 
@@ -150,6 +154,13 @@ def reconcile_connected_delivery(
                 "confirmed_at": datetime.now(UTC).isoformat(),
                 "confirmed_by": connection.owner_user_id,
             },
+        )
+        _log.info(
+            "delivery.reconciled",
+            project_id=connection.project_id,
+            task_id=task.id,
+            connection_id=connection.id,
+            outcome="reconciled",
         )
         return {"task_key": task_key, "connection_id": connection.id, "reconciled": True}
 

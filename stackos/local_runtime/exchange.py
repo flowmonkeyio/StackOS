@@ -6,8 +6,10 @@ queue, recovery, retries, process signals or task lifecycle authority.
 
 from __future__ import annotations
 
+import inspect
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from threading import Event, RLock
@@ -16,7 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from stackos.db.model_runtime import LocalRuntimeConnection
-from stackos.execution_context import current_execution_context
+from stackos.execution_context import bind_execution_context, current_execution_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.result import AgentRunResult, AgentSandbox
 from stackos.host_mcp.service import (
@@ -24,11 +26,30 @@ from stackos.host_mcp.service import (
     AgentExecutionScope,
     retire_reconciled_invocation,
 )
-from stackos.logging import request_id_var
+from stackos.logging import get_logger, request_id_var
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.validation_errors import is_safe_request_id
 
+_log = get_logger("stackos.local_runtime.exchange")
 StopOutcome = Literal["stopped", "prevented", "unconfirmed"]
+
+
+@contextmanager
+def _bind_handoff_trace(trace_id: str | None) -> Iterator[None]:
+    """Bind the invocation's originating trace_id around exchange lifecycle logs."""
+    if not trace_id or not is_safe_request_id(trace_id):
+        yield
+        return
+    active_ctx = current_execution_context()
+    if active_ctx is not None:
+        with bind_execution_context(active_ctx.without_session().with_trace_id(trace_id)):
+            yield
+        return
+    token = request_id_var.set(trace_id)
+    try:
+        yield
+    finally:
+        request_id_var.reset(token)
 
 
 class NativeLaunch(BaseModel):
@@ -276,6 +297,15 @@ class InvocationExchange:
                 return observed
 
             call.observe_connection = observe_connection
+            with _bind_handoff_trace(handoff.trace_id):
+                _log.info(
+                    "local_runtime.exchange.offered",
+                    project_id=connection.project_id,
+                    connection_id=connection.id,
+                    invocation_id=call.invocation_id,
+                    attempt=call.scope.attempt,
+                    state=handoff.state,
+                )
             return handoff
 
     def invoke(
@@ -296,7 +326,22 @@ class InvocationExchange:
             self.require_available(connection)
             if before_offer is not None:
                 before_offer()
-            handoff = self.offer(connection, call, launch, trace_id=trace_id)
+            offer_kwargs: dict[str, Any] = {}
+            try:
+                sig = inspect.signature(self.offer)
+                param = sig.parameters.get("trace_id")
+                if (
+                    param is not None
+                    and param.kind
+                    in {
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        inspect.Parameter.KEYWORD_ONLY,
+                    }
+                ) or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                    offer_kwargs["trace_id"] = trace_id
+            except (TypeError, ValueError):
+                offer_kwargs["trace_id"] = trace_id
+            handoff = self.offer(connection, call, launch, **offer_kwargs)
             if on_offer is not None:
                 on_offer(handoff)
         while not handoff.ready.wait(1):
@@ -375,7 +420,18 @@ class InvocationExchange:
                 # This consumer cannot identify already accepted work. Retain
                 # the uncertainty for status readers, without closing the slot
                 # for a known late report from the original invocation.
+                was_uncertain = handoff.consumer_uncertain
                 handoff.consumer_uncertain = True
+                if not was_uncertain:
+                    with _bind_handoff_trace(handoff.trace_id):
+                        _log.warning(
+                            "local_runtime.exchange.uncertain",
+                            project_id=connection.project_id,
+                            connection_id=connection.id,
+                            invocation_id=call.invocation_id,
+                            attempt=call.scope.attempt,
+                            state=handoff.state,
+                        )
             response = {
                 "invocation_id": call.invocation_id,
                 "scope": asdict(call.scope),
@@ -384,6 +440,15 @@ class InvocationExchange:
             }
             if handoff.state == "pending":
                 handoff.state = "dispatched"
+                with _bind_handoff_trace(handoff.trace_id):
+                    _log.info(
+                        "local_runtime.exchange.dispatched",
+                        project_id=connection.project_id,
+                        connection_id=connection.id,
+                        invocation_id=call.invocation_id,
+                        attempt=call.scope.attempt,
+                        state=handoff.state,
+                    )
                 response.update(
                     state="launch",
                     host_key=call.host_key,
@@ -440,6 +505,24 @@ class InvocationExchange:
                 if report.stop_outcome in {"stopped", "prevented"}:
                     handoff.stop_confirmed.set()
                 handoff.ready.set()
+                with _bind_handoff_trace(handoff.trace_id):
+                    _log.info(
+                        "local_runtime.exchange.reported",
+                        project_id=connection.project_id,
+                        connection_id=connection.id,
+                        invocation_id=report.invocation_id,
+                        attempt=report.attempt,
+                        state=report.state,
+                    )
+                    if report.state == "unknown":
+                        _log.warning(
+                            "local_runtime.exchange.uncertain",
+                            project_id=connection.project_id,
+                            connection_id=connection.id,
+                            invocation_id=report.invocation_id,
+                            attempt=report.attempt,
+                            state=report.state,
+                        )
                 return {
                     "invocation_id": report.invocation_id,
                     "state": report.state,
@@ -460,6 +543,24 @@ class InvocationExchange:
             handoff.state = report.state
             handoff.consumer_uncertain = report.state == "unknown"
             handoff.ready.set()
+            with _bind_handoff_trace(handoff.trace_id):
+                _log.info(
+                    "local_runtime.exchange.reported",
+                    project_id=connection.project_id,
+                    connection_id=connection.id,
+                    invocation_id=report.invocation_id,
+                    attempt=report.attempt,
+                    state=handoff.state,
+                )
+                if handoff.state == "unknown":
+                    _log.warning(
+                        "local_runtime.exchange.uncertain",
+                        project_id=connection.project_id,
+                        connection_id=connection.id,
+                        invocation_id=report.invocation_id,
+                        attempt=report.attempt,
+                        state=handoff.state,
+                    )
             return {
                 "invocation_id": report.invocation_id,
                 "state": handoff.state,

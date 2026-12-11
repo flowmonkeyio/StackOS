@@ -11,6 +11,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.vendor_utils import (
     dict_field,
@@ -185,7 +186,7 @@ def _source_external_id(source: dict[str, Any]) -> str:
 
 
 def _target(request: ActionConnectorRequest) -> ExecutionContext | Session:
-    target = request.target
+    target = request_target(request)
     if not isinstance(target, ExecutionContext | Session):
         raise ValidationError("branding connector requires a database session")
     return target

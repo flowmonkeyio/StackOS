@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from stackos.actions.connectors import ActionConnectorRequest
+from stackos.actions.connectors import ActionConnectorRequest, request_target
 from stackos.artifacts import redact_secrets
 from stackos.communications import telegram_callback_button_external_id
 from stackos.repositories.agent_requests import AgentRequestRepository
@@ -17,7 +17,7 @@ def store_sent_messages(request: ActionConnectorRequest, messages: list[dict[str
     key = profile_ref.removeprefix("communication-profile:")
     source_id = request.input_json.get("source_agent_request_id")
     source = (
-        AgentRequestRepository(request.target).get(
+        AgentRequestRepository(request_target(request)).get(
             project_id=request.project_id, request_id=source_id
         )
         if source_id is not None
@@ -25,7 +25,7 @@ def store_sent_messages(request: ActionConnectorRequest, messages: list[dict[str
     )
     source_metadata = dict(source.metadata_json or {}) if source else {}
     invoker = source_metadata.get("invoker_ref")
-    resources = ResourceRepository(request.target)
+    resources = ResourceRepository(request_target(request))
     for message in messages:
         chat_id, message_id = message["chat_id"], message["id"]
         message_ref = f"telegram-message:{chat_id}:{message_id}"

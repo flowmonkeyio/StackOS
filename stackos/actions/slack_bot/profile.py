@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlmodel import Session, col, select
 
-from stackos.actions.connectors import ActionConnectorRequest
+from stackos.actions.connectors import ActionConnectorRequest, request_target
 from stackos.db.models import Plugin, Resource, ResourceRecord
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ValidationError
@@ -37,7 +37,7 @@ def _communication_profile_data(
     *,
     profile_key: str,
 ) -> dict[str, Any]:
-    target = request.target
+    target = request_target(request)
     if not isinstance(target, ExecutionContext | Session):
         raise ValidationError("Slack profile_ref requires a database session")
     record = _resource_record_by_external_id(

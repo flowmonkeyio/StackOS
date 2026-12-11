@@ -16,9 +16,10 @@ import os
 import stat
 import sys
 import time
+from io import TextIOWrapper
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import structlog
 
@@ -38,10 +39,11 @@ _LOG_FILE_BACKUPS = 5
 _configured = False
 
 
-def _open_private_log(path: Path) -> int:
-    fd = os.open(
-        path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
-    )
+def _open_private_log(path: Path, *, nonblock: bool = True) -> int:
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    if nonblock:
+        flags |= os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
@@ -51,6 +53,26 @@ def _open_private_log(path: Path) -> int:
         os.close(fd)
         raise
     return fd
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    """RotatingFileHandler enforcing 0o600, O_NOFOLLOW, and private regular-file ownership."""
+
+    def _open(self) -> TextIOWrapper:
+        fd = _open_private_log(Path(self.baseFilename), nonblock=False)
+        try:
+            return cast(
+                TextIOWrapper,
+                os.fdopen(
+                    fd,
+                    self.mode,
+                    encoding=self.encoding,
+                    errors=self.errors,
+                ),
+            )
+        except BaseException:
+            os.close(fd)
+            raise
 
 
 def append_json_log(log_path: Path, event: dict[str, Any]) -> None:
@@ -174,6 +196,62 @@ def _inject_contextvars(
     return event_dict
 
 
+def _sanitize_exception_info(
+    _logger: object,
+    _name: str,
+    event_dict: structlog.types.EventDict,
+) -> structlog.types.EventDict:
+    """Strip raw tracebacks and exception text; preserve only bounded ``error_type``."""
+    exc_info = event_dict.pop("exc_info", None)
+    event_dict.pop("exception", None)
+    event_dict.pop("stack", None)
+    event_dict.pop("stack_info", None)
+
+    if exc_info:
+        exc: BaseException | None = None
+        exc_type_name: str | None = None
+        if isinstance(exc_info, BaseException):
+            exc = exc_info
+        elif isinstance(exc_info, tuple) and len(exc_info) >= 2:
+            if isinstance(exc_info[1], BaseException):
+                exc = exc_info[1]
+            elif isinstance(exc_info[0], type) and issubclass(exc_info[0], BaseException):
+                exc_type_name = exc_info[0].__name__
+        elif exc_info is True:
+            current_type, current_exc, _ = sys.exc_info()
+            if isinstance(current_exc, BaseException):
+                exc = current_exc
+            elif isinstance(current_type, type) and issubclass(current_type, BaseException):
+                exc_type_name = current_type.__name__
+        if exc is not None:
+            event_dict.setdefault("error_type", type(exc).__name__)
+        elif exc_type_name is not None:
+            event_dict.setdefault("error_type", exc_type_name)
+
+    record = event_dict.get("_record")
+    record_msg = getattr(record, "msg", None)
+    if isinstance(record_msg, BaseException):
+        exc_name = type(record_msg).__name__
+        event_dict.setdefault("error_type", exc_name)
+        event_dict["event"] = exc_name
+
+    if isinstance(event_dict.get("event"), BaseException):
+        exc_name = type(event_dict["event"]).__name__
+        event_dict.setdefault("error_type", exc_name)
+        event_dict["event"] = exc_name
+
+    for key in list(event_dict.keys()):
+        if key == "_record":
+            continue
+        value = event_dict[key]
+        if isinstance(value, BaseException):
+            exc_name = type(value).__name__
+            event_dict.setdefault("error_type", exc_name)
+            event_dict[key] = exc_name
+
+    return event_dict
+
+
 def configure_logging(*, log_path: Path, level: str = "INFO") -> None:
     """Configure structlog + stdlib logging once.
 
@@ -184,23 +262,45 @@ def configure_logging(*, log_path: Path, level: str = "INFO") -> None:
     if _configured:
         return
 
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    level_num = logging.getLevelNamesMapping().get(str(level).upper(), logging.INFO)
 
-    file_handler = RotatingFileHandler(
+    foreign_pre_chain: list[structlog.types.Processor] = [
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        _inject_contextvars,
+    ]
+
+    file_handler = _PrivateRotatingFileHandler(
         log_path,
         maxBytes=_LOG_FILE_BYTES,
         backupCount=_LOG_FILE_BACKUPS,
         encoding="utf-8",
     )
-    # File renderer: JSON, no colours.
-    file_handler.setFormatter(
-        logging.Formatter("%(message)s"),
+    # File renderer: pure single-line JSONL, no colours, no raw tracebacks.
+    file_formatter = structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain=foreign_pre_chain,
+        processors=[
+            _sanitize_exception_info,
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.processors.JSONRenderer(sort_keys=True),
+        ],
     )
+    file_handler.setFormatter(file_formatter)
 
     handlers: list[logging.Handler] = [file_handler]
     if sys.stderr.isatty():
         console_handler = logging.StreamHandler(sys.stderr)
-        console_handler.setFormatter(logging.Formatter("%(message)s"))
+        console_formatter = structlog.stdlib.ProcessorFormatter(
+            foreign_pre_chain=foreign_pre_chain,
+            processors=[
+                _sanitize_exception_info,
+                structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                structlog.dev.ConsoleRenderer(colors=True),
+            ],
+        )
+        console_handler.setFormatter(console_formatter)
         handlers.append(console_handler)
 
     root = logging.getLogger()
@@ -210,23 +310,31 @@ def configure_logging(*, log_path: Path, level: str = "INFO") -> None:
         root.removeHandler(h)
     for h in handlers:
         root.addHandler(h)
-    root.setLevel(level)
+    root.setLevel(level_num)
+    # Prevent httpx/httpcore from logging outbound URLs (which may carry query tokens/codes
+    # or 1s runtime poll chatter) into the structured log sink at INFO/DEBUG.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # Route uvicorn error/lifecycle logs through root's ProcessorFormatter + sanitizer
+    # and silence uvicorn.access so OAuth/callback query strings can never be logged.
+    for uvicorn_name in ("uvicorn", "uvicorn.error"):
+        uvicorn_logger = logging.getLogger(uvicorn_name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    uvicorn_access.handlers.clear()
+    uvicorn_access.propagate = False
+    uvicorn_access.setLevel(logging.CRITICAL)
 
     structlog.configure(
         processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso", utc=True),
-            _inject_contextvars,
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(),
+            *foreign_pre_chain,
+            _sanitize_exception_info,
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
-        wrapper_class=structlog.make_filtering_bound_logger(
-            logging.getLevelNamesMapping().get(level, logging.INFO)
-        ),
+        wrapper_class=structlog.make_filtering_bound_logger(level_num),
         logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+        cache_logger_on_first_use=False,
     )
 
     _configured = True

@@ -13,7 +13,7 @@ import json
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -53,10 +53,28 @@ from stackos.communications.provider_ids import (
 from stackos.communications.provider_ids import (
     slack_thread_ref as _thread_ref,
 )
-from stackos.execution_context import ExecutionContext
+from stackos.execution_context import ExecutionContext, bind_execution_context
+from stackos.logging import get_logger
 from stackos.repositories.base import RepositoryError, ValidationError
 
+_log = get_logger("stackos.ingress.slack")
 router = APIRouter(prefix="/api/v1/ingress/slack", tags=["slack-ingress"])
+
+
+def _reject_webhook(
+    reason_code: str,
+    *,
+    http_status: int = status.HTTP_403_FORBIDDEN,
+    detail: str = "invalid Slack signature",
+) -> NoReturn:
+    _log.warning(
+        "ingress.webhook.rejected",
+        provider="slack",
+        reason_code=reason_code,
+        http_status=http_status,
+    )
+    raise HTTPException(status_code=http_status, detail=detail)
+
 
 _REPLAY_WINDOW_SECONDS = 60 * 5
 _MAX_PREVIEW = 4_000
@@ -105,30 +123,31 @@ async def ingest_slack_payload(
     """
 
     scoped_ctx = ctx.with_scope(project_id=project_id)
-    profile = _require_slack_profile(scoped_ctx, project_id=project_id, profile_key=profile_key)
-    raw_body = await request.body()
-    await _verify_signature(
-        scoped_ctx,
-        project_id=project_id,
-        profile=profile,
-        raw_body=raw_body,
-        timestamp=slack_timestamp,
-        signature=slack_signature,
-    )
-    parsed_payload = _parse_payload(raw_body, content_type=content_type)
-    if parsed_payload.get("type") == "url_verification":
-        challenge = parsed_payload.get("challenge")
-        return {"challenge": str(challenge or "")}
-    stored = _store_payload(
-        scoped_ctx,
-        project_id=project_id,
-        profile=profile,
-        payload=parsed_payload,
-        raw_body=raw_body,
-        retry_num=retry_num,
-        retry_reason=retry_reason,
-    )
-    return SlackIngressOut(**stored).model_dump(mode="json")
+    with bind_execution_context(scoped_ctx):
+        profile = _require_slack_profile(scoped_ctx, project_id=project_id, profile_key=profile_key)
+        raw_body = await request.body()
+        await _verify_signature(
+            scoped_ctx,
+            project_id=project_id,
+            profile=profile,
+            raw_body=raw_body,
+            timestamp=slack_timestamp,
+            signature=slack_signature,
+        )
+        parsed_payload = _parse_payload(raw_body, content_type=content_type)
+        if parsed_payload.get("type") == "url_verification":
+            challenge = parsed_payload.get("challenge")
+            return {"challenge": str(challenge or "")}
+        stored = _store_payload(
+            scoped_ctx,
+            project_id=project_id,
+            profile=profile,
+            payload=parsed_payload,
+            raw_body=raw_body,
+            retry_num=retry_num,
+            retry_reason=retry_reason,
+        )
+        return SlackIngressOut(**stored).model_dump(mode="json")
 
 
 async def _verify_signature(
@@ -141,23 +160,20 @@ async def _verify_signature(
     signature: str | None,
 ) -> None:
     if not timestamp or not signature:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("missing_signature")
     try:
         ts = int(timestamp)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="invalid Slack signature",
-        ) from exc
+    except ValueError:
+        _reject_webhook("invalid_timestamp")
     if abs(int(time.time()) - ts) > _REPLAY_WINDOW_SECONDS:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("timestamp_expired")
     signing_secret = await _signing_secret(
         session,
         project_id=project_id,
         credential_ref=profile.credential_ref,
     )
     if not verify_signature_v0(signing_secret, timestamp, raw_body, signature):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("invalid_signature")
 
 
 async def _signing_secret(
@@ -174,18 +190,15 @@ async def _signing_secret(
             operation="ingress.slack.verify",
             required_scopes=[],
         )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="invalid Slack signature",
-        ) from exc
+    except Exception:
+        _reject_webhook("signing_secret_unavailable")
     try:
         payload = json.loads(resolved.secret_payload.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         payload = {}
     secret = str(payload.get("signing_secret") or "")
     if not secret.strip():
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("signing_secret_missing")
     return secret.strip()
 
 
@@ -202,19 +215,19 @@ def _require_slack_profile(
         external_id=f"communication-profile:{profile_key}",
     )
     if record is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("profile_not_found")
     data = dict(record.data_json or {})
     if data.get("key") != profile_key or data.get("enabled") is False:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("profile_disabled")
     facets = data.get("provider_facets")
     slack_facet = facets.get("slack-bot") if isinstance(facets, Mapping) else None
     if not isinstance(slack_facet, Mapping):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("provider_not_configured")
     if not provider_ingress_enabled(dict(slack_facet)):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("ingress_disabled")
     credential_ref = str(slack_facet.get("credential_ref") or "").strip()
     if not credential_ref:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="invalid Slack signature")
+        _reject_webhook("credential_missing")
     try:
         AuthRepository(session).require_attached_account(
             project_id=project_id,
@@ -228,11 +241,8 @@ def _require_slack_profile(
             provider_facets={"slack-bot": dict(slack_facet)},
             profile_enabled=True,
         )
-    except RepositoryError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="invalid Slack signature",
-        ) from exc
+    except RepositoryError:
+        _reject_webhook("profile_ownership_invalid")
     return SlackProfile(key=profile_key, credential_ref=credential_ref, data=data)
 
 
@@ -245,16 +255,40 @@ def _parse_payload(raw_body: bytes, *, content_type: str | None) -> dict[str, An
             try:
                 parsed = json.loads(payload_values[0])
             except json.JSONDecodeError as exc:
+                _log.warning(
+                    "ingress.webhook.rejected",
+                    provider="slack",
+                    reason_code="invalid_payload",
+                    http_status=422,
+                )
                 raise ValidationError("Slack interaction payload must be JSON") from exc
             if not isinstance(parsed, dict):
+                _log.warning(
+                    "ingress.webhook.rejected",
+                    provider="slack",
+                    reason_code="invalid_payload",
+                    http_status=422,
+                )
                 raise ValidationError("Slack interaction payload must be an object")
             return parsed
         return {key: values[-1] if values else "" for key, values in form.items()}
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
+        _log.warning(
+            "ingress.webhook.rejected",
+            provider="slack",
+            reason_code="invalid_payload",
+            http_status=422,
+        )
         raise ValidationError("Slack payload must be JSON or form encoded") from exc
     if not isinstance(parsed, dict):
+        _log.warning(
+            "ingress.webhook.rejected",
+            provider="slack",
+            reason_code="invalid_payload",
+            http_status=422,
+        )
         raise ValidationError("Slack payload must be an object")
     return parsed
 
@@ -294,12 +328,18 @@ def _parse_slack_event(
     raw_body: bytes,
 ) -> dict[str, Any]:
     body_hash = hashlib.sha256(raw_body).hexdigest()[:32]
-    top_type = str(payload.get("type") or "")
+    top_type = str(payload.get("type") or "")[:64]
     if top_type == "event_callback":
         event = payload.get("event")
         if not isinstance(event, dict):
+            _log.warning(
+                "ingress.webhook.rejected",
+                provider="slack",
+                reason_code="invalid_payload",
+                http_status=422,
+            )
             raise ValidationError("Slack event_callback payload requires event")
-        event_type = str(event.get("type") or "event")
+        event_type = str(event.get("type") or "event")[:64]
         channel_id = _safe_text(event.get("channel"))
         message_ts = _safe_text(event.get("ts") or event.get("event_ts"))
         thread_ts = _safe_text(event.get("thread_ts") or message_ts)
@@ -385,6 +425,12 @@ def _parse_slack_event(
             "text": _safe_text(action.get("text") or action_id or value),
             "content_type": "interaction",
         }
+    _log.warning(
+        "ingress.webhook.rejected",
+        provider="slack",
+        reason_code="invalid_payload",
+        http_status=422,
+    )
     raise ValidationError("Slack payload type is required")
 
 

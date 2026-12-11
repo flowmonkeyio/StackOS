@@ -43,6 +43,7 @@ from stackos.actions.connectors import (
     ActionConnectorRequest,
     ActionConnectorResult,
     ActionValidationIssue,
+    request_target,
 )
 from stackos.actions.package_bridge import PackageActionConnector
 from stackos.actions.vendor_utils import issue, unknown_operation
@@ -213,7 +214,9 @@ class StripeActionConnector:
         if request.session is None:
             raise ValidationError("Stripe action requires a repository session")
 
-        refs = ProviderObjectReferenceRepository(request.target, project_id=request.project_id)
+        refs = ProviderObjectReferenceRepository(
+            request_target(request), project_id=request.project_id
+        )
         native_data = _native_input(request, spec, refs)
         result = await _native_adapter(request).execute_native(
             replace(request, input_json=native_data)

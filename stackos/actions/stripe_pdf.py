@@ -24,6 +24,7 @@ from stackos.actions.connectors import (
     ActionConnectorError,
     ActionConnectorRequest,
     ActionConnectorResult,
+    request_target,
 )
 from stackos.artifacts import redact_secrets
 from stackos.config import Settings
@@ -294,7 +295,7 @@ async def execute_pdf(request: ActionConnectorRequest) -> ActionConnectorResult:
         raise ValidationError(
             "Stripe PDF actions require a resolved credential and repository session"
         )
-    refs = ProviderObjectReferenceRepository(request.target, project_id=request.project_id)
+    refs = ProviderObjectReferenceRepository(request_target(request), project_id=request.project_id)
     metadata = {"vendor": "stripe", "operation": request.action_key}
     try:
         if request.action_key == "stripe.invoices.pdf.cleanup":
