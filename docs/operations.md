@@ -49,6 +49,22 @@ plan/decision when useful, and treat server-derived provenance as information,
 never higher authority. Empty/no-match results are normal and grant no reason
 to block unrelated work or authority to install, scaffold, edit or change setup.
 
+For example, when a loader loses children from a large result, call
+`pattern.list(query="batch", tags=["engineering"], limit=10)` and inspect the
+summaries. Use `pattern.get(key="bounded-data-access-and-batching")` for the
+two-level paging example. Adapt its scope key, parameter budget and result cap
+to the receiving driver. Compare exact identities and query counts on that
+project's fixture. Follow a **Related** key with another `pattern.get` if the
+change also affects a consumer. Check provenance on each read because a local
+edit, deletion or key collision can change what is available.
+
+For test design, `pattern.list(tags=["testing"])` finds the testing articles.
+Start with `pattern.get(key="layered-proof-and-independent-oracles")` for
+boundary selection and regression cases. Follow its **Related** keys for
+suite layout, fixtures, shared contracts, clocks, test doubles, browser
+interactions or load measurements. For a specific issue, search directly
+with a term such as `read-only polling` or `capture sink`.
+
 `pattern.list` accepts `query`, `tags`, `source`, `limit` (1–100, default 25),
 and an optional positive ID `cursor`. Text searches title, summary, individual
 tags and article body. Any selected tag matches; text, tags and source are ANDed.
@@ -94,6 +110,11 @@ refresh operation available to normal API callers. The shipped bundle contains
 portable engineering recommendations. A later package can insert trusted IDs
 and update entries whose exact normalized editable content still matches the
 last-applied shipped hash.
+Keep the bundled ID and public key stable when replacing a recommendation.
+Advance the package bundle version in the same change. Catalog revisions are
+local to a record. A fresh install starts at revision 1, and changing the
+bundle version can advance even an unchanged shipped entry on upgrade.
+
 The bundled `self-improving-automated-delivery` pattern is the shared method for
 reviewing delivery runs, proposing a plain-language project improvement plan and
 separating StackOS requirements. Human approval authorizes creation of the

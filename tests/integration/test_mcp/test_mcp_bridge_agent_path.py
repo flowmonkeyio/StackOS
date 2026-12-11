@@ -245,6 +245,117 @@ def test_patterns_global_crud_and_combined_filter_parity(
     )
 
 
+def test_new_project_can_find_and_apply_engineering_patterns(
+    mcp_client: MCPClient, tmp_path: Path
+) -> None:
+    """Use a scoped bridge and a disposable module move. Execute only trusted package text."""
+    import re
+    import subprocess
+    import sys
+
+    from stackos.install import bundled_patterns_source
+
+    root = tmp_path / "example-service"
+    root.mkdir()
+    proxy, client = _scoped_bridge(mcp_client, cwd=str(root))
+    _initialize(proxy, client)
+    started = _operation_data(_structured(_tool_call(proxy, client, "workspace.startSession", {})))
+    assert started["project_was_created"]
+
+    def call(name, **arguments):
+        result = _toolbox_call(proxy, client, name, arguments)
+        assert not result["result"].get("isError"), result
+        return _structured(result)
+
+    routes = {
+        "CLI command": "canonical-capability-and-persistence-owners",
+        "background job": "bounded-logging-and-explicit-context",
+        "file size": "module-boundaries-and-file-budgets",
+        "modularity": "module-boundaries-and-file-budgets",
+        "stale org data": "truthful-loading-with-content-continuity",
+        "reusable components": "semantic-tokens-and-neutral-components",
+        "create-only": "shared-contracts-and-local-types",
+        "batch": "bounded-data-access-and-batching",
+        "1,201": "bounded-data-access-and-batching",
+        "stale acknowledgement": "durable-effects-and-projection-recovery",
+        "independent verification": "layered-proof-and-independent-oracles",
+        "teardown": "typed-builders-and-composable-test-fixtures",
+        "backfill": "configuration-and-compatible-migrations",
+        "AGENTS.md": "linked-agent-ownership-guides",
+    }
+    testing_topics = {
+        "test-layout-and-runner-lifecycle": ("test runner", "test architecture"),
+        "deterministic-time-and-async-tests": ("read-only polling", "fake clock"),
+        "test-doubles-and-captured-effects": ("test doubles", "capture sink"),
+        "shared-behavioral-contract-tests": ("shared tests", "behavioral contract"),
+        "browser-actions-and-observable-outcomes": ("browser actions", "page objects"),
+        "performance-and-load-testing": ("load testing", "performance testing"),
+        "layered-proof-and-independent-oracles": ("test strategy",),
+        "typed-builders-and-composable-test-fixtures": ("test context", "database fixtures"),
+    }
+    testing = call("pattern.list", tags=["testing"], limit=100)
+    assert testing_topics.keys() <= {row["key"] for row in testing["items"]}
+    for key, terms in {
+        **testing_topics,
+        "module-boundaries-and-file-budgets": (
+            "directory structure",
+            "project layout",
+            "monorepo",
+            "folder structure",
+        ),
+        "bounded-data-access-and-batching": (
+            "data access layer",
+            "DAL",
+            "repository",
+            "database adapter",
+        ),
+        "provider-adapters-and-published-dependencies": (
+            "sibling package",
+            "published dependency",
+            "provider adapter",
+        ),
+    }.items():
+        for term in terms:
+            routes[term] = key
+            tagged = call("pattern.list", tags=[term], limit=10)
+            assert key in {row["key"] for row in tagged["items"]}, term
+    for query, key in routes.items():
+        page = call("pattern.list", query=query, tags=["engineering"], limit=10)
+        assert key in {row["key"] for row in page["items"]}, query
+        assert all("body" not in row for row in page["items"])
+
+    guide = call("pattern.get", key=routes["AGENTS.md"])
+    assert guide["source"] == "stackos" and guide["revision"] == 1
+    shipped = json.loads(bundled_patterns_source().read_text())
+    trusted = next(e["body"] for e in shipped["entries"] if e["key"] == guide["key"])
+    assert guide["body"] == trusted
+    (checker,) = re.findall(r"^```python\n(.*?)^```$", trusted, re.M | re.S)
+
+    def check():
+        return subprocess.run(
+            [sys.executable, "-I", "-c", checker],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    parent = root / "AGENTS.md"
+    parent.write_text("[Alerts](alerts/AGENTS.md)")
+    module = root / "alerts"
+    module.mkdir()
+    (module / "AGENTS.md").write_text("[Parent](../AGENTS.md)")
+    assert check().returncode == 0
+    module.rename(root / "rules")
+    assert "invalid link" in check().stderr
+    parent.write_text("No route")
+    assert "missing parent route" in check().stderr
+    parent.write_text("[Rules](rules/AGENTS.md)")
+    assert check().returncode == 0
+    (root / "rules" / "AGENTS.md").write_text("Parent is missing")
+    assert "missing parent route" in check().stderr
+
+
 def test_patterns_shipped_content_readback_parity(
     mcp_client: MCPClient,
     mcp_settings: Settings,
