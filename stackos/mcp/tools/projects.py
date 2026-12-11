@@ -7,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from stackos.config import Settings
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.server import ToolRegistry
@@ -221,7 +221,7 @@ class ScheduleRunsInput(MCPInput):
 async def _project_list(
     inp: ProjectListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[ProjectOut]:
-    return ProjectRepository(ctx.session).list(
+    return ProjectRepository(context_target(ctx)).list(
         active_only=inp.active_only,
         limit=inp.limit,
         after_id=inp.after_id,
@@ -231,7 +231,7 @@ async def _project_list(
 async def _project_create(
     inp: ProjectCreateInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[ProjectOut]:
-    env = ProjectRepository(ctx.session).create(
+    env = ProjectRepository(context_target(ctx)).create(
         slug=inp.slug,
         name=inp.name,
         domain=inp.domain,
@@ -245,7 +245,7 @@ async def _project_create(
 async def _project_get(inp: ProjectGetInput, ctx: MCPContext, _emit: ProgressEmitter) -> ProjectOut:
     identifier = inp.id_or_slug if inp.id_or_slug is not None else inp.project_id
     assert identifier is not None
-    return ProjectRepository(ctx.session).get(identifier)
+    return ProjectRepository(context_target(ctx)).get(identifier)
 
 
 async def _project_update(
@@ -256,7 +256,7 @@ async def _project_update(
         raise ToolNotGrantedError(
             "project.update permits only display name outside local administration"
         )
-    env = ProjectRepository(ctx.session).update(inp.project_id, **inp.patch)
+    env = ProjectRepository(context_target(ctx)).update(inp.project_id, **inp.patch)
     return WriteEnvelope[ProjectOut](data=env.data, run_id=ctx.run_id, project_id=env.project_id)
 
 
@@ -276,7 +276,7 @@ async def _project_move(
     inp: ProjectMoveInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[ProjectOut]:
     _project_management_scope(inp.scope, ctx)
-    env = ProjectRepository(ctx.session).move(
+    env = ProjectRepository(context_target(ctx)).move(
         inp.project_id, placement=inp.placement, anchor_id=inp.anchor_id
     )
     return WriteEnvelope[ProjectOut](data=env.data, run_id=ctx.run_id, project_id=env.project_id)
@@ -290,7 +290,7 @@ async def _project_delete(
     if not isinstance(settings, Settings):
         raise ValidationError("project cleanup settings are unavailable")
     try:
-        result = await ProjectCleanupService(ctx.session, settings).delete(
+        result = await ProjectCleanupService(context_target(ctx), settings).delete(
             inp.project_id, confirmation=inp.confirmation.model_dump()
         )
     except RepositoryError:
@@ -308,13 +308,13 @@ async def _project_delete(
 async def _budget_list(
     inp: BudgetListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[IntegrationBudgetOut]:
-    return IntegrationBudgetRepository(ctx.session).list(inp.project_id)
+    return IntegrationBudgetRepository(context_target(ctx)).list(inp.project_id)
 
 
 async def _budget_set(
     inp: BudgetSetInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[IntegrationBudgetOut]:
-    env = IntegrationBudgetRepository(ctx.session).set(
+    env = IntegrationBudgetRepository(context_target(ctx)).set(
         **inp.model_dump(exclude={"idempotency_key", "run_token", "expected_etag", "response_mode"})
     )
     return WriteEnvelope[IntegrationBudgetOut](
@@ -325,7 +325,7 @@ async def _budget_set(
 async def _budget_update(
     inp: BudgetUpdateInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[IntegrationBudgetOut]:
-    env = IntegrationBudgetRepository(ctx.session).set(
+    env = IntegrationBudgetRepository(context_target(ctx)).set(
         **inp.model_dump(exclude={"idempotency_key", "run_token", "expected_etag", "response_mode"})
     )
     return WriteEnvelope[IntegrationBudgetOut](
@@ -336,19 +336,19 @@ async def _budget_update(
 async def _budget_query_project(
     inp: BudgetQueryProjectInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> IntegrationBudgetOut:
-    return IntegrationBudgetRepository(ctx.session).get(inp.project_id, inp.kind)
+    return IntegrationBudgetRepository(context_target(ctx)).get(inp.project_id, inp.kind)
 
 
 async def _schedule_list(
     inp: ScheduleListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[ScheduledJobOut]:
-    return ScheduledJobRepository(ctx.session).list(inp.project_id)
+    return ScheduledJobRepository(context_target(ctx)).list(inp.project_id)
 
 
 async def _schedule_set(
     inp: ScheduleSetInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[ScheduledJobOut]:
-    env = ScheduledJobRepository(ctx.session).set(
+    env = ScheduledJobRepository(context_target(ctx)).set(
         project_id=inp.project_id,
         kind=inp.kind,
         cron_expr=inp.cron_expr,
@@ -370,7 +370,7 @@ async def _schedule_set(
 async def _schedule_toggle(
     inp: ScheduleToggleInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[ScheduledJobOut]:
-    env = ScheduledJobRepository(ctx.session).toggle(
+    env = ScheduledJobRepository(context_target(ctx)).toggle(
         inp.job_id,
         enabled=inp.enabled,
         project_id=inp.project_id,
@@ -383,7 +383,7 @@ async def _schedule_toggle(
 async def _schedule_remove(
     inp: ScheduleRemoveInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[ScheduleRemovalOut]:
-    env = ScheduledJobRepository(ctx.session).remove(
+    env = ScheduledJobRepository(context_target(ctx)).remove(
         inp.job_id,
         project_id=inp.project_id,
     )
@@ -395,7 +395,7 @@ async def _schedule_remove(
 async def _schedule_runs(
     inp: ScheduleRunsInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[ScheduledRunOut]:
-    return ScheduledJobRepository(ctx.session).runs(
+    return ScheduledJobRepository(context_target(ctx)).runs(
         project_id=inp.project_id,
         schedule_id=inp.schedule_id,
         limit=inp.limit,

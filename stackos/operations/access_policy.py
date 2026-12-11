@@ -701,6 +701,8 @@ class OperationAccessEvaluator:
         session, ctx = resolve_session_and_context(session_or_ctx)
         if is_system_maintenance(session_or_ctx):
             raise ToolNotGrantedError("system maintenance context cannot invoke operations")
+        if ctx is not None and ctx.actor.kind in {"webhook_ingress", "public_auth"}:
+            raise ToolNotGrantedError(f"{ctx.actor.kind} context cannot invoke operations")
         if user_principal(session_or_ctx) is None:
             return None
 
@@ -852,7 +854,9 @@ class OperationAccessEvaluator:
             return True
 
         if name == "tracker.updateTaskContent":
-            principal = user_principal(ctx.session)
+            from stackos.mcp.context import context_target
+
+            principal = user_principal(context_target(ctx))
             if (
                 principal is None
                 or ctx.principal != principal
@@ -875,7 +879,9 @@ class OperationAccessEvaluator:
             raise ToolNotGrantedError("operation requires an adapted owner boundary")
 
         if policy.mode == "direct_owner_only":
-            principal = user_principal(ctx.session)
+            from stackos.mcp.context import context_target
+
+            principal = user_principal(context_target(ctx))
             if (
                 principal is None
                 or ctx.principal != principal

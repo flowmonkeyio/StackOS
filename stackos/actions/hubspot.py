@@ -184,7 +184,7 @@ def _ref_context(request: ActionConnectorRequest) -> tuple[ProviderObjectReferen
         raise ValidationError("HubSpot safe references require a resolved project credential")
     return (
         ProviderObjectReferenceRepository(
-            request.session,
+            request.target,
             project_id=request.project_id,
         ),
         request.credential.credential,
@@ -2168,7 +2168,7 @@ def _transactional_email_result(
         output["request_id"] = request_id
 
     if request.session is not None:
-        ResourceRepository(request.session).upsert_record(
+        ResourceRepository(request.target).upsert_record(
             project_id=request.project_id,
             plugin_slug="communications",
             resource_key="communication-message",
@@ -3307,7 +3307,7 @@ async def _download_bulk_export_artifact(
         )
         relative = Path("hubspot-exports") / digest_hex[:16] / filename
         final_path = generated_output_path(
-            root, relative, session=request.session, project_id=request.project_id
+            root, relative, session=request.target, project_id=request.project_id
         )
         if root != final_path and root not in final_path.parents:
             raise ValidationError("HubSpot export artifact path must stay inside generated assets")
@@ -3320,7 +3320,7 @@ async def _download_bulk_export_artifact(
         artifact_id: int | None = None
         if request.session is not None:
             artifact = (
-                ArtifactRepository(request.session)
+                ArtifactRepository(request.target)
                 .create_generated_file(
                     asset_root=root,
                     path=final_path,

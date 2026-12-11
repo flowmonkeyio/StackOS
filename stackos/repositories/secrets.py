@@ -23,7 +23,7 @@ class PayloadSecretRepository(BaseRepository):
     """Create opaque refs and resolve them only for the shared action runtime."""
 
     def set(self, *, project_id: int, value: str) -> PayloadSecret:
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
         if not isinstance(value, str):
             raise ValidationError("payload secret value must be a string")
         if not value:
@@ -63,8 +63,8 @@ class PayloadSecretRepository(BaseRepository):
         return plaintext.decode("utf-8")
 
     def _row(self, *, project_id: int, secret_ref: str) -> PayloadSecret | None:
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         return self._s.exec(
             select(PayloadSecret).where(
                 PayloadSecret.project_id == project_id,

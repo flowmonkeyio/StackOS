@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic import ValidationError as PydanticValidationError
 
+from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations.spec import (
@@ -398,7 +399,7 @@ def _handler(method, output, *, write=False):
         if settings is None:
             raise ToolNotGrantedError("Finance console configuration unavailable")
         try:
-            result = getattr(FinanceConsole(ctx.session, settings), method)(inp)
+            result = getattr(FinanceConsole(context_target(ctx), settings), method)(inp)
         except (OSError, ValueError, KeyError, TypeError):
             raise RepositoryError(
                 "Finance operation requires repair",

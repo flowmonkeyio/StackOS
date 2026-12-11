@@ -117,6 +117,11 @@ class TrackerEventMixin:
     """Append tracker status changes to the project timeline."""
 
     _s: Session
+    _ctx: Any
+
+    @property
+    def _target(self) -> Any:
+        return self._ctx if self._ctx is not None else self._s
 
     def _record_task_board_entry(self, task: TrackerTask, old_column: BoardColumn) -> None:
         column = task_columns(self._s, [task])[task.id]
@@ -145,7 +150,7 @@ class TrackerEventMixin:
             affected_tasks=changes,
             changed_fields=sorted({field for change in changes for field in change.changed_fields}),
         )
-        StackOSEventEmitter(self._s).emit(
+        StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=project_id,
                 source=StackOSEventSource(type="tracker", id=tracker_id),
@@ -164,7 +169,7 @@ class TrackerEventMixin:
         *,
         actor: str | None = None,
     ) -> None:
-        StackOSEventEmitter(self._s).emit(
+        StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=task.project_id,
                 source=StackOSEventSource(type="tracker_task", id=task.id),
@@ -193,7 +198,7 @@ class TrackerEventMixin:
             ticket.completion_evidence_json
         ):
             return
-        StackOSEventEmitter(self._s).emit(
+        StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=ticket.project_id,
                 source=StackOSEventSource(type="tracker_ticket", id=ticket.id),
@@ -259,7 +264,7 @@ class TrackerEventMixin:
                 "ticket_title": trigger_ticket.title,
             }
 
-        return StackOSEventEmitter(self._s).emit(
+        return StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=task.project_id,
                 source=StackOSEventSource(type="tracker_task", id=task.id),
@@ -308,7 +313,7 @@ class TrackerEventMixin:
         if source:
             metadata["source"] = source
 
-        return StackOSEventEmitter(self._s).emit(
+        return StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=ticket.project_id,
                 run_id=ticket.run_id,

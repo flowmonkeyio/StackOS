@@ -11,7 +11,8 @@ from sqlmodel import Session
 from stackos.action_availability import ActionExposureNextActionOut, integration_setup_url
 from stackos.auth_providers import AuthRepository
 from stackos.db.models import Credential
-from stackos.mcp.context import MCPContext
+from stackos.execution_context import ExecutionContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
@@ -108,13 +109,13 @@ async def integration_list(
             "project_id is required unless the agent bridge resolved the workspace project"
         )
 
-    repo = PluginRepository(ctx.session)
+    repo = PluginRepository(context_target(ctx))
     providers = repo.list_providers(plugin_slug=inp.plugin_slug, project_id=project_id)
     if inp.provider_key is not None:
         providers = [provider for provider in providers if provider.key == inp.provider_key]
     actions = repo.list_action_summaries(plugin_slug=inp.plugin_slug, project_id=project_id)
     action_groups = _actions_by_provider(actions)
-    credential_groups = _credentials_by_provider(ctx.session, project_id=project_id)
+    credential_groups = _credentials_by_provider(context_target(ctx), project_id=project_id)
 
     items: list[IntegrationListItemOut] = []
     for provider in providers:
@@ -165,7 +166,9 @@ def _actions_by_provider(
     return dict(grouped)
 
 
-def _credentials_by_provider(session: Session, *, project_id: int) -> dict[str, list[Credential]]:
+def _credentials_by_provider(
+    session: Session | ExecutionContext, *, project_id: int
+) -> dict[str, list[Credential]]:
     rows = AuthRepository(session).attached_credentials(project_id=project_id)
     grouped: dict[str, list[Credential]] = defaultdict(list)
     for row in rows:

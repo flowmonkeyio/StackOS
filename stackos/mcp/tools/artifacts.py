@@ -12,7 +12,7 @@ from stackos.artifacts.files import generated_file_path
 from stackos.artifacts.json_path import select_json_path
 from stackos.config import Settings
 from stackos.db.models import Artifact
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -161,7 +161,7 @@ async def _artifact_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ArtifactOut]:
-    env = ArtifactRepository(ctx.session).create(
+    env = ArtifactRepository(context_target(ctx)).create(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
         resource_record_id=inp.resource_record_id,
@@ -186,7 +186,7 @@ async def _artifact_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ArtifactOut]:
-    env = ArtifactRepository(ctx.session).update(
+    env = ArtifactRepository(context_target(ctx)).update(
         inp.artifact_id,
         project_id=inp.project_id,
         fields=set(inp.model_fields_set) - {"artifact_id", "project_id"},
@@ -216,7 +216,7 @@ async def _artifact_archive(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ArtifactOut]:
-    env = ArtifactRepository(ctx.session).archive(
+    env = ArtifactRepository(context_target(ctx)).archive(
         inp.artifact_id,
         project_id=inp.project_id,
         reason=inp.reason,
@@ -234,7 +234,7 @@ async def _artifact_supersede(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ArtifactOut]:
-    env = ArtifactRepository(ctx.session).supersede(
+    env = ArtifactRepository(context_target(ctx)).supersede(
         inp.artifact_id,
         project_id=inp.project_id,
         replacement_artifact_id=inp.replacement_artifact_id,
@@ -253,7 +253,7 @@ async def _artifact_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ArtifactOut:
-    artifact = ArtifactRepository(ctx.session).get(inp.artifact_id)
+    artifact = ArtifactRepository(context_target(ctx)).get(inp.artifact_id)
     if inp.project_id is not None and artifact.project_id != inp.project_id:
         raise NotFoundError(
             f"artifact {inp.artifact_id} not found in project {inp.project_id}",
@@ -267,7 +267,7 @@ async def _artifact_read(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> dict[str, Any]:
-    artifact = ArtifactRepository(ctx.session).get(inp.artifact_id)
+    artifact = ArtifactRepository(context_target(ctx)).get(inp.artifact_id)
     project_id = inp.project_id if inp.project_id is not None else ctx.project_id
     if project_id is not None and artifact.project_id != project_id:
         raise NotFoundError(
@@ -364,7 +364,7 @@ async def _artifact_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[ArtifactOut]:
-    return ArtifactRepository(ctx.session).query(
+    return ArtifactRepository(context_target(ctx)).query(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
         resource_record_id=inp.resource_record_id,

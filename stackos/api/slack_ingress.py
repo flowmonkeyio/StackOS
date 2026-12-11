@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from sqlmodel import Session
 from stackos_connectors.connectors.slack_bot.auth import verify_signature_v0
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.artifacts import redact_secret_text
 from stackos.auth_providers import AuthRepository
 from stackos.communications import (
@@ -53,6 +53,7 @@ from stackos.communications.provider_ids import (
 from stackos.communications.provider_ids import (
     slack_thread_ref as _thread_ref,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import RepositoryError, ValidationError
 
 router = APIRouter(prefix="/api/v1/ingress/slack", tags=["slack-ingress"])
@@ -92,7 +93,7 @@ async def ingest_slack_payload(
     retry_num: str | None = Header(default=None, alias="X-Slack-Retry-Num"),
     retry_reason: str | None = Header(default=None, alias="X-Slack-Retry-Reason"),
     content_type: str | None = Header(default=None, alias="Content-Type"),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> dict[str, Any]:
     """Store a signed Slack HTTP event/interaction and maybe create agent work.
 
@@ -103,10 +104,11 @@ async def ingest_slack_payload(
     model, and never decides the business workflow.
     """
 
-    profile = _require_slack_profile(session, project_id=project_id, profile_key=profile_key)
+    scoped_ctx = ctx.with_scope(project_id=project_id)
+    profile = _require_slack_profile(scoped_ctx, project_id=project_id, profile_key=profile_key)
     raw_body = await request.body()
     await _verify_signature(
-        session,
+        scoped_ctx,
         project_id=project_id,
         profile=profile,
         raw_body=raw_body,
@@ -118,7 +120,7 @@ async def ingest_slack_payload(
         challenge = parsed_payload.get("challenge")
         return {"challenge": str(challenge or "")}
     stored = _store_payload(
-        session,
+        scoped_ctx,
         project_id=project_id,
         profile=profile,
         payload=parsed_payload,
@@ -130,7 +132,7 @@ async def ingest_slack_payload(
 
 
 async def _verify_signature(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: SlackProfile,
@@ -159,7 +161,7 @@ async def _verify_signature(
 
 
 async def _signing_secret(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     credential_ref: str,
@@ -188,7 +190,7 @@ async def _signing_secret(
 
 
 def _require_slack_profile(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_key: str,
@@ -258,7 +260,7 @@ def _parse_payload(raw_body: bytes, *, content_type: str | None) -> dict[str, An
 
 
 def _store_payload(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: SlackProfile,
@@ -387,7 +389,7 @@ def _parse_slack_event(
 
 
 def _policy_decision(
-    session: Session,
+    session: Session | ExecutionContext,
     project_id: int,
     profile: SlackProfile,
     parsed: dict[str, Any],

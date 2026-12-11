@@ -71,7 +71,7 @@ class ActionValidationMixin:
             provider_context_json=provider_context,
         )
         projected_payload = project_secret_refs(payload)
-        secret_repository = PayloadSecretRepository(self._s)
+        secret_repository = PayloadSecretRepository(self._target)
         issues = [
             ActionValidationIssue(
                 path=occurrence.path,
@@ -182,7 +182,7 @@ class ActionValidationMixin:
                 ],
             )
         try:
-            resolved = ExecutionContextRepository(self._s).resolve(
+            resolved = ExecutionContextRepository(self._target).resolve(
                 project_id=project_id,
                 context_ref=context_ref,
                 action_ref=manifest.action_ref,
@@ -353,7 +353,7 @@ class ActionValidationMixin:
                 )
             ]
         try:
-            AuthRepository(self._s).require_attached_account(
+            AuthRepository(self._target).require_attached_account(
                 project_id=project_id,
                 credential_ref=credential_ref,
                 provider_key=manifest.provider_key,

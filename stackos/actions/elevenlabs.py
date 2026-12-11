@@ -77,10 +77,10 @@ class ElevenLabsActionConnector(PackageActionConnector):
                 "project artifact storage is required before generating audio"
             )
         root = (request.asset_dir or Settings().generated_assets_dir).resolve()
-        project = require_project(request.session, request.project_id)
+        project = require_project(request.target, request.project_id)
         output_dir = (
             generated_output_path(
-                root, Path("elevenlabs"), session=request.session, project_id=request.project_id
+                root, Path("elevenlabs"), session=request.target, project_id=request.project_id
             )
             if project.environment_id is not None
             else root
@@ -103,7 +103,7 @@ def _alignment_request(request: ActionConnectorRequest) -> ActionConnectorReques
     artifact_id = request.input_json.get("audio_artifact_id")
     if type(artifact_id) is not int or artifact_id <= 0 or request.session is None:
         raise ValidationError("audio_artifact_id requires a stored project audio artifact")
-    artifact = ArtifactRepository(request.session).get(artifact_id)
+    artifact = ArtifactRepository(request.target).get(artifact_id)
     if artifact.project_id != request.project_id:
         raise NotFoundError("audio artifact not found in this project")
     if artifact.status not in {"draft", "approved"}:
@@ -116,7 +116,7 @@ def _alignment_request(request: ActionConnectorRequest) -> ActionConnectorReques
         root,
         artifact.uri,
         label="audio artifact",
-        session=request.session,
+        session=request.target,
         project_id=request.project_id,
     )
     if not 0 < path.stat().st_size < _MAX_AUDIO_BYTES:
@@ -135,14 +135,14 @@ def _register_audio(
     request: ActionConnectorRequest, native: ConnectorResult, root: Path, output_dir: Path
 ) -> dict:
     assert request.session is not None
-    repository = ArtifactRepository(request.session)
+    repository = ArtifactRepository(request.target)
 
     def save(descriptor: ConnectorFile, metadata: dict) -> int:
         path = Path(descriptor.path)
         if not path.resolve().is_relative_to(output_dir.resolve()):
             raise ValidationError("audio descriptor escaped its output directory")
         uri = "/generated-assets/" + path.relative_to(root).as_posix()
-        artifact_path(root, uri, session=request.session, project_id=request.project_id)
+        artifact_path(root, uri, session=request.target, project_id=request.project_id)
         return repository.create_generated_file(
             asset_root=root,
             path=path,

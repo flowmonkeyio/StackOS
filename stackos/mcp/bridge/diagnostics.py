@@ -14,6 +14,7 @@ import re
 import stat
 import sys
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,8 @@ from uuid import uuid4
 import httpx
 
 from stackos.config import get_state_dir
-from stackos.logging import append_json_log
+from stackos.logging import append_json_log, request_id_var
+from stackos.validation_errors import is_safe_request_id
 
 from .protocol import BridgeProtocolError
 
@@ -74,35 +76,115 @@ def _build_identity() -> dict[str, str | None]:
     return result
 
 
+def _header_secret_tokens(*header_dicts: Mapping[str, str] | None) -> list[str]:
+    tokens: list[str] = []
+    for header_dict in header_dicts:
+        if not header_dict:
+            continue
+        for key, raw_value in header_dict.items():
+            if not isinstance(key, str) or not isinstance(raw_value, str):
+                continue
+            lower = key.lower()
+            if lower == "authorization":
+                if raw_value:
+                    tokens.append(raw_value)
+                stripped = raw_value.strip()
+                if stripped:
+                    tokens.append(stripped)
+                scheme_token = raw_value.partition(" ")[2].strip()
+                if scheme_token:
+                    tokens.append(scheme_token)
+            elif lower == "x-csrf-token":
+                if raw_value:
+                    tokens.append(raw_value)
+                stripped = raw_value.strip()
+                if stripped:
+                    tokens.append(stripped)
+            elif lower == "cookie":
+                if raw_value:
+                    tokens.append(raw_value)
+                for segment in raw_value.split(";"):
+                    part = segment.strip()
+                    if not part:
+                        continue
+                    tokens.append(part)
+                    _, sep, cookie_val = part.partition("=")
+                    if sep:
+                        cleaned_val = cookie_val.strip()
+                        if cleaned_val:
+                            tokens.append(cleaned_val)
+    return [token for token in dict.fromkeys(tokens) if token]
+
+
+def scrub_bridge_trace_id(
+    candidate: str | None,
+    *header_dicts: Mapping[str, str] | None,
+) -> str:
+    """Return ``candidate`` if safe and free of auth/CSRF/cookie secrets, else mint UUID4."""
+    if not isinstance(candidate, str) or not is_safe_request_id(candidate):
+        return str(uuid4())
+    secrets = _header_secret_tokens(*header_dicts)
+    if any(sec and sec in candidate for sec in secrets):
+        return str(uuid4())
+    return candidate
+
+
+def _safe_bridge_trace_id(
+    trace_id: str | None = None,
+    *header_dicts: Mapping[str, str] | None,
+) -> str | None:
+    candidate = trace_id if trace_id is not None else request_id_var.get()
+    if not isinstance(candidate, str) or not is_safe_request_id(candidate):
+        return None
+    scrubbed = scrub_bridge_trace_id(candidate, *header_dicts)
+    if scrubbed != candidate:
+        return None
+    return scrubbed
+
+
 class BridgeLifecycle:
     """Producer observations only. A finally block is not an OS exit receipt."""
 
-    def __init__(self, attempt_id: str, started_at: float) -> None:
+    def __init__(
+        self,
+        attempt_id: str,
+        started_at: float,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.attempt_id = attempt_id
         self.started_at = started_at
         self.log_path: Path | None = None
+        self.headers: Mapping[str, str] | None = headers
         self.sequence = 0
         self.build = _build_identity()
 
-    def stage(self, phase: str) -> None:
+    def stage(
+        self,
+        phase: str,
+        *,
+        trace_id: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.sequence += 1
-        _persist_bridge_event(
-            {
-                "event": "stackos.mcp_bridge.lifecycle",
-                "diagnostic_id": uuid4().hex,
-                "attempt_id": self.attempt_id,
-                "observed_at": datetime.now(UTC)
-                .isoformat(timespec="milliseconds")
-                .replace("+00:00", "Z"),
-                "phase": phase if phase in _LIFECYCLE_PHASES else "unknown",
-                "sequence": self.sequence,
-                "bridge_elapsed_ms": max(0, round((time.monotonic() - self.started_at) * 1000)),
-                "timing_origin": "cli_entry",
-                "build": self.build,
-                "persistence": {"status": "persisted", "log": "mcp-bridge.log"},
-            },
-            self.log_path,
-        )
+        safe_trace = _safe_bridge_trace_id(trace_id, self.headers, headers)
+        event: dict[str, Any] = {
+            "event": "stackos.mcp_bridge.lifecycle",
+            "diagnostic_id": uuid4().hex,
+            "attempt_id": self.attempt_id,
+            "observed_at": datetime.now(UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+            "phase": phase if phase in _LIFECYCLE_PHASES else "unknown",
+            "sequence": self.sequence,
+            "bridge_elapsed_ms": max(0, round((time.monotonic() - self.started_at) * 1000)),
+            "timing_origin": "cli_entry",
+            "build": self.build,
+            "persistence": {"status": "persisted", "log": "mcp-bridge.log"},
+        }
+        if safe_trace is not None:
+            event["trace_id"] = safe_trace
+        _persist_bridge_event(event, self.log_path)
 
 
 def bridge_diagnostic_snapshot(log_path: Path, attempt_id: str) -> dict[str, Any]:
@@ -347,9 +429,11 @@ def emit_bridge_diagnostic(
     log_path: Path | None = None,
     bridge_started_at: float | None = None,
     attempt_id: str | None = None,
+    trace_id: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Automatically persist a safe receipt, then mirror it to stderr."""
-    event = {
+    event: dict[str, Any] = {
         "event": "stackos.mcp_bridge.failure",
         "diagnostic_id": uuid4().hex,
         "attempt_id": bridge_attempt_id(attempt_id),
@@ -365,6 +449,9 @@ def emit_bridge_diagnostic(
         "recovery_failure": bridge_failure_details(recovery) if recovery is not None else None,
         "persistence": {"status": "persisted", "log": "mcp-bridge.log"},
     }
+    safe_trace = _safe_bridge_trace_id(trace_id, headers)
+    if safe_trace is not None:
+        event["trace_id"] = safe_trace
     if bridge_started_at is not None:
         event["bridge_elapsed_ms"] = max(0, round((time.monotonic() - bridge_started_at) * 1000))
         event["timing_origin"] = "cli_entry"
@@ -378,29 +465,30 @@ def emit_bridge_startup_completed(
     response_write_started_at: float,
     log_path: Path | None = None,
     attempt_id: str | None = None,
+    trace_id: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Record the first successful initialize response flush, without payloads."""
     completed_at = time.monotonic()
-    return _persist_bridge_event(
-        {
-            "event": "stackos.mcp_bridge.startup_completed",
-            "diagnostic_id": uuid4().hex,
-            "attempt_id": bridge_attempt_id(attempt_id),
-            "observed_at": datetime.now(UTC)
-            .isoformat(timespec="milliseconds")
-            .replace("+00:00", "Z"),
-            "timing_origin": "cli_entry",
-            "startup_elapsed_ms": max(0, round((completed_at - bridge_started_at) * 1000)),
-            "initialize_elapsed_ms": max(
-                0, round((response_write_started_at - initialize_started_at) * 1000)
-            ),
-            "response_write_elapsed_ms": max(
-                0, round((completed_at - response_write_started_at) * 1000)
-            ),
-            "persistence": {"status": "persisted", "log": "mcp-bridge.log"},
-        },
-        log_path,
-    )
+    event: dict[str, Any] = {
+        "event": "stackos.mcp_bridge.startup_completed",
+        "diagnostic_id": uuid4().hex,
+        "attempt_id": bridge_attempt_id(attempt_id),
+        "observed_at": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "timing_origin": "cli_entry",
+        "startup_elapsed_ms": max(0, round((completed_at - bridge_started_at) * 1000)),
+        "initialize_elapsed_ms": max(
+            0, round((response_write_started_at - initialize_started_at) * 1000)
+        ),
+        "response_write_elapsed_ms": max(
+            0, round((completed_at - response_write_started_at) * 1000)
+        ),
+        "persistence": {"status": "persisted", "log": "mcp-bridge.log"},
+    }
+    safe_trace = _safe_bridge_trace_id(trace_id, headers)
+    if safe_trace is not None:
+        event["trace_id"] = safe_trace
+    return _persist_bridge_event(event, log_path)
 
 
 def _persist_bridge_event(event: dict[str, Any], log_path: Path | None) -> dict[str, Any]:

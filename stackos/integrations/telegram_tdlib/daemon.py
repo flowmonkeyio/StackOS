@@ -13,6 +13,7 @@ from stackos.actions import ActionRepository
 from stackos.auth_providers import AuthRepository
 from stackos.config import Settings
 from stackos.db.models import Credential
+from stackos.execution_context import ExecutionContext, bind_execution_context
 from stackos.integrations.telegram_tdlib.holds import telegram_native_auth_hold_reason
 from stackos.integrations.telegram_tdlib.receipts import reconcile_telegram_receipt
 from stackos.integrations.telegram_tdlib.runtime import load_managed_tdlib, tdlib_runtime_root
@@ -35,25 +36,31 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
 
     async def authorization_sink(account_ref: str, generation: int, state: dict[str, Any]) -> None:
         with Session(engine) as session:
-            repo = AuthRepository(session)
-            status = repo.record_telegram_authorization_state(
-                credential_ref=account_ref,
-                generation=generation,
-                state=state,
+            sink_ctx = ExecutionContext.for_system(
+                purpose="tdlib_authorization_sink",
+                process_role="standalone",
+                session=session,
             )
-            if status.status == "verifying":
-                await repo.synchronize_telegram_ready(
+            with bind_execution_context(sink_ctx):
+                repo = AuthRepository(sink_ctx)
+                status = repo.record_telegram_authorization_state(
                     credential_ref=account_ref,
                     generation=generation,
-                    runtime=runtime,
+                    state=state,
                 )
-                if repo.get_telegram_session_status(credential_ref=account_ref, runtime=runtime)[
-                    "connected"
-                ]:
-                    ActionRepository(session).release_account_delivery_quiesce(
+                if status.status == "verifying":
+                    await repo.synchronize_telegram_ready(
                         credential_ref=account_ref,
-                        expected_reason=telegram_native_auth_hold_reason(account_ref),
+                        generation=generation,
+                        runtime=runtime,
                     )
+                    if repo.get_telegram_session_status(
+                        credential_ref=account_ref, runtime=runtime
+                    )["connected"]:
+                        ActionRepository(sink_ctx).release_account_delivery_quiesce(
+                            credential_ref=account_ref,
+                            expected_reason=telegram_native_auth_hold_reason(account_ref),
+                        )
 
     async def authorization_settled_sink(
         account_ref: str, generation: int, _state: dict[str, Any]
@@ -62,40 +69,58 @@ def build_telegram_runtime(engine: Engine, settings: Settings) -> TelegramTdlibS
         # delayed authorization update).  Retire it only after the service has
         # published Ready to waiting auth calls; explicit connect stays live.
         with Session(engine) as session:
-            await AuthRepository(session).finish_telegram_sign_in_if_ready(
-                credential_ref=account_ref,
-                generation=generation,
-                runtime=runtime,
+            sink_ctx = ExecutionContext.for_system(
+                purpose="tdlib_authorization_settled_sink",
+                process_role="standalone",
+                session=session,
             )
+            with bind_execution_context(sink_ctx):
+                await AuthRepository(sink_ctx).finish_telegram_sign_in_if_ready(
+                    credential_ref=account_ref,
+                    generation=generation,
+                    runtime=runtime,
+                )
 
     async def ingress_sink(account_ref: str, generation: int, update: dict[str, Any]) -> None:
         with Session(engine) as session:
-            account = session.exec(
-                select(Credential).where(Credential.credential_ref == account_ref)
-            ).one_or_none()
-            if account is None or account.status != "connected":
-                return
-            if (account.config_json or {}).get("telegram_desired_connected") is not True:
-                return
-            current = (account.config_json or {}).get("telegram_auth") or {}
-            if current.get("generation") != generation:
-                return
-            process_telegram_update(session, credential_ref=account_ref, update=update)
+            sink_ctx = ExecutionContext.for_system(
+                purpose="tdlib_ingress_sink",
+                process_role="standalone",
+                session=session,
+            )
+            with bind_execution_context(sink_ctx):
+                account = session.exec(
+                    select(Credential).where(Credential.credential_ref == account_ref)
+                ).one_or_none()
+                if account is None or account.status != "connected":
+                    return
+                if (account.config_json or {}).get("telegram_desired_connected") is not True:
+                    return
+                current = (account.config_json or {}).get("telegram_auth") or {}
+                if current.get("generation") != generation:
+                    return
+                process_telegram_update(sink_ctx, credential_ref=account_ref, update=update)
 
     async def receipt_sink(account_ref: str, generation: int, update: dict[str, Any]) -> None:
         with Session(engine) as session:
-            account = session.exec(
-                select(Credential).where(Credential.credential_ref == account_ref)
-            ).one_or_none()
-            if account is None or account.status != "connected":
-                return
-            if (account.config_json or {}).get("telegram_desired_connected") is not True:
-                return
-            if ((account.config_json or {}).get("telegram_auth") or {}).get(
-                "generation"
-            ) != generation:
-                return
-            reconcile_telegram_receipt(session, credential_ref=account_ref, update=update)
+            sink_ctx = ExecutionContext.for_system(
+                purpose="tdlib_receipt_sink",
+                process_role="standalone",
+                session=session,
+            )
+            with bind_execution_context(sink_ctx):
+                account = session.exec(
+                    select(Credential).where(Credential.credential_ref == account_ref)
+                ).one_or_none()
+                if account is None or account.status != "connected":
+                    return
+                if (account.config_json or {}).get("telegram_desired_connected") is not True:
+                    return
+                if ((account.config_json or {}).get("telegram_auth") or {}).get(
+                    "generation"
+                ) != generation:
+                    return
+                reconcile_telegram_receipt(sink_ctx, credential_ref=account_ref, update=update)
 
     runtime = TelegramTdlibService(
         session_registry=TelegramTdlibSessionRegistry(client_factory=client_factory),

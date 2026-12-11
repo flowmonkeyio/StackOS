@@ -8,6 +8,7 @@ from sqlmodel import Session
 
 from stackos.artifacts import redact_secrets
 from stackos.auth_providers import AuthRepository
+from stackos.execution_context import ExecutionContext
 from stackos.operations.communication_platform import (
     CommunicationTargetOut,
     _target_action_defaults,
@@ -29,7 +30,7 @@ from .utils import _has_text, _stable_digest
 
 def _build_provider_payload(
     *,
-    session: Session,
+    session: Session | ExecutionContext,
     project_id: int,
     provider_key: str,
     action_ref: str | None,
@@ -492,7 +493,7 @@ def _validate_delivery_options(
 
 
 def _require_hubspot_transactional_entitlement(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     credential_ref: str,
     operation: str,

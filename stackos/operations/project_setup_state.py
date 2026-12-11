@@ -9,7 +9,7 @@ from pydantic import ConfigDict, Field
 from pydantic import ValidationError as ModelValidationError
 
 from stackos.db.models import AgentSession
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
@@ -92,6 +92,24 @@ class ProjectSetupReportInput(MCPInput):
     response_mode: Literal["compact", "raw", "standard", "verbose"] = "compact"
 
 
+def _bound_setup_session_factory(ctx: MCPContext, *, project_id: int) -> Any:
+    from stackos.delivery.capacity import bound_session_factory
+
+    settings = ctx.extras.get("settings")
+    env_id = (
+        settings.environment_id
+        if settings is not None and settings.process_role == "server"
+        else None
+    )
+    return bound_session_factory(
+        ctx.extras["session_factory"],
+        ctx.principal,
+        env_id,
+        trace_id=ctx.trace_id,
+        project_id=project_id,
+    )
+
+
 async def project_setup_start(
     inp: ProjectSetupStartInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[SetupStartOut]:
@@ -107,7 +125,7 @@ async def project_setup_start(
         result = await run_in_threadpool(
             start_managed,
             project_id=inp.project_id,
-            session_factory=ctx.extras["session_factory"],
+            session_factory=_bound_setup_session_factory(ctx, project_id=inp.project_id),
             scheduler=ctx.extras["scheduler"],
             mode=inp.mode,
             requested_scope=inp.requested_scope,
@@ -122,7 +140,7 @@ async def project_setup_start(
     _require_setup_session(inp, ctx)
     return WriteEnvelope[SetupStartOut](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).start(
+        data=ProjectSetupRepository(context_target(ctx)).start(
             inp.project_id,
             session_id=inp.session_id,
             mode=inp.mode,
@@ -136,13 +154,13 @@ async def project_setup_report(
     inp: ProjectSetupReportInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[SetupAttempt]:
     _require_setup_session(inp, ctx)
-    row = AgentRequestRepository(ctx.session)._fetch(
+    row = AgentRequestRepository(context_target(ctx))._fetch(
         project_id=inp.project_id, request_id=inp.request_id
     )
     attempt = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
     return WriteEnvelope[SetupAttempt](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).report(
+        data=ProjectSetupRepository(context_target(ctx)).report(
             inp.project_id,
             session_id=inp.session_id,
             request_id=inp.request_id,
@@ -236,7 +254,7 @@ async def project_setup_continue(inp: ProjectSetupContinueInput, ctx: MCPContext
         inp.project_id,
         inp.request_id,
         expected_revision=inp.expected_revision,
-        session_factory=ctx.extras["session_factory"],
+        session_factory=_bound_setup_session_factory(ctx, project_id=inp.project_id),
         scheduler=ctx.extras["scheduler"],
         **answer,
     )
@@ -256,7 +274,7 @@ async def project_setup_cancel(inp: ProjectSetupCancelInput, ctx: MCPContext, _e
         inp.request_id,
         expected_revision=inp.expected_revision,
         external_work_stopped=inp.external_work_stopped,
-        session_factory=ctx.extras["session_factory"],
+        session_factory=_bound_setup_session_factory(ctx, project_id=inp.project_id),
         scheduler=ctx.extras["scheduler"],
     )
     return WriteEnvelope(project_id=inp.project_id, data=attempt)
@@ -294,7 +312,7 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another cancellation intent")
         saved = SetupAttempt.model_validate(cached["data"])
-        row = AgentRequestRepository(ctx.session)._fetch(
+        row = AgentRequestRepository(context_target(ctx))._fetch(
             project_id=inp.project_id, request_id=inp.request_id
         )
         cancelled_current = SetupAttempt.model_validate(
@@ -306,7 +324,7 @@ def validate_setup_replay(
         ):
             raise ConflictError("cancellation retry target changed; inspect setup")
         if cancelled_current.workflow_admission:
-            cancelled_current, _ = attempt_projection(ctx.session, cancelled_current)
+            cancelled_current, _ = attempt_projection(context_target(ctx), cancelled_current)
         return {
             key: value
             for key, value in {**cached, "data": cancelled_current.model_dump(mode="json")}.items()
@@ -317,7 +335,7 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another answer/continuation")
         continuation_saved = SetupStartOut.model_validate(cached["data"])
-        requests = AgentRequestRepository(ctx.session)
+        requests = AgentRequestRepository(context_target(ctx))
         previous = requests._fetch(project_id=inp.project_id, request_id=inp.request_id)
         predecessor = SetupAttempt.model_validate(
             (previous.metadata_json or {}).get("project_setup")
@@ -335,7 +353,7 @@ def validate_setup_replay(
                 or continuation_saved.attempt.attempt_ref != predecessor.attempt_ref
             ):
                 raise ConflictError("continuation retry target changed; inspect setup")
-            continuation_current, _ = attempt_projection(ctx.session, continuation_current)
+            continuation_current, _ = attempt_projection(context_target(ctx), continuation_current)
         elif (
             predecessor.successor_request_id != continuation_current.request_id
             or continuation_current.predecessor_request_id != inp.request_id
@@ -354,10 +372,10 @@ def validate_setup_replay(
         if cached.get(SETUP_REPLAY_DIGEST_FIELD) != setup_request_digest(inp):
             raise ConflictError("setup idempotency key belongs to another intent")
         managed_saved = SetupStartOut.model_validate(cached["data"])
-        current = ProjectSetupRepository(ctx.session)._current_attempt(inp.project_id)
+        current = ProjectSetupRepository(context_target(ctx))._current_attempt(inp.project_id)
         if current is None or current.request_id != managed_saved.attempt.request_id:
             raise ConflictError("cached setup attempt is no longer current; inspect setup")
-        managed_saved.attempt = attempt_projection(ctx.session, current)[0]
+        managed_saved.attempt = attempt_projection(context_target(ctx), current)[0]
         managed_saved.claim_token = None
         return {
             key: value
@@ -380,7 +398,7 @@ def validate_setup_replay(
             else SetupAttempt.model_validate(data)
         )
         saved = result.attempt if isinstance(result, SetupStartOut) else result
-        requests = AgentRequestRepository(ctx.session)
+        requests = AgentRequestRepository(context_target(ctx))
         row = requests._fetch(project_id=inp.project_id, request_id=saved.request_id)
         current = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
     except ModelValidationError as exc:
@@ -397,7 +415,7 @@ def validate_setup_replay(
     ):
         raise ConflictError("cached setup attempt identity changed", data=repair)
     if isinstance(inp, ProjectSetupStartInput):
-        active = ProjectSetupRepository(ctx.session)._current_attempt(inp.project_id)
+        active = ProjectSetupRepository(context_target(ctx))._current_attempt(inp.project_id)
         if (
             current.status not in {"running", "needs_input"}
             or active is None
@@ -447,7 +465,7 @@ async def project_setup_get(
     if inp.resolve_launch_preferences:
         _require_console(ctx, require_executor=False)
     state = await run_in_threadpool(
-        ProjectSetupRepository(ctx.session).get,
+        ProjectSetupRepository(context_target(ctx)).get,
         inp.project_id,
         workflow_key=inp.workflow_key,
         summary_only=inp.summary_only,
@@ -456,7 +474,7 @@ async def project_setup_get(
         from stackos.project_setup_execution import resolve_preferences
 
         state.launch_preferences = await run_in_threadpool(
-            resolve_preferences, ctx.session, inp.project_id, validate_selection=False
+            resolve_preferences, context_target(ctx), inp.project_id, validate_selection=False
         )
     return state
 
@@ -468,7 +486,7 @@ async def project_setup_set_reminders(
         raise ToolNotGrantedError("project reminder changes require local-admin REST authority")
     return WriteEnvelope[ProjectSetupOut](
         project_id=inp.project_id,
-        data=ProjectSetupRepository(ctx.session).set_reminders(
+        data=ProjectSetupRepository(context_target(ctx)).set_reminders(
             inp.project_id, dismiss_setup=inp.dismiss_setup, dismiss_updates=inp.dismiss_updates
         ),
     )

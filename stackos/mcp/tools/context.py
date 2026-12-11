@@ -18,7 +18,7 @@ from stackos.context import (
     LearningOut,
 )
 from stackos.context.repository.utils import MAX_CONTEXT_LIMIT
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -202,7 +202,7 @@ async def _context_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextQueryOut:
-    return ContextRepository(ctx.session).query_context(
+    return ContextRepository(context_target(ctx)).query_context(
         project_id=inp.project_id,
         sources=inp.sources,
         fields=inp.fields,
@@ -220,7 +220,7 @@ async def _context_timeline(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_event_context(
+    return ContextRepository(context_target(ctx)).query_event_context(
         project_id=inp.project_id,
         fields=inp.fields,
         event_type=inp.event_type,
@@ -234,7 +234,7 @@ async def _context_snapshot(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ContextSnapshotOut]:
-    env = ContextRepository(ctx.session).create_snapshot(
+    env = ContextRepository(context_target(ctx)).create_snapshot(
         project_id=inp.project_id,
         run_id=inp.run_id,
         name=inp.name,
@@ -255,7 +255,7 @@ async def _learning_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_learning_context(
+    return ContextRepository(context_target(ctx)).query_learning_context(
         project_id=inp.project_id,
         fields=inp.fields,
         domain=inp.domain,
@@ -272,7 +272,7 @@ async def _learning_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LearningOut]:
-    env = ContextRepository(ctx.session).create_learning(
+    env = ContextRepository(context_target(ctx)).create_learning(
         project_id=inp.project_id,
         statement=inp.statement,
         domain=inp.domain,
@@ -295,7 +295,7 @@ async def _learning_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LearningOut]:
-    env = ContextRepository(ctx.session).update_learning(
+    env = ContextRepository(context_target(ctx)).update_learning(
         project_id=inp.project_id,
         learning_id=inp.learning_id,
         statement=inp.statement,
@@ -316,7 +316,7 @@ async def _experiment_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_experiment_context(
+    return ContextRepository(context_target(ctx)).query_experiment_context(
         project_id=inp.project_id,
         fields=inp.fields,
         domain=inp.domain,
@@ -332,7 +332,7 @@ async def _experiment_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExperimentOut]:
-    env = ContextRepository(ctx.session).create_experiment(
+    env = ContextRepository(context_target(ctx)).create_experiment(
         project_id=inp.project_id,
         hypothesis=inp.hypothesis,
         key=inp.key,
@@ -358,7 +358,7 @@ async def _experiment_record_observation(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExperimentObservationOut]:
-    env = ContextRepository(ctx.session).record_observation(
+    env = ContextRepository(context_target(ctx)).record_observation(
         project_id=inp.project_id,
         experiment_id=inp.experiment_id,
         metrics_json=inp.metrics_json,
@@ -380,7 +380,7 @@ async def _experiment_record_decision(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DecisionOut]:
-    env = ContextRepository(ctx.session).record_experiment_decision(
+    env = ContextRepository(context_target(ctx)).record_experiment_decision(
         project_id=inp.project_id,
         experiment_id=inp.experiment_id,
         decision=inp.decision,
@@ -402,7 +402,7 @@ async def _decision_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ContextPageOut:
-    return ContextRepository(ctx.session).query_decision_context(
+    return ContextRepository(context_target(ctx)).query_decision_context(
         project_id=inp.project_id,
         fields=inp.fields,
         experiment_id=inp.experiment_id,
@@ -418,7 +418,7 @@ async def _decision_record(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DecisionOut]:
-    env = ContextRepository(ctx.session).record_decision(
+    env = ContextRepository(context_target(ctx)).record_decision(
         project_id=inp.project_id,
         decision=inp.decision,
         title=inp.title,

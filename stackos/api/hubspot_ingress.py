@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlmodel import Session, select
 from stackos_connectors.connectors.hubspot.signature import verify_signature_v3
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.artifacts import redact_secret_text, redact_secrets
 from stackos.auth_providers import AuthRepository
 from stackos.communications import (
@@ -32,6 +32,7 @@ from stackos.communications import (
     process_inbound_event,
 )
 from stackos.db.models import Credential, CredentialAccount
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.provider_refs import ProviderObjectReferenceRepository
 
 router = APIRouter(prefix="/api/v1/ingress/hubspot", tags=["hubspot-ingress"])
@@ -107,7 +108,7 @@ async def ingest_hubspot_payload(
     ),
     content_length: str | None = Header(default=None, alias="Content-Length"),
     content_type: str | None = Header(default=None, alias="Content-Type"),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> dict[str, Any]:
     """Verify, normalize, store, and optionally enqueue one HubSpot request.
 
@@ -128,13 +129,14 @@ async def ingest_hubspot_payload(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail="HubSpot payload must use application/json",
         )
+    scoped_ctx = ctx.with_scope(project_id=project_id)
     profile = await _require_hubspot_profile(
-        session,
+        scoped_ctx,
         project_id=project_id,
         profile_key=profile_key,
     )
     canonical_uri = _canonical_public_uri(
-        session,
+        scoped_ctx,
         project_id=project_id,
         profile_key=profile_key,
         request=request,
@@ -149,14 +151,14 @@ async def ingest_hubspot_payload(
     payload = _parse_json_payload(raw_body)
     if isinstance(payload, list):
         return _store_subscription_batch(
-            session,
+            scoped_ctx,
             project_id=project_id,
             profile=profile,
             payload=payload,
         )
     if isinstance(payload, dict):
         return _store_workflow_action(
-            session,
+            scoped_ctx,
             project_id=project_id,
             profile=profile,
             payload=payload,
@@ -190,15 +192,17 @@ def _validate_content_length(value: str | None) -> None:
 
 
 async def _require_hubspot_profile(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_key: str,
 ) -> HubSpotIngressProfile:
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     if not _PROFILE_KEY_RE.fullmatch(profile_key):
         _invalid_ingress_target()
     try:
-        resolved = await AuthRepository(session).resolve_for_execution(
+        resolved = await AuthRepository(target).resolve_for_execution(
             project_id=project_id,
             provider_key="hubspot",
             credential_ref=profile_key,
@@ -216,7 +220,7 @@ async def _require_hubspot_profile(
     app_id = _normalized_positive_integer(config.get("app_id"))
     if app_id is None:
         _invalid_ingress_target()
-    accounts = session.exec(
+    accounts = raw_session.exec(
         select(CredentialAccount).where(CredentialAccount.credential_id == credential.id)
     ).all()
     portal_ids = {
@@ -265,7 +269,7 @@ def _invalid_ingress_target() -> NoReturn:
 
 
 def _canonical_public_uri(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_key: str,
@@ -352,7 +356,7 @@ def _parse_json_payload(raw_body: bytes) -> list[Any] | dict[str, Any]:
 
 
 def _store_subscription_batch(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: HubSpotIngressProfile,
@@ -429,7 +433,7 @@ def _validated_subscription_event(
 
 
 def _process_subscription_event(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: HubSpotIngressProfile,
@@ -548,7 +552,7 @@ def _process_subscription_event(
 
 
 def _store_workflow_action(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: HubSpotIngressProfile,

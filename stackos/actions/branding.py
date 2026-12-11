@@ -21,6 +21,7 @@ from stackos.actions.vendor_utils import (
     str_list,
     unknown_operation,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import NotFoundError, ValidationError
 from stackos.repositories.resources import ResourceRepository
 
@@ -104,7 +105,7 @@ def _capture_evidence(request: ActionConnectorRequest) -> ActionConnectorResult:
         if key in payload:
             data[key] = payload[key]
 
-    repo = ResourceRepository(_session(request))
+    repo = ResourceRepository(_target(request))
     created = repo.upsert_record(
         project_id=request.project_id,
         plugin_slug="branding",
@@ -136,7 +137,7 @@ def _capture_evidence(request: ActionConnectorRequest) -> ActionConnectorResult:
 def _sanitize_mark(request: ActionConnectorRequest) -> ActionConnectorResult:
     payload = request.input_json
     record_id = _parse_record_ref(payload["evidence_ref"])
-    repo = ResourceRepository(_session(request))
+    repo = ResourceRepository(_target(request))
     existing = repo.get_record(record_id)
     if existing.project_id != request.project_id or existing.resource_key != "evidence-item":
         raise NotFoundError(f"branding evidence record {payload['evidence_ref']!r} not found")
@@ -183,10 +184,11 @@ def _source_external_id(source: dict[str, Any]) -> str:
     return f"{source['system']}:{source['ref']}"
 
 
-def _session(request: ActionConnectorRequest) -> Session:
-    if not isinstance(request.session, Session):
+def _target(request: ActionConnectorRequest) -> ExecutionContext | Session:
+    target = request.target
+    if not isinstance(target, ExecutionContext | Session):
         raise ValidationError("branding connector requires a database session")
-    return request.session
+    return target
 
 
 def _record_ref(record_id: int) -> str:

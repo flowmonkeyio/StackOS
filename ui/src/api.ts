@@ -7239,6 +7239,11 @@ export interface components {
              * @constant
              */
             state: "launch";
+            /**
+             * Trace Id
+             * @default null
+             */
+            trace_id: string | null;
         };
         /** LocalRuntimePollOut */
         LocalRuntimePollOut: components["schemas"]["LocalRuntimePollIdleOut"] | components["schemas"]["LocalRuntimePollStatusOut"] | components["schemas"]["LocalRuntimePollStopOut"] | components["schemas"]["LocalRuntimePollLaunchOut"];

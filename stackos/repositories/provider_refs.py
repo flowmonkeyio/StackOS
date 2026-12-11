@@ -234,7 +234,7 @@ class ProviderObjectReferenceRepository(BaseRepository):
     def _binding(self, credential: Credential) -> tuple[int, str]:
         if credential.id is None:
             raise ConflictError("provider object refs require a persisted Account")
-        credential = AuthRepository(self._s).require_attached_account(
+        credential = AuthRepository(self._target).require_attached_account(
             project_id=self._project_id,
             credential_ref=credential.credential_ref,
             provider_key=credential.provider_key,

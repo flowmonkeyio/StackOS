@@ -11,8 +11,8 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
-from dataclasses import dataclass
+from contextlib import ExitStack, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -163,15 +163,16 @@ class WorkflowScheduleRuntime:
         connection = self.connections[connection_id] = object()
         with self.session_factory() as session:
             sys_ctx = self._bind_system(session, purpose="schedule_connect")
-            stmt = select(ScheduledJob).where(ScheduledJob.enabled == True)  # noqa: E712
-            if sys_ctx.actor.process_role == "server":
-                stmt = stmt.join(Project, col(Project.id) == col(ScheduledJob.project_id)).where(
-                    col(Project.environment_id) == sys_ctx.actor.environment_id
-                )
-            rows = session.exec(stmt).all()
-            for row in rows:
-                if (row.execution_json or {}).get("connection_id") == connection_id:
-                    self._arm(row)
+            with bind_execution_context(sys_ctx):
+                stmt = select(ScheduledJob).where(ScheduledJob.enabled == True)  # noqa: E712
+                if sys_ctx.actor.process_role == "server":
+                    stmt = stmt.join(
+                        Project, col(Project.id) == col(ScheduledJob.project_id)
+                    ).where(col(Project.environment_id) == sys_ctx.actor.environment_id)
+                rows = session.exec(stmt).all()
+                for row in rows:
+                    if (row.execution_json or {}).get("connection_id") == connection_id:
+                        self._arm(row)
         return connection
 
     def disconnect(self, connection: object) -> None:
@@ -198,16 +199,17 @@ class WorkflowScheduleRuntime:
             sys_ctx = self._bind_system(
                 session, purpose="schedule_reconcile", project_id=project_id
             )
-            row = session.get(ScheduledJob, job_id)
-            if row is not None and row.project_id != project_id:
-                return
-            if sys_ctx.actor.process_role == "server":
-                project = session.get(Project, project_id)
-                if project is None or project.environment_id != sys_ctx.actor.environment_id:
+            with bind_execution_context(sys_ctx):
+                row = session.get(ScheduledJob, job_id)
+                if row is not None and row.project_id != project_id:
                     return
-            self._remove(job_id)
-            if row is not None:
-                self._arm(row)
+                if sys_ctx.actor.process_role == "server":
+                    project = session.get(Project, project_id)
+                    if project is None or project.environment_id != sys_ctx.actor.environment_id:
+                        return
+                self._remove(job_id)
+                if row is not None:
+                    self._arm(row)
 
     def _arm(self, row: ScheduledJob) -> None:
         if not row.enabled or not row.goal or not row.timezone:
@@ -249,18 +251,19 @@ class WorkflowScheduleRuntime:
             return None
         with self.session_factory() as session:
             sys_ctx = self._bind_system(session, purpose="schedule_check")
-            row = session.get(ScheduledJob, row_id)
-            if row is None or not row.enabled or self._config(row) != registration.config:
-                return None
-            project = session.get(Project, row.project_id)
-            if project is None or project.cleanup_json is not None:
-                return None
-            if (
-                sys_ctx.actor.process_role == "server"
-                and project.environment_id != sys_ctx.actor.environment_id
-            ):
-                return None
-            return row
+            with bind_execution_context(sys_ctx):
+                row = session.get(ScheduledJob, row_id)
+                if row is None or not row.enabled or self._config(row) != registration.config:
+                    return None
+                project = session.get(Project, row.project_id)
+                if project is None or project.cleanup_json is not None:
+                    return None
+                if (
+                    sys_ctx.actor.process_role == "server"
+                    and project.environment_id != sys_ctx.actor.environment_id
+                ):
+                    return None
+                return row
 
     async def _fire(self, *, row_id: int, registration: Registration) -> None:
         if self.registrations.get(row_id) is not registration:
@@ -318,42 +321,45 @@ class WorkflowScheduleRuntime:
                 )
             return session
 
-        try:
-            with execution_session() as session:
-                server_env_id = self._server_env_id(session)
-                preflight_ctx = self._bind_system(
-                    session,
-                    purpose="schedule_preflight",
-                    trace_id=trace_id,
-                    project_id=row.project_id,
-                )
-                from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+        with ExitStack() as launch_stack:
+            try:
+                with execution_session() as session:
+                    server_env_id = self._server_env_id(session)
+                    preflight_ctx = self._bind_system(
+                        session,
+                        purpose="schedule_preflight",
+                        trace_id=trace_id,
+                        project_id=row.project_id,
+                    )
+                    launch_stack.enter_context(
+                        bind_execution_context(replace(preflight_ctx, session=None))
+                    )
+                    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 
-                if ManagedUpgradeRepository(session).active():
-                    return
-                current = session.get(ScheduledJob, row.id)
-                if (
-                    current is None
-                    or current.project_id != row.project_id
-                    or not current.enabled
-                    or self._config(current) != self._config(row)
-                ):
-                    return
-                requests = AgentRequestRepository(session)
-                request_key = f"schedule:{row.id}:{due.astimezone(UTC).isoformat()}"
-                if requests.find_by_key(project_id=row.project_id, request_key=request_key):
-                    return
-                if self._unfinished(session, current):
-                    self._result(session, current, due, "overlap")
-                    return
-                connection_id = (current.execution_json or {}).get("connection_id")
-                connection: LocalRuntimeConnection | None = None
-                if server_env_id is not None:
-                    from stackos.auth import UserPrincipal
+                    if ManagedUpgradeRepository(preflight_ctx).active():
+                        return
+                    current = session.get(ScheduledJob, row.id)
+                    if (
+                        current is None
+                        or current.project_id != row.project_id
+                        or not current.enabled
+                        or self._config(current) != self._config(row)
+                    ):
+                        return
+                    requests = AgentRequestRepository(preflight_ctx)
+                    request_key = f"schedule:{row.id}:{due.astimezone(UTC).isoformat()}"
+                    if requests.find_by_key(project_id=row.project_id, request_key=request_key):
+                        return
+                    if self._unfinished(session, current):
+                        self._result(session, current, due, "overlap")
+                        return
+                    connection_id = (current.execution_json or {}).get("connection_id")
+                    connection: LocalRuntimeConnection | None = None
+                    if server_env_id is not None:
+                        from stackos.auth import UserPrincipal
 
-                    project = session.get(Project, row.project_id)
-                    if not connection_id:
-                        with bind_execution_context(preflight_ctx):
+                        project = session.get(Project, row.project_id)
+                        if not connection_id:
                             _log.warning(
                                 "schedule.launch.denied",
                                 schedule_id=row_id,
@@ -361,22 +367,21 @@ class WorkflowScheduleRuntime:
                                 connection_id=None,
                                 reason="missing_connection_id",
                             )
-                        if project is not None and project.environment_id == server_env_id:
-                            self._result(session, current, due, "unavailable")
-                        return
-                    connection = session.get(LocalRuntimeConnection, connection_id)
-                    server = self.operation_services.get("settings")
-                    if (
-                        connection is None
-                        or project is None
-                        or not project.owner_user_id
-                        or (server is not None and server.process_role != "server")
-                        or connection.project_id != project.id
-                        or connection.owner_user_id != project.owner_user_id
-                        or connection.environment_id != project.environment_id
-                        or connection.environment_id != server_env_id
-                    ):
-                        with bind_execution_context(preflight_ctx):
+                            if project is not None and project.environment_id == server_env_id:
+                                self._result(session, current, due, "unavailable")
+                            return
+                        connection = session.get(LocalRuntimeConnection, connection_id)
+                        server = self.operation_services.get("settings")
+                        if (
+                            connection is None
+                            or project is None
+                            or not project.owner_user_id
+                            or (server is not None and server.process_role != "server")
+                            or connection.project_id != project.id
+                            or connection.owner_user_id != project.owner_user_id
+                            or connection.environment_id != project.environment_id
+                            or connection.environment_id != server_env_id
+                        ):
                             _log.warning(
                                 "schedule.launch.denied",
                                 schedule_id=row_id,
@@ -384,18 +389,19 @@ class WorkflowScheduleRuntime:
                                 connection_id=connection_id,
                                 reason="invalid_connection_or_owner",
                             )
-                        raise ValueError("Computer authorization unavailable")
-                    principal = UserPrincipal(connection.owner_user_id, connection.environment_id)
-                    launch_ctx = ExecutionContext.for_verified_user(
-                        user_id=principal.user_id,
-                        environment_id=principal.environment_id,
-                        trace_id=trace_id,
-                        surface="scheduler",
-                        project_id=row.project_id,
-                    )
-                    launch_ctx.with_session(session)
-                elif connection_id:
-                    with bind_execution_context(preflight_ctx):
+                            raise ValueError("Computer authorization unavailable")
+                        principal = UserPrincipal(
+                            connection.owner_user_id, connection.environment_id
+                        )
+                        launch_ctx = ExecutionContext.for_verified_user(
+                            user_id=principal.user_id,
+                            environment_id=principal.environment_id,
+                            trace_id=trace_id,
+                            surface="scheduler",
+                            project_id=row.project_id,
+                        )
+                        session_launch_ctx = launch_ctx.with_session(session)
+                    elif connection_id:
                         _log.warning(
                             "schedule.launch.denied",
                             schedule_id=row_id,
@@ -403,240 +409,257 @@ class WorkflowScheduleRuntime:
                             connection_id=connection_id,
                             reason="connection_requires_server",
                         )
-                    raise ValueError("Computer authorization unavailable")
-                else:
-                    launch_ctx = ExecutionContext.for_standalone(
-                        trace_id=trace_id,
-                        surface="scheduler",
-                        project_id=row.project_id,
-                    )
-                    launch_ctx.with_session(session)
-                settings = ScheduledJobRepository(session).validate_configuration(
-                    row.project_id, self._config(current)
-                )
-                assert settings is not None
-                if connection_id:
-                    from stackos.delivery.connected import connection_execution_state
-
-                    if connection is None:
                         raise ValueError("Computer authorization unavailable")
-                    exchange = self.operation_services["local_invocations"]
-                    exchange.require_available(connection)
-                    if connection_execution_state(session, connection, exchange)["needs_attention"]:
-                        raise ValueError("Computer work needs manual reconciliation")
-                    settings.pop("connection_id")
-                    settings["project_dir"] = None
-                if not admit():
-                    return
-                # The due-time window ends at admission. Retain the existing
-                # generation/configuration identity for later native preparation.
-                admitted_registration = Registration(
-                    self.connections.get(connection_id),
-                    self.revisions.get(row_id),
-                    due,
-                    self._config(current),
-                )
-                context = {
-                    "project_id": row.project_id,
-                    "schedule_id": row.id,
-                    "schedule_name": current.name,
-                    "schedule_due_at": due.astimezone(UTC).isoformat(),
-                    "goal": current.goal,
-                    "template_key": current.template_key,
-                    "inputs_json": current.inputs_json,
-                }
-                request = requests.create(
-                    project_id=row.project_id,
-                    request_key=request_key,
-                    title=current.name or current.kind,
-                    body_preview=current.goal or "",
-                    source_kind="schedule",
-                    metadata_json=context,
-                ).data
-                request_id = request.id
-                current.last_request_id = request_id
-                self._result(session, current, due, "admitted")
-                claim = requests.claim(
-                    project_id=row.project_id, request_id=request_id, claimed_by="schedule"
-                ).data
-                claim_token = claim.claim_token
-            if server_env_id is not None and (principal is None or not connection_id):
-                # Hard fail-closed guard: server mode can never fall back to standalone host launch.
-                raise ValueError("Computer authorization unavailable")
-            prompt = json.dumps(
-                {
-                    **context,
-                    "request_id": request_id,
-                    "request_key": request_key,
-                    **({"project_dir": settings["project_dir"]} if not connection_id else {}),
-                },
-                ensure_ascii=False,
-            )
-
-            # Native service invokes this fence at registry admission and process spawn.
-            # Disconnect/remove never cancels an already spawned occurrence.
-            def launch_allowed() -> bool:
-                if self._current(row_id, admitted_registration) is None:
-                    return False
-                from stackos.repositories.projects import ProjectRepository
-
-                with execution_session() as check:
-                    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
-
-                    if ManagedUpgradeRepository(check).active():
-                        return False
-                    if connection_id:
-                        from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
-
-                        try:
-                            current_connection = LocalRuntimeConnectionRepository(check).owned(
-                                row.project_id, connection_id
-                            )
-                        except RepositoryError:
-                            return False
-                        return (
-                            current_connection.revoked_at is None
-                            and current_connection.expires_at > time.time()
+                    else:
+                        launch_ctx = ExecutionContext.for_standalone(
+                            trace_id=trace_id,
+                            surface="scheduler",
+                            project_id=row.project_id,
                         )
-                    project = ProjectRepository(check).get(row.project_id)
-                    return project.project_dir == settings["project_dir"]
-
-            def transport(call: Any) -> Any:
-                from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
-
-                assert connection_id is not None
-                with execution_session() as session:
-                    connection = LocalRuntimeConnectionRepository(session).owned(
-                        row.project_id, connection_id
+                        session_launch_ctx = launch_ctx.with_session(session)
+                    launch_stack.enter_context(bind_execution_context(launch_ctx))
+                    requests = AgentRequestRepository(session_launch_ctx)
+                    settings = ScheduledJobRepository(session_launch_ctx).validate_configuration(
+                        row.project_id, self._config(current)
                     )
-                    session.expunge(connection)
-                return exchange.invoke(
-                    connection,
-                    call,
-                    NativeLaunch(
-                        instructions=MAIN_AGENT_BOOTSTRAP,
-                        prompt=prompt,
-                        output_schema=MAIN_AGENT_RESULT_SCHEMA,
-                        **{
-                            key: settings[key]
-                            for key in (
-                                "sandbox",
-                                "provider",
-                                "profile",
-                                "model_reasoning_effort",
-                                "native_settings",
+                    assert settings is not None
+                    if connection_id:
+                        from stackos.delivery.connected import connection_execution_state
+
+                        if connection is None:
+                            raise ValueError("Computer authorization unavailable")
+                        exchange = self.operation_services["local_invocations"]
+                        exchange.require_available(connection)
+                        if connection_execution_state(session_launch_ctx, connection, exchange)[
+                            "needs_attention"
+                        ]:
+                            raise ValueError("Computer work needs manual reconciliation")
+                        settings.pop("connection_id")
+                        settings["project_dir"] = None
+                    if not admit():
+                        return
+                    # The due-time window ends at admission. Retain the existing
+                    # generation/configuration identity for later native preparation.
+                    admitted_registration = Registration(
+                        self.connections.get(connection_id),
+                        self.revisions.get(row_id),
+                        due,
+                        self._config(current),
+                    )
+                    context = {
+                        "project_id": row.project_id,
+                        "schedule_id": row.id,
+                        "schedule_name": current.name,
+                        "schedule_due_at": due.astimezone(UTC).isoformat(),
+                        "goal": current.goal,
+                        "template_key": current.template_key,
+                        "inputs_json": current.inputs_json,
+                    }
+                    request = requests.create(
+                        project_id=row.project_id,
+                        request_key=request_key,
+                        title=current.name or current.kind,
+                        body_preview=current.goal or "",
+                        source_kind="schedule",
+                        metadata_json=context,
+                    ).data
+                    request_id = request.id
+                    current.last_request_id = request_id
+                    self._result(session, current, due, "admitted")
+                    claim = requests.claim(
+                        project_id=row.project_id, request_id=request_id, claimed_by="schedule"
+                    ).data
+                    claim_token = claim.claim_token
+                if server_env_id is not None and (principal is None or not connection_id):
+                    # Hard fail-closed guard: server mode can never fall back to standalone host.
+                    raise ValueError("Computer authorization unavailable")
+                prompt = json.dumps(
+                    {
+                        **context,
+                        "request_id": request_id,
+                        "request_key": request_key,
+                        **({"project_dir": settings["project_dir"]} if not connection_id else {}),
+                    },
+                    ensure_ascii=False,
+                )
+
+                # Native service invokes this fence at registry admission and process spawn.
+                # Disconnect/remove never cancels an already spawned occurrence.
+                def launch_allowed() -> bool:
+                    if self._current(row_id, admitted_registration) is None:
+                        return False
+                    from stackos.repositories.projects import ProjectRepository
+
+                    with execution_session() as check:
+                        from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+
+                        check_target: ExecutionContext | Session = (
+                            check.info.get("execution_context") or check
+                        )
+                        if ManagedUpgradeRepository(check_target).active():
+                            return False
+                        if connection_id:
+                            from stackos.repositories.workspaces import (
+                                LocalRuntimeConnectionRepository,
                             )
-                            if key in settings
-                        },
+
+                            try:
+                                current_connection = LocalRuntimeConnectionRepository(
+                                    check_target
+                                ).owned(row.project_id, connection_id)
+                            except RepositoryError:
+                                return False
+                            return (
+                                current_connection.revoked_at is None
+                                and current_connection.expires_at > time.time()
+                            )
+                        project = ProjectRepository(check_target).get(row.project_id)
+                        return project.project_dir == settings["project_dir"]
+
+                def transport(call: Any) -> Any:
+                    from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
+
+                    assert connection_id is not None
+                    with execution_session() as session:
+                        session_target: ExecutionContext | Session = (
+                            session.info.get("execution_context") or session
+                        )
+                        connection = LocalRuntimeConnectionRepository(session_target).owned(
+                            row.project_id, connection_id
+                        )
+                        session.expunge(connection)
+                    return exchange.invoke(
+                        connection,
+                        call,
+                        NativeLaunch(
+                            instructions=MAIN_AGENT_BOOTSTRAP,
+                            prompt=prompt,
+                            output_schema=MAIN_AGENT_RESULT_SCHEMA,
+                            **{
+                                key: settings[key]
+                                for key in (
+                                    "sandbox",
+                                    "provider",
+                                    "profile",
+                                    "model_reasoning_effort",
+                                    "native_settings",
+                                )
+                                if key in settings
+                            },
+                        ),
+                        launch_allowed=launch_allowed,
+                        on_offer=lambda handoff: handoffs.append((connection, call, handoff)),
+                        trace_id=launch_ctx.trace_id,
+                    )
+
+                result = await asyncio.to_thread(
+                    native_host.run_agent,
+                    instructions=MAIN_AGENT_BOOTSTRAP,
+                    prompt=prompt,
+                    output_schema=MAIN_AGENT_RESULT_SCHEMA,
+                    execution_scope=AgentExecutionScope(
+                        project_id=row.project_id,
+                        request_id=request_id,
+                        agent="project-main",
+                        attempt=1 if connection_id else None,
+                    ),
+                    request_execution=AgentRequestExecution(
+                        project_id=row.project_id,
+                        request_id=request_id,
+                        claim_token=claim_token,
+                        session_factory=execution_session,
+                        snapshot=context,
                     ),
                     launch_allowed=launch_allowed,
-                    on_offer=lambda handoff: handoffs.append((connection, call, handoff)),
+                    invocation_transport=transport if connection_id else None,
+                    **settings,
                 )
+                with execution_session() as session:
+                    session_target = session.info.get("execution_context") or session
+                    requests = AgentRequestRepository(session_target)
+                    if not result.ok:
+                        raise RuntimeError(
+                            result.error or f"Native launch exited with {result.exit_code}"
+                        )
+                    from stackos.host_mcp.result import validate_agent_result
 
-            result = await asyncio.to_thread(
-                native_host.run_agent,
-                instructions=MAIN_AGENT_BOOTSTRAP,
-                prompt=prompt,
-                output_schema=MAIN_AGENT_RESULT_SCHEMA,
-                execution_scope=AgentExecutionScope(
-                    project_id=row.project_id,
-                    request_id=request_id,
-                    agent="project-main",
-                    attempt=1 if connection_id else None,
-                ),
-                request_execution=AgentRequestExecution(
-                    project_id=row.project_id,
-                    request_id=request_id,
-                    claim_token=claim_token,
-                    session_factory=execution_session,
-                    snapshot=context,
-                ),
-                launch_allowed=launch_allowed,
-                invocation_transport=transport if connection_id else None,
-                **settings,
-            )
-            with execution_session() as session:
-                requests = AgentRequestRepository(session)
-                if not result.ok:
-                    raise RuntimeError(
-                        result.error or f"Native launch exited with {result.exit_code}"
+                    result = validate_agent_result(
+                        result, MAIN_AGENT_RESULT_SCHEMA, settings["host_key"]
                     )
-                from stackos.host_mcp.result import validate_agent_result
-
-                result = validate_agent_result(
-                    result, MAIN_AGENT_RESULT_SCHEMA, settings["host_key"]
-                )
-                if not result.ok:
-                    raise RuntimeError(result.error)
-                assert result.result is not None
-                plan_id = result.result["run_plan_id"]
-                if plan_id is not None:
-                    requests.link_run_plan(
-                        project_id=row.project_id,
-                        request_id=request_id,
-                        claim_token=claim_token,
-                        run_plan_id=plan_id,
-                    )
-                outcome = result.result["status"]
-                if outcome != "blocked":
-                    requests.complete(
-                        project_id=row.project_id,
-                        request_id=request_id,
-                        claim_token=claim_token,
-                        status=AgentRequestStatus.RESOLVED
-                        if outcome == "success"
-                        else AgentRequestStatus.FAILED,
-                    )
-                current = session.get(ScheduledJob, row.id)
-                if current is not None and current.last_request_id == request_id:
-                    self._result(session, current, due, outcome)
-                persisted = True
-        except Exception as error:
-            # Never retry. Preserve unobserved native exit / persistence failures as unresolved.
-            with execution_session() as session:
-                if request_id is not None:
-                    requests = AgentRequestRepository(session)
-                    request = requests.get(project_id=row.project_id, request_id=request_id)
-                    evidence = (request.metadata_json or {}).get("native_execution")
-                    diagnostic = {"schedule_error": redact_secret_text(str(error))}
-                    uncertain = any(handoff.state != "completed" for _, _, handoff in handoffs)
-                    if (
-                        claim_token
-                        and not uncertain
-                        and (evidence is None or evidence.get("finished_at"))
-                    ):
+                    if not result.ok:
+                        raise RuntimeError(result.error)
+                    assert result.result is not None
+                    plan_id = result.result["run_plan_id"]
+                    if plan_id is not None:
+                        requests.link_run_plan(
+                            project_id=row.project_id,
+                            request_id=request_id,
+                            claim_token=claim_token,
+                            run_plan_id=plan_id,
+                        )
+                    outcome = result.result["status"]
+                    if outcome != "blocked":
                         requests.complete(
                             project_id=row.project_id,
                             request_id=request_id,
                             claim_token=claim_token,
-                            status=AgentRequestStatus.FAILED,
-                            metadata_json=diagnostic,
+                            status=AgentRequestStatus.RESOLVED
+                            if outcome == "success"
+                            else AgentRequestStatus.FAILED,
                         )
-                    else:
-                        request_row = session.get(AgentRequest, request_id)
-                        assert request_row is not None
-                        request_row.metadata_json = {
-                            **(request_row.metadata_json or {}),
-                            **diagnostic,
-                        }
-                        session.add(request_row)
-                        session.commit()
-                current = session.get(ScheduledJob, row.id)
-                project_ok = True
-                if server_env_id is not None:
-                    proj = session.get(Project, row.project_id)
-                    project_ok = proj is not None and proj.environment_id == server_env_id
-                if (
-                    project_ok
-                    and current is not None
-                    and (request_id is None or current.last_request_id == request_id)
-                ):
-                    self._result(session, current, due, "failed" if request_id else "unavailable")
-                persisted = True
-        if persisted:
-            for connection, call, handoff in handoffs:
-                if handoff.state == "completed" and call.finished:
-                    exchange.release(connection, call)
+                    current = session.get(ScheduledJob, row.id)
+                    if current is not None and current.last_request_id == request_id:
+                        self._result(session, current, due, outcome)
+                    persisted = True
+            except Exception as error:
+                # Never retry. Preserve unobserved native exit / persistence failures as unresolved.
+                with execution_session() as session:
+                    session_target = session.info.get("execution_context") or session
+                    if request_id is not None:
+                        requests = AgentRequestRepository(session_target)
+                        request = requests.get(project_id=row.project_id, request_id=request_id)
+                        evidence = (request.metadata_json or {}).get("native_execution")
+                        diagnostic = {"schedule_error": redact_secret_text(str(error))}
+                        uncertain = any(handoff.state != "completed" for _, _, handoff in handoffs)
+                        if (
+                            claim_token
+                            and not uncertain
+                            and (evidence is None or evidence.get("finished_at"))
+                        ):
+                            requests.complete(
+                                project_id=row.project_id,
+                                request_id=request_id,
+                                claim_token=claim_token,
+                                status=AgentRequestStatus.FAILED,
+                                metadata_json=diagnostic,
+                            )
+                        else:
+                            request_row = session.get(AgentRequest, request_id)
+                            assert request_row is not None
+                            request_row.metadata_json = {
+                                **(request_row.metadata_json or {}),
+                                **diagnostic,
+                            }
+                            session.add(request_row)
+                            session.commit()
+                    current = session.get(ScheduledJob, row.id)
+                    project_ok = True
+                    if server_env_id is not None:
+                        proj = session.get(Project, row.project_id)
+                        project_ok = proj is not None and proj.environment_id == server_env_id
+                    if (
+                        project_ok
+                        and current is not None
+                        and (request_id is None or current.last_request_id == request_id)
+                    ):
+                        self._result(
+                            session, current, due, "failed" if request_id else "unavailable"
+                        )
+                    persisted = True
+            if persisted:
+                for connection, call, handoff in handoffs:
+                    if handoff.state == "completed" and call.finished:
+                        exchange.release(connection, call)
 
     @staticmethod
     def _unfinished(session: Session, row: ScheduledJob) -> bool:
@@ -693,7 +716,8 @@ class WorkflowScheduleRuntime:
         times = getattr(event, "scheduled_run_times", [getattr(event, "scheduled_run_time", None)])
         if registration is not None and registration.due in times:
             with self.session_factory() as session:
-                self._bind_system(session, purpose="schedule_missed")
-                row = session.get(ScheduledJob, row_id)
-                if row is not None and self._current(row_id, registration) is not None:
-                    self._arm(row)
+                sys_ctx = self._bind_system(session, purpose="schedule_missed")
+                with bind_execution_context(sys_ctx):
+                    row = session.get(ScheduledJob, row_id)
+                    if row is not None and self._current(row_id, registration) is not None:
+                        self._arm(row)

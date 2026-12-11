@@ -25,9 +25,15 @@ from stackos.db.models import (
     WorkflowTemplateExtension,
     WorkflowTemplateVersion,
 )
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import ExecutionContext
 from stackos.plugins.manifest import plugin_sort_key
-from stackos.repositories.base import ConflictError, Envelope, NotFoundError, ValidationError
+from stackos.repositories.base import (
+    BaseRepository,
+    ConflictError,
+    Envelope,
+    NotFoundError,
+    ValidationError,
+)
 from stackos.repositories.plugins import PluginRepository
 from stackos.workflows import workflow_extension_policy
 from stackos.workflows.run_plan_schema import find_run_plan_secret_paths
@@ -194,7 +200,7 @@ class _Candidate:
     order: int
 
 
-class WorkflowTemplateLoader:
+class WorkflowTemplateLoader(BaseRepository):
     """Load workflow templates from plugin files, project DB rows, and repo overrides."""
 
     def __init__(
@@ -203,7 +209,7 @@ class WorkflowTemplateLoader:
         *,
         sync_plugins: bool = True,
     ) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
         self._sync_plugins = sync_plugins
 
     def list_templates(
@@ -1355,12 +1361,12 @@ class WorkflowTemplateLoader:
         )
 
     def _sync_builtin_plugins(self) -> None:
-        PluginRepository(self._s).sync_builtin_plugins()
+        PluginRepository(self._target).sync_builtin_plugins()
 
     def _require_project(self, project_id: int) -> None:
         from stackos.repositories.project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
 
 
 __all__ = [

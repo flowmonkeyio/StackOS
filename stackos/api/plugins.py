@@ -6,11 +6,11 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict
-from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.envelopes import WriteResponse, write_response
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.plugins import (
     ActionOut,
     CapabilityOut,
@@ -45,11 +45,11 @@ def _head_json_response() -> Response:
 async def list_plugins(
     project_id: int | None = Query(default=None),
     compact: bool = Query(default=False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[PluginOut]:
     """List installed plugins, optionally annotated with project enablement."""
     return await run_in_threadpool(
-        PluginRepository(session).list_plugins,
+        PluginRepository(ctx).list_plugins,
         project_id=project_id,
         compact=compact,
     )
@@ -59,9 +59,9 @@ async def list_plugins(
 async def head_list_plugins(
     project_id: int | None = Query(default=None),
     compact: bool = Query(default=False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await list_plugins(project_id=project_id, compact=compact, session=session)
+    await list_plugins(project_id=project_id, compact=compact, ctx=ctx)
     return _head_json_response()
 
 
@@ -69,37 +69,37 @@ async def head_list_plugins(
 async def get_plugin(
     plugin_slug: str,
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PluginOut:
     """Describe one installed plugin."""
-    return PluginRepository(session).get_plugin(plugin_slug, project_id=project_id)
+    return PluginRepository(ctx).get_plugin(plugin_slug, project_id=project_id)
 
 
 @router.head("/plugins/{plugin_slug}", include_in_schema=False)
 async def head_get_plugin(
     plugin_slug: str,
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await get_plugin(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    await get_plugin(plugin_slug=plugin_slug, project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
 @router.get("/catalog", response_model=CatalogOut)
 async def list_catalog(
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> CatalogOut:
     """Return the full installed plugin catalog."""
-    return PluginRepository(session).catalog(project_id=project_id)
+    return PluginRepository(ctx).catalog(project_id=project_id)
 
 
 @router.head("/catalog", include_in_schema=False)
 async def head_list_catalog(
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await list_catalog(project_id=project_id, session=session)
+    await list_catalog(project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
@@ -107,10 +107,10 @@ async def head_list_catalog(
 async def describe_catalog(
     plugin_slug: str,
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PluginCatalogOut:
     """Return one plugin's catalog contribution."""
-    catalog = PluginRepository(session).catalog(plugin_slug=plugin_slug, project_id=project_id)
+    catalog = PluginRepository(ctx).catalog(plugin_slug=plugin_slug, project_id=project_id)
     if not catalog.plugins:
         raise HTTPException(status_code=404, detail=f"plugin {plugin_slug!r} is disabled")
     return catalog.plugins[0]
@@ -120,9 +120,9 @@ async def describe_catalog(
 async def head_describe_catalog(
     plugin_slug: str,
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await describe_catalog(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    await describe_catalog(plugin_slug=plugin_slug, project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
@@ -130,10 +130,10 @@ async def head_describe_catalog(
 async def list_capabilities(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[CapabilityOut]:
     """List registered capabilities."""
-    return PluginRepository(session).list_capabilities(
+    return PluginRepository(ctx).list_capabilities(
         plugin_slug=plugin_slug,
         project_id=project_id,
     )
@@ -143,9 +143,9 @@ async def list_capabilities(
 async def head_list_capabilities(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await list_capabilities(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    await list_capabilities(plugin_slug=plugin_slug, project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
@@ -153,29 +153,29 @@ async def head_list_capabilities(
 async def describe_capability(
     capability_key: str,
     plugin_slug: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> CapabilityOut:
     """Describe one capability; pass plugin_slug if the key is ambiguous."""
-    return PluginRepository(session).get_capability(key=capability_key, plugin_slug=plugin_slug)
+    return PluginRepository(ctx).get_capability(key=capability_key, plugin_slug=plugin_slug)
 
 
 @router.get("/providers", response_model=list[ProviderOut])
 async def list_providers(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[ProviderOut]:
     """List registered providers."""
-    return PluginRepository(session).list_providers(plugin_slug=plugin_slug, project_id=project_id)
+    return PluginRepository(ctx).list_providers(plugin_slug=plugin_slug, project_id=project_id)
 
 
 @router.head("/providers", include_in_schema=False)
 async def head_list_providers(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await list_providers(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    await list_providers(plugin_slug=plugin_slug, project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
@@ -183,29 +183,29 @@ async def head_list_providers(
 async def describe_provider(
     provider_key: str,
     plugin_slug: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ProviderOut:
     """Describe one provider; pass plugin_slug if the key is ambiguous."""
-    return PluginRepository(session).get_provider(key=provider_key, plugin_slug=plugin_slug)
+    return PluginRepository(ctx).get_provider(key=provider_key, plugin_slug=plugin_slug)
 
 
 @router.get("/actions", response_model=list[ActionOut])
 async def list_actions(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[ActionOut]:
     """List registered action schemas."""
-    return PluginRepository(session).list_actions(plugin_slug=plugin_slug, project_id=project_id)
+    return PluginRepository(ctx).list_actions(plugin_slug=plugin_slug, project_id=project_id)
 
 
 @router.head("/actions", include_in_schema=False)
 async def head_list_actions(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
-    await list_actions(plugin_slug=plugin_slug, project_id=project_id, session=session)
+    await list_actions(plugin_slug=plugin_slug, project_id=project_id, ctx=ctx)
     return _head_json_response()
 
 
@@ -214,10 +214,10 @@ async def describe_action(
     action_key: str,
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ActionOut:
     """Describe one action schema; pass plugin_slug if the key is ambiguous."""
-    return PluginRepository(session).get_action(
+    return PluginRepository(ctx).get_action(
         key=action_key,
         plugin_slug=plugin_slug,
         project_id=project_id,
@@ -229,13 +229,13 @@ async def head_describe_action(
     action_key: str,
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
     await describe_action(
         action_key=action_key,
         plugin_slug=plugin_slug,
         project_id=project_id,
-        session=session,
+        ctx=ctx,
     )
     return _head_json_response()
 
@@ -249,10 +249,10 @@ async def enable_project_plugin(
     project_id: int,
     plugin_slug: str,
     body: PluginEnableRequest | None = Body(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ProjectPluginOut]:
     """Local-admin setup route for enabling a plugin on a project."""
-    env = PluginRepository(session).enable(
+    env = PluginRepository(ctx).enable(
         project_id=project_id,
         plugin_slug=plugin_slug,
         config_json=body.config_json if body is not None else None,
@@ -268,10 +268,10 @@ async def enable_project_plugin(
 async def disable_project_plugin(
     project_id: int,
     plugin_slug: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ProjectPluginOut]:
     """Local-admin setup route for disabling a plugin on a project."""
-    env = PluginRepository(session).disable(project_id=project_id, plugin_slug=plugin_slug)
+    env = PluginRepository(ctx).disable(project_id=project_id, plugin_slug=plugin_slug)
     return write_response(env)
 
 

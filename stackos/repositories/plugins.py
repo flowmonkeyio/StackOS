@@ -26,7 +26,7 @@ from stackos.db.models import (
     Provider,
     Resource,
 )
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import ExecutionContext
 from stackos.generated_inventory import (
     generated_action_public_key,
     generated_action_visible_for_project,
@@ -36,7 +36,7 @@ from stackos.plugins.manifest import (
     get_builtin_plugin_manifest_snapshot,
     plugin_sort_key,
 )
-from stackos.repositories.base import ConflictError, Envelope, NotFoundError
+from stackos.repositories.base import BaseRepository, ConflictError, Envelope, NotFoundError
 from stackos.repositories.plugin_manifest_sync import sync_plugin_manifest
 from stackos.repositories.project_access import require_project
 from stackos.repositories.resources import ResourceOut
@@ -217,7 +217,7 @@ class CatalogOut(BaseModel):
     plugins: list[PluginCatalogOut]
 
 
-class PluginRepository:
+class PluginRepository(BaseRepository):
     """Repository for installed plugin manifests and project enablement."""
 
     _builtin_sync_generations: ClassVar[weakref.WeakKeyDictionary[Any, str]] = (
@@ -226,7 +226,7 @@ class PluginRepository:
     _builtin_sync_lock: ClassVar[LockType] = threading.Lock()
 
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
         self._builtin_plugins_generation: str | None = None
         self._disabled_plugin_ids_cache: dict[int | None, set[int]] = {}
         self._connector_keys_cache: set[str] | None = None
@@ -702,7 +702,7 @@ class PluginRepository:
         return CatalogOut(plugins=catalogs)
 
     def _require_project(self, project_id: int) -> None:
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
 
     def _get_plugin_row(self, slug: str) -> Plugin:
         row = self._s.exec(select(Plugin).where(Plugin.slug == slug)).first()
@@ -759,7 +759,7 @@ class PluginRepository:
     def _action_availability_context(self, project_id: int | None) -> Any:
         from stackos.action_availability import build_action_availability_context
 
-        return build_action_availability_context(self._s, project_id=project_id)
+        return build_action_availability_context(self._target, project_id=project_id)
 
     def _connector_keys(self) -> set[str]:
         if self._connector_keys_cache is None:
@@ -874,7 +874,7 @@ class PluginRepository:
             action=row, plugin=plugin, provider=provider, include_schemas=include_schemas
         )
         availability = build_action_availability(
-            self._s,
+            self._target,
             manifest=manifest,
             connector_keys=connector_keys if connector_keys is not None else self._connector_keys(),
             project_id=project_id,

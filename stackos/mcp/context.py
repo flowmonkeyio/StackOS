@@ -26,7 +26,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlmodel import Session
@@ -95,6 +95,16 @@ class MCPContext:
             return self.execution_context.trace_id
         return self.request_id
 
+    @property
+    def target(self) -> ExecutionContext | Session:
+        """Return the live ``ExecutionContext`` when bound, else the raw session."""
+        if (
+            isinstance(self.execution_context, ExecutionContext)
+            and self.execution_context.session is not None
+        ):
+            return self.execution_context
+        return self.session
+
     def to_log_dict(self) -> dict[str, Any]:
         """Serialise the context for structlog binding."""
         return {
@@ -105,6 +115,14 @@ class MCPContext:
             "skill_name": self.skill_name,
             "idempotency_key": self.idempotency_key,
         }
+
+
+def context_target(ctx: Any) -> ExecutionContext | Session:
+    """Return ``ctx.execution_context`` when attached to a session, else ``ctx.session``."""
+    exec_ctx = getattr(ctx, "execution_context", None)
+    if isinstance(exec_ctx, ExecutionContext) and exec_ctx.session is not None:
+        return exec_ctx
+    return ctx.session
 
 
 def build_context(
@@ -146,48 +164,53 @@ def build_context(
         request_id_var.get(),
     )
     principal = session.info.get("user_principal")
+    sys_purpose = session.info.get("system_worker_purpose")
+    env_id = server_environment_id(session)
     exec_ctx: ExecutionContext | None = None
     if existing_ctx is not None:
         exec_ctx = existing_ctx.with_scope(project_id=safe_project_id, run_id=resolved_run_id)
+    elif isinstance(sys_purpose, str) and sys_purpose.strip():
+        exec_ctx = ExecutionContext.for_system(
+            purpose=sys_purpose.strip(),
+            process_role="server" if env_id is not None else "standalone",
+            environment_id=env_id,
+            trace_id=trace_id,
+            surface="mcp",
+            session=session,
+            project_id=safe_project_id,
+            run_id=resolved_run_id,
+        )
     elif isinstance(principal, UserPrincipal):
         conn_id = session.info.get("local_runtime_connection_id")
         if isinstance(conn_id, str) and conn_id:
-            exec_ctx = replace(
-                ExecutionContext.for_local_runtime(
-                    user_id=principal.user_id,
-                    environment_id=principal.environment_id,
-                    connection_id=conn_id,
-                    trace_id=trace_id,
-                    surface="mcp",
-                    project_id=safe_project_id,
-                    run_id=resolved_run_id,
-                ),
+            exec_ctx = ExecutionContext.for_local_runtime(
+                user_id=principal.user_id,
+                environment_id=principal.environment_id,
+                connection_id=conn_id,
+                trace_id=trace_id,
+                surface="mcp",
                 session=session,
+                project_id=safe_project_id,
+                run_id=resolved_run_id,
             )
         else:
-            exec_ctx = replace(
-                ExecutionContext.for_verified_user(
-                    user_id=principal.user_id,
-                    environment_id=principal.environment_id,
-                    trace_id=trace_id,
-                    surface="mcp",
-                    project_id=safe_project_id,
-                    run_id=resolved_run_id,
-                ),
+            exec_ctx = ExecutionContext.for_verified_user(
+                user_id=principal.user_id,
+                environment_id=principal.environment_id,
+                trace_id=trace_id,
+                surface="mcp",
                 session=session,
+                project_id=safe_project_id,
+                run_id=resolved_run_id,
             )
-    else:
-        env_id = server_environment_id(session)
-        if env_id is None:
-            exec_ctx = replace(
-                ExecutionContext.for_standalone(
-                    trace_id=trace_id,
-                    surface="mcp",
-                    project_id=safe_project_id,
-                    run_id=resolved_run_id,
-                ),
-                session=session,
-            )
+    elif env_id is None:
+        exec_ctx = ExecutionContext.for_standalone(
+            trace_id=trace_id,
+            surface="mcp",
+            session=session,
+            project_id=safe_project_id,
+            run_id=resolved_run_id,
+        )
 
     return MCPContext(
         session=session,
@@ -217,19 +240,14 @@ def bind_context(ctx: MCPContext) -> Iterator[MCPContext]:
     if ctx.execution_context is not None:
         ec_token = execution_context_var.set(ctx.execution_context)
     req_token = request_id_var.set(ctx.trace_id)
-    proj_token: contextvars.Token[int | None] | None = None
-    if type(ctx.project_id) is int and ctx.project_id > 0:
-        proj_token = project_id_var.set(ctx.project_id)
-    run_token_var: contextvars.Token[str | None] | None = None
-    if ctx.run_id is not None:
-        run_token_var = run_id_var.set(str(ctx.run_id))
+    safe_project_id = ctx.project_id if type(ctx.project_id) is int and ctx.project_id > 0 else None
+    proj_token = project_id_var.set(safe_project_id)
+    run_token_var = run_id_var.set(str(ctx.run_id) if ctx.run_id is not None else None)
     try:
         yield ctx
     finally:
-        if run_token_var is not None:
-            run_id_var.reset(run_token_var)
-        if proj_token is not None:
-            project_id_var.reset(proj_token)
+        run_id_var.reset(run_token_var)
+        project_id_var.reset(proj_token)
         request_id_var.reset(req_token)
         if ec_token is not None:
             execution_context_var.reset(ec_token)
@@ -245,6 +263,7 @@ __all__ = [
     "MCPContext",
     "bind_context",
     "build_context",
+    "context_target",
     "current_context",
     "mcp_context_var",
 ]

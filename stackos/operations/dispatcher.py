@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_origin
 
@@ -16,9 +17,13 @@ from sqlmodel import Session
 
 from stackos.config import Settings
 from stackos.db.models import IdempotencyKey
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
-from stackos.logging import get_logger
-from stackos.mcp.context import bind_context, build_context
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    resolve_session_and_context,
+)
+from stackos.logging import get_logger, project_id_var
+from stackos.mcp.context import bind_context, build_context, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import check_call_grant
@@ -101,12 +106,19 @@ class OperationDispatcher:
             else:
                 _log.error("operation.dispatch", **fields)
 
-        db_session, _existing_ctx = resolve_session_and_context(session)
+        db_session, existing_ctx = resolve_session_and_context(session)
         try:
             if trusted_local_admin and surface != "rest":
                 raise ValueError("trusted local-admin dispatch is REST-only")
             if is_system_maintenance(session):
                 raise ToolNotGrantedError("system maintenance context cannot invoke operations")
+            if existing_ctx is not None and existing_ctx.actor.kind in {
+                "webhook_ingress",
+                "public_auth",
+            }:
+                raise ToolNotGrantedError(
+                    f"{existing_ctx.actor.kind} context cannot invoke operations"
+                )
             spec = self._registry.get(name, surface=surface)
             response_surface = client_surface or surface
             response_mode = resolve_response_mode(spec, arguments, surface=response_surface)
@@ -140,10 +152,10 @@ class OperationDispatcher:
             # A permanent-delete handler can purge this very Run. Keep scope as
             # immutable request data rather than refreshing an expired ORM row later.
             run_project_id = ctx.run.project_id if ctx.run is not None else None
-            with bind_context(ctx):
+            with bind_context(ctx), ExitStack() as scope_stack:
                 try:
                     project_id = authorize_operation(
-                        ctx.execution_context or db_session,
+                        ctx.target,
                         spec.name,
                         parsed.model_dump(),
                         run=ctx.run,
@@ -163,6 +175,10 @@ class OperationDispatcher:
                             ctx.execution_context = ctx.execution_context.with_scope(
                                 project_id=project_id
                             )
+                            scope_stack.enter_context(bind_execution_context(ctx.execution_context))
+                        else:
+                            proj_token = project_id_var.set(project_id)
+                            scope_stack.callback(project_id_var.reset, proj_token)
                     if ctx.principal is not None and trusted_local_admin:
                         raise ToolNotGrantedError(
                             "verified users do not have local-admin authority"
@@ -191,7 +207,7 @@ class OperationDispatcher:
                     ):
                         from stackos.repositories.projects import ProjectRepository
 
-                        ProjectRepository(db_session).require_available(ctx.project_id)
+                        ProjectRepository(ctx.target).require_available(ctx.project_id)
                     if (
                         spec.idempotency_policy == "dispatcher"
                         and not spec.read_only
@@ -309,7 +325,7 @@ class OperationDispatcher:
         ctx: Any,
         parsed: Any,
     ) -> dict[str, Any] | None:
-        repo = IdempotencyKeyRepository(ctx.session)
+        repo = IdempotencyKeyRepository(context_target(ctx))
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
         request_digest = _operation_request_digest(operation_name, parsed)
@@ -376,7 +392,7 @@ class OperationDispatcher:
             )
 
             payload = {**payload, SETUP_REPLAY_DIGEST_FIELD: setup_request_digest(parsed)}
-        IdempotencyKeyRepository(ctx.session).update_response(
+        IdempotencyKeyRepository(context_target(ctx)).update_response(
             project_id=ctx.project_id,
             tool_name=operation_name,
             idempotency_key=ctx.idempotency_key,

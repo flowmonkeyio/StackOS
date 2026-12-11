@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from stackos.logging import request_id_var
+
+from .diagnostics import scrub_bridge_trace_id
+
 DOWNLOAD_TOOLS = {
     "artifact.download": ("artifact", "artifact_id"),
     "actionCall.download": ("action-output", "action_call_id"),
@@ -57,12 +61,39 @@ def materialize_download(
     ):
         raise ValueError("a selected StackOS server origin is required")
     url = f"{origin.scheme}://{origin.netloc}{expected_uri}"
+    request_headers: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
+    for key, value in headers.items():
+        lower = key.lower()
+        if lower in seen_lower:
+            del request_headers[seen_lower[lower]]
+        seen_lower[lower] = key
+        request_headers[key] = value
+    fallback_trace = scrub_bridge_trace_id(request_id_var.get(), headers)
+    if "x-request-id" in seen_lower:
+        raw_req_id = request_headers[seen_lower["x-request-id"]]
+        scrubbed_req_id = scrub_bridge_trace_id(raw_req_id, headers)
+        request_headers[seen_lower["x-request-id"]] = (
+            scrubbed_req_id if scrubbed_req_id == raw_req_id else fallback_trace
+        )
+    else:
+        request_headers["X-Request-Id"] = fallback_trace
+    if "x-trace-id" in seen_lower:
+        raw_trace_id = request_headers[seen_lower["x-trace-id"]]
+        scrubbed_trace_id = scrub_bridge_trace_id(raw_trace_id, headers)
+        request_headers[seen_lower["x-trace-id"]] = (
+            scrubbed_trace_id if scrubbed_trace_id == raw_trace_id else fallback_trace
+        )
+    else:
+        request_headers["X-Trace-Id"] = fallback_trace
     fd, temporary = tempfile.mkstemp(prefix=".stackos-download-", dir=destination.parent)
     try:
         digest = hashlib.sha256()
         count = 0
         with os.fdopen(fd, "wb") as output:
-            with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+            with client.stream(
+                "GET", url, headers=request_headers, follow_redirects=False
+            ) as response:
                 if response.status_code != 200:
                     raise ValueError(f"authorized download failed (HTTP {response.status_code})")
                 for chunk in response.iter_bytes():

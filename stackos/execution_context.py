@@ -9,12 +9,15 @@ without standalone-admin fallback.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextvars
+import sys
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy.exc import UnboundExecutionError
 from sqlmodel import Session
@@ -26,15 +29,31 @@ from stackos.validation_errors import is_safe_request_id
 if TYPE_CHECKING:
     from stackos.auth import UserPrincipal
 
-ActorKind = Literal["verified_user", "local_runtime", "standalone_admin", "system_worker"]
+ActorKind = Literal[
+    "verified_user",
+    "local_runtime",
+    "standalone_admin",
+    "system_worker",
+    "webhook_ingress",
+    "public_auth",
+]
 ProcessRole = Literal["standalone", "server", "runtime"]
-SurfaceKind = Literal["rest", "mcp", "cli", "worker", "scheduler", "system"]
+SurfaceKind = Literal["rest", "mcp", "cli", "worker", "scheduler", "system", "webhook"]
 
 _VALID_ACTOR_KINDS: frozenset[str] = frozenset(
-    {"verified_user", "local_runtime", "standalone_admin", "system_worker"}
+    {
+        "verified_user",
+        "local_runtime",
+        "standalone_admin",
+        "system_worker",
+        "webhook_ingress",
+        "public_auth",
+    }
 )
 _VALID_PROCESS_ROLES: frozenset[str] = frozenset({"standalone", "server", "runtime"})
-_VALID_SURFACES: frozenset[str] = frozenset({"rest", "mcp", "cli", "worker", "scheduler", "system"})
+_VALID_SURFACES: frozenset[str] = frozenset(
+    {"rest", "mcp", "cli", "worker", "scheduler", "system", "webhook"}
+)
 
 
 def normalize_trace_id(*candidates: str | None) -> str:
@@ -59,6 +78,7 @@ class ExecutionActor:
     user_id: str | None = None
     connection_id: str | None = None
     system_purpose: str | None = None
+    webhook_provider: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in _VALID_ACTOR_KINDS:
@@ -77,28 +97,67 @@ class ExecutionActor:
                 raise ValueError("verified_user actor requires a non-empty user_id")
             if not _non_empty(self.environment_id):
                 raise ValueError("verified_user actor requires a non-empty environment_id")
-            if self.connection_id is not None or self.system_purpose is not None:
-                raise ValueError("verified_user actor cannot set connection_id or system_purpose")
+            if (
+                self.connection_id is not None
+                or self.system_purpose is not None
+                or self.webhook_provider is not None
+            ):
+                raise ValueError(
+                    "verified_user actor cannot set connection_id, system_purpose, "
+                    "or webhook_provider"
+                )
         elif self.kind == "local_runtime":
             if not _non_empty(self.user_id) or not _non_empty(self.connection_id):
                 raise ValueError("local_runtime actor requires non-empty user_id and connection_id")
             if not _non_empty(self.environment_id):
                 raise ValueError("local_runtime actor requires a non-empty environment_id")
-            if self.system_purpose is not None:
-                raise ValueError("local_runtime actor cannot set system_purpose")
+            if self.system_purpose is not None or self.webhook_provider is not None:
+                raise ValueError(
+                    "local_runtime actor cannot set system_purpose or webhook_provider"
+                )
         elif self.kind == "system_worker":
             if not _non_empty(self.system_purpose):
                 raise ValueError("system_worker actor requires a non-empty system_purpose")
-            if self.user_id is not None or self.connection_id is not None:
-                raise ValueError("system_worker actor cannot set user_id or connection_id")
+            if (
+                self.user_id is not None
+                or self.connection_id is not None
+                or self.webhook_provider is not None
+            ):
+                raise ValueError(
+                    "system_worker actor cannot set user_id, connection_id, or webhook_provider"
+                )
         elif self.kind == "standalone_admin":
+            if (
+                self.user_id is not None
+                or self.connection_id is not None
+                or self.system_purpose is not None
+                or self.webhook_provider is not None
+            ):
+                raise ValueError(
+                    "standalone_admin actor cannot set user_id, connection_id, "
+                    "system_purpose, or webhook_provider"
+                )
+        elif self.kind == "webhook_ingress":
+            if not _non_empty(self.webhook_provider):
+                raise ValueError("webhook_ingress actor requires a non-empty webhook_provider")
             if (
                 self.user_id is not None
                 or self.connection_id is not None
                 or self.system_purpose is not None
             ):
                 raise ValueError(
-                    "standalone_admin actor cannot set user_id, connection_id, or system_purpose"
+                    "webhook_ingress actor cannot set user_id, connection_id, or system_purpose"
+                )
+        elif self.kind == "public_auth":
+            if (
+                self.user_id is not None
+                or self.connection_id is not None
+                or self.system_purpose is not None
+                or self.webhook_provider is not None
+            ):
+                raise ValueError(
+                    "public_auth actor cannot set user_id, connection_id, "
+                    "system_purpose, or webhook_provider"
                 )
 
     @property
@@ -136,6 +195,39 @@ class ExecutionContext:
             isinstance(self.run_id, bool) or not isinstance(self.run_id, int)
         ):
             raise ValueError("ExecutionContext.run_id must be an int or None")
+        if self.session is not None:
+            self._validate_and_stamp_session(self.session)
+
+    def _validate_and_stamp_session(self, session: Session) -> None:
+        """Enforce server-session role/env invariants and stamp ``session.info``."""
+        get_bind = getattr(session, "get_bind", None)
+        if callable(get_bind):
+            try:
+                bind = get_bind()
+            except UnboundExecutionError:
+                bind = None
+        else:
+            bind = None
+        bind_env = engine_server_environment_id(bind)
+        info = getattr(session, "info", None)
+        info_env = info.get("server_environment_id") if isinstance(info, dict) else None
+        existing_server_env = bind_env or (
+            info_env if isinstance(info_env, str) and info_env else None
+        )
+        if existing_server_env is not None and (
+            self.actor.process_role != "server" or self.actor.environment_id != existing_server_env
+        ):
+            raise ValueError(
+                "cannot bind ExecutionContext with mismatched role or environment "
+                "to a server session"
+            )
+        if isinstance(info, dict):
+            info["execution_context"] = self
+            info["user_principal"] = self.actor.principal
+            info["local_runtime_connection_id"] = self.actor.connection_id
+            info["system_worker_purpose"] = self.actor.system_purpose
+            if self.actor.process_role == "server":
+                info["server_environment_id"] = self.actor.environment_id
 
     @classmethod
     def for_verified_user(
@@ -254,38 +346,70 @@ class ExecutionContext:
         )
         return ctx.with_session(session) if session is not None else ctx
 
+    @classmethod
+    def for_webhook_ingress(
+        cls,
+        *,
+        provider: str,
+        process_role: ProcessRole = "standalone",
+        environment_id: str | None = None,
+        trace_id: str | None = None,
+        surface: SurfaceKind = "webhook",
+        session: Session | None = None,
+        project_id: int | None = None,
+        auth_scope: str | None = None,
+    ) -> ExecutionContext:
+        ctx = cls(
+            trace_id=normalize_trace_id(trace_id),
+            actor=ExecutionActor(
+                kind="webhook_ingress",
+                process_role=process_role,
+                environment_id=environment_id,
+                webhook_provider=provider,
+            ),
+            surface=surface,
+            session=None,
+            project_id=project_id,
+            run_id=None,
+            auth_scope=auth_scope if auth_scope is not None else f"webhook:{provider}",
+        )
+        return ctx.with_session(session) if session is not None else ctx
+
+    @classmethod
+    def for_public_auth(
+        cls,
+        *,
+        process_role: ProcessRole = "server",
+        environment_id: str | None = None,
+        trace_id: str | None = None,
+        surface: SurfaceKind = "rest",
+        session: Session | None = None,
+        auth_scope: str | None = "public-auth",
+    ) -> ExecutionContext:
+        ctx = cls(
+            trace_id=normalize_trace_id(trace_id),
+            actor=ExecutionActor(
+                kind="public_auth",
+                process_role=process_role,
+                environment_id=environment_id,
+            ),
+            surface=surface,
+            session=None,
+            project_id=None,
+            run_id=None,
+            auth_scope=auth_scope,
+        )
+        return ctx.with_session(session) if session is not None else ctx
+
     def with_session(self, session: Session) -> ExecutionContext:
         """Return a copy bound to ``session`` and stamp ``session.info`` consistently."""
-        get_bind = getattr(session, "get_bind", None)
-        if callable(get_bind):
-            try:
-                bind = get_bind()
-            except UnboundExecutionError:
-                bind = None
-        else:
-            bind = None
-        bind_env = engine_server_environment_id(bind)
-        info = getattr(session, "info", None)
-        info_env = info.get("server_environment_id") if isinstance(info, dict) else None
-        existing_server_env = bind_env or (
-            info_env if isinstance(info_env, str) and info_env else None
-        )
-        if existing_server_env is not None and (
-            self.actor.process_role != "server" or self.actor.environment_id != existing_server_env
-        ):
-            raise ValueError(
-                "cannot bind ExecutionContext with mismatched role or environment "
-                "to a server session"
-            )
-        new_ctx = replace(self, session=session)
-        if isinstance(info, dict):
-            info["execution_context"] = new_ctx
-            info["user_principal"] = self.actor.principal
-            info["local_runtime_connection_id"] = self.actor.connection_id
-            info["system_worker_purpose"] = self.actor.system_purpose
-            if self.actor.process_role == "server":
-                info["server_environment_id"] = self.actor.environment_id
-        return new_ctx
+        return replace(self, session=session)
+
+    def without_session(self) -> ExecutionContext:
+        """Return a copy detached from any SQLAlchemy ``Session``."""
+        if self.session is None:
+            return self
+        return replace(self, session=None)
 
     def with_scope(
         self,
@@ -299,6 +423,10 @@ class ExecutionContext:
             project_id=self.project_id if project_id is None else project_id,
             run_id=self.run_id if run_id is None else run_id,
         )
+
+    def with_trace_id(self, trace_id: str) -> ExecutionContext:
+        """Return a copy carrying a normalized replacement ``trace_id``."""
+        return replace(self, trace_id=normalize_trace_id(trace_id))
 
     def require_session(self) -> Session:
         """Return the bound SQLModel ``Session`` or raise if absent."""
@@ -322,19 +450,13 @@ def bind_execution_context(ctx: ExecutionContext) -> Iterator[ExecutionContext]:
     """Bind ``ctx`` and its correlation vars for the block; always restore on exit."""
     ec_token = execution_context_var.set(ctx)
     req_token = request_id_var.set(ctx.trace_id)
-    proj_token: contextvars.Token[int | None] | None = None
-    run_token: contextvars.Token[str | None] | None = None
-    if ctx.project_id is not None:
-        proj_token = project_id_var.set(ctx.project_id)
-    if ctx.run_id is not None:
-        run_token = run_id_var.set(str(ctx.run_id))
+    proj_token = project_id_var.set(ctx.project_id)
+    run_token = run_id_var.set(str(ctx.run_id) if ctx.run_id is not None else None)
     try:
         yield ctx
     finally:
-        if run_token is not None:
-            run_id_var.reset(run_token)
-        if proj_token is not None:
-            project_id_var.reset(proj_token)
+        run_id_var.reset(run_token)
+        project_id_var.reset(proj_token)
         request_id_var.reset(req_token)
         execution_context_var.reset(ec_token)
 
@@ -350,8 +472,102 @@ def resolve_session_and_context(
     return session_or_ctx, existing if isinstance(existing, ExecutionContext) else None
 
 
+def run_with_execution_context[T](
+    ctx: ExecutionContext | None,
+    fn: Callable[..., T],
+    *args: Any,
+    **kwargs: Any,
+) -> T:
+    """Execute ``fn(*args, **kwargs)`` under ``ctx`` when provided."""
+    if ctx is not None:
+        with bind_execution_context(ctx):
+            return fn(*args, **kwargs)
+    return fn(*args, **kwargs)
+
+
+def spawn_context_thread(
+    *,
+    target: Callable[..., Any],
+    args: tuple[Any, ...] = (),
+    kwargs: dict[str, Any] | None = None,
+    name: str | None = None,
+    daemon: bool | None = None,
+    ctx: ExecutionContext | None = None,
+) -> threading.Thread:
+    """Create a ``Thread`` that propagates ``ExecutionContext`` and correlation vars."""
+    captured_ctx = ctx if ctx is not None else current_execution_context()
+    if captured_ctx is not None:
+        captured_ctx = captured_ctx.without_session()
+    captured_request_id = request_id_var.get()
+    captured_project_id = project_id_var.get()
+    captured_run_id = run_id_var.get()
+    call_kwargs = dict(kwargs) if kwargs is not None else {}
+
+    def _runner() -> None:
+        mcp_module = sys.modules.get("stackos.mcp.context")
+        mcp_var = getattr(mcp_module, "mcp_context_var", None) if mcp_module is not None else None
+        mcp_token = mcp_var.set(None) if mcp_var is not None else None
+        try:
+            if captured_ctx is not None:
+                with bind_execution_context(captured_ctx):
+                    target(*args, **call_kwargs)
+                return
+            req_token = (
+                request_id_var.set(captured_request_id) if captured_request_id is not None else None
+            )
+            proj_token = (
+                project_id_var.set(captured_project_id) if captured_project_id is not None else None
+            )
+            run_token = run_id_var.set(captured_run_id) if captured_run_id is not None else None
+            try:
+                target(*args, **call_kwargs)
+            finally:
+                if run_token is not None:
+                    run_id_var.reset(run_token)
+                if proj_token is not None:
+                    project_id_var.reset(proj_token)
+                if req_token is not None:
+                    request_id_var.reset(req_token)
+        finally:
+            if mcp_var is not None and mcp_token is not None:
+                mcp_var.reset(mcp_token)
+
+    return threading.Thread(target=_runner, name=name, daemon=daemon)
+
+
+class ContextThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """``ThreadPoolExecutor`` that copies the submitting thread's ``contextvars``."""
+
+    def submit[**P, T](
+        self,
+        fn: Callable[P, T],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> concurrent.futures.Future[T]:
+        copied = contextvars.copy_context()
+
+        def _invoke() -> T:
+            ec = execution_context_var.get()
+            if ec is not None and ec.session is not None:
+                execution_context_var.set(ec.without_session())
+            mcp_module = sys.modules.get("stackos.mcp.context")
+            mcp_var = (
+                getattr(mcp_module, "mcp_context_var", None) if mcp_module is not None else None
+            )
+            if mcp_var is not None and mcp_var.get() is not None:
+                mcp_var.set(None)
+            return fn(*args, **kwargs)
+
+        def _run() -> T:
+            return copied.run(_invoke)
+
+        return super().submit(_run)
+
+
 __all__ = [
     "ActorKind",
+    "ContextThreadPoolExecutor",
     "ExecutionActor",
     "ExecutionContext",
     "ProcessRole",
@@ -362,4 +578,6 @@ __all__ = [
     "is_safe_request_id",
     "normalize_trace_id",
     "resolve_session_and_context",
+    "run_with_execution_context",
+    "spawn_context_thread",
 ]

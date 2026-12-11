@@ -55,6 +55,11 @@ class BaseRepository:
         """Return the explicit ``ExecutionContext`` when bound."""
         return self._ctx
 
+    @property
+    def _target(self) -> ExecutionContext | Session:
+        """Return the explicit ``ExecutionContext`` when bound, else the raw ``Session``."""
+        return self._ctx if self._ctx is not None else self._s
+
 
 # ---------------------------------------------------------------------------
 # Exceptions — JSON-RPC code mapping per PLAN.md L745-L754.

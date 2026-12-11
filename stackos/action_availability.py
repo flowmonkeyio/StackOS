@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import Session, col, select
 
 from stackos.db.models import Credential, CredentialScope, IntegrationBudget
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.provider_setup import ProviderSetupOut, provider_local_setup_url
 from stackos.repositories.base import ConflictError
 
@@ -313,7 +314,7 @@ def _blocked_next_action(
 
 
 def build_action_availability_context(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int | None,
 ) -> ActionAvailabilityContext:
@@ -323,7 +324,9 @@ def build_action_availability_context(
 
     from stackos.auth_providers import AuthRepository
 
-    credential_rows = AuthRepository(session).attached_credentials(project_id=project_id)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    credential_rows = AuthRepository(target).attached_credentials(project_id=project_id)
     credentials_by_provider: dict[str, list[Credential]] = {}
     for row in credential_rows:
         credentials_by_provider.setdefault(row.provider_key, []).append(row)
@@ -331,12 +334,12 @@ def build_action_availability_context(
     refs_by_id = {row.id: row.credential_ref for row in credential_rows if row.id is not None}
     scopes_by_credential: dict[str, set[str]] = {ref: set() for ref in refs_by_id.values()}
     if refs_by_id:
-        for scope in session.exec(
+        for scope in raw_session.exec(
             select(CredentialScope).where(col(CredentialScope.credential_id).in_(refs_by_id))
         ).all():
             scopes_by_credential[refs_by_id[scope.credential_id]].add(scope.scope)
 
-    budget_rows = session.exec(
+    budget_rows = raw_session.exec(
         select(IntegrationBudget).where(IntegrationBudget.project_id == project_id)
     ).all()
 
@@ -355,7 +358,7 @@ def _provider_disabled(provider_config_json: dict[str, Any] | None) -> bool:
 
 
 def _credential_state(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int | None,
     manifest: ExecutableActionManifest,
@@ -375,13 +378,15 @@ def _credential_state(
 
     from stackos.auth_providers import AuthRepository
 
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     if context is None or context.project_id != project_id:
-        context = build_action_availability_context(session, project_id=project_id)
+        context = build_action_availability_context(target, project_id=project_id)
     rows = context.credentials_by_provider.get(manifest.provider_key, [])
     refs = [row.credential_ref for row in rows]
     connected_refs: list[str] = []
     scope_failures: dict[str, list[str]] = {}
-    auth = AuthRepository(session)
+    auth = AuthRepository(target)
     for row in rows:
         if row.status != "connected":
             continue
@@ -433,7 +438,7 @@ def _credential_state(
 
 
 def _budget_state(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int | None,
     manifest: ExecutableActionManifest,
@@ -446,7 +451,8 @@ def _budget_state(
     if context is not None and context.project_id == project_id:
         row = context.budgets_by_kind.get(manifest.budget_kind)
     else:
-        row = session.exec(
+        raw_session, _ = resolve_session_and_context(session)
+        row = raw_session.exec(
             select(IntegrationBudget).where(
                 IntegrationBudget.project_id == project_id,
                 IntegrationBudget.kind == manifest.budget_kind,
@@ -464,7 +470,7 @@ def _budget_state(
 
 
 def build_action_availability(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     manifest: ExecutableActionManifest,
     connector_keys: set[str],

@@ -11,7 +11,7 @@ from stackos.artifacts.files import (
     validate_upload_json_object,
     validate_upload_mime_type,
 )
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
@@ -110,7 +110,7 @@ async def download(
             "omit it for an authenticated download URI"
         )
     return resolve_file(
-        ctx.session,
+        context_target(ctx),
         ctx.extras["settings"],
         project_id=inp.project_id,
         source="artifact" if isinstance(inp, ArtifactDownloadInput) else "action-output",

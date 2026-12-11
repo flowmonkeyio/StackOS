@@ -9,6 +9,8 @@ from typing import Any, cast
 
 from httpx import HTTPError
 
+from stackos.logging import request_id_var
+
 from .catalog import (
     _bridge_filter_tool_list_response,
     _bridge_tool_accepts_project_id,
@@ -23,7 +25,7 @@ from .constants import (
     _TOOLBOX_DESCRIBE_TOOL,
     _TOOLBOX_TOOL_NAMES,
 )
-from .diagnostics import bridge_attempt_id, emit_bridge_diagnostic
+from .diagnostics import bridge_attempt_id, emit_bridge_diagnostic, scrub_bridge_trace_id
 from .downloads import DOWNLOAD_TOOLS, materialize_download
 from .protocol import (
     _bridge_as_int,
@@ -127,11 +129,49 @@ class AgentBridgeProxy:
             self.workspace_scope_checked = True
             self.global_session = False
 
+    @staticmethod
+    def _strip_correlation_headers(headers: dict[str, str]) -> dict[str, str]:
+        return {
+            key: value
+            for key, value in headers.items()
+            if key.lower() not in {"x-request-id", "x-trace-id"}
+        }
+
+    def _correlation_headers(self, trace_id: str) -> dict[str, str]:
+        clean_trace_id = scrub_bridge_trace_id(trace_id, self.headers)
+        return {"X-Request-Id": clean_trace_id, "X-Trace-Id": clean_trace_id}
+
     def request_daemon(self, client: Any, body: str) -> str:
+        clean_trace_id = scrub_bridge_trace_id(request_id_var.get(), self.headers)
+        token = request_id_var.set(clean_trace_id)
+        try:
+            return self._request_daemon_bound(client, body, clean_trace_id)
+        finally:
+            request_id_var.reset(token)
+
+    def _request_daemon_bound(self, client: Any, body: str, trace_id: str) -> str:
+        rescrub_token = None
         if self.headers_provider is not None:
             # Recheck session, computer authorization and local folder on every call,
             # including file materialization. No expired-target or local fallback.
-            self.headers = {**self.headers, **self.headers_provider()}
+            provided = self.headers_provider()
+            self.headers = {
+                **self._strip_correlation_headers(self.headers),
+                **self._strip_correlation_headers(provided),
+            }
+            refreshed_trace_id = scrub_bridge_trace_id(trace_id, self.headers, provided)
+            if refreshed_trace_id != trace_id:
+                trace_id = refreshed_trace_id
+                rescrub_token = request_id_var.set(trace_id)
+        try:
+            return self._request_daemon_dispatch(client, body, trace_id)
+        finally:
+            if rescrub_token is not None:
+                request_id_var.reset(rescrub_token)
+
+    def _request_daemon_dispatch(self, client: Any, body: str, trace_id: str) -> str:
+        base_headers = self._strip_correlation_headers(self.headers)
+        trace_headers = self._correlation_headers(trace_id)
         try:
             payload: object = json.loads(body)
         except json.JSONDecodeError:
@@ -209,7 +249,7 @@ class AgentBridgeProxy:
                     uploaded = materialize_upload(
                         client,
                         server_url=self.url,
-                        headers=self.headers,
+                        headers={**base_headers, **trace_headers},
                         tool_name=upload_tool,
                         arguments=upload_arguments,
                         source_path=source_path,
@@ -272,9 +312,10 @@ class AgentBridgeProxy:
             else {}
         )
         headers = {
-            **self.headers,
+            **base_headers,
             **negotiated_headers,
             **_bridge_mcp_request_headers(payload),
+            **trace_headers,
         }
         # These startup/control reads must not wait indefinitely for a wedged
         # daemon. Tool execution keeps the client's unbounded read timeout.
@@ -319,7 +360,7 @@ class AgentBridgeProxy:
                 descriptor = materialize_download(
                     client,
                     server_url=self.url,
-                    headers=self.headers,
+                    headers={**base_headers, **trace_headers},
                     tool_name=download_tool,
                     arguments=download_arguments,
                     descriptor=descriptor,
@@ -341,6 +382,14 @@ class AgentBridgeProxy:
         return response_text
 
     def handle(self, client: Any, *, payload: object, line: str, request_id: object) -> str:
+        clean_trace_id = scrub_bridge_trace_id(request_id_var.get(), self.headers)
+        token = request_id_var.set(clean_trace_id)
+        try:
+            return self._handle_bound(client, payload=payload, line=line, request_id=request_id)
+        finally:
+            request_id_var.reset(token)
+
+    def _handle_bound(self, client: Any, *, payload: object, line: str, request_id: object) -> str:
         if not isinstance(payload, dict):
             return self.request_daemon(client, line)
         request_meta = _bridge_mcp_request_meta(payload)
@@ -523,6 +572,7 @@ class AgentBridgeProxy:
                 original=exc,
                 log_path=self.diagnostic_log_path,
                 attempt_id=self.attempt_id,
+                headers=self.headers,
             )
             self.workspace_scope_error = (
                 "workspace.resolve failed; inspect bridge diagnostic "
@@ -755,6 +805,7 @@ class AgentBridgeProxy:
                 original=exc,
                 log_path=self.diagnostic_log_path,
                 attempt_id=self.attempt_id,
+                headers=self.headers,
             )
         return {
             "reason": "project_unavailable",
@@ -886,6 +937,7 @@ class AgentBridgeProxy:
                 original=exc,
                 log_path=self.diagnostic_log_path,
                 attempt_id=self.attempt_id,
+                headers=self.headers,
             )
             return None
 

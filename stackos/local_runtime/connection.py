@@ -243,6 +243,47 @@ class UpstreamUnavailable(ValueError):
     """Finite temporary service unavailability; never authorization."""
 
 
+def _extract_client_secrets(
+    client: Any,
+    credential: SecretStr | None,
+) -> list[str]:
+    secrets: list[str] = []
+    if credential is not None:
+        raw = credential.get_secret_value()
+        if raw:
+            secrets.append(raw)
+    client_headers = getattr(client, "headers", None)
+    if client_headers is not None and hasattr(client_headers, "items"):
+        for key, raw_value in client_headers.items():
+            if not isinstance(key, str) or not isinstance(raw_value, str):
+                continue
+            lower = key.lower()
+            if lower == "authorization":
+                if raw_value:
+                    secrets.append(raw_value)
+                scheme_token = raw_value.partition(" ")[2].strip()
+                if scheme_token:
+                    secrets.append(scheme_token)
+            elif lower == "x-csrf-token":
+                if raw_value:
+                    secrets.append(raw_value)
+                stripped = raw_value.strip()
+                if stripped:
+                    secrets.append(stripped)
+            elif lower == "cookie":
+                if raw_value:
+                    secrets.append(raw_value)
+                for segment in raw_value.split(";"):
+                    part = segment.strip()
+                    if not part:
+                        continue
+                    secrets.append(part)
+                    _, sep, cookie_val = part.partition("=")
+                    if sep and cookie_val.strip():
+                        secrets.append(cookie_val.strip())
+    return [sec for sec in dict.fromkeys(secrets) if sec]
+
+
 def _call(
     client: Any,
     origin: str,
@@ -254,10 +295,11 @@ def _call(
     if credential is not None:
         headers["Authorization"] = f"Bearer {credential.get_secret_value()}"
     active_trace_id = request_id_var.get()
+    secrets = _extract_client_secrets(client, credential)
     if (
         isinstance(active_trace_id, str)
         and is_safe_request_id(active_trace_id)
-        and (credential is None or credential.get_secret_value() not in active_trace_id)
+        and not any(sec in active_trace_id for sec in secrets)
     ):
         headers["X-Request-Id"] = active_trace_id
         headers["X-Trace-Id"] = active_trace_id

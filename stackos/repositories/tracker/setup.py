@@ -89,7 +89,7 @@ class TrackerSetupMixin:
         directory = Path(project_dir).expanduser().resolve()
         owners = {
             binding.project_id
-            for binding in WorkspaceRepository(self._s).list_bindings()
+            for binding in WorkspaceRepository(self._target).list_bindings()
             if binding.last_known_root and Path(binding.last_known_root).resolve() == directory
         }
         if not directory.is_dir() or owners != {project_id}:
@@ -155,7 +155,7 @@ class TrackerSetupMixin:
             # Reserve only the short creation/write transition, after native
             # validation. A first save must not adopt a tracker another writer
             # created while this request resolved its launch choices.
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
             if self._tracker_or_none(project_id=project_id) is not None:
                 raise ConflictError("Role settings changed; reload and reconcile the draft")
             tracker = self.ensure_tracker(project_id=project_id)
@@ -432,7 +432,7 @@ class TrackerSetupMixin:
     def _require_project(self, project_id: int) -> None:
         from stackos.repositories.project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
 
 
 __all__ = [

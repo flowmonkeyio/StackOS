@@ -6,9 +6,8 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.envelopes import WriteResponse, write_response
 from stackos.api.pagination import (
     PageResponse,
@@ -16,6 +15,7 @@ from stackos.api.pagination import (
     page_response,
     pagination_params,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.resources import (
     ArtifactOut,
     ArtifactRepository,
@@ -81,10 +81,10 @@ class ArtifactCreateRequest(BaseModel):
 async def list_resources(
     plugin_slug: str | None = Query(default=None),
     project_id: int | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[ResourceOut]:
     """List installed plugin resource schemas."""
-    return ResourceRepository(session).list_resources(
+    return ResourceRepository(ctx).list_resources(
         plugin_slug=plugin_slug,
         project_id=project_id,
     )
@@ -94,10 +94,10 @@ async def list_resources(
 async def get_resource(
     resource_key: str,
     plugin_slug: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ResourceOut:
     """Describe one resource schema; pass plugin_slug if the key is ambiguous."""
-    return ResourceRepository(session).get_resource(key=resource_key, plugin_slug=plugin_slug)
+    return ResourceRepository(ctx).get_resource(key=resource_key, plugin_slug=plugin_slug)
 
 
 @router.get(
@@ -109,11 +109,11 @@ async def query_resource_records(
     plugin_slug: str | None = Query(default=None),
     resource_key: str | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ResourceRecordOut]:
     """Query generic resource records for a project."""
     return page_response(
-        ResourceRepository(session).query_records(
+        ResourceRepository(ctx).query_records(
             project_id=project_id,
             plugin_slug=plugin_slug,
             resource_key=resource_key,
@@ -126,10 +126,10 @@ async def query_resource_records(
 @router.get("/resource-records/{record_id}", response_model=ResourceRecordOut)
 async def get_resource_record(
     record_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ResourceRecordOut:
     """Fetch one generic resource record."""
-    return ResourceRepository(session).get_record(record_id)
+    return ResourceRepository(ctx).get_record(record_id)
 
 
 @router.post(
@@ -140,11 +140,11 @@ async def get_resource_record(
 async def upsert_resource_record(
     project_id: int,
     body: ResourceRecordUpsertRequest = Body(...),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ResourceRecordOut]:
     """Upsert a generic resource record through the local/admin REST surface."""
     return write_response(
-        ResourceRepository(session).upsert_record(
+        ResourceRepository(ctx).upsert_record(
             project_id=project_id,
             plugin_slug=body.plugin_slug,
             resource_key=body.resource_key,
@@ -169,11 +169,11 @@ async def query_project_artifacts(
     ),
     include_inactive: bool = Query(default=False),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ArtifactOut]:
     """Query artifact references for a project."""
     return page_response(
-        ArtifactRepository(session).query(
+        ArtifactRepository(ctx).query(
             project_id=project_id,
             plugin_slug=plugin_slug,
             resource_record_id=resource_record_id,
@@ -189,10 +189,10 @@ async def query_project_artifacts(
 @router.get("/artifacts/{artifact_id}", response_model=ArtifactOut)
 async def get_artifact(
     artifact_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ArtifactOut:
     """Fetch one artifact reference."""
-    return ArtifactRepository(session).get(artifact_id)
+    return ArtifactRepository(ctx).get(artifact_id)
 
 
 @router.post(
@@ -203,11 +203,11 @@ async def get_artifact(
 async def create_artifact(
     project_id: int,
     body: ArtifactCreateRequest = Body(...),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ArtifactOut]:
     """Create an artifact reference through the local/admin REST surface."""
     return write_response(
-        ArtifactRepository(session).create(
+        ArtifactRepository(ctx).create(
             project_id=project_id,
             plugin_slug=body.plugin_slug,
             resource_record_id=body.resource_record_id,

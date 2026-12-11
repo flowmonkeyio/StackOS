@@ -1215,7 +1215,7 @@ class TelegramAuthorizationMixin:
 
     def _telegram_secret_payload(self, *, row: IntegrationCredential) -> dict[str, str]:
         assert row.id is not None
-        raw = IntegrationCredentialRepository(self._s).get_decrypted(row.id)
+        raw = IntegrationCredentialRepository(self._target).get_decrypted(row.id)
         try:
             decoded = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1243,7 +1243,7 @@ class TelegramAuthorizationMixin:
         if _DATABASE_KEY not in payload:
             payload[_DATABASE_KEY] = secrets.token_urlsafe(48)
             assert row.id is not None
-            IntegrationCredentialRepository(self._s).set(
+            IntegrationCredentialRepository(self._target).set(
                 credential_ref=credential.credential_ref,
                 provider_key="telegram",
                 integration_credential_id=row.id,
@@ -1278,7 +1278,7 @@ class TelegramAuthorizationMixin:
                     "next_action": "Recreate this Account under the shared Telegram application.",
                 },
             )
-        application = TelegramApplicationRepository(self._s).get()
+        application = TelegramApplicationRepository(self._target).get()
         key = payload.get(_DATABASE_KEY)
         if not isinstance(key, str) or not key:
             raise ConflictError("Telegram Account database key is unavailable")

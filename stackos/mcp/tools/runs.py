@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from starlette.concurrency import run_in_threadpool
 
 from stackos.db.models import RunKind, RunStatus
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.permissions import INVALID_SKILL, SYSTEM_SKILL, TEST_SKILL
 from stackos.mcp.server import ToolRegistry
@@ -176,7 +176,7 @@ async def _run_start(
                 data={"skill_name": inp.skill_name},
             )
         metadata["skill_name"] = inp.skill_name
-    env = RunRepository(ctx.session).start(
+    env = RunRepository(context_target(ctx)).start(
         project_id=inp.project_id,
         kind=inp.kind,
         parent_run_id=inp.parent_run_id,
@@ -193,7 +193,7 @@ async def _run_start(
 async def _run_finish(
     inp: RunFinishInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunOut]:
-    env = RunRepository(ctx.session).finish(
+    env = RunRepository(context_target(ctx)).finish(
         inp.run_id,
         status=inp.status,
         error=inp.error,
@@ -206,7 +206,7 @@ async def _run_finish(
 async def _run_heartbeat(
     inp: RunHeartbeatInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunOut | None]:
-    env = RunRepository(ctx.session).heartbeat(inp.run_id, project_id=inp.project_id)
+    env = RunRepository(context_target(ctx)).heartbeat(inp.run_id, project_id=inp.project_id)
     return WriteEnvelope[RunOut | None](data=env.data, run_id=env.run_id, project_id=env.project_id)
 
 
@@ -217,7 +217,7 @@ async def _run_abort(
 
     env = await run_in_threadpool(
         abort_audit_run,
-        ctx.session,
+        context_target(ctx),
         inp.run_id,
         cascade=inp.cascade,
         project_id=inp.project_id,
@@ -227,7 +227,7 @@ async def _run_abort(
 
 
 async def _run_list(inp: RunListInput, ctx: MCPContext, _emit: ProgressEmitter) -> Page[RunOut]:
-    return RunRepository(ctx.session).list(
+    return RunRepository(context_target(ctx)).list(
         project_id=inp.project_id,
         kind=inp.kind,
         status=inp.status,
@@ -238,17 +238,17 @@ async def _run_list(inp: RunListInput, ctx: MCPContext, _emit: ProgressEmitter) 
 
 
 async def _run_get(inp: RunGetInput, ctx: MCPContext, _emit: ProgressEmitter) -> RunOut:
-    return RunRepository(ctx.session).get(inp.run_id, project_id=inp.project_id)
+    return RunRepository(context_target(ctx)).get(inp.run_id, project_id=inp.project_id)
 
 
 async def _run_children(
     inp: RunChildrenInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunOut]:
-    return RunRepository(ctx.session).children(inp.parent_run_id, project_id=inp.project_id)
+    return RunRepository(context_target(ctx)).children(inp.parent_run_id, project_id=inp.project_id)
 
 
 async def _run_cost(inp: RunCostInput, ctx: MCPContext, _emit: ProgressEmitter) -> dict[str, Any]:
-    return RunRepository(ctx.session).cost(inp.project_id, month=inp.month)
+    return RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +310,7 @@ class RunStepCallListInput(MCPInput):
 async def _run_step_insert(
     inp: RunStepInsertInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunStepOut]:
-    env = RunStepRepository(ctx.session).insert_step(
+    env = RunStepRepository(context_target(ctx)).insert_step(
         run_id=inp.run_id,
         project_id=inp.project_id,
         step_index=inp.step_index,
@@ -323,13 +323,13 @@ async def _run_step_insert(
 async def _run_step_list(
     inp: RunStepListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunStepOut]:
-    return RunStepRepository(ctx.session).list_steps(inp.run_id, project_id=inp.project_id)
+    return RunStepRepository(context_target(ctx)).list_steps(inp.run_id, project_id=inp.project_id)
 
 
 async def _run_step_call_record(
     inp: RunStepCallRecordInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[RunStepCallOut]:
-    env = RunStepCallRepository(ctx.session).record_call(
+    env = RunStepCallRepository(context_target(ctx)).record_call(
         run_step_id=inp.run_step_id,
         project_id=inp.project_id,
         mcp_tool=inp.mcp_tool,
@@ -347,7 +347,9 @@ async def _run_step_call_record(
 async def _run_step_call_list(
     inp: RunStepCallListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[RunStepCallOut]:
-    return RunStepCallRepository(ctx.session).list(inp.run_step_id, project_id=inp.project_id)
+    return RunStepCallRepository(context_target(ctx)).list(
+        inp.run_step_id, project_id=inp.project_id
+    )
 
 
 # ---------------------------------------------------------------------------

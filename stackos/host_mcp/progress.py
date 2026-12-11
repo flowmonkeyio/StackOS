@@ -11,11 +11,11 @@ from collections.abc import Callable, Mapping
 from contextlib import closing, suppress
 from datetime import datetime
 from pathlib import Path
-from threading import Thread
 from time import monotonic
 from typing import Any, BinaryIO
 from uuid import UUID
 
+from stackos.execution_context import spawn_context_thread
 from stackos.host_mcp.agent_execution import ManagedProcessControl
 from stackos.host_mcp.result import (
     AgentRunResult,
@@ -533,8 +533,8 @@ def run_stream_process(
                     with suppress(OSError):
                         process.terminate()
 
-    stdout = Thread(target=lambda: read_safely(read_output), daemon=True)
-    stderr = Thread(target=lambda: read_safely(read_errors), daemon=True)
+    stdout = spawn_context_thread(target=lambda: read_safely(read_output), daemon=True)
+    stderr = spawn_context_thread(target=lambda: read_safely(read_errors), daemon=True)
     stdout.start()
     stderr.start()
     try:

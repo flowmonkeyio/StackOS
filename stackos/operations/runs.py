@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from stackos.db.model_enums import RunAttemptDisposition, RunObservationState
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.permissions import active_run_plan_step, check_call_grant
 from stackos.mcp.streaming import ProgressEmitter
@@ -136,7 +136,7 @@ async def _owner_resolve(
     ctx: MCPContext,
     _emit: ProgressEmitter,
 ) -> TrackerOwnerItemOut:
-    return TrackerRepository(ctx.session).resolve_owner_item(
+    return TrackerRepository(context_target(ctx)).resolve_owner_item(
         project_id=inp.project_id,
         canonical_item_id=inp.canonical_item_id,
         alias_ref=inp.alias_ref,
@@ -148,7 +148,7 @@ async def _owner_get(
     ctx: MCPContext,
     _emit: ProgressEmitter,
 ) -> OwnerInspectionOut:
-    repo = RunRepository(ctx.session)
+    repo = RunRepository(context_target(ctx))
     ownership = repo.owner_get(project_id=inp.project_id, canonical_item_id=inp.canonical_item_id)
     issues = []
     try:
@@ -225,7 +225,7 @@ def _owner_preflight(name: str, inp: OwnerAcquireInput, ctx: MCPContext) -> RunR
         _validate_owner_counter_floor(name, inp, current_repo)
 
     repo = RunRepository(
-        ctx.session, audit_run_id=ctx.run_id, owner_commit_guard=current_commit_authority
+        context_target(ctx), audit_run_id=ctx.run_id, owner_commit_guard=current_commit_authority
     )
     try:
         row = repo.owner_get(project_id=inp.project_id, canonical_item_id=inp.canonical_item_id)

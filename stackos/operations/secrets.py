@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.spec import (
@@ -47,7 +47,7 @@ async def secret_set(
         raise ValidationError(
             "project_id is required unless the agent bridge resolved the workspace project"
         )
-    row = PayloadSecretRepository(ctx.session).set(
+    row = PayloadSecretRepository(context_target(ctx)).set(
         project_id=project_id,
         value=inp.value.get_secret_value(),
     )

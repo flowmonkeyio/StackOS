@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,15 +13,23 @@ from apscheduler.jobstores.base import JobLookupError
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as ModelValidationError
 from sqlalchemy import func
-from sqlmodel import col, select
+from sqlalchemy.exc import UnboundExecutionError
+from sqlmodel import Session, col, select
 
 from stackos.artifacts import redact_secret_text
+from stackos.db.connection import engine_server_environment_id
 from stackos.db.models import (
     AgentRequestStatus,
     RunPlan,
     TrackerReceiptProjection,
     TrackerTask,
     TrackerTicket,
+)
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    current_execution_context,
+    resolve_session_and_context,
 )
 from stackos.host_mcp import service
 from stackos.host_mcp.agent_execution import managed_launch_lock
@@ -67,7 +77,13 @@ def resolve_preferences(
 ):
     from stackos.repositories.tracker import TrackerRepository
 
-    defaults = TrackerRepository(session).delivery_defaults(project_id=project_id)
+    raw_session, ctx = resolve_session_and_context(session) if session is not None else (None, None)
+    target = ctx if ctx is not None else raw_session
+    defaults = (
+        TrackerRepository(target).delivery_defaults(project_id=project_id)
+        if target is not None
+        else {}
+    )
     saved = MainAgentPreferences.model_validate(
         (defaults.get("main_agent") or {}) if inherit_saved else {}
     ).model_dump(exclude_none=True)
@@ -81,14 +97,14 @@ def resolve_preferences(
     selected = {key: value for key, value in {**saved, **explicit}.items() if value is not None}
     host_key = selected.get("host_key") or defaults.get("host_key") or fallback_host_key
     data_dir = None
-    if session is not None:
-        runtime_settings = session.info.get("operation_services", {}).get("settings")
+    if raw_session is not None:
+        runtime_settings = raw_session.info.get("operation_services", {}).get("settings")
         if runtime_settings is not None:
             data_dir = runtime_settings.data_dir
         else:
             # Managed/background sessions have no request services. Settings.db_path
             # binds the daemon's account directory to the database's parent.
-            database = session.get_bind().engine.url.database
+            database = raw_session.get_bind().engine.url.database
             if database and database != ":memory:":
                 data_dir = Path(database).parent
     if host_key is None:
@@ -143,11 +159,55 @@ def _save(session, row, attempt, *, _commit=True):
         session.flush()
 
 
+def _bind_setup_session(
+    session: Session,
+    stack: ExitStack,
+    *,
+    project_id: int,
+) -> ExecutionContext | Session:
+    """Resolve or bind a project-scoped ``ExecutionContext`` for one setup session."""
+    raw_session, sess_ctx = resolve_session_and_context(session)
+    if sess_ctx is None:
+        active_ctx = current_execution_context()
+        try:
+            bind = raw_session.get_bind()
+        except UnboundExecutionError:
+            bind = None
+        server_env = engine_server_environment_id(bind) or raw_session.info.get(
+            "server_environment_id"
+        )
+        if active_ctx is not None:
+            if server_env is None or (
+                active_ctx.actor.process_role == "server"
+                and active_ctx.actor.environment_id == server_env
+            ):
+                sess_ctx = replace(
+                    active_ctx.without_session(),
+                    project_id=project_id,
+                    run_id=None,
+                ).with_session(raw_session)
+        elif server_env is None:
+            sess_ctx = ExecutionContext.for_standalone(
+                surface="worker",
+                project_id=project_id,
+            ).with_session(raw_session)
+    if sess_ctx is not None:
+        stack.enter_context(
+            bind_execution_context(
+                replace(sess_ctx.without_session(), project_id=project_id, run_id=None)
+            )
+        )
+        return sess_ctx
+    return raw_session
+
+
 def _load(session, project_id, request_id):
     from stackos.repositories.agent_requests import AgentRequestRepository
     from stackos.repositories.project_setup import SetupAttempt
 
-    row = AgentRequestRepository(session)._fetch(project_id=project_id, request_id=request_id)
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
+    row = AgentRequestRepository(target)._fetch(project_id=project_id, request_id=request_id)
     try:
         attempt = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
     except ModelValidationError as exc:
@@ -168,25 +228,29 @@ def setup_directories(session):
     """Only genuine legacy native ownership remains outside normal task ownership."""
     from stackos.repositories.project_setup import ProjectSetupRepository
 
-    return [item.project_dir for item in ProjectSetupRepository(session).managed_admissions()]
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
+    return [item.project_dir for item in ProjectSetupRepository(target).managed_admissions()]
 
 
 def work_projection(session, attempt):
     """Read actual workflow state; domain readiness is a separate retained fact."""
     from stackos.project_setup_workflow import read_admission
 
+    raw_session, _ = resolve_session_and_context(session)
     link = attempt.workflow_admission
     if link is None:
         return None
     read_admission(
-        session,
+        raw_session,
         project_id=attempt.project_id,
         request_id=attempt.request_id,
         run_plan_id=link.run_plan_id,
         task_id=link.task_id,
     )
-    plan = session.get(RunPlan, link.run_plan_id)
-    task = session.get(TrackerTask, link.task_id)
+    plan = raw_session.get(RunPlan, link.run_plan_id)
+    task = raw_session.get(TrackerTask, link.task_id)
+    assert plan is not None and task is not None
     state = (task.metadata_json or {}).get("delivery", {})
     busy = state.get("status") in {"queued", "running"} or state.get("slot_reserved", False)
     return {
@@ -206,7 +270,9 @@ def work_projection(session, attempt):
 
 def attempt_projection(session, attempt):
     """Combine retained domain facts with current work without rewriting either."""
-    work = work_projection(session, attempt)
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
+    work = work_projection(target, attempt)
     if not work or (work["run_status"] != "aborted" and work["delivery_status"] != "stopped"):
         return attempt, work
     status = attempt.status
@@ -223,7 +289,7 @@ def attempt_projection(session, attempt):
         invocation = func.json_extract(
             TrackerReceiptProjection.receipt_json, "$.execution.invocation_id"
         )
-        latest_invocation = session.exec(
+        latest_invocation = raw_session.exec(
             select(invocation)
             .join(TrackerTicket, col(TrackerReceiptProjection.ticket_id) == col(TrackerTicket.id))
             .where(
@@ -280,14 +346,15 @@ def start_managed(
     from stackos.task_delivery import resolve_delivery_settings, start_delivery
     from stackos.workflows.run_plan_schema import run_plan_from_template
 
-    with managed_launch_lock, session_factory() as session:
-        ManagedUpgradeRepository(session).require_unfenced()
-        repo = ProjectSetupRepository(session)
+    with managed_launch_lock, session_factory() as session, ExitStack() as stack:
+        target = _bind_setup_session(session, stack, project_id=project_id)
+        ManagedUpgradeRepository(target).require_unfenced()
+        repo = ProjectSetupRepository(target)
         current = repo._current_attempt(project_id)
         if current and current.workflow_admission:
-            work = work_projection(session, current)
+            work = work_projection(target, current)
             if work["run_status"] in {"draft", "started"} or work["busy"]:
-                return _started(session, current, attached=True)
+                return _started(target, current, attached=True)
         if (
             current
             and not current.workflow_admission
@@ -297,11 +364,11 @@ def start_managed(
             )
         ):
             raise ConflictError("The previous setup owner must retire before tracked setup")
-        settings = resolve_preferences(session, project_id, preferences)
-        project = ProjectRepository(session).get(project_id)
+        settings = resolve_preferences(target, project_id, preferences)
+        project = ProjectRepository(target).get(project_id)
         if not project.project_dir:
             raise ValidationError("Select or repair the project's bound folder before setup")
-        plans = RunPlanRepository(session)
+        plans = RunPlanRepository(target)
         title = "Set up project workflows" if mode == "setup" else "Update project workflows"
         concrete = None
         if requested_scope == "infrastructure_only":
@@ -334,7 +401,7 @@ def start_managed(
             )
         ).one()
         attempt = create_admission(
-            session,
+            target,
             project_id=project_id,
             run_plan_id=plan.id,
             task_id=task.id,
@@ -350,7 +417,7 @@ def start_managed(
         }
         session.add(plan_row)
         resolved = resolve_delivery_settings(
-            session,
+            target,
             project_id=project_id,
             project_dir=project.project_dir,
             host_key=settings["host_key"],
@@ -378,7 +445,7 @@ def start_managed(
             step_id="prepare",
         )
         start_delivery(
-            session=session,
+            session=target,
             session_factory=session_factory,
             scheduler=scheduler,
             project_id=project_id,
@@ -392,7 +459,7 @@ def start_managed(
             },
             _resolved_settings=resolved,
         )
-        return _started(session, attempt)
+        return _started(target, attempt)
 
 
 def assignment_context(session, project_id, task, ticket, phase, completed_tickets):
@@ -401,21 +468,23 @@ def assignment_context(session, project_id, task, ticket, phase, completed_ticke
     from stackos.repositories.project_setup import SETUP_GUIDANCE_REF, ProjectSetupRepository
     from stackos.repositories.tracker import TrackerRepository
 
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
     plan_id = ticket.run_plan_id or (task.source_json or {}).get("run_plan_id")
     if plan_id is None:
         return None
-    plan = session.get(RunPlan, plan_id)
+    plan = raw_session.get(RunPlan, plan_id)
     request_id = (plan.metadata_json or {}).get("project_setup_request_id") if plan else None
-    if not request_id:
+    if not request_id or plan is None or plan.id is None:
         return None
     _, current = load_admission(
-        session,
+        target,
         project_id=project_id,
         request_id=request_id,
         run_plan_id=plan.id,
         task_id=task.id,
     )
-    state = ProjectSetupRepository(session).get(project_id)
+    state = ProjectSetupRepository(target).get(project_id)
     return {
         "request_id": request_id,
         "expected_revision": current.revision,
@@ -445,9 +514,9 @@ def assignment_context(session, project_id, task, ticket, phase, completed_ticke
             if item.workflow_key in current.workflow_keys
         ],
         "setup_detail_ref": state.detail_ref,
-        "adoption_readback": TrackerRepository(session).delivery_defaults(project_id=project_id),
+        "adoption_readback": TrackerRepository(target).delivery_defaults(project_id=project_id),
         "delivery_defaults_digest": state.delivery_defaults_digest,
-        "completed_check_references": _completed_checks(session, current, completed_tickets),
+        "completed_check_references": _completed_checks(target, current, completed_tickets),
     }
 
 
@@ -461,7 +530,9 @@ def _completed_checks(session, current, completed_tickets):
         _digest,
     )
 
-    repo = ProjectSetupRepository(session)
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
+    repo = ProjectSetupRepository(target)
     checks = []
     for ticket in completed_tickets:
         if (
@@ -534,12 +605,14 @@ def bind_verification(session, project_id, task, attempt):
         resolve_delivery_settings,
     )
 
-    task = session.get(TrackerTask, task.id)
+    raw_session, ctx = resolve_session_and_context(session)
+    target = ctx if ctx is not None else raw_session
+    task = raw_session.get(TrackerTask, task.id)
     state = deepcopy((task.metadata_json or {})["delivery"])
     role_keys = {check.role for checks in attempt.workflow_checks.values() for check in checks}
     role = next(iter(role_keys), "main_agent") if len(role_keys) <= 1 else "main_agent"
     key = workflow_step_ticket_key(attempt.workflow_admission.run_plan_id, "activate-verify")
-    repo = TrackerRepository(session)
+    repo = TrackerRepository(target)
     verifier = repo.brief(project_id=project_id, ticket_key=key).ticket
     if (verifier.completion_evidence_json or {}).get("automatic_delivery"):
         raise ConflictError("Setup verification already has frozen native evidence")
@@ -548,7 +621,7 @@ def bind_verification(session, project_id, task, attempt):
         selected.add("review_agent")
     if selected:
         resolved = resolve_delivery_settings(
-            session,
+            target,
             project_id=project_id,
             project_dir=state["project_dir"],
             role_keys=selected,
@@ -605,8 +678,8 @@ def bind_verification(session, project_id, task, attempt):
         },
     )
     task.metadata_json = {**(task.metadata_json or {}), "delivery": state}
-    session.add(task)
-    session.flush()
+    raw_session.add(task)
+    raw_session.flush()
 
 
 def continue_managed(
@@ -627,21 +700,22 @@ def continue_managed(
     from stackos.repositories.run_plans import RunPlanRepository
     from stackos.task_delivery import start_delivery
 
-    with managed_launch_lock, session_factory() as session:
-        ManagedUpgradeRepository(session).require_unfenced()
-        row = AgentRequestRepository(session)._fetch(project_id=project_id, request_id=request_id)
+    with managed_launch_lock, session_factory() as session, ExitStack() as stack:
+        target = _bind_setup_session(session, stack, project_id=project_id)
+        ManagedUpgradeRepository(target).require_unfenced()
+        row = AgentRequestRepository(target)._fetch(project_id=project_id, request_id=request_id)
         current = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
         link = current.workflow_admission
         if link is None:
             raise ConflictError("Historical native setup cannot be resumed by tracked delivery")
         row, current = load_admission(
-            session,
+            target,
             project_id=project_id,
             request_id=request_id,
             run_plan_id=link.run_plan_id,
             task_id=link.task_id,
         )
-        work = work_projection(session, current)
+        work = work_projection(target, current)
         if current.revision != expected_revision or not work["can_continue"]:
             raise ConflictError("Setup work changed or has not retired; refresh before continuing")
         if current.question and current.question.answer_state == "pending":
@@ -670,7 +744,7 @@ def continue_managed(
         current.status = "queued"
         current.revision += 1
         _save(session, row, current, _commit=False)
-        plans = RunPlanRepository(session)
+        plans = RunPlanRepository(target)
         plan = plans.get(link.run_plan_id, project_id=project_id)
         step = next((item for item in plan.steps if item.status.value != "success"), None)
         if step is None:
@@ -689,7 +763,7 @@ def continue_managed(
             step_id=step.step_id,
         )
         start_delivery(
-            session=session,
+            session=target,
             session_factory=session_factory,
             scheduler=scheduler,
             project_id=project_id,
@@ -699,7 +773,7 @@ def continue_managed(
             step_id=step.step_id,
             controller_run_id=plan.run_id,
         )
-        return _started(session, current, attached=True)
+        return _started(target, current, attached=True)
 
 
 def cancel_setup(
@@ -716,11 +790,12 @@ def cancel_setup(
     from stackos.repositories.project_setup import ProjectSetupRepository, SetupAttempt
     from stackos.task_delivery import abort_run_plan
 
-    with session_factory() as session:
-        row = AgentRequestRepository(session)._fetch(project_id=project_id, request_id=request_id)
+    with session_factory() as session, ExitStack() as stack:
+        target = _bind_setup_session(session, stack, project_id=project_id)
+        row = AgentRequestRepository(target)._fetch(project_id=project_id, request_id=request_id)
         current = SetupAttempt.model_validate((row.metadata_json or {}).get("project_setup"))
         if current.entry_kind == "existing_agent":
-            return ProjectSetupRepository(session).cancel_existing(
+            return ProjectSetupRepository(target).cancel_existing(
                 project_id,
                 request_id=request_id,
                 expected_revision=expected_revision,
@@ -729,7 +804,7 @@ def cancel_setup(
         link = current.workflow_admission
         if link:
             row, current = load_admission(
-                session,
+                target,
                 project_id=project_id,
                 request_id=request_id,
                 run_plan_id=link.run_plan_id,
@@ -741,7 +816,7 @@ def cancel_setup(
             # retirement. Do not retain this adapter's transaction across that wait.
             session.commit()
             abort_run_plan(
-                session,
+                target,
                 run_plan_id=link.run_plan_id,
                 project_id=project_id,
                 reason="Project setup cancelled",
@@ -750,13 +825,13 @@ def cancel_setup(
             )
             with managed_launch_lock:
                 row, current = read_admission(
-                    session,
+                    target,
                     project_id=project_id,
                     request_id=request_id,
                     run_plan_id=link.run_plan_id,
                     task_id=link.task_id,
                 )
-                return attempt_projection(session, current)[0]
+                return attempt_projection(target, current)[0]
     return _cancel_legacy(
         project_id, request_id, session_factory=session_factory, scheduler=scheduler
     )
@@ -765,8 +840,9 @@ def cancel_setup(
 def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
     from stackos.task_delivery import _admission_id, _request_delivery_drain
 
-    with managed_launch_lock, session_factory() as session:
-        row, attempt = _load(session, project_id, request_id)
+    with managed_launch_lock, session_factory() as session, ExitStack() as stack:
+        target = _bind_setup_session(session, stack, project_id=project_id)
+        row, attempt = _load(target, project_id, request_id)
         if (
             attempt.status in {"success", "partial", "failed", "cancelled"}
             and not attempt.managed.slot_reserved
@@ -804,13 +880,15 @@ def _cancel_legacy(project_id, request_id, *, session_factory, scheduler):
     except JobLookupError:
         pass
     except Exception as exc:
-        with managed_launch_lock, session_factory() as session:
-            row, current = _load(session, project_id, request_id)
+        with managed_launch_lock, session_factory() as session, ExitStack() as stack:
+            target = _bind_setup_session(session, stack, project_id=project_id)
+            row, current = _load(target, project_id, request_id)
             current.managed.diagnostic = (
                 "Cancellation fenced the invocation; queue removal needs repair: "
                 + redact_secret_text(str(exc))[:1500]
             )
             _save(session, row, current)
     _request_delivery_drain(session_factory, scheduler)
-    with session_factory() as session:
-        return _load(session, project_id, request_id)[1]
+    with session_factory() as session, ExitStack() as stack:
+        target = _bind_setup_session(session, stack, project_id=project_id)
+        return _load(target, project_id, request_id)[1]

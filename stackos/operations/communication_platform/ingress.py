@@ -16,7 +16,8 @@ from stackos.communications import (
     validate_communication_profile_ingress_ownership,
 )
 from stackos.db.models import Credential, ResourceRecord
-from stackos.mcp.context import MCPContext
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import ValidationError
@@ -57,7 +58,7 @@ async def ingress_endpoint_configure(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[IngressEndpointOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     public_base_url = _normalize_public_base_url(inp.public_base_url)
     local_base_url = _normalize_base_url(inp.local_base_url, require_https=False)
@@ -81,7 +82,7 @@ async def ingress_endpoint_configure(
         "metadata_json": inp.metadata_json,
         "updated_at": _utcnow_iso(),
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="ingress-endpoint",
@@ -102,8 +103,10 @@ async def ingress_endpoint_refresh(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[IngressEndpointSyncOut]:
-    _require_project(ctx.session, inp.project_id)
-    endpoint = _require_ingress_endpoint(ctx.session, project_id=inp.project_id, key=inp.key)
+    _require_project(context_target(ctx), inp.project_id)
+    endpoint = _require_ingress_endpoint(
+        context_target(ctx), project_id=inp.project_id, key=inp.key
+    )
     data = dict(endpoint.data_json or {})
     driver = str(data.get("driver") or "public-url")
     driver_config = _normalize_driver_config(
@@ -134,7 +137,7 @@ async def ingress_endpoint_refresh(
         **dict(data.get("metadata_json") or {}),
         "last_refresh": diagnostics,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="ingress-endpoint",
@@ -149,7 +152,7 @@ async def ingress_endpoint_refresh(
     else:
         sync_out = IngressEndpointSyncOut(
             endpoint=endpoint_out,
-            routes=_ingress_routes(ctx.session, endpoint=endpoint_out),
+            routes=_ingress_routes(context_target(ctx), endpoint=endpoint_out),
             provider_results=[],
             updated_profile_refs=[],
         )
@@ -161,12 +164,14 @@ async def ingress_endpoint_routes(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> IngressEndpointRoutesOut:
-    _require_project(ctx.session, inp.project_id)
-    endpoint = _require_ingress_endpoint(ctx.session, project_id=inp.project_id, key=inp.key)
+    _require_project(context_target(ctx), inp.project_id)
+    endpoint = _require_ingress_endpoint(
+        context_target(ctx), project_id=inp.project_id, key=inp.key
+    )
     endpoint_out = _ingress_endpoint_out(endpoint.id, endpoint.project_id, endpoint.data_json or {})
     return IngressEndpointRoutesOut(
         endpoint=endpoint_out,
-        routes=_ingress_routes(ctx.session, endpoint=endpoint_out),
+        routes=_ingress_routes(context_target(ctx), endpoint=endpoint_out),
     )
 
 
@@ -175,8 +180,10 @@ async def ingress_endpoint_sync(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[IngressEndpointSyncOut]:
-    _require_project(ctx.session, inp.project_id)
-    endpoint = _require_ingress_endpoint(ctx.session, project_id=inp.project_id, key=inp.key)
+    _require_project(context_target(ctx), inp.project_id)
+    endpoint = _require_ingress_endpoint(
+        context_target(ctx), project_id=inp.project_id, key=inp.key
+    )
     endpoint_out = _ingress_endpoint_out(endpoint.id, endpoint.project_id, endpoint.data_json or {})
     sync_out = await _sync_ingress_endpoint(ctx, endpoint_out)
     return WriteEnvelope(data=sync_out, run_id=ctx.run_id, project_id=inp.project_id)
@@ -187,14 +194,16 @@ async def ingress_endpoint_confirm_manual_update(
     ctx: MCPContext,
     emitter: ProgressEmitter,
 ) -> WriteEnvelope[IngressEndpointStatusOut]:
-    _require_project(ctx.session, inp.project_id)
-    endpoint = _require_ingress_endpoint(ctx.session, project_id=inp.project_id, key=inp.key)
+    _require_project(context_target(ctx), inp.project_id)
+    endpoint = _require_ingress_endpoint(
+        context_target(ctx), project_id=inp.project_id, key=inp.key
+    )
     endpoint_out = _ingress_endpoint_out(endpoint.id, endpoint.project_id, endpoint.data_json or {})
     _require_fresh_ingress_endpoint(endpoint_out)
     route = next(
         (
             candidate
-            for candidate in _ingress_routes(ctx.session, endpoint=endpoint_out)
+            for candidate in _ingress_routes(context_target(ctx), endpoint=endpoint_out)
             if candidate.provider_key == inp.provider_key
             and candidate.profile_key == inp.profile_key
             and candidate.ingress_url == inp.ingress_url
@@ -212,8 +221,8 @@ async def ingress_endpoint_confirm_manual_update(
             },
         )
     _sync_communication_profile_route(
-        ctx.session,
-        resources=ResourceRepository(ctx.session),
+        context_target(ctx),
+        resources=ResourceRepository(context_target(ctx)),
         endpoint=endpoint_out,
         route=route,
         confirm_manual_update=True,
@@ -231,9 +240,9 @@ async def ingress_endpoint_status(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> IngressEndpointStatusOut:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     endpoint = _record_by_resource_external_id(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         resource_key="ingress-endpoint",
         external_id=_ingress_endpoint_ref(inp.key),
@@ -248,12 +257,12 @@ async def ingress_endpoint_status(
     blocked_uses = [
         CommunicationProfileAccountUseOut.model_validate(use)
         for use in communication_profile_account_uses(
-            ctx.session,
+            context_target(ctx),
             project_id=endpoint.project_id,
         )
         if use["owns_provider_ingress"] and use["binding_state"] != "ready"
     ]
-    routes = _ingress_routes(ctx.session, endpoint=endpoint_out)
+    routes = _ingress_routes(context_target(ctx), endpoint=endpoint_out)
     endpoint_fresh = _endpoint_is_fresh(endpoint_out)
     ready = bool(
         endpoint_out.enabled
@@ -424,7 +433,7 @@ async def _discover_public_base_url(
 
 
 def _require_ingress_endpoint(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     key: str,
@@ -505,9 +514,13 @@ def _require_fresh_ingress_endpoint(endpoint: IngressEndpointOut) -> None:
     )
 
 
-def _ingress_routes(session: Session, *, endpoint: IngressEndpointOut) -> list[IngressRouteOut]:
+def _ingress_routes(
+    session: Session | ExecutionContext, *, endpoint: IngressEndpointOut
+) -> list[IngressRouteOut]:
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     routes: list[IngressRouteOut] = []
-    for use in communication_profile_account_uses(session, project_id=endpoint.project_id):
+    for use in communication_profile_account_uses(target, project_id=endpoint.project_id):
         provider_key = str(use["provider_key"])
         if provider_key != "slack-bot":
             continue
@@ -538,7 +551,7 @@ def _ingress_routes(session: Session, *, endpoint: IngressEndpointOut) -> list[I
             )
         )
     hubspot_accounts = (
-        AuthRepository(session)
+        AuthRepository(target)
         .status(
             project_id=endpoint.project_id,
             provider_key="hubspot",
@@ -546,7 +559,7 @@ def _ingress_routes(session: Session, *, endpoint: IngressEndpointOut) -> list[I
         .accounts
     )
     for account in hubspot_accounts:
-        credential = session.exec(
+        credential = raw_session.exec(
             select(Credential).where(col(Credential.credential_ref) == account.credential_ref)
         ).first()
         if credential is None:
@@ -694,7 +707,7 @@ async def _sync_ingress_endpoint(
     blocked_uses = [
         use
         for use in communication_profile_account_uses(
-            ctx.session,
+            context_target(ctx),
             project_id=endpoint.project_id,
         )
         if use["owns_provider_ingress"] and use["binding_state"] != "ready"
@@ -715,12 +728,12 @@ async def _sync_ingress_endpoint(
                 "next_action": "Repair or disable each profile before syncing provider ingress.",
             },
         )
-    routes = _ingress_routes(ctx.session, endpoint=endpoint)
+    routes = _ingress_routes(context_target(ctx), endpoint=endpoint)
     for route in routes:
         if route.profile_resource_key != "communication-profile":
             continue
         record = _record_by_resource_external_id(
-            ctx.session,
+            context_target(ctx),
             project_id=endpoint.project_id,
             resource_key="communication-profile",
             external_id=route.profile_ref,
@@ -732,20 +745,20 @@ async def _sync_ingress_endpoint(
         if not isinstance(facet, dict):
             continue
         validate_communication_profile_account_bindings(
-            ctx.session,
+            context_target(ctx),
             project_id=endpoint.project_id,
             profile_ref=route.profile_ref,
             provider_facets={route.provider_key: facet},
         )
         validate_communication_profile_ingress_ownership(
-            ctx.session,
+            context_target(ctx),
             project_id=endpoint.project_id,
             profile_ref=route.profile_ref,
             provider_facets={route.provider_key: facet},
         )
     updated_profile_refs: list[str] = []
     provider_results: list[dict[str, Any]] = []
-    resources = ResourceRepository(ctx.session)
+    resources = ResourceRepository(context_target(ctx))
     for route in routes:
         if not route.ingress_url:
             provider_results.append(
@@ -759,7 +772,7 @@ async def _sync_ingress_endpoint(
             continue
         if route.profile_resource_key == "communication-profile":
             updated = _sync_communication_profile_route(
-                ctx.session,
+                context_target(ctx),
                 resources=resources,
                 endpoint=endpoint,
                 route=route,
@@ -782,9 +795,9 @@ async def _sync_ingress_endpoint(
                     else [],
                 }
             )
-    _mark_ingress_endpoint_synced(ctx.session, endpoint=endpoint, route_count=len(routes))
+    _mark_ingress_endpoint_synced(context_target(ctx), endpoint=endpoint, route_count=len(routes))
     updated_endpoint = _require_ingress_endpoint(
-        ctx.session,
+        context_target(ctx),
         project_id=endpoint.project_id,
         key=endpoint.key,
     )
@@ -795,14 +808,14 @@ async def _sync_ingress_endpoint(
     )
     return IngressEndpointSyncOut(
         endpoint=updated_endpoint_out,
-        routes=_ingress_routes(ctx.session, endpoint=updated_endpoint_out),
+        routes=_ingress_routes(context_target(ctx), endpoint=updated_endpoint_out),
         provider_results=provider_results,
         updated_profile_refs=sorted(set(updated_profile_refs)),
     )
 
 
 def _sync_communication_profile_route(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     resources: ResourceRepository,
     endpoint: IngressEndpointOut,
@@ -858,7 +871,7 @@ def _sync_communication_profile_route(
 
 
 def _mark_ingress_endpoint_synced(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     endpoint: IngressEndpointOut,
     route_count: int,

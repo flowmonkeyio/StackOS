@@ -13,7 +13,7 @@ from stackos.browser.runtime import (
     safe_browser_key,
 )
 from stackos.config import get_settings
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
@@ -108,7 +108,7 @@ async def _browser_runtime_status(
     states = {}
     if inp.project_id is not None:
         states = await _inspect_project_sessions(
-            BrowserRepository(ctx.session), ctx, inp.project_id
+            BrowserRepository(context_target(ctx)), ctx, inp.project_id
         )
     status = (
         get_browser_runtime()
@@ -123,7 +123,7 @@ async def _browser_profile_create(
     inp: BrowserProfileCreateInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[BrowserProfileOut]:
     key = safe_browser_key(inp.profile_key)
-    env = BrowserRepository(ctx.session).create_profile(
+    env = BrowserRepository(context_target(ctx)).create_profile(
         project_id=inp.project_id,
         profile_key=key,
         name=inp.name or key,
@@ -135,13 +135,13 @@ async def _browser_profile_create(
 async def _browser_profile_list(
     inp: BrowserProfileListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[BrowserProfileOut]:
-    return BrowserRepository(ctx.session).list_profiles(project_id=inp.project_id)
+    return BrowserRepository(context_target(ctx)).list_profiles(project_id=inp.project_id)
 
 
 async def _browser_session_start(
     inp: BrowserSessionStartInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[BrowserSessionOut]:
-    repo = BrowserRepository(ctx.session)
+    repo = BrowserRepository(context_target(ctx))
     if inp.profile_ref:
         profile = repo.get_profile(project_id=inp.project_id, profile_ref=inp.profile_ref)
     else:
@@ -205,7 +205,7 @@ async def _browser_session_start(
 async def _browser_session_stop(
     inp: BrowserSessionRefInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[BrowserSessionOut]:
-    repo = BrowserRepository(ctx.session)
+    repo = BrowserRepository(context_target(ctx))
     row, profile = repo.get_session(project_id=inp.project_id, session_ref=inp.session_ref)
     if _server(ctx):
         return WriteEnvelope(
@@ -233,7 +233,7 @@ async def _browser_session_stop(
 async def _browser_session_list(
     inp: BrowserSessionListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[BrowserSessionOut]:
-    repo = BrowserRepository(ctx.session)
+    repo = BrowserRepository(context_target(ctx))
     if _server(ctx):
         page = repo.list_sessions(project_id=inp.project_id)
         return Page(
@@ -256,7 +256,7 @@ async def _browser_session_list(
 async def _browser_session_status(
     inp: BrowserSessionRefInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> BrowserSessionOut:
-    repo = BrowserRepository(ctx.session)
+    repo = BrowserRepository(context_target(ctx))
     row, profile = repo.get_session(project_id=inp.project_id, session_ref=inp.session_ref)
     if _server(ctx):
         return _remote_session(repo.session_out(row, profile))

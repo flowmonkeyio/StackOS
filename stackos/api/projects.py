@@ -6,13 +6,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlmodel import Session
 from stackos_connectors.connectors.sitemap.integration import fetch_sitemap_entries
 from starlette.concurrency import run_in_threadpool
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.envelopes import WriteResponse, write_response
 from stackos.api.pagination import PageResponse, page_response, pagination_params
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.projects import (
     IntegrationBudgetOut,
     IntegrationBudgetRepository,
@@ -98,11 +98,11 @@ class SitemapFetchResponse(BaseModel):
 async def list_projects(
     active_only: bool = Query(default=False),
     page=Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ProjectOut]:
     return page_response(
         await run_in_threadpool(
-            ProjectRepository(session).list,
+            ProjectRepository(ctx).list,
             active_only=active_only,
             limit=page.limit,
             after_id=page.after,
@@ -113,42 +113,44 @@ async def list_projects(
 @router.post("", response_model=WriteResponse[ProjectOut], status_code=status.HTTP_201_CREATED)
 async def create_project(
     body: ProjectCreateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ProjectOut]:
-    return write_response(ProjectRepository(session).create(**body.model_dump()))
+    return write_response(ProjectRepository(ctx).create(**body.model_dump()))
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
-async def get_project(project_id: int, session: Session = Depends(get_session)) -> ProjectOut:
-    return await run_in_threadpool(ProjectRepository(session).get, project_id)
+async def get_project(
+    project_id: int, ctx: ExecutionContext = Depends(get_execution_context)
+) -> ProjectOut:
+    return await run_in_threadpool(ProjectRepository(ctx).get, project_id)
 
 
 @router.patch("/{project_id}", response_model=WriteResponse[ProjectOut])
 async def update_project(
     project_id: int,
     body: ProjectUpdateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ProjectOut]:
     patch = body.model_dump(exclude_unset=True)
-    return write_response(ProjectRepository(session).update(project_id, **patch))
+    return write_response(ProjectRepository(ctx).update(project_id, **patch))
 
 
 @router.get("/{project_id}/schedules", response_model=list[ScheduledJobOut])
 async def list_schedules(
     project_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[ScheduledJobOut]:
-    return ScheduledJobRepository(session).list(project_id)
+    return ScheduledJobRepository(ctx).list(project_id)
 
 
 @router.post("/{project_id}/schedules", response_model=WriteResponse[ScheduledJobOut])
 async def upsert_schedule(
     project_id: int,
     body: ScheduleUpsertRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ScheduledJobOut]:
     return write_response(
-        ScheduledJobRepository(session).set(
+        ScheduledJobRepository(ctx).set(
             project_id=project_id,
             kind=body.kind,
             cron_expr=body.cron_expr,
@@ -170,10 +172,10 @@ async def toggle_schedule(
     project_id: int,
     job_id: int,
     enabled: bool,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ScheduledJobOut]:
     return write_response(
-        ScheduledJobRepository(session).toggle(job_id, project_id=project_id, enabled=enabled)
+        ScheduledJobRepository(ctx).toggle(job_id, project_id=project_id, enabled=enabled)
     )
 
 
@@ -181,26 +183,26 @@ async def toggle_schedule(
 async def delete_schedule(
     project_id: int,
     job_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ScheduleRemovalOut]:
-    return write_response(ScheduledJobRepository(session).remove(job_id, project_id=project_id))
+    return write_response(ScheduledJobRepository(ctx).remove(job_id, project_id=project_id))
 
 
 @router.get("/{project_id}/budgets", response_model=list[IntegrationBudgetOut])
 async def list_budgets(
     project_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[IntegrationBudgetOut]:
-    return IntegrationBudgetRepository(session).list(project_id)
+    return IntegrationBudgetRepository(ctx).list(project_id)
 
 
 @router.get("/{project_id}/cost", response_model=CostResponse)
 async def get_project_cost(
     project_id: int,
     month: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> CostResponse:
-    raw = RunRepository(session).cost(project_id, month=month)
+    raw = RunRepository(ctx).cost(project_id, month=month)
     by_kind_cents = raw["by_kind_cents"]
     return CostResponse(
         project_id=project_id,
@@ -216,19 +218,19 @@ async def get_project_cost(
 async def get_budget(
     project_id: int,
     kind: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> IntegrationBudgetOut:
-    return IntegrationBudgetRepository(session).get(project_id, kind)
+    return IntegrationBudgetRepository(ctx).get(project_id, kind)
 
 
 @router.post("/{project_id}/budgets", response_model=WriteResponse[IntegrationBudgetOut])
 async def create_budget(
     project_id: int,
     body: BudgetUpsertRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[IntegrationBudgetOut]:
     return write_response(
-        IntegrationBudgetRepository(session).set(project_id=project_id, **body.model_dump())
+        IntegrationBudgetRepository(ctx).set(project_id=project_id, **body.model_dump())
     )
 
 
@@ -237,20 +239,20 @@ async def update_budget(
     project_id: int,
     kind: str,
     body: BudgetUpsertRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[IntegrationBudgetOut]:
     data = body.model_dump()
     data["kind"] = kind
-    return write_response(IntegrationBudgetRepository(session).set(project_id=project_id, **data))
+    return write_response(IntegrationBudgetRepository(ctx).set(project_id=project_id, **data))
 
 
 @router.post("/{project_id}/sitemap/fetch", response_model=SitemapFetchResponse)
 async def fetch_project_sitemap(
     project_id: int,
     body: SitemapFetchRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> SitemapFetchResponse:
-    ProjectRepository(session).get(project_id)
+    ProjectRepository(ctx).get(project_id)
     result = await fetch_sitemap_entries([body.url], max_entries=body.limit)
     return SitemapFetchResponse(
         url=body.url,

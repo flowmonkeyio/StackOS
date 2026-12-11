@@ -77,7 +77,7 @@ class ActionAuditMixin:
             ).all()
         ):
             return
-        repository = ArtifactRepository(self._s)
+        repository = ArtifactRepository(self._target)
         for call in self._s.exec(
             select(ActionCall).where(
                 ActionCall.project_id == project_id, ActionCall.status == ActionCallStatus.SUCCESS
@@ -232,13 +232,13 @@ class ActionAuditMixin:
         if sort not in {"id", "created_at"}:
             raise ValidationError("sort must be id or created_at")
         stmt = select(ActionCall).where(*audit_predicates(project_id=project_id, **filters))
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             if project_id is not None:
-                require_project(self._s, project_id)
+                require_project(self._target, project_id)
             else:
                 stmt = stmt.where(
                     col(ActionCall.project_id).in_(
-                        select(Project.id).where(project_owner_filter(self._s))
+                        select(Project.id).where(project_owner_filter(self._target))
                     )
                 )
         return cursor_paginate_desc(
@@ -289,7 +289,7 @@ class ActionAuditMixin:
             )
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=True)
+        ProjectRepository(self._target).require_available(project_id, reserve=True)
         now = utcnow()
         row = ActionCall(
             project_id=project_id,
@@ -537,8 +537,8 @@ class ActionAuditMixin:
             user_principal,
         )
 
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         self.reconcile_durable_action_jobs()
         durable_action_call_ids = select(DurableActionJob.action_call_id)
         stmt = (
@@ -555,7 +555,7 @@ class ActionAuditMixin:
             )
         )
         if principal is not None or sys_env is not None:
-            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            scoped_projects = select(Project.id).where(project_owner_filter(self._target))
             stmt = stmt.where(col(ActionCall.project_id).in_(scoped_projects))
         result = self._s.execute(stmt)
         count = int(result.rowcount or 0)

@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import Literal
 
 from stackos.actions import ActionRepository
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.repositories.base import NotFoundError
 from stackos.repositories.plugins import PluginRepository
 from stackos.workflows import WorkflowTemplateLoader
@@ -41,7 +41,7 @@ def _workflow_readiness(
     mode: ReadinessResponseMode,
 ) -> ReadinessCheckOut:
     assert inp.workflow_key is not None
-    loaded = WorkflowTemplateLoader(ctx.session).describe_template(
+    loaded = WorkflowTemplateLoader(context_target(ctx)).describe_template(
         key=inp.workflow_key,
         project_id=project_id,
         repo_root=inp.repo_root,
@@ -193,7 +193,7 @@ def _workflow_action_readiness(
     referenced_contract_keys: set[str],
 ) -> tuple[list[ReadinessActionOut], list[str]]:
     auth_by_key = {item.key: item for item in auth_requirements}
-    plugin_slugs = {plugin.slug for plugin in PluginRepository(ctx.session).list_plugins()}
+    plugin_slugs = {plugin.slug for plugin in PluginRepository(context_target(ctx)).list_plugins()}
     action_index = _action_resolution_index(ctx, project_id=project_id)
     by_key = {contract.key: contract for contract in contracts}
     actions: list[ReadinessActionOut] = []
@@ -254,7 +254,7 @@ def _workflow_action_readiness(
             )
             continue
         try:
-            described = ActionRepository(ctx.session).describe(
+            described = ActionRepository(context_target(ctx)).describe(
                 project_id=project_id,
                 action_ref=action_ref,
             )
@@ -503,7 +503,7 @@ def _contract_action_ref(
 
 def _action_resolution_index(ctx: MCPContext, *, project_id: int) -> dict[str, list[str]]:
     index: dict[str, list[str]] = {}
-    for action in PluginRepository(ctx.session).list_actions(project_id=project_id):
+    for action in PluginRepository(context_target(ctx)).list_actions(project_id=project_id):
         index.setdefault(action.key, []).append(action.action_ref)
         if action.provider_key:
             index.setdefault(f"provider:{action.provider_key}", []).append(action.action_ref)

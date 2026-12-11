@@ -14,7 +14,11 @@ from sqlalchemy import delete
 from sqlmodel import Session
 
 from stackos.db.models import IdempotencyKey
-from stackos.execution_context import ExecutionContext, bind_execution_context
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    current_execution_context,
+)
 from stackos.logging import get_logger
 from stackos.mcp.context import MCPContext, bind_context, build_context
 from stackos.mcp.errors import (
@@ -100,10 +104,10 @@ class MCPDispatcher:
 
         engine = self._engine_resolver()
         with Session(engine) as session:
+            request = request_context.request if request_context is not None else None
             if self._settings_resolver is not None:
                 settings = self._settings_resolver()
                 if getattr(settings, "process_role", "standalone") == "server":
-                    request = request_context.request if request_context is not None else None
                     if request is None or spec.operation_name is None:
                         return self._repo_error(
                             ToolNotGrantedError("MCP requires an authenticated operation request")
@@ -113,13 +117,29 @@ class MCPDispatcher:
                     bind_user_session(session, request, settings)
                     if session.info.get("user_principal") is None:
                         return self._repo_error(ToolNotGrantedError("verified user required"))
+                elif "execution_context" not in session.info:
+                    req_ctx = (
+                        getattr(getattr(request, "state", None), "execution_context", None)
+                        if request is not None
+                        else None
+                    )
+                    if not isinstance(req_ctx, ExecutionContext):
+                        req_ctx = current_execution_context()
+                    if isinstance(req_ctx, ExecutionContext):
+                        req_ctx.with_session(session)
+                    else:
+                        ExecutionContext.for_standalone(surface="mcp", session=session)
             if self._services_resolver is not None:
                 session.info["operation_services"] = self._services_resolver()
             if self._operation_registry is not None:
                 session.info["operation_registry"] = self._operation_registry
             if spec.operation_name is not None:
                 return await self._dispatch_operation(spec, arguments, session)
-            ctx = build_context(arguments, session)
+            exec_ctx = session.info.get("execution_context")
+            ctx = build_context(
+                arguments,
+                exec_ctx if isinstance(exec_ctx, ExecutionContext) else session,
+            )
             if self._settings_resolver is not None:
                 with suppress(RuntimeError):
                     ctx.extras["settings"] = self._settings_resolver()
@@ -237,7 +257,7 @@ class MCPDispatcher:
                 result = await OperationDispatcher(self._operation_registry).dispatch(
                     operation_name,
                     arguments,
-                    session=session,
+                    session=exec_ctx if isinstance(exec_ctx, ExecutionContext) else session,
                     surface="mcp",
                     settings=settings,
                 )
@@ -340,7 +360,7 @@ class MCPDispatcher:
         spec: ToolSpec,
         ctx: MCPContext,
     ) -> _CallResult | None:
-        repo = IdempotencyKeyRepository(ctx.session)
+        repo = IdempotencyKeyRepository(ctx.target)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
         try:
@@ -394,7 +414,7 @@ class MCPDispatcher:
         ctx: MCPContext,
         response_json: dict[str, Any],
     ) -> None:
-        repo = IdempotencyKeyRepository(ctx.session)
+        repo = IdempotencyKeyRepository(ctx.target)
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
         try:

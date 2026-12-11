@@ -287,7 +287,7 @@ class BytePlusSeedanceVideoActionConnector:
                         asset_dir,
                         str(ref),
                         label="input_image_refs",
-                        session=request.session,
+                        session=request.target,
                         project_id=request.project_id,
                     )
                     for ref in refs
@@ -404,7 +404,7 @@ class BytePlusSeedanceVideoActionConnector:
                     asset_dir,
                     str(ref),
                     label="input_image_refs",
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 )
                 for ref in refs

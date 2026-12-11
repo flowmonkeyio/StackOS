@@ -10,7 +10,8 @@ from sqlmodel import Session
 from stackos.artifacts import redact_secret_text, redact_secrets
 from stackos.db.models import ProjectEvent
 from stackos.events import StackOSEvent
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import ExecutionContext
+from stackos.repositories.base import BaseRepository
 
 
 class ProjectEventSink(Protocol):
@@ -38,11 +39,11 @@ def _metadata_for_event(event: StackOSEvent) -> dict[str, object] | None:
     return redact_secrets(metadata) if metadata else None
 
 
-class ProjectEventTimelineSink:
+class ProjectEventTimelineSink(BaseRepository):
     """Persist StackOS events into the append-only project timeline."""
 
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
 
     def write(self, event: StackOSEvent) -> ProjectEvent:
         row = ProjectEvent(

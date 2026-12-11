@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from stackos.communications import communication_surface_binding_external_id
 from stackos.communications.target_policy import target_policy_allowed
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import Page, ValidationError
@@ -58,7 +58,7 @@ async def communication_surface_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationSurfaceOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_ref(inp.surface_ref, "surface_ref")
     _validate_provider_key(inp.provider_key)
     _validate_no_setup_secrets(
@@ -70,7 +70,7 @@ async def communication_surface_upsert(
     provider_key = inp.provider_key.strip()
     surface_ref = inp.surface_ref.strip()
     profile_ref = _surface_profile_ref(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         provider_key=provider_key,
         profile_ref=inp.profile_ref,
@@ -95,7 +95,7 @@ async def communication_surface_upsert(
         "external_context": inp.external_context,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-channel",
@@ -120,8 +120,8 @@ async def communication_surface_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationSurfaceOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-channel",
@@ -146,7 +146,7 @@ async def communication_contact_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationContactOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     data_json = {
         "contact_ref": _communication_contact_ref(inp.key),
@@ -158,7 +158,7 @@ async def communication_contact_upsert(
         "safe_external_refs": inp.safe_external_refs,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-contact",
@@ -179,8 +179,8 @@ async def communication_contact_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationContactOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-contact",
@@ -203,7 +203,7 @@ async def communication_membership_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationMembershipOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_ref(inp.surface_ref, "surface_ref")
     _validate_ref(inp.member_ref, "member_ref")
     _validate_provider_key(inp.provider_key)
@@ -219,7 +219,7 @@ async def communication_membership_upsert(
         "scope_status": inp.scope_status,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-membership",
@@ -240,8 +240,8 @@ async def communication_membership_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationMembershipOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-membership",
@@ -268,7 +268,7 @@ async def communication_target_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationTargetOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     _validate_provider_key(inp.provider_key)
     _validate_ref(inp.surface_ref, "surface_ref")
@@ -293,7 +293,7 @@ async def communication_target_upsert(
         "send_policy": inp.send_policy,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-target",
@@ -314,8 +314,8 @@ async def communication_target_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationTargetOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-target",
@@ -338,10 +338,10 @@ async def communication_target_resolve(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CommunicationTargetResolveOut:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     row = _record_by_resource_external_id(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         resource_key="communication-target",
         external_id=_communication_target_ref(inp.key),
@@ -393,7 +393,7 @@ async def communication_target_resolve(
         surface_ref=target.surface_ref,
         thread_ref=target.thread_ref,
         policy_profile_ref=policy_profile_ref,
-        action_input_defaults=_target_action_defaults(ctx.session, target),
+        action_input_defaults=_target_action_defaults(context_target(ctx), target),
         notes=notes,
     )
 
@@ -403,7 +403,7 @@ async def communication_route_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationRouteOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     _validate_no_setup_secrets(
         "communicationRoute.upsert",
@@ -422,7 +422,7 @@ async def communication_route_upsert(
         "field_policy": inp.field_policy,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-route",
@@ -443,8 +443,8 @@ async def communication_route_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationRouteOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-route",

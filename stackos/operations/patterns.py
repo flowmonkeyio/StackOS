@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
+from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations._helpers import operation_spec
@@ -47,7 +48,7 @@ class PatternDeleteInput(MCPInput):
 
 
 async def _list(inp, ctx, _emitter):
-    return PatternRepository(ctx.session).list(
+    return PatternRepository(context_target(ctx)).list(
         **inp.model_dump(
             include={
                 "query",
@@ -61,7 +62,7 @@ async def _list(inp, ctx, _emitter):
 
 
 async def _get(inp, ctx, _emitter):
-    return PatternRepository(ctx.session).get(pattern_id=inp.pattern_id, key=inp.key)
+    return PatternRepository(context_target(ctx)).get(pattern_id=inp.pattern_id, key=inp.key)
 
 
 def _require_direct_owner(ctx):
@@ -76,7 +77,7 @@ def _require_direct_owner(ctx):
 
 async def _upsert(inp, ctx, _emitter):
     _require_direct_owner(ctx)
-    row = PatternRepository(ctx.session).upsert(
+    row = PatternRepository(context_target(ctx)).upsert(
         **inp.model_dump(include=set(PatternContent.model_fields)),
         expected_etag=inp.expected_etag,
     )
@@ -85,7 +86,9 @@ async def _upsert(inp, ctx, _emitter):
 
 async def _delete(inp, ctx, _emitter):
     _require_direct_owner(ctx)
-    row = PatternRepository(ctx.session).delete(inp.pattern_id, expected_etag=inp.expected_etag)
+    row = PatternRepository(context_target(ctx)).delete(
+        inp.pattern_id, expected_etag=inp.expected_etag
+    )
     return WriteEnvelope(data=row)
 
 

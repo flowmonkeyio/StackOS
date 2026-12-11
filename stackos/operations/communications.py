@@ -8,7 +8,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-from stackos.mcp.context import MCPContext
+from stackos.execution_context import ExecutionContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
@@ -78,7 +79,7 @@ async def local_agent_chat_create_message(
 ) -> WriteEnvelope[LocalAgentChatMessageOut]:
     if str(ctx.extras.get("auth_scope", "")).startswith("ui-"):
         inp = validate_console_chat(inp)
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_local_key(inp.thread_key, "thread_key")
     _validate_local_key(inp.message_key, "message_key")
     body_preview = _local_body_preview(inp.text, inp.content_blocks)
@@ -86,7 +87,7 @@ async def local_agent_chat_create_message(
         raise ValidationError("text or content_blocks is required")
     thread_ref = f"local-agent-chat:thread:{inp.thread_key.strip()}"
     message_ref = f"local-agent-chat:message:{inp.thread_key.strip()}:{inp.message_key.strip()}"
-    resources = ResourceRepository(ctx.session)
+    resources = ResourceRepository(context_target(ctx))
     thread = resources.upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
@@ -125,7 +126,7 @@ async def local_agent_chat_create_message(
     agent_request = None
     if inp.direction == "inbound" and inp.create_request:
         agent_request = (
-            AgentRequestRepository(ctx.session)
+            AgentRequestRepository(context_target(ctx))
             .create(
                 project_id=inp.project_id,
                 request_key=f"local-agent-chat:{inp.thread_key.strip()}:{inp.message_key.strip()}",
@@ -185,7 +186,7 @@ def validate_console_chat(
     )
 
 
-def _require_project(session: Session, project_id: int) -> None:
+def _require_project(session: Session | ExecutionContext, project_id: int) -> None:
     ProjectRepository(session).get(project_id)
 
 

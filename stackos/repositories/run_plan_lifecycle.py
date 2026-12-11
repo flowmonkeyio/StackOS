@@ -129,7 +129,7 @@ class RunPlanLifecycleReconciler(BaseRepository):
         plan.updated_at = now
         self._s.add(plan)
         self.finish_linked_run(plan, status=run_status, error=error)
-        TrackerRepository(self._s).mirror_run_plan_status(plan=plan)
+        TrackerRepository(self._target).mirror_run_plan_status(plan=plan)
         self._s.flush()
         return True
 
@@ -214,7 +214,7 @@ class RunPlanLifecycleReconciler(BaseRepository):
         flag_modified(plan, "metadata_json")
         self._s.add(plan)
         self.finish_linked_run(plan, status=RunStatus.ABORTED, error=linked_run_error)
-        TrackerRepository(self._s).mirror_run_plan_aborted(
+        TrackerRepository(self._target).mirror_run_plan_aborted(
             plan=plan,
             reason=reason,
             actor=actor,
@@ -252,14 +252,14 @@ class RunPlanLifecycleReconciler(BaseRepository):
             user_principal,
         )
 
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         stmt = select(Run).where(
             Run.status == RunStatus.ABORTED,
             Run.error == reason,
         )
         if principal is not None or sys_env is not None:
-            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            scoped_projects = select(Project.id).where(project_owner_filter(self._target))
             stmt = stmt.where(col(Run.project_id).in_(scoped_projects))
         if project_id is not None:
             stmt = stmt.where(Run.project_id == project_id)
@@ -300,7 +300,7 @@ class RunPlanLifecycleReconciler(BaseRepository):
         # It therefore owns the same atomic project admission reservation.
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(plan.project_id, reserve=True)
+        ProjectRepository(self._target).require_available(plan.project_id, reserve=True)
         if plan.status == RunPlanStatus.COMPLETED:
             raise ConflictError(
                 "completed run plans cannot be recovered",
@@ -435,7 +435,7 @@ class RunPlanLifecycleReconciler(BaseRepository):
             approval.updated_at = now
             self._s.add(approval)
 
-        TrackerRepository(self._s).mirror_run_plan_recovered(
+        TrackerRepository(self._target).mirror_run_plan_recovered(
             plan=plan,
             steps=self._step_rows(plan.id),
             actor=actor,

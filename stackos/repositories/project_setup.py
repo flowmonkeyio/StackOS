@@ -809,14 +809,14 @@ class ProjectSetupRepository(BaseRepository):
         _source_cache: dict[str, Any] | None = None,
     ) -> list[SetupSource]:
         if _project is None:
-            project = ProjectRepository(self._s)
+            project = ProjectRepository(self._target)
             project.require_available(project_id)
             root = project.get(project_id).project_dir
         else:
             root = _project.project_dir
         # Reads must not synchronize the plugin catalog or commit the project
         # availability reservation held by a receipt writer.
-        template_loader = WorkflowTemplateLoader(self._s, sync_plugins=False)
+        template_loader = WorkflowTemplateLoader(self._target, sync_plugins=False)
         template_candidates = _source_cache.get("templates") if _source_cache is not None else None
         if template_candidates is None:
             template_candidates = template_loader._load_candidates(
@@ -949,7 +949,7 @@ class ProjectSetupRepository(BaseRepository):
     ) -> SetupWorkflowOut:
         # Mutable in-process models cannot bypass the persisted success contract.
         result = SetupResult.model_validate(result.model_dump(mode="json"))
-        projects = ProjectRepository(self._s)
+        projects = ProjectRepository(self._target)
         projects.require_available(project_id, reserve=True)
         project = projects.get(project_id)
         if result.status == "success" and project.project_dir is None:
@@ -1126,7 +1126,7 @@ class ProjectSetupRepository(BaseRepository):
     ) -> SetupStartOut:
         """Reserve the project before admission; attachment never issues writer authority."""
         try:
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
             state = self.get(project_id)
             if not state.eligible or state.folder_status != "available":
                 raise ValidationError(
@@ -1226,8 +1226,8 @@ class ProjectSetupRepository(BaseRepository):
     ) -> SetupAttempt:
         """Fence only the acknowledged external writer, under the project reservation."""
         try:
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
-            row = AgentRequestRepository(self._s)._fetch(
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
+            row = AgentRequestRepository(self._target)._fetch(
                 project_id=project_id, request_id=request_id
             )
             current = self._current_attempt(project_id)
@@ -1287,8 +1287,8 @@ class ProjectSetupRepository(BaseRepository):
         try:
             report = SetupReport.model_validate(report.model_dump(mode="json"))
             report_digest = _digest(report.model_dump(mode="json"))
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
-            requests = AgentRequestRepository(self._s)
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
+            requests = AgentRequestRepository(self._target)
             row = requests._fetch(project_id=project_id, request_id=request_id)
             if (row.metadata_json or {}).get(SETUP_NAMESPACE, {}).get("workflow_admission"):
                 raise ConflictError("tracked setup results belong to the owning workflow")
@@ -1485,7 +1485,7 @@ class ProjectSetupRepository(BaseRepository):
                 "every selected workflow needs verified success before attempt success"
             )
         if report.status == "success":
-            project = ProjectRepository(self._s).get(project_id)
+            project = ProjectRepository(self._target).get(project_id)
             if project.project_dir is None:
                 raise ConflictError(
                     "setup completion needs an available selected project folder",
@@ -1636,7 +1636,7 @@ class ProjectSetupRepository(BaseRepository):
         """Read current identities without adopting settings or granting any authority."""
         from stackos.repositories.tracker import TrackerRepository
 
-        project = ProjectRepository(self._s).require_available(project_id)
+        project = ProjectRepository(self._target).require_available(project_id)
         if project.primary_workspace_binding_id is None:
             raise ValidationError("activation requires a bound project folder")
         return SetupActivationBasis(
@@ -1644,7 +1644,7 @@ class ProjectSetupRepository(BaseRepository):
             binding_id=project.primary_workspace_binding_id,
             sources_digest=_digest(self._identity(proof.sources)),
             delivery_digest=_digest(
-                TrackerRepository(self._s).delivery_defaults(project_id=project_id)
+                TrackerRepository(self._target).delivery_defaults(project_id=project_id)
             ),
             adaptations_digest=_digest(
                 [item.model_dump(mode="json") for item in proof.local_adaptations]
@@ -1658,13 +1658,13 @@ class ProjectSetupRepository(BaseRepository):
         from stackos.repositories.tracker import TrackerRepository
         from stackos.task_delivery import _project_agent_source
 
-        project = ProjectRepository(self._s).get(project_id)
+        project = ProjectRepository(self._target).get(project_id)
         if (
             proposal.project_id != project_id
             or proposal.binding_id != project.primary_workspace_binding_id
             or proposal.project_dir != project.project_dir
             or proposal.expected_delivery_digest
-            != _digest(TrackerRepository(self._s).delivery_defaults(project_id=project_id))
+            != _digest(TrackerRepository(self._target).delivery_defaults(project_id=project_id))
         ):
             raise ConflictError(
                 "setup adoption proposal has a foreign or stale basis",
@@ -1766,7 +1766,7 @@ class ProjectSetupRepository(BaseRepository):
         from stackos.repositories.tracker import TrackerRepository
         from stackos.repositories.tracker.setup import _delivery_role_defaults
 
-        defaults = TrackerRepository(self._s).delivery_defaults(project_id=project_id)
+        defaults = TrackerRepository(self._target).delivery_defaults(project_id=project_id)
         role_claims: dict[str, str] = {}
         for claim, value in declared_claims.items():
             try:
@@ -1848,7 +1848,7 @@ class ProjectSetupRepository(BaseRepository):
         self, project_id: int, role: str, agent: dict[str, Any], *, binding_id: int | None = None
     ) -> SetupExecutionBinding:
         """Canonical digest of resolved settings; never infer inline source refs."""
-        project = ProjectRepository(self._s).require_available(project_id)
+        project = ProjectRepository(self._target).require_available(project_id)
         binding_id = binding_id if binding_id is not None else project.primary_workspace_binding_id
         if binding_id is None:
             raise ValidationError("activation role claim requires a bound project folder")
@@ -1979,7 +1979,7 @@ class ProjectSetupRepository(BaseRepository):
                 raise ConflictError("activation role claim lacks the actual native snapshot")
         else:
             raise ValidationError("activation role claim needs an actual native role execution")
-        project = ProjectRepository(self._s).get(project_id)
+        project = ProjectRepository(self._target).get(project_id)
         if project.project_dir is None:
             raise ValidationError("activation role claim requires an available project folder")
         selected = resolve_delivery_settings(
@@ -2236,7 +2236,7 @@ class ProjectSetupRepository(BaseRepository):
                 out.activation_status = "pending"
                 out.missing_activation_claims = ["saved_defaults", "native_consumption"]
         if project is None:
-            project = ProjectRepository(self._s).get(project_id)
+            project = ProjectRepository(self._target).get(project_id)
         if project.primary_workspace_binding_id is not None and project.project_dir is None:
             out.status = "source_unavailable"
             out.diagnostic = project.project_folder_issue
@@ -2319,7 +2319,7 @@ class ProjectSetupRepository(BaseRepository):
     ) -> ProjectSetupOut:
         from stackos.repositories.tracker import TrackerRepository
 
-        projects = ProjectRepository(self._s)
+        projects = ProjectRepository(self._target)
         row = projects.require_available(project_id)
         project = projects.get(project_id)
         eligible = row.primary_workspace_binding_id is not None
@@ -2402,7 +2402,7 @@ class ProjectSetupRepository(BaseRepository):
             if updates
             else "current"
         )
-        delivery_defaults = TrackerRepository(self._s).delivery_defaults(project_id=project_id)
+        delivery_defaults = TrackerRepository(self._target).delivery_defaults(project_id=project_id)
         from stackos.project_setup_execution import attempt_projection
 
         work = None
@@ -2454,7 +2454,7 @@ class ProjectSetupRepository(BaseRepository):
     def set_reminders(
         self, project_id: int, *, dismiss_setup: bool = False, dismiss_updates: bool = False
     ) -> ProjectSetupOut:
-        row = ProjectRepository(self._s).require_available(project_id, reserve=True)
+        row = ProjectRepository(self._target).require_available(project_id, reserve=True)
         now = datetime.now(UTC)
         if dismiss_setup and row.setup_reminder_dismissed_at is None:
             row.setup_reminder_dismissed_at = now

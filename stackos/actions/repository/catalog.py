@@ -43,7 +43,7 @@ class ActionCatalogMixin:
             self._require_project(project_id)
         connector_keys = set(self._connectors.list_keys())
         availability = build_action_availability(
-            self._s,
+            self._target,
             manifest=manifest,
             connector_keys=connector_keys,
             project_id=project_id,
@@ -110,7 +110,7 @@ class ActionCatalogMixin:
         context_ref: str | None = None,
         credential_ref: str | None = None,
     ) -> tuple[ExecutableActionManifest, dict[str, Any] | None]:
-        PluginRepository(self._s).sync_builtin_plugins()
+        PluginRepository(self._target).sync_builtin_plugins()
         resolved_plugin, resolved_action = self._resolve_action_key(
             action_ref=action_ref,
             plugin_slug=plugin_slug,
@@ -275,7 +275,7 @@ class ActionCatalogMixin:
     def _require_project(self, project_id: int) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id)
+        ProjectRepository(self._target).require_available(project_id)
 
 
 def _action_execution_context_guidance(

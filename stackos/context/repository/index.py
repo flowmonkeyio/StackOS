@@ -29,7 +29,7 @@ class ContextIndexMixin(ContextRepositorySupport):
         tags: list[str] | None = None,
         metadata_json: dict[str, Any] | None = None,
     ) -> ProjectEvent:
-        return StackOSEventEmitter(self._s).emit(
+        return StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=project_id,
                 run_id=run_id,

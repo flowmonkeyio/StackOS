@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from stackos.actions import ActionRepository
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.provider_setup import ProviderSetupOut, provider_local_setup_url
 from stackos.repositories.base import ValidationError
@@ -57,7 +57,7 @@ def _action_readiness(
     project_id: int,
     mode: ReadinessResponseMode,
 ) -> ReadinessCheckOut:
-    described = ActionRepository(ctx.session).describe(
+    described = ActionRepository(context_target(ctx)).describe(
         project_id=project_id,
         action_ref=inp.action_ref,
         plugin_slug=inp.plugin_slug,

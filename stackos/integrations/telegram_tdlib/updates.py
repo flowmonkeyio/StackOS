@@ -40,6 +40,7 @@ from stackos.communications import (
     telegram_callback_button_external_id,
 )
 from stackos.db.models import Credential, CredentialAccount
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 
 _PROVIDER_KEY = "telegram"
 _SOURCE = "telegram-tdlib"
@@ -101,7 +102,7 @@ class _TelegramUpdate:
 
 
 def process_telegram_update(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     credential_ref: str,
     update: Mapping[str, Any],
@@ -124,7 +125,9 @@ def process_telegram_update(
     ]
 
 
-def _telegram_profiles(session: Session, *, credential_ref: str) -> list[_TelegramProfile]:
+def _telegram_profiles(
+    session: Session | ExecutionContext, *, credential_ref: str
+) -> list[_TelegramProfile]:
     """Resolve only enabled, attached, connected project Telegram facets."""
 
     profiles: list[_TelegramProfile] = []
@@ -172,16 +175,17 @@ def _telegram_profiles(session: Session, *, credential_ref: str) -> list[_Telegr
 
 
 def _telegram_account_identity(
-    session: Session, *, credential_ref: str
+    session: Session | ExecutionContext, *, credential_ref: str
 ) -> _TelegramAccountIdentity:
     """Read only Account-test evidence; a profile must not author identity facts."""
 
-    credential = session.exec(
+    raw_session, _ = resolve_session_and_context(session)
+    credential = raw_session.exec(
         select(Credential).where(Credential.credential_ref == credential_ref)
     ).first()
     if credential is None or credential.id is None:
         return _TelegramAccountIdentity(user_id=None, username=None)
-    account = session.exec(
+    account = raw_session.exec(
         select(CredentialAccount).where(CredentialAccount.credential_id == credential.id)
     ).first()
     if account is None:
@@ -194,7 +198,7 @@ def _telegram_account_identity(
 
 
 def _process_for_profile(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -327,7 +331,7 @@ def _interaction_check(
 
 
 def _normalized_event(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -403,7 +407,7 @@ def _normalized_event(
 
 
 def _surface_write(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -456,7 +460,7 @@ def _surface_write(
 
 
 def _message_write(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -554,7 +558,7 @@ def _interaction_write(
 
 
 def _related_writes(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -574,7 +578,7 @@ def _related_writes(
 
 
 def _contact_write(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -623,7 +627,7 @@ def _contact_write(
 
 
 def _thread_write(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -662,7 +666,7 @@ def _thread_write(
 
 
 def _membership_write(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,
@@ -706,7 +710,7 @@ def _membership_write(
 
 
 def _deleted_message_writes(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     profile: _TelegramProfile,
     parsed: _TelegramUpdate,

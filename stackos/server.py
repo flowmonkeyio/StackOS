@@ -26,16 +26,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import Session, SQLModel
 from starlette.background import BackgroundTask
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
-from starlette.types import Scope
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from stackos import __milestone__, __version__
 from stackos.actions import DEFAULT_ACTION_CONNECTORS, ActionConnectorRegistry, ActionRepository
 from stackos.actions.durable_dispatcher import DurableActionDispatcher
 from stackos.actions.telegram import TelegramActionConnector
 from stackos.api import register_routers
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.artifacts.files import (
     FileSource,
     UploadTooLargeError,
@@ -163,74 +162,137 @@ class GeneratedAssetsStaticFiles(StaticFiles):
         return await super().get_response(path, scope)
 
 
-class RequestTimingMiddleware(BaseHTTPMiddleware):
-    """Expose local request timing and record actionable slow requests.
+class RequestTimingMiddleware:
+    """Pure ASGI middleware exposing request timing and recording slow/failed requests.
 
     Query strings and request bodies are deliberately excluded: timing logs
     must remain useful without becoming another place that can retain user or
     provider data.
     """
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        scope.setdefault("state", {})
         started = time.perf_counter()
+        method = scope.get("method", "")
+        path = scope.get("path", "")
+
+        def _resolved_ctx() -> ExecutionContext | None:
+            active = current_execution_context()
+            if active is not None:
+                return active
+            state = scope.get("state")
+            if isinstance(state, dict):
+                candidate = state.get("execution_context")
+                if isinstance(candidate, ExecutionContext):
+                    return candidate
+            return None
+
+        async def send_with_timing(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                duration_ms = round((time.perf_counter() - started) * 1000, 2)
+                timing = f"stackos-http;dur={duration_ms:.2f}"
+                raw_headers = list(message.get("headers", ()))
+                existing_parts = [
+                    v.decode("latin-1") for k, v in raw_headers if k.lower() == b"server-timing"
+                ]
+                existing_timing = ", ".join(existing_parts)
+                new_timing = f"{existing_timing}, {timing}" if existing_timing else timing
+                content_length: str | None = None
+                filtered: list[tuple[bytes, bytes]] = []
+                for k, v in raw_headers:
+                    lower = k.lower()
+                    if lower == b"content-length" and content_length is None:
+                        content_length = v.decode("latin-1")
+                    if lower in {b"server-timing", b"x-stackos-request-duration-ms"}:
+                        continue
+                    filtered.append((k, v))
+                filtered.append((b"server-timing", new_timing.encode("latin-1")))
+                filtered.append(
+                    (b"x-stackos-request-duration-ms", f"{duration_ms:.2f}".encode("ascii"))
+                )
+                message = {**message, "headers": filtered}
+
+                if duration_ms >= _SLOW_REQUEST_MS:
+                    status_code = message.get("status")
+                    response_bytes = (
+                        int(content_length) if content_length and content_length.isdigit() else None
+                    )
+                    ctx = _resolved_ctx()
+                    if ctx is not None and current_execution_context() is None:
+                        with bind_execution_context(ctx):
+                            get_logger("stackos.http").warning(
+                                "http.request.slow",
+                                method=method,
+                                path=path,
+                                status_code=status_code,
+                                duration_ms=duration_ms,
+                                response_bytes=response_bytes,
+                            )
+                    else:
+                        get_logger("stackos.http").warning(
+                            "http.request.slow",
+                            method=method,
+                            path=path,
+                            status_code=status_code,
+                            duration_ms=duration_ms,
+                            response_bytes=response_bytes,
+                        )
+            await send(message)
+
         try:
-            response = await call_next(request)
-        except Exception:
+            await self.app(scope, receive, send_with_timing)
+        except Exception as exc:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
-            get_logger("stackos.http").exception(
-                "http.request.failed",
-                method=request.method,
-                path=request.url.path,
-                duration_ms=duration_ms,
-            )
+            ctx = _resolved_ctx()
+            if ctx is not None and current_execution_context() is None:
+                with bind_execution_context(ctx):
+                    get_logger("stackos.http").error(
+                        "http.request.failed",
+                        method=method,
+                        path=path,
+                        duration_ms=duration_ms,
+                        error_type=type(exc).__name__,
+                    )
+            else:
+                get_logger("stackos.http").error(
+                    "http.request.failed",
+                    method=method,
+                    path=path,
+                    duration_ms=duration_ms,
+                    error_type=type(exc).__name__,
+                )
             raise
 
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        timing = f"stackos-http;dur={duration_ms:.2f}"
-        existing_timing = response.headers.get("server-timing")
-        response.headers["server-timing"] = (
-            f"{existing_timing}, {timing}" if existing_timing else timing
-        )
-        response.headers["x-stackos-request-duration-ms"] = f"{duration_ms:.2f}"
 
-        if duration_ms >= _SLOW_REQUEST_MS:
-            content_length = response.headers.get("content-length")
-            get_logger("stackos.http").warning(
-                "http.request.slow",
-                method=request.method,
-                path=request.url.path,
-                status_code=response.status_code,
-                duration_ms=duration_ms,
-                response_bytes=(
-                    int(content_length) if content_length and content_length.isdigit() else None
-                ),
-            )
-        return response
-
-
-class HostHeaderMiddleware(BaseHTTPMiddleware):
-    """Reject requests whose `Host:` header is not loopback with 421.
+class HostHeaderMiddleware:
+    """Pure ASGI middleware rejecting requests whose `Host:` header is not loopback with 421.
 
     Defence-in-depth against DNS rebinding and stray cross-origin probes
     (curl from another machine, browser plugins, etc.). The CLI already
     refuses non-loopback `--host`, so this is the runtime backstop.
     """
 
-    def __init__(self, app: object, *, oauth_callback_host: str) -> None:
-        super().__init__(app)  # type: ignore[arg-type]
+    def __init__(self, app: ASGIApp, *, oauth_callback_host: str) -> None:
+        self.app = app
         self._oauth_callback_host = oauth_callback_host.lower()
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Strip the optional `:port` suffix and compare to the allow-list."""
-        host_header = request.headers.get("host", "")
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        host_header = ""
+        for raw_name, raw_value in scope.get("headers", ()):
+            if raw_name.lower() == b"host":
+                host_header = raw_value.decode("latin-1")
+                break
         # Strip port from forms like "127.0.0.1:5180" or "[::1]:5180".
         if host_header.startswith("["):
             # IPv6 literal: "[::1]:5180" -> "[::1]"
@@ -239,21 +301,25 @@ class HostHeaderMiddleware(BaseHTTPMiddleware):
         else:
             host_only = host_header.split(":", 1)[0] if host_header else ""
 
+        method = scope.get("method", "")
+        path = scope.get("path", "")
         oauth_callback_host = (
-            request.method == "GET"
-            and request.url.path == _OAUTH_CALLBACK_PATH
+            method == "GET"
+            and path == _OAUTH_CALLBACK_PATH
             and host_only.lower() == self._oauth_callback_host
         )
         if (
             host_only not in _ALLOWED_HOSTS
-            and not _is_public_ingress_path(request.url.path)
+            and not _is_public_ingress_path(path)
             and not oauth_callback_host
         ):
-            return JSONResponse(
+            response = JSONResponse(
                 {"detail": f"Host header {host_header!r} is not loopback"},
                 status_code=421,
             )
-        return await call_next(request)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
 
 
 def _is_public_ingress_path(path: str) -> bool:
@@ -319,7 +385,12 @@ def _build_lifespan(
         # (PLAN.md L1142 — bak kept for one boot only).
         configure_seed_path(settings.seed_path)
         cleanup_old_backup(settings.seed_path)
-        token = ensure_token(settings.token_path)
+        if settings.process_role == "standalone":
+            token = ensure_token(settings.token_path)
+            ui_token = derive_ui_token(token)
+        else:
+            token = ""
+            ui_token = ""
 
         # Bring the selected database to the tracked Alembic head on every daemon
         # boot. The follow-up ``create_all`` remains a no-op safety net for
@@ -344,7 +415,7 @@ def _build_lifespan(
             log.warning("pattern_bundle_refresh_failed", error_type=type(exc).__name__)
         app.state.settings = settings
         app.state.token = token
-        app.state.ui_token = derive_ui_token(token)
+        app.state.ui_token = ui_token
         app.state.engine = engine
         app.state.started_at = time.monotonic()
 
@@ -516,8 +587,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Wire the crypto layer up before any request hits an integration repo.
     configure_seed_path(settings.seed_path)
     cleanup_old_backup(settings.seed_path)
-    token = ensure_token(settings.token_path)
-    ui_token = derive_ui_token(token)
+    if settings.process_role == "standalone":
+        token = ensure_token(settings.token_path)
+        ui_token = derive_ui_token(token)
+    else:
+        token = ""
+        ui_token = ""
 
     app = FastAPI(
         title="StackOS",
@@ -568,14 +643,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id: int,
         source: FileSource,
         file_id: int,
-        session: Session = Depends(get_session),
+        ctx: ExecutionContext = Depends(get_execution_context),
     ) -> FileResponse:
         started = time.perf_counter()
         file_log = get_logger("stackos.files")
         artifact_id = file_id if source == "artifact" else None
+        scoped_ctx = ctx.with_scope(project_id=project_id)
         try:
             stored = resolve_file(
-                session,
+                scoped_ctx,
                 request.app.state.settings,
                 project_id=project_id,
                 source=source,
@@ -594,21 +670,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 error_type=type(exc).__name__,
             )
             raise
-        bound_ctx = current_execution_context()
+        bound_ctx = ExecutionContext(
+            actor=scoped_ctx.actor,
+            surface=scoped_ctx.surface,
+            trace_id=scoped_ctx.trace_id,
+            project_id=project_id,
+            run_id=scoped_ctx.run_id,
+            session=None,
+        )
 
         def _log_download_completed() -> None:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            if bound_ctx is not None:
-                with bind_execution_context(bound_ctx):
-                    file_log.info(
-                        "files.download.completed",
-                        project_id=project_id,
-                        source=source,
-                        artifact_id=artifact_id,
-                        size_bytes=size_bytes,
-                        duration_ms=elapsed_ms,
-                    )
-            else:
+            with bind_execution_context(bound_ctx):
                 file_log.info(
                     "files.download.completed",
                     project_id=project_id,
@@ -632,14 +705,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def upload_project_file_route(
         request: Request,
         project_id: int,
-        session: Session = Depends(get_session),
+        ctx: ExecutionContext = Depends(get_execution_context),
     ) -> JSONResponse:
         started = time.perf_counter()
         file_log = get_logger("stackos.files")
+        scoped_ctx = ctx.with_scope(project_id=project_id)
         try:
             payload, replayed = await upload_project_file(
                 request,
-                session=session,
+                session=scoped_ctx,
                 settings=request.app.state.settings,
                 project_id=project_id,
             )

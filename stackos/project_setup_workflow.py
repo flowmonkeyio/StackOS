@@ -24,6 +24,7 @@ from stackos.db.models import (
     TrackerTask,
     TrackerTicket,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.project_setup import (
     SETUP_NAMESPACE,
@@ -43,7 +44,7 @@ from stackos.repositories.tracker import TrackerRepository
 
 
 def create_admission(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     run_plan_id: int,
@@ -54,29 +55,31 @@ def create_admission(
     requested_scope: SetupScope = "ready_to_use",
 ) -> SetupAttempt:
     """Called only by authenticated console admission, never from agent metadata."""
-    ProjectRepository(session).require_available(project_id, reserve=True)
-    project = ProjectRepository(session).get(project_id)
-    repo = ProjectSetupRepository(session)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ProjectRepository(target).require_available(project_id, reserve=True)
+    project = ProjectRepository(target).get(project_id)
+    repo = ProjectSetupRepository(target)
     current = repo._current_attempt(project_id)
     if current and current.workflow_admission:
         admission = current.workflow_admission
         if (admission.run_plan_id, admission.task_id) == (run_plan_id, task_id):
             return load_admission(
-                session,
+                target,
                 project_id=project_id,
                 request_id=current.request_id,
                 run_plan_id=run_plan_id,
                 task_id=task_id,
             )[1]
         read_admission(
-            session,
+            target,
             project_id=project_id,
             request_id=current.request_id,
             run_plan_id=admission.run_plan_id,
             task_id=admission.task_id,
         )
-        previous_plan = session.get(RunPlan, admission.run_plan_id)
-        previous_task = session.get(TrackerTask, admission.task_id)
+        previous_plan = raw_session.get(RunPlan, admission.run_plan_id)
+        previous_task = raw_session.get(TrackerTask, admission.task_id)
         assert previous_plan is not None and previous_task is not None
         if previous_plan.status.value in {"draft", "started"} or (
             (previous_task.metadata_json or {}).get("delivery", {}).get("slot_reserved")
@@ -87,7 +90,7 @@ def create_admission(
         or (current.managed is not None and current.managed.slot_reserved)
     ):
         raise ConflictError("the previous setup owner must retire before tracked admission")
-    plan, task = session.get(RunPlan, run_plan_id), session.get(TrackerTask, task_id)
+    plan, task = raw_session.get(RunPlan, run_plan_id), raw_session.get(TrackerTask, task_id)
     if (
         plan is None
         or plan.project_id != project_id
@@ -120,8 +123,8 @@ def create_admission(
         created_at=now,
         updated_at=now,
     )
-    session.add(row)
-    session.flush()
+    raw_session.add(row)
+    raw_session.flush()
     assert row.id is not None
     current = SetupAttempt(
         project_id=project_id,
@@ -161,12 +164,12 @@ def create_admission(
     )
     for key in workflow_keys:
         current.observed_receipt_revisions.setdefault(key, 0)
-    _save(session, row, current)
+    _save(raw_session, row, current)
     return current
 
 
 def read_admission(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     request_id: int,
@@ -174,9 +177,10 @@ def read_admission(
     task_id: int,
 ) -> tuple[AgentRequest, SetupAttempt]:
     """Validate immutable linkage, including historical completed admissions."""
-    row = session.get(AgentRequest, request_id, populate_existing=True)
-    plan = session.get(RunPlan, run_plan_id, populate_existing=True)
-    task = session.get(TrackerTask, task_id, populate_existing=True)
+    raw_session, _ = resolve_session_and_context(session)
+    row = raw_session.get(AgentRequest, request_id, populate_existing=True)
+    plan = raw_session.get(RunPlan, run_plan_id, populate_existing=True)
+    task = raw_session.get(TrackerTask, task_id, populate_existing=True)
     return validate_admission(
         row=row,
         current=None,
@@ -269,7 +273,7 @@ def validate_admission_identity(
 
 
 def load_admission(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     request_id: int,
@@ -277,17 +281,19 @@ def load_admission(
     task_id: int,
 ) -> tuple[AgentRequest, SetupAttempt]:
     """Mutation additionally requires current setup and current workspace ownership."""
-    session.flush()
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    raw_session.flush()
     row, current = read_admission(
-        session,
+        target,
         project_id=project_id,
         request_id=request_id,
         run_plan_id=run_plan_id,
         task_id=task_id,
     )
-    ProjectRepository(session).require_available(project_id, reserve=True)
-    project = ProjectRepository(session).get(project_id)
-    latest = ProjectSetupRepository(session)._current_attempt(project_id)
+    ProjectRepository(target).require_available(project_id, reserve=True)
+    project = ProjectRepository(target).get(project_id)
+    latest = ProjectSetupRepository(target)._current_attempt(project_id)
     admission = current.workflow_admission
     assert admission is not None
     if (
@@ -312,13 +318,17 @@ def _save(session: Session, row: AgentRequest, current: SetupAttempt) -> None:
     session.flush()
 
 
-def adopt_proposal(session: Session, project_id: int, proposal: SetupAdoptionProposal) -> str:
+def adopt_proposal(
+    session: Session | ExecutionContext, project_id: int, proposal: SetupAdoptionProposal
+) -> str:
     """Preserve the existing settings owner and its expected-source/default checks."""
     from stackos.operations.tracker.schemas import TaskDeliveryAgentOverride
     from stackos.repositories.tracker.setup import _delivery_host, _delivery_role_defaults
 
-    ProjectSetupRepository(session)._validate_adoption_proposal(project_id, proposal)
-    tracker = TrackerRepository(session)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ProjectSetupRepository(target)._validate_adoption_proposal(project_id, proposal)
+    tracker = TrackerRepository(target)
     defaults = tracker.delivery_defaults(project_id=project_id)
     sources, inline = {}, {}
     for role, selection in proposal.roles.items():
@@ -360,7 +370,7 @@ def adopt_proposal(session: Session, project_id: int, proposal: SetupAdoptionPro
 
 
 def accept_result(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     request_id: int,
@@ -383,16 +393,18 @@ def accept_result(
     from stackos.host_mcp.service import active_execution
     from stackos.task_delivery import _delivery_active
 
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     row, current = load_admission(
-        session,
+        target,
         project_id=project_id,
         request_id=request_id,
         run_plan_id=run_plan_id,
         task_id=task_id,
     )
-    repo = ProjectSetupRepository(session)
-    task = session.get(TrackerTask, task_id)
-    ticket = session.get(TrackerTicket, ticket_id)
+    repo = ProjectSetupRepository(target)
+    task = raw_session.get(TrackerTask, task_id)
+    ticket = raw_session.get(TrackerTicket, ticket_id)
     if (
         task is None
         or ticket is None
@@ -423,8 +435,8 @@ def accept_result(
         if applied != identity:
             raise ConflictError("setup invocation was already accepted with a different outcome")
         return current
-    step = session.get(RunPlanStep, ticket.run_plan_step_id)
-    plan = session.get(RunPlan, run_plan_id)
+    step = raw_session.get(RunPlanStep, ticket.run_plan_step_id)
+    plan = raw_session.get(RunPlan, run_plan_id)
     retained = outcome["sessions"].get(phase, {})
     selected_role = receipt.get("selected_role")
     agent = retained.get("agent_snapshot")
@@ -460,7 +472,7 @@ def accept_result(
     except (KeyError, TypeError, ValueError) as error:
         raise ValidationError("setup outcome requires its structured setup_report") from error
     if step.step_id == "activate-verify" and native["status"] == "success":
-        _complete_checks(session, repo, current, reference, receipt, agent, report_data, outputs)
+        _complete_checks(target, repo, current, reference, receipt, agent, report_data, outputs)
     report = SetupReport.model_validate(report_data)
     if native["status"] == "blocked":
         if report.status != "needs_input" or report.adoption_proposal or report.workflow_checks:
@@ -491,15 +503,15 @@ def accept_result(
         current.workflow_checks = report.workflow_checks
         if report.adoption_proposal:
             current.adopted_delivery_digest = adopt_proposal(
-                session, project_id, report.adoption_proposal
+                target, project_id, report.adoption_proposal
             )
         else:
             current.adopted_delivery_digest = _digest(
-                TrackerRepository(session).delivery_defaults(project_id=project_id)
+                TrackerRepository(target).delivery_defaults(project_id=project_id)
             )
         _validate_check_selection(repo, current, report)
     current.applied_workflow_results[invocation_id] = identity
-    _save(session, row, current)
+    _save(raw_session, row, current)
     return current
 
 
@@ -572,7 +584,7 @@ def _validate_check_selection(
 
 
 def _complete_checks(
-    session: Session,
+    session: Session | ExecutionContext,
     repo: ProjectSetupRepository,
     current: SetupAttempt,
     reference: SetupProofReference,
@@ -582,8 +594,10 @@ def _complete_checks(
     outputs: dict[str, Any],
 ) -> None:
     project_id = current.project_id
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     if current.adopted_delivery_digest != _digest(
-        TrackerRepository(session).delivery_defaults(project_id=project_id)
+        TrackerRepository(target).delivery_defaults(project_id=project_id)
     ):
         raise ConflictError("saved setup defaults changed before verification")
     observations = outputs.get("setup_activation_checks", [])

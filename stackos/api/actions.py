@@ -6,10 +6,9 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlmodel import Session
 
 from stackos.actions import ActionCallAuditOut, ActionRepository
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.pagination import (
     PageResponse,
     PaginationParams,
@@ -17,6 +16,7 @@ from stackos.api.pagination import (
     pagination_params,
 )
 from stackos.db.models import ActionCallStatus
+from stackos.execution_context import ExecutionContext
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["actions"])
 
@@ -37,11 +37,11 @@ async def query_action_calls(
     dry_run: bool | None = Query(default=None),
     sort: Literal["id", "created_at"] = Query(default="id"),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ActionCallAuditOut]:
     """Query redacted action execution audit rows for generic run renderers."""
     return page_response(
-        ActionRepository(session).query_calls(
+        ActionRepository(ctx).query_calls(
             project_id=project_id,
             run_id=run_id,
             run_plan_id=run_plan_id,

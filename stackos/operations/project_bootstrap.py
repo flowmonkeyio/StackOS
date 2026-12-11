@@ -8,7 +8,7 @@ from pydantic import ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from stackos.db.models import TrackerItemStatus
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.mcp.tools.projects import (
@@ -66,7 +66,7 @@ async def project_portfolio(
     inp: ProjectPortfolioInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[ProjectPortfolioItemOut]:
     return await run_in_threadpool(
-        ProjectRepository(ctx.session).portfolio,
+        ProjectRepository(context_target(ctx)).portfolio,
         project_id=inp.project_id,
         is_active=inp.is_active,
         query=inp.query,

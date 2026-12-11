@@ -221,7 +221,7 @@ class ContextProjectionMixin(ContextRepositorySupport):
         statuses: list[str] | None,
         plugin_slug: str | None,
     ) -> list[ContextItemOut]:
-        page = ArtifactRepository(self._s).query(
+        page = ArtifactRepository(self._target).query(
             project_id=project_id,
             plugin_slug=plugin_slug,
             include_inactive=True,
@@ -316,7 +316,7 @@ class ContextProjectionMixin(ContextRepositorySupport):
         keys = list(dict.fromkeys(resource_keys or []))
         pages = (
             [
-                ResourceRepository(self._s).query_records(
+                ResourceRepository(self._target).query_records(
                     project_id=project_id,
                     plugin_slug=plugin_slug,
                     resource_key=key,
@@ -326,7 +326,7 @@ class ContextProjectionMixin(ContextRepositorySupport):
             ]
             if keys
             else [
-                ResourceRepository(self._s).query_records(
+                ResourceRepository(self._target).query_records(
                     project_id=project_id,
                     plugin_slug=plugin_slug,
                     limit=limit,

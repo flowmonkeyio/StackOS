@@ -532,7 +532,7 @@ class TrackerMutationMixin:
         from stackos.repositories.project_access import user_principal
         from stackos.repositories.projects import ProjectRepository
 
-        principal = user_principal(self._s)
+        principal = user_principal(self._target)
         if principal is not None:
             actor = f"server-user:{principal.environment_id}:{principal.user_id}"
         intent = {
@@ -572,7 +572,7 @@ class TrackerMutationMixin:
             else:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
-            ProjectRepository(self._s).require_available(project_id)
+            ProjectRepository(self._target).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})
@@ -783,7 +783,7 @@ class TrackerMutationMixin:
         from stackos.repositories.project_access import user_principal
         from stackos.repositories.projects import ProjectRepository
 
-        principal = user_principal(self._s)
+        principal = user_principal(self._target)
         actor = (
             f"server-user:{principal.environment_id}:{principal.user_id}"
             if principal is not None
@@ -808,7 +808,7 @@ class TrackerMutationMixin:
             else:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
-            ProjectRepository(self._s).require_available(project_id)
+            ProjectRepository(self._target).require_available(project_id)
             tracker = self._tracker_or_none(project_id=project_id)
             if tracker is None:
                 raise NotFoundError("tracker task not found", data={"task_key": task_key})

@@ -166,7 +166,7 @@ def _store_outbound_email(
     if request.session is None:
         return
     payload = request.input_json
-    ResourceRepository(request.session).upsert_record(
+    ResourceRepository(request.target).upsert_record(
         project_id=request.project_id,
         plugin_slug="communications",
         resource_key="communication-message",

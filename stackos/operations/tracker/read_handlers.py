@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.tracker.schemas import (
     TrackerActiveTasksAllInput,
@@ -45,7 +45,7 @@ def _repo(ctx: MCPContext) -> TrackerRepository:
     exec_ctx = getattr(ctx, "execution_context", None)
     if exec_ctx is not None and exec_ctx.session is not None:
         return TrackerRepository(exec_ctx)
-    return TrackerRepository(ctx.session)
+    return TrackerRepository(context_target(ctx))
 
 
 async def tracker_active_tasks(

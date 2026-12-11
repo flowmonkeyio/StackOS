@@ -11,12 +11,13 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event, Thread
+from threading import Event
 from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from stackos.execution_context import spawn_context_thread
 from stackos.host_mcp import subscription_native as native
 from stackos.host_mcp.accounts import (
     HostAccountError,
@@ -339,7 +340,7 @@ class CodexAccounts:
                 settled.set()
 
         try:
-            Thread(target=run_login, daemon=True, name="stackos-codex-login").start()
+            spawn_context_thread(target=run_login, daemon=True, name="stackos-codex-login").start()
         except BaseException:
             if control.stop(timeout=5) in ("stopped", "prevented"):
                 marker.unlink(missing_ok=True)

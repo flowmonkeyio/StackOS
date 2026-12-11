@@ -19,18 +19,21 @@ from stackos.communications.contracts import (
     NormalizedResourceWrite,
 )
 from stackos.communications.resources import communication_record_by_external_id
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.resources import ResourceRepository
 
 
 def process_inbound_event(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     *,
     project_id: int,
     event: NormalizedInboundEvent,
     decision: CommunicationDecision,
 ) -> CommunicationProcessingResult:
     """Store one normalized inbound event and maybe create generic agent work."""
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
 
     if not decision.store:
         return CommunicationProcessingResult(
@@ -43,7 +46,7 @@ def process_inbound_event(
             response_json=event.response_json,
         )
 
-    request_repo = AgentRequestRepository(session)
+    request_repo = AgentRequestRepository(target)
     existing_request = (
         request_repo.find_by_key(project_id=project_id, request_key=event.request_key)
         if event.request_key
@@ -60,7 +63,7 @@ def process_inbound_event(
         deduped_request_id=existing_request.id if existing_request is not None else None,
     )
 
-    resources = ResourceRepository(session)
+    resources = ResourceRepository(target)
     surface_record_id = _upsert_optional(
         session,
         resources,

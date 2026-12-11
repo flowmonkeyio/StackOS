@@ -9,10 +9,10 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
-from sqlmodel import Session
 
-from stackos.api.deps import get_operation_registry, get_session, get_settings
+from stackos.api.deps import get_execution_context, get_operation_registry, get_settings
 from stackos.config import Settings
+from stackos.execution_context import ExecutionContext
 from stackos.logging import get_logger
 from stackos.operations.access_policy import OperationAccessEvaluator
 from stackos.operations.dispatcher import OperationDispatcher
@@ -66,7 +66,7 @@ async def call_operation(
     payload: OperationCallIn,
     request: Request,
     client_surface: str | None = Header(default=None, alias="X-StackOS-Client-Surface"),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
     settings: Settings = Depends(get_settings),
     registry: OperationRegistry = Depends(get_operation_registry),
 ) -> JSONResponse:
@@ -163,7 +163,7 @@ async def call_operation(
     result = await OperationDispatcher(registry).dispatch(
         operation_name,
         payload.arguments,
-        session=session,
+        session=ctx,
         surface="rest",
         client_surface=normalized_client_surface,
         settings=settings,

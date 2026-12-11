@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ConfigDict, Field
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -243,7 +243,7 @@ async def _template_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateListOut:
-    return WorkflowTemplateLoader(ctx.session).list_templates(
+    return WorkflowTemplateLoader(context_target(ctx)).list_templates(
         project_id=inp.project_id,
         repo_root=inp.repo_root,
         plugin_slug=inp.plugin_slug,
@@ -256,7 +256,7 @@ async def _template_describe(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> LoadedWorkflowTemplate:
-    return WorkflowTemplateLoader(ctx.session).describe_template(
+    return WorkflowTemplateLoader(context_target(ctx)).describe_template(
         key=inp.key,
         project_id=inp.project_id,
         repo_root=inp.repo_root,
@@ -282,7 +282,7 @@ async def _template_validate(
             ],
         )
     key = inp.key or inp.workflow_key
-    return WorkflowTemplateLoader(ctx.session).validate_template(
+    return WorkflowTemplateLoader(context_target(ctx)).validate_template(
         template_json=inp.template_json,
         template_yaml=inp.template_yaml,
         key=key,
@@ -298,7 +298,7 @@ async def _extension_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionListOut:
-    return WorkflowTemplateLoader(ctx.session).list_extensions(project_id=inp.project_id)
+    return WorkflowTemplateLoader(context_target(ctx)).list_extensions(project_id=inp.project_id)
 
 
 async def _extension_get(
@@ -307,7 +307,7 @@ async def _extension_get(
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionGetOut:
     return WorkflowTemplateExtensionGetOut(
-        extension=WorkflowTemplateLoader(ctx.session).get_extension(
+        extension=WorkflowTemplateLoader(context_target(ctx)).get_extension(
             project_id=inp.project_id,
             workflow_key=inp.workflow_key,
             include_disabled=inp.include_disabled,
@@ -320,7 +320,7 @@ async def _extension_delete(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[WorkflowTemplateExtensionDeleteOut]:
-    env = WorkflowTemplateLoader(ctx.session).delete_extension(
+    env = WorkflowTemplateLoader(context_target(ctx)).delete_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
     )
@@ -337,7 +337,7 @@ async def _extension_validate(
     _emitter: ProgressEmitter,
 ) -> WorkflowTemplateExtensionValidationOut:
     provided = inp.model_fields_set
-    return WorkflowTemplateLoader(ctx.session).validate_extension(
+    return WorkflowTemplateLoader(context_target(ctx)).validate_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
         enabled=inp.enabled if "enabled" in provided else None,
@@ -372,7 +372,7 @@ async def _extension_upsert(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[WorkflowTemplateExtensionUpsertOut]:
     provided = inp.model_fields_set
-    env = WorkflowTemplateLoader(ctx.session).upsert_extension(
+    env = WorkflowTemplateLoader(context_target(ctx)).upsert_extension(
         project_id=inp.project_id,
         workflow_key=inp.workflow_key,
         enabled=inp.enabled if "enabled" in provided else None,
@@ -436,7 +436,7 @@ async def _template_save(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LoadedWorkflowTemplate]:
     spec = _parse_input_template(template_json=inp.template_json, template_yaml=inp.template_yaml)
-    env = WorkflowTemplateLoader(ctx.session).save_project_template(
+    env = WorkflowTemplateLoader(context_target(ctx)).save_project_template(
         project_id=inp.project_id,
         spec=spec,
         source=inp.source,
@@ -456,7 +456,7 @@ async def _template_fork(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[LoadedWorkflowTemplate]:
-    env = WorkflowTemplateLoader(ctx.session).fork_template(
+    env = WorkflowTemplateLoader(context_target(ctx)).fork_template(
         project_id=inp.project_id,
         key=inp.key,
         new_key=inp.new_key,

@@ -319,7 +319,7 @@ def _audio_artifact(request: ActionConnectorRequest) -> tuple[Path, str]:
     artifact_id = request.input_json.get("audio_artifact_id")
     if type(artifact_id) is not int or artifact_id <= 0 or request.session is None:
         raise ValidationError("audio_artifact_id requires a stored project artifact")
-    artifact = ArtifactRepository(request.session).get(artifact_id)
+    artifact = ArtifactRepository(request.target).get(artifact_id)
     if artifact.project_id != request.project_id:
         raise NotFoundError("Audio artifact not found in this project")
     if artifact.status not in {"draft", "approved"}:
@@ -335,7 +335,7 @@ def _audio_artifact(request: ActionConnectorRequest) -> tuple[Path, str]:
         root,
         artifact.uri,
         label="audio artifact",
-        session=request.session,
+        session=request.target,
         project_id=request.project_id,
     )
     if not 0 < path.stat().st_size <= MAX_AUDIO_BYTES:

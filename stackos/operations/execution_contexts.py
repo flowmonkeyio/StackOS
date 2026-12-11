@@ -11,7 +11,7 @@ from pydantic import ConfigDict, Field
 from stackos.artifacts.files import generated_file_path
 from stackos.artifacts.json_path import select_json_path
 from stackos.config import Settings
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
@@ -218,7 +218,7 @@ async def execution_context_create(
     project_id = _project_id(inp.project_id, ctx)
     links = list(inp.links_json or [])
     links.extend(_convenience_links(inp))
-    env = ExecutionContextRepository(ctx.session).create(
+    env = ExecutionContextRepository(context_target(ctx)).create(
         project_id=project_id,
         context_ref=inp.context_ref,
         name=inp.name,
@@ -249,7 +249,7 @@ async def execution_context_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextOut:
-    return ExecutionContextRepository(ctx.session).get(
+    return ExecutionContextRepository(context_target(ctx)).get(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
     )
@@ -260,7 +260,7 @@ async def execution_context_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[ExecutionContextOut]:
-    return ExecutionContextRepository(ctx.session).list(
+    return ExecutionContextRepository(context_target(ctx)).list(
         project_id=_project_id(inp.project_id, ctx),
         plugin_slug=inp.plugin_slug,
         provider_key=inp.provider_key,
@@ -280,7 +280,7 @@ async def execution_context_discover(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextDiscoveryOut:
-    return ExecutionContextRepository(ctx.session).discover(
+    return ExecutionContextRepository(context_target(ctx)).discover(
         project_id=_project_id(inp.project_id, ctx),
         plugin_slug=inp.plugin_slug,
         provider_key=inp.provider_key,
@@ -300,7 +300,7 @@ async def execution_context_resolve(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ExecutionContextResolveOut:
-    return ExecutionContextRepository(ctx.session).resolve(
+    return ExecutionContextRepository(context_target(ctx)).resolve(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         action_ref=inp.action_ref,
@@ -312,7 +312,7 @@ async def execution_context_update(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
-    env = ExecutionContextRepository(ctx.session).update(
+    env = ExecutionContextRepository(context_target(ctx)).update(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         patch_json=inp.patch_json,
@@ -330,7 +330,7 @@ async def execution_context_link(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
     link_type, link_ref = _one_link(inp)
-    env = ExecutionContextRepository(ctx.session).link(
+    env = ExecutionContextRepository(context_target(ctx)).link(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         link_type=link_type,
@@ -351,7 +351,7 @@ async def execution_context_unlink(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ExecutionContextOut]:
     link_type, link_ref = _one_link(inp)
-    env = ExecutionContextRepository(ctx.session).unlink(
+    env = ExecutionContextRepository(context_target(ctx)).unlink(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         link_type=link_type,
@@ -370,7 +370,7 @@ async def execution_context_artifact_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[ExecutionContextArtifactOut]:
-    return ExecutionContextRepository(ctx.session).list_artifacts(
+    return ExecutionContextRepository(context_target(ctx)).list_artifacts(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         action_ref=inp.action_ref,
@@ -384,7 +384,7 @@ async def execution_context_artifact_read(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> dict[str, Any]:
-    item = ExecutionContextRepository(ctx.session).get_artifact(
+    item = ExecutionContextRepository(context_target(ctx)).get_artifact(
         project_id=_project_id(inp.project_id, ctx),
         context_ref=inp.context_ref,
         artifact_id=inp.artifact_id,

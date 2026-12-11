@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field
 from sqlmodel import Session, select
 
 from stackos.db.models import TaskTracker
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.host_mcp.adapters.codex_definition import AgentFields, AgentPatch
 from stackos.host_mcp.project_agents import (
     AgentDefinition,
@@ -17,7 +18,7 @@ from stackos.host_mcp.project_agents import (
     ProjectAgentError,
     ProjectAgentService,
 )
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
@@ -57,11 +58,12 @@ class ProjectAgentUpdateInput(ProjectAgentGetInput):
 
 
 def saved_agent_references(
-    session: Session,
+    session: Session | ExecutionContext,
     project_id: int,
     source_ref: AgentSourceRef,
 ) -> list[dict[str, Any]]:
     """Inspect editable assignments only; immutable task/run snapshots are history."""
+    raw_session, _ = resolve_session_and_context(session)
 
     def matches(value: Any) -> bool:
         if not isinstance(value, dict):
@@ -80,7 +82,7 @@ def saved_agent_references(
         return any(matches(child) for child in value.values())
 
     references = []
-    for tracker in session.exec(
+    for tracker in raw_session.exec(
         select(TaskTracker)
         .where(TaskTracker.project_id == project_id)
         .execution_options(populate_existing=True)
@@ -102,7 +104,7 @@ def _service(inp: ProjectAgentScope, ctx: MCPContext) -> ProjectAgentService:
         )
     service = ProjectAgentService(inp.project_dir)
     # Exact known workspace only; binding is association, local-admin is file authority.
-    bindings = WorkspaceRepository(ctx.session).list_bindings()
+    bindings = WorkspaceRepository(context_target(ctx)).list_bindings()
     matching = []
     for binding in bindings:
         try:
@@ -112,7 +114,9 @@ def _service(inp: ProjectAgentScope, ctx: MCPContext) -> ProjectAgentService:
             continue
     if set(matching) != {inp.project_id}:
         raise ProjectAgentError("missing_scope")
-    service.references = lambda ref: saved_agent_references(ctx.session, inp.project_id, ref)
+    service.references = lambda ref: saved_agent_references(
+        context_target(ctx), inp.project_id, ref
+    )
     return service
 
 

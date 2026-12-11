@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from stackos import task_delivery
 from stackos.artifacts import redact_secret_text
 from stackos.db.models import RunPlan, RunPlanStatus
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.tracker.schemas import (
@@ -54,7 +54,7 @@ async def tracker_configure_delivery(
         or ctx.extras.get("trusted_local_admin") is not True
     ):
         raise ValidationError("Delivery defaults require authenticated local-admin setup")
-    repo = TrackerRepository(ctx.session)
+    repo = TrackerRepository(context_target(ctx))
     if inp.role_patch is not None:
         assert inp.project_dir is not None and inp.expected_revision is not None
         result = repo.patch_delivery_role(
@@ -102,6 +102,8 @@ async def tracker_start_delivery(
     session_factory = ctx.extras.get("session_factory")
     if scheduler is None or session_factory is None:
         raise ValidationError("Task delivery requires the running StackOS daemon")
+    from stackos.delivery.capacity import bound_session_factory
+
     settings = ctx.extras.get("settings")
     if settings is not None and settings.process_role == "server":
         if not inp.connection_id or ctx.principal is None:
@@ -110,31 +112,30 @@ async def tracker_start_delivery(
             raise ValidationError("Native folder and MCP configuration stay on the computer")
         from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
-        connection = LocalRuntimeConnectionRepository(ctx.session).owned(
+        connection = LocalRuntimeConnectionRepository(context_target(ctx)).owned(
             inp.project_id, inp.connection_id
         )
         if connection.server_origin != settings.server_url:
             raise ValidationError("Connection belongs to another server")
-        original_factory = session_factory
-        principal = ctx.principal
-        trace_id = ctx.trace_id
-
-        def session_factory() -> Any:
-            from stackos.execution_context import ExecutionContext
-
-            session = original_factory()
-            ExecutionContext.for_verified_user(
-                user_id=principal.user_id,
-                environment_id=settings.environment_id or principal.environment_id,
-                trace_id=trace_id,
-                surface="worker",
-                project_id=inp.project_id,
-            ).with_session(session)
-            return session
+        session_factory = bound_session_factory(
+            session_factory,
+            ctx.principal,
+            settings.environment_id or ctx.principal.environment_id,
+            trace_id=ctx.trace_id,
+            project_id=inp.project_id,
+        )
     elif inp.connection_id is not None:
         raise ValidationError("Connected delivery requires the selected online server")
+    else:
+        session_factory = bound_session_factory(
+            session_factory,
+            ctx.principal,
+            None,
+            trace_id=ctx.trace_id,
+            project_id=inp.project_id,
+        )
     result = task_delivery.start_delivery(
-        session=ctx.session,
+        session=context_target(ctx),
         session_factory=session_factory,
         scheduler=scheduler,
         project_id=inp.project_id,
@@ -285,7 +286,7 @@ def _workflow_ticket_json(raw: dict[str, Any], context: dict[str, Any]) -> dict[
 def _verified_server_actor(ctx: MCPContext) -> str | None:
     from stackos.repositories.project_access import user_principal
 
-    principal = user_principal(ctx.session) if ctx.session is not None else None
+    principal = user_principal(context_target(ctx)) if ctx.session is not None else None
     if principal is None and ctx.principal is not None:
         principal = ctx.principal
     if principal is None:
@@ -308,7 +309,7 @@ async def tracker_create_task(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
     server_actor = _verified_server_actor(ctx)
-    env = TrackerRepository(ctx.session).create_task(
+    env = TrackerRepository(context_target(ctx)).create_task(
         project_id=inp.project_id,
         key=inp.key,
         title=inp.title,
@@ -342,7 +343,7 @@ async def tracker_create_ticket(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    repo = TrackerRepository(ctx.session)
+    repo = TrackerRepository(context_target(ctx))
     workflow_context = _workflow_step_context(repo, inp)
     if inp.tickets_json is not None:
         tickets_json = (
@@ -428,7 +429,7 @@ async def tracker_update_task(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).update_task(
+    env = TrackerRepository(context_target(ctx)).update_task(
         project_id=inp.project_id,
         task_key=inp.task_key,
         patch_json=inp.patch_json,
@@ -446,7 +447,7 @@ async def tracker_update_task_priority(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
-    env = TrackerRepository(ctx.session).update_task_board(
+    env = TrackerRepository(context_target(ctx)).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
         actor=_board_actor(ctx),
     )
@@ -458,7 +459,7 @@ async def tracker_reorder_task(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
-    env = TrackerRepository(ctx.session).update_task_board(
+    env = TrackerRepository(context_target(ctx)).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
         actor=_board_actor(ctx),
     )
@@ -470,7 +471,7 @@ async def tracker_place_task(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerTaskBoardOut]:
-    env = TrackerRepository(ctx.session).update_task_board(
+    env = TrackerRepository(context_target(ctx)).update_task_board(
         **inp.model_dump(exclude={"run_token", "expected_etag", "response_mode"}),
         actor=_board_actor(ctx),
     )
@@ -484,7 +485,7 @@ async def tracker_update_task_content(
 ) -> WriteEnvelope[TrackerTaskContentOut]:
     from stackos.repositories.project_access import user_principal
 
-    principal = user_principal(ctx.session) if ctx.session is not None else None
+    principal = user_principal(context_target(ctx)) if ctx.session is not None else None
     if ctx.principal is not None or principal is not None:
         from stackos.mcp.permissions import check_call_grant
 
@@ -497,7 +498,7 @@ async def tracker_update_task_content(
         or getattr(ctx.extras.get("settings"), "process_role", "standalone") != "standalone"
     ):
         raise ValidationError("task content edits require the authenticated local console")
-    env = TrackerRepository(ctx.session).update_task_content(
+    env = TrackerRepository(context_target(ctx)).update_task_content(
         project_id=inp.project_id,
         task_key=inp.task_key,
         expected_updated_at=inp.expected_updated_at,
@@ -536,7 +537,7 @@ async def tracker_reject_task(
 
                 await run_in_threadpool(
                     abort_run_plan,
-                    ctx.session,
+                    context_target(ctx),
                     project_id=inp.project_id,
                     run_plan_id=workflow_run_plan_id,
                     reason=reason,
@@ -564,7 +565,7 @@ async def tracker_reject_task(
                     "next_operations": ["runPlan.get", "runPlan.checkConsistency"],
                 },
             )
-        env = TrackerRepository(ctx.session).reject_task(
+        env = TrackerRepository(context_target(ctx)).reject_task(
             project_id=inp.project_id,
             task_key=inp.task_key,
             run_plan_id=workflow_run_plan_id,
@@ -581,7 +582,7 @@ async def tracker_reject_task(
         )
 
         env, state, calls, expected = _begin_manual_task_rejection(
-            ctx.session,
+            context_target(ctx),
             project_id=inp.project_id,
             task_key=inp.task_key,
             reason=reason,
@@ -591,7 +592,7 @@ async def tracker_reject_task(
             _retire_cancelled_invocations, calls, expected
         )
         _finish_manual_task_rejection(
-            ctx.session,
+            context_target(ctx),
             project_id=inp.project_id,
             task_key=inp.task_key,
             state=state,
@@ -649,14 +650,14 @@ async def tracker_reopen(
         )
     reason = _safe_reopen_reason(inp.reason)
     if workflow_run_plan_id is not None:
-        run_env = RunPlanRepository(ctx.session).reopen(
+        run_env = RunPlanRepository(context_target(ctx)).reopen(
             project_id=inp.project_id,
             run_plan_id=workflow_run_plan_id,
             step_id=inp.step_id,
             reason=reason,
             actor=inp.actor,
         )
-        tracker = TrackerRepository(ctx.session)
+        tracker = TrackerRepository(context_target(ctx))
         snapshot = tracker.get(
             project_id=inp.project_id,
             task_key=f"workflow-{workflow_run_plan_id}",
@@ -680,7 +681,7 @@ async def tracker_reopen(
             project_id=run_env.project_id,
         )
 
-    env = TrackerRepository(ctx.session).reopen_task(
+    env = TrackerRepository(context_target(ctx)).reopen_task(
         project_id=inp.project_id,
         task_key=str(inp.task_key),
         reason=reason,
@@ -699,7 +700,7 @@ async def tracker_update_ticket(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
     if inp.updates_json is not None:
-        env = TrackerRepository(ctx.session).update_ticket_list(
+        env = TrackerRepository(context_target(ctx)).update_ticket_list(
             project_id=inp.project_id,
             updates_json=inp.updates_json,
             actor=inp.actor,
@@ -712,7 +713,7 @@ async def tracker_update_ticket(
         )
     if inp.ticket_key is None or inp.patch_json is None:
         raise ValidationError("ticket_key and patch_json are required for single ticket update")
-    env = TrackerRepository(ctx.session).update_ticket(
+    env = TrackerRepository(context_target(ctx)).update_ticket(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         patch_json=inp.patch_json,
@@ -731,7 +732,7 @@ async def tracker_patch(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).patch(
+    env = TrackerRepository(context_target(ctx)).patch(
         project_id=inp.project_id,
         patch_json=inp.patch_json,
         actor=inp.actor,
@@ -748,7 +749,7 @@ async def tracker_pick(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).pick(
+    env = TrackerRepository(context_target(ctx)).pick(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         assignee=inp.assignee,
@@ -765,7 +766,7 @@ async def tracker_release(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).release(
+    env = TrackerRepository(context_target(ctx)).release(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         actor=inp.actor,
@@ -782,7 +783,7 @@ async def tracker_link_run_plan(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).link_run_plan(
+    env = TrackerRepository(context_target(ctx)).link_run_plan(
         project_id=inp.project_id,
         task_key=inp.task_key,
         run_plan_id=inp.run_plan_id,

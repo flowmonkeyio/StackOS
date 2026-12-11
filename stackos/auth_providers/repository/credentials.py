@@ -101,7 +101,7 @@ class CredentialStorageMixin:
             from .telegram_application import TelegramApplicationRepository
 
             fields, telegram_application = TelegramApplicationRepository(
-                self._s
+                self._target
             ).prepare_first_setup(fields)
         secret_values, safe_config = self._split_credential_fields(method=method, fields=fields)
         if method.key == "service-account":
@@ -159,7 +159,7 @@ class CredentialStorageMixin:
             safe_config["oauth_connection_status"] = resolved_status
             safe_config["oauth_pending"] = True
         account_ref = new_credential_ref()
-        env = IntegrationCredentialRepository(self._s).set(
+        env = IntegrationCredentialRepository(self._target).set(
             credential_ref=account_ref,
             provider_key=provider.key,
             secret_payload=secret_payload,
@@ -218,7 +218,7 @@ class CredentialStorageMixin:
             project_id=attach_project_id,
         )
         if provider.key == "telegram":
-            application_repo = TelegramApplicationRepository(self._s)
+            application_repo = TelegramApplicationRepository(self._target)
             try:
                 if telegram_application is not None:
                     application_repo.create(telegram_application)
@@ -299,7 +299,9 @@ class CredentialStorageMixin:
             )
         existing_secret_values = self._deserialize_secret_payload(method=method, row=row)
         assert row.id is not None
-        existing_secret_payload = IntegrationCredentialRepository(self._s).get_decrypted(row.id)
+        existing_secret_payload = IntegrationCredentialRepository(self._target).get_decrypted(
+            row.id
+        )
         merged: dict[str, Any] = {
             field.key: (credential.config_json or {})[field.key]
             for field in method.fields
@@ -500,7 +502,7 @@ class CredentialStorageMixin:
             safe_config["oauth_pending"] = True
         elif scope_state_reset:
             safe_config["scope_status"] = "unknown"
-        IntegrationCredentialRepository(self._s).set(
+        IntegrationCredentialRepository(self._target).set(
             credential_ref=credential.credential_ref,
             provider_key=credential.provider_key,
             secret_payload=secret_payload,
@@ -735,7 +737,7 @@ class CredentialStorageMixin:
                 if application is not None:
                     self._s.delete(application)
         if row.id is not None:
-            IntegrationCredentialRepository(self._s).remove(int(row.id), commit=False)
+            IntegrationCredentialRepository(self._target).remove(int(row.id), commit=False)
         try:
             self._s.commit()
         except IntegrityError as exc:
@@ -962,7 +964,7 @@ class CredentialStorageMixin:
         row: IntegrationCredential,
     ) -> dict[str, str]:
         assert row.id is not None
-        payload = IntegrationCredentialRepository(self._s).get_decrypted(row.id)
+        payload = IntegrationCredentialRepository(self._target).get_decrypted(row.id)
         if method.payload_format == "none":
             return {}
         if method.payload_format == "raw":

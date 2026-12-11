@@ -10,14 +10,17 @@ from stackos.actions.repository.durable import DurableActionItemOut
 from stackos.actions.telegram_storage import store_sent_messages
 from stackos.auth_providers import ResolvedCredential
 from stackos.db.models import ActionCall, Credential, DurableActionJob, IntegrationCredential
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 
 
 def reconcile_telegram_receipt(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     credential_ref: str,
     update: dict[str, Any],
 ) -> None:
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     message = update.get("message") or {}
     old_id, chat_id = update.get("old_message_id"), message.get("chat_id")
     if (
@@ -42,7 +45,7 @@ def reconcile_telegram_receipt(
             "error_code": (update.get("error") or {}).get("code"),
         }
     )
-    repo = ActionRepository(session)
+    repo = ActionRepository(target)
     for item in repo.list_unknown_held_durable_action_items(credential_ref=credential_ref):
         progress = item.progress_json or {}
         temporary_ids = progress.get("temporary_message_ids") or []
@@ -60,7 +63,7 @@ def reconcile_telegram_receipt(
         )
         if succeeded:
             _store_outbound_history(
-                session,
+                target,
                 item=updated,
                 credential_ref=credential_ref,
                 message=message,
@@ -98,7 +101,7 @@ def reconcile_telegram_receipt(
 
 
 def _store_outbound_history(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     item: DurableActionItemOut,
     credential_ref: str,
@@ -112,20 +115,21 @@ def _store_outbound_history(
     duplicate native receipts update the same resource instead of inventing a
     second outbound history row.
     """
+    raw_session, ctx = resolve_session_and_context(session)
     input_json = _message_input(item.input_json)
     if input_json is None:
         return
-    job = session.get(DurableActionJob, item.job_id)
+    job = raw_session.get(DurableActionJob, item.job_id)
     if job is None:  # pragma: no cover - durable item foreign-key invariant
         raise RuntimeError(f"durable action item {item.id} has no job")
-    action_call = session.get(ActionCall, job.action_call_id)
+    action_call = raw_session.get(ActionCall, job.action_call_id)
     if action_call is None:  # pragma: no cover - durable job foreign-key invariant
         raise RuntimeError(f"durable action job {job.id} has no action call")
-    credential = session.get(Credential, action_call.credential_id)
+    credential = raw_session.get(Credential, action_call.credential_id)
     if credential is None or credential.credential_ref != credential_ref:
         raise RuntimeError("durable Telegram receipt credential does not match its action call")
     integration_id = credential.integration_credential_id
-    integration = session.get(IntegrationCredential, integration_id) if integration_id else None
+    integration = raw_session.get(IntegrationCredential, integration_id) if integration_id else None
     if integration is None:  # pragma: no cover - connected credential invariant
         raise RuntimeError("durable Telegram receipt has no integration credential")
     store_sent_messages(
@@ -144,7 +148,8 @@ def _store_outbound_history(
                 secret_payload=b"",
                 config_json=dict(credential.config_json or {}),
             ),
-            session=session,
+            session=raw_session,
+            execution_context=ctx,
             action_call_id=action_call.id,
             attempt_ref=item.attempt_ref,
             correlation_ref=item.correlation_ref,

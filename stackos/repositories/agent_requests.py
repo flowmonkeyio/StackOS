@@ -441,7 +441,7 @@ class AgentRequestRepository(BaseRepository):
             )
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=True)
+        ProjectRepository(self._target).require_available(project_id, reserve=True)
         row = self._fetch(project_id=project_id, request_id=request_id)
         self._require_generic_request(row)
         now = _utcnow()
@@ -641,7 +641,7 @@ class AgentRequestRepository(BaseRepository):
                 "agent_request_id": request_id,
                 "agent_request_key": row.request_key,
             }
-            plan_env = RunPlanRepository(self._s).create(
+            plan_env = RunPlanRepository(self._target).create(
                 project_id=project_id,
                 run_plan_json=(
                     _run_plan_json_with_metadata(run_plan_json, linked_metadata)
@@ -686,7 +686,7 @@ class AgentRequestRepository(BaseRepository):
         return Envelope(
             data=AgentRequestPrepareRunPlanOut(
                 request=self._out(row),
-                run_plan=RunPlanRepository(self._s).get(plan_env.data.id),
+                run_plan=RunPlanRepository(self._target).get(plan_env.data.id),
                 claim_token=claim_token,
             ),
             project_id=project_id,
@@ -834,7 +834,7 @@ class AgentRequestRepository(BaseRepository):
     def _require_project(self, project_id: int, *, reserve: bool = False) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=reserve)
+        ProjectRepository(self._target).require_available(project_id, reserve=reserve)
 
     def _validate_source_record(
         self,
@@ -926,8 +926,8 @@ class AgentRequestRepository(BaseRepository):
         from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(owner.project_id, reserve=True)
-        ManagedUpgradeRepository(self._s).require_unfenced()
+        ProjectRepository(self._target).require_available(owner.project_id, reserve=True)
+        ManagedUpgradeRepository(self._target).require_unfenced()
         row = self._execution_row(owner, call)
         self._verify_claim(row, owner.claim_token, _setup_owner=owner.setup_owner)
         if row.status != AgentRequestStatus.CLAIMED or (row.metadata_json or {}).get(

@@ -575,7 +575,7 @@ def _export_error(
 def _store_mailboxes(request: ActionConnectorRequest, mailboxes: list[dict[str, Any]]) -> None:
     if request.session is None:
         return
-    resources = ResourceRepository(request.session)
+    resources = ResourceRepository(request.target)
     for item in mailboxes:
         name = str(item["name"])
         resources.upsert_record(
@@ -598,7 +598,7 @@ def _store_mailboxes(request: ActionConnectorRequest, mailboxes: list[dict[str, 
 def _store_cursor(request: ActionConnectorRequest, result: Mapping[str, Any]) -> None:
     if request.session is None:
         return
-    ResourceRepository(request.session).upsert_record(
+    ResourceRepository(request.target).upsert_record(
         project_id=request.project_id,
         plugin_slug="communications",
         resource_key="communication-cursor",
@@ -624,7 +624,7 @@ def _store_inbound_message(request: ActionConnectorRequest, message: Mapping[str
         return
     uid = message["uid"]
     mailbox = message["mailbox_name"]
-    ResourceRepository(request.session).upsert_record(
+    ResourceRepository(request.target).upsert_record(
         project_id=request.project_id,
         plugin_slug="communications",
         resource_key="communication-message",
@@ -655,7 +655,7 @@ def _store_inbound_message(request: ActionConnectorRequest, message: Mapping[str
 def _store_message_status(request: ActionConnectorRequest, result: Mapping[str, Any]) -> None:
     if request.session is None:
         return
-    ResourceRepository(request.session).upsert_record(
+    ResourceRepository(request.target).upsert_record(
         project_id=request.project_id,
         plugin_slug="communications",
         resource_key="communication-event",

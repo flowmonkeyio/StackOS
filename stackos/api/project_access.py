@@ -55,11 +55,23 @@ def bind_user_session(
     settings: Settings,
 ) -> ExecutionContext | None:
     """Attach the request's verified ``ExecutionContext`` onto ``session``."""
+    from stackos.auth import webhook_provider_for_path
+
     session, _existing = resolve_session_and_context(session_or_ctx)
     principal = getattr(request.state, "principal", None)
+    existing_ctx = getattr(request.state, "execution_context", None)
+    auth_scope = getattr(request.state, "auth_scope", None)
+    is_public_or_webhook = (
+        (
+            isinstance(existing_ctx, ExecutionContext)
+            and existing_ctx.actor.kind in {"public_auth", "webhook_ingress"}
+        )
+        or auth_scope == "public-auth"
+        or webhook_provider_for_path(request.url.path) is not None
+    )
     if settings.process_role == "server":
         session.info["server_environment_id"] = settings.environment_id
-    if settings.process_role != "server" or principal is not None:
+    if settings.process_role != "server" or principal is not None or is_public_or_webhook:
         from stackos.api.deps import build_request_execution_context
 
         return build_request_execution_context(request, session=session, settings=settings)
@@ -72,8 +84,11 @@ def bind_user_session(
     return None
 
 
-def authorize_request(session: Session, request: Request, settings: Settings) -> None:
-    bind_user_session(session, request, settings)
+def authorize_request(
+    session_or_ctx: Session | ExecutionContext, request: Request, settings: Settings
+) -> None:
+    bound_ctx = bind_user_session(session_or_ctx, request, settings)
+    target: Session | ExecutionContext = bound_ctx if bound_ctx is not None else session_or_ctx
     path, method = request.url.path, request.method
     if method == "POST" and (op_match := _OPERATION_CALL.fullmatch(path)) is not None:
         from stackos.api.deps import get_operation_registry
@@ -97,7 +112,7 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         return  # Each poll rechecks login and scopes events/usage to owned projects.
     if method == "POST" and (upload_match := _FILE_UPLOAD.fullmatch(path)) is not None:
         try:
-            authorize_project_refs(session, upload_match.groupdict())
+            authorize_project_refs(target, upload_match.groupdict())
         except RepositoryError as exc:
             raise HTTPException(exc.http_status, {"code": "project_access_denied"}) from None
         return
@@ -125,13 +140,17 @@ def authorize_request(session: Session, request: Request, settings: Settings) ->
         if catalog_match is not None and "project_id" not in request.query_params:
             raise HTTPException(403, {"code": "project_access_denied"})
         values.update({key: value for key, value in match.groupdict().items() if value is not None})
-        authorize_project_refs(session, values)
+        authorize_project_refs(target, values)
     except RepositoryError as exc:
         raise HTTPException(exc.http_status, {"code": "project_access_denied"}) from None
 
 
 async def authorize_stream_poll(
-    session: Session, request: Request, project_id: int | None, *, project_ids: Iterable[int] = ()
+    session_or_ctx: Session | ExecutionContext,
+    request: Request,
+    project_id: int | None,
+    *,
+    project_ids: Iterable[int] = (),
 ) -> bool:
     """Recheck current session, provider revocation, and owner before each poll."""
     settings = request.app.state.settings
@@ -140,9 +159,10 @@ async def authorize_stream_poll(
     from stackos.auth import ServerAuth
     from stackos.repositories.user_sessions import UserSessionRepository
 
-    bind_user_session(session, request, settings)
+    bound_ctx = bind_user_session(session_or_ctx, request, settings)
+    target: Session | ExecutionContext = bound_ctx if bound_ctx is not None else session_or_ctx
     try:
-        row = UserSessionRepository(session).get_by_digest(request.state.user_session_digest)
+        row = UserSessionRepository(target).get_by_digest(request.state.user_session_digest)
         if row is None or row.expires_at <= time.time() or row.recovery:
             return False
         principal = request.state.principal
@@ -152,14 +172,14 @@ async def authorize_stream_poll(
             or row.server_origin != settings.server_url
         ):
             return False
-        auth = ServerAuth(settings, session)
+        auth = ServerAuth(settings, target)
         if await auth.principal(auth.tokens(row)["access_token"]) != principal:
             return False
         required = set(project_ids)
         if project_id is not None:
             required.add(project_id)
         for required_id in required:
-            require_project(session, required_id)
+            require_project(target, required_id)
         return True
     except (HTTPException, RepositoryError):
         return False

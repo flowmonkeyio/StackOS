@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from sqlmodel import Session
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.pagination import (
     PageResponse,
     PaginationParams,
@@ -13,6 +12,7 @@ from stackos.api.pagination import (
     pagination_params,
 )
 from stackos.db.models import RunPlanStatus
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.run_plans import (
     RunPlanOut,
     RunPlanRepository,
@@ -33,11 +33,11 @@ async def list_run_plans(
     run_id: int | None = None,
     status: RunPlanStatus | None = None,
     template_key: str | None = None,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[RunPlanSummaryOut]:
     """Cursor-paginated run-plan list scoped to a project."""
     return page_response(
-        RunPlanRepository(session).list(
+        RunPlanRepository(ctx).list(
             project_id=project_id,
             run_id=run_id,
             status=status,
@@ -51,10 +51,10 @@ async def list_run_plans(
 @run_plan_router.get("/{run_plan_id}", response_model=RunPlanOut)
 async def get_run_plan(
     run_plan_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> RunPlanOut:
     """Fetch one run plan with concrete steps and approval gates."""
-    return RunPlanRepository(session).get(run_plan_id)
+    return RunPlanRepository(ctx).get(run_plan_id)
 
 
 __all__ = ["project_router", "run_plan_router"]

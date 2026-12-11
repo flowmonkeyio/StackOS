@@ -12,11 +12,16 @@ from sqlmodel import Session, col, select
 from stackos.db.model_runtime import LocalRuntimeConnection
 from stackos.db.models import Project, TrackerTask
 from stackos.delivery._seam import facade_module, resolve_seam
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import (
+    ExecutionContext,
+    current_execution_context,
+    resolve_session_and_context,
+)
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.result import AgentRunResult
 from stackos.host_mcp.service import ActiveInvocation, run_agent
 from stackos.local_runtime.exchange import InvocationExchange, InvocationHandoff, NativeLaunch
+from stackos.logging import request_id_var
 from stackos.repositories.base import ConflictError
 from stackos.repositories.project_access import (
     project_owner_filter,
@@ -27,11 +32,12 @@ from stackos.repositories.tracker import TrackerRepository
 
 
 def connection_execution_state(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     connection: LocalRuntimeConnection,
     exchange: InvocationExchange,
 ) -> dict[str, Any]:
     """Join transport and durable uncertainty at one publication/retirement boundary."""
+    session, _ctx = resolve_session_and_context(session_or_ctx)
     # Publication persists its marker before offering the handoff. Readers must
     # not join either half of that transition to a different exchange snapshot.
     # Keep the existing order: managed_launch_lock, then exchange._lock.
@@ -103,7 +109,7 @@ def mark_interrupted_connected_deliveries(session_or_ctx: Session | ExecutionCon
 
 
 def reconcile_connected_delivery(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     connection: LocalRuntimeConnection,
     exchange: InvocationExchange,
     *,
@@ -113,10 +119,12 @@ def reconcile_connected_delivery(
     outcome_note: str,
 ) -> dict[str, Any]:
     """Owner-attested release of an admission fence, never ticket acceptance."""
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     td = facade_module()
     lock = resolve_seam(managed_launch_lock, "managed_launch_lock")
     with lock:
-        repo = TrackerRepository(session)
+        repo = TrackerRepository(target)
         task = td._task(repo, connection.project_id, task_key)
         state = (task.metadata_json or {}).get("delivery", {})
         if (
@@ -172,18 +180,28 @@ def run_connected_agent(
         project_id = scope.project_id
         task_key = scope.task_key
         with session_factory() as session:
-            connection = LocalRuntimeConnectionRepository(session).owned(project_id, connection_id)
+            _, conn_ctx = resolve_session_and_context(session)
+            connection = LocalRuntimeConnectionRepository(
+                conn_ctx if conn_ctx is not None else session
+            ).owned(project_id, connection_id)
             session.expunge(connection)
 
         def before_offer() -> None:
             with session_factory() as session:
+                _, offer_ctx = resolve_session_and_context(session)
                 td._update_delivery(
-                    TrackerRepository(session),
+                    TrackerRepository(offer_ctx if offer_ctx is not None else session),
                     project_id,
                     task_key,
                     uncertain_invocation=call.invocation_id,
                 )
 
+        active_ctx = current_execution_context()
+        trace_id = (
+            (active_ctx.trace_id if active_ctx is not None else None)
+            or (conn_ctx.trace_id if conn_ctx is not None else None)
+            or request_id_var.get()
+        )
         return exchange.invoke(
             connection,
             call,
@@ -202,6 +220,7 @@ def run_connected_agent(
             launch_allowed=kwargs["launch_allowed"],
             before_offer=before_offer,
             on_offer=lambda handoff: handoffs.append((connection, call, handoff)),
+            trace_id=trace_id,
         )
 
     result: AgentRunResult = agent_runner(

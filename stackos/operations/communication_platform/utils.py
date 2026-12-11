@@ -10,6 +10,7 @@ from sqlmodel import Session, col, select
 
 from stackos.communications import communication_profile_binding_summary, communication_profile_ref
 from stackos.db.models import Plugin, Resource, ResourceRecord
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ValidationError
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.resources import ResourceRepository
@@ -30,7 +31,7 @@ def _utcnow_iso() -> str:
     return datetime.now(tz=UTC).isoformat()
 
 
-def _require_project(session: Session, project_id: int) -> None:
+def _require_project(session: Session | ExecutionContext, project_id: int) -> None:
     ProjectRepository(session).get(project_id)
 
 
@@ -92,17 +93,19 @@ def _membership_ref(surface_ref: str, member_ref: str) -> str:
 
 
 def _record_by_resource_external_id(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     resource_key: str,
     external_id: str,
 ) -> ResourceRecord | None:
-    ResourceRepository(session).list_resources(
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ResourceRepository(target).list_resources(
         plugin_slug="communications",
         project_id=project_id,
     )
-    return session.exec(
+    return raw_session.exec(
         select(ResourceRecord)
         .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
         .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
@@ -116,14 +119,16 @@ def _record_by_resource_external_id(
 
 
 def _resource_records(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     resource_key: str,
 ) -> list[ResourceRecord]:
-    ResourceRepository(session).list_resources(plugin_slug="communications", project_id=project_id)
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ResourceRepository(target).list_resources(plugin_slug="communications", project_id=project_id)
     return list(
-        session.exec(
+        raw_session.exec(
             select(ResourceRecord)
             .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
             .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
@@ -138,7 +143,7 @@ def _resource_records(
 
 
 def _surface_profile_ref(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     provider_key: str,
@@ -203,7 +208,7 @@ def _surface_profile_ref(
 
 
 def _communication_profile_out(
-    session: Session,
+    session: Session | ExecutionContext,
     record_id: int | None,
     project_id: int,
     data: dict[str, Any],
@@ -403,7 +408,7 @@ def _default_action_ref(provider_key: str) -> str | None:
 
 
 def _target_action_defaults(
-    session: Session,
+    session: Session | ExecutionContext,
     target: CommunicationTargetOut,
 ) -> dict[str, Any]:
     defaults = dict(target.action_input_defaults or {})

@@ -16,6 +16,7 @@ from stackos.db.models import (
     MetricSnapshot,
     ProjectEvent,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import Envelope
 
 from .schema import (
@@ -35,6 +36,11 @@ class ContextRepositorySupport:
     """Method signatures mixins rely on; concrete behavior lives in one mixin."""
 
     _s: Session
+    _ctx: ExecutionContext | None
+
+    @property
+    def _target(self) -> ExecutionContext | Session:
+        return self._ctx if self._ctx is not None else self._s
 
     def _require_project(self, project_id: int) -> None:
         raise NotImplementedError

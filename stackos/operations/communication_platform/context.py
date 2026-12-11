@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ResourceRepository
@@ -21,7 +21,7 @@ async def communication_context_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CommunicationContextQueryOut:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     if inp.limit < 1 or inp.limit > 100:
         raise ValidationError("limit must be between 1 and 100")
     unsupported = sorted(set(inp.fields) - _CONTEXT_ALLOWED_FIELDS)
@@ -33,7 +33,7 @@ async def communication_context_query(
                 "allowed_fields": sorted(_CONTEXT_ALLOWED_FIELDS),
             },
         )
-    records = ResourceRepository(ctx.session).query_records(
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-message",

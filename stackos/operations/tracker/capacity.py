@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from stackos import task_delivery
 from stackos.host_mcp.agent_execution import managed_launch_lock
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations.spec import (
@@ -80,7 +80,7 @@ def _runtime(inp, ctx):
 async def read_capacity(inp: DeliveryCapacityInput, ctx: MCPContext, _emitter):
     scheduler, _ = _runtime(inp, ctx)
     value = await run_in_threadpool(
-        task_delivery.delivery_capacity, ctx.session, scheduler, inp.project_id
+        task_delivery.delivery_capacity, context_target(ctx), scheduler, inp.project_id
     )
     return DeliveryCapacityOut.model_validate(value)
 
@@ -92,7 +92,7 @@ async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter)
         with managed_launch_lock:
             try:
                 changed = save_limits(
-                    ctx.session,
+                    context_target(ctx),
                     {item.project_id: item.max_concurrent_tasks for item in inp.updates},
                 )
             except SQLAlchemyError as error:
@@ -113,7 +113,7 @@ async def set_capacity(inp: SetDeliveryCapacityInput, ctx: MCPContext, _emitter)
                 error_type=type(exc).__name__,
             )
         return DeliveryCapacityOut.model_validate(
-            task_delivery.delivery_capacity(ctx.session, scheduler)
+            task_delivery.delivery_capacity(context_target(ctx), scheduler)
         )
 
     return WriteEnvelope(data=await run_in_threadpool(save))

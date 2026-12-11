@@ -33,6 +33,7 @@ from stackos.backups.filesystem import (
 from stackos.backups.limits import MAX_EXPANDED_BYTES, MAX_MEMBERS
 from stackos.backups.models import BackupError
 from stackos.config import Settings
+from stackos.execution_context import resolve_session_and_context
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.plugins import PluginRepository
@@ -165,15 +166,20 @@ def _publish_directory(source: Path, target: Path) -> None:
 class FinanceConsole:
     """Resolve the project's single JSON store; never accept a caller's path."""
 
-    def __init__(self, session, settings: Settings):
-        self.session, self.settings = session, settings
+    def __init__(self, session_or_ctx, settings: Settings):
+        self.session, self._ctx = resolve_session_and_context(session_or_ctx)
+        self.settings = settings
         self.config_dir = settings.data_dir / "plugin-state" / "finance"
         self.config_path = self.config_dir / "access.json"  # Legacy migration input only.
 
+    @property
+    def _target(self):
+        return self._ctx if self._ctx is not None else self.session
+
     def _project(self, project_id: int):
-        ProjectRepository(self.session).require_available(project_id)
-        project = ProjectRepository(self.session).get(project_id)
-        plugin = PluginRepository(self.session).get_plugin("finance", project_id=project_id)
+        ProjectRepository(self._target).require_available(project_id)
+        project = ProjectRepository(self._target).get(project_id)
+        plugin = PluginRepository(self._target).get_plugin("finance", project_id=project_id)
         if plugin.enabled_for_project is not True:
             _deny("plugin_not_enabled")
         return project
@@ -909,7 +915,7 @@ class FinanceConsole:
                 _error("analysis_request_required")
             from stackos.repositories.agent_requests import AgentRequestRepository
 
-            request = AgentRequestRepository(self.session).get(
+            request = AgentRequestRepository(self._target).get(
                 project_id=inp.project_id, request_id=inp.analysis_request_id
             )
             if request.project_id != inp.project_id:

@@ -6,9 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
-from sqlmodel import Session
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
+from stackos.execution_context import ExecutionContext
 from stackos.mcp.contract import WriteEnvelope
 from stackos.workflows.template_loader import (
     LoadedWorkflowTemplate,
@@ -47,10 +47,10 @@ async def list_workflow_templates(
     project_id: int,
     plugin_slug: str | None = Query(default=None),
     include_shadowed: bool = Query(default=False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WorkflowTemplateListOut:
     """List effective reusable workflow templates for a project."""
-    return WorkflowTemplateLoader(session).list_templates(
+    return WorkflowTemplateLoader(ctx).list_templates(
         project_id=project_id,
         plugin_slug=plugin_slug,
         include_shadowed=include_shadowed,
@@ -63,10 +63,10 @@ async def describe_workflow_template(
     template_key: str,
     plugin_slug: str | None = Query(default=None),
     source: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> LoadedWorkflowTemplate:
     """Describe one reusable workflow template without creating a run."""
-    return WorkflowTemplateLoader(session).describe_template(
+    return WorkflowTemplateLoader(ctx).describe_template(
         key=template_key,
         project_id=project_id,
         plugin_slug=plugin_slug,
@@ -80,10 +80,10 @@ async def describe_workflow_template(
 )
 async def list_workflow_template_extensions(
     project_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WorkflowTemplateExtensionListOut:
     """List project workflow configuration extensions."""
-    return WorkflowTemplateLoader(session).list_extensions(project_id=project_id)
+    return WorkflowTemplateLoader(ctx).list_extensions(project_id=project_id)
 
 
 @router.get(
@@ -94,10 +94,10 @@ async def get_workflow_template_extension(
     project_id: int,
     template_key: str,
     include_disabled: bool = Query(default=True),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WorkflowTemplateExtensionOut | None:
     """Get the project workflow extension for one template."""
-    return WorkflowTemplateLoader(session).get_extension(
+    return WorkflowTemplateLoader(ctx).get_extension(
         project_id=project_id,
         workflow_key=template_key,
         include_disabled=include_disabled,
@@ -112,11 +112,11 @@ async def validate_workflow_template_extension(
     project_id: int,
     template_key: str,
     body: WorkflowTemplateExtensionBody,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WorkflowTemplateExtensionValidationOut:
     """Validate a project workflow extension without saving it."""
     provided = body.model_fields_set
-    return WorkflowTemplateLoader(session).validate_extension(
+    return WorkflowTemplateLoader(ctx).validate_extension(
         project_id=project_id,
         workflow_key=template_key,
         enabled=body.enabled if "enabled" in provided else None,
@@ -152,11 +152,11 @@ async def upsert_workflow_template_extension(
     project_id: int,
     template_key: str,
     body: WorkflowTemplateExtensionBody,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteEnvelope[WorkflowTemplateExtensionUpsertOut]:
     """Save project workflow configuration for one template."""
     provided = body.model_fields_set
-    env = WorkflowTemplateLoader(session).upsert_extension(
+    env = WorkflowTemplateLoader(ctx).upsert_extension(
         project_id=project_id,
         workflow_key=template_key,
         enabled=body.enabled if "enabled" in provided else None,
@@ -196,10 +196,10 @@ async def upsert_workflow_template_extension(
 async def delete_workflow_template_extension(
     project_id: int,
     template_key: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteEnvelope[WorkflowTemplateExtensionDeleteOut]:
     """Delete project workflow configuration for one template."""
-    env = WorkflowTemplateLoader(session).delete_extension(
+    env = WorkflowTemplateLoader(ctx).delete_extension(
         project_id=project_id,
         workflow_key=template_key,
     )

@@ -12,7 +12,7 @@ from typing import Any, cast
 from pydantic import ConfigDict, Field
 
 from stackos.config import get_settings
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -226,7 +226,7 @@ class WorkspaceStartSessionInput(MCPInput):
 async def _workspace_resolve(
     inp: WorkspaceResolveInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WorkspaceResolutionOut:
-    resolved = WorkspaceRepository(ctx.session).resolve(
+    resolved = WorkspaceRepository(context_target(ctx)).resolve(
         repo_fingerprint=inp.repo_fingerprint,
         git_remote_url=inp.git_remote_url,
         cwd=inp.cwd,
@@ -238,7 +238,7 @@ async def _workspace_resolve(
 async def _workspace_connect(
     inp: WorkspaceConnectInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBindingOut]:
-    repo = WorkspaceRepository(ctx.session)
+    repo = WorkspaceRepository(context_target(ctx))
     project_identifier_present = any(
         (inp.project_id is not None, inp.project_slug, inp.project_name)
     )
@@ -252,7 +252,7 @@ async def _workspace_connect(
         project_id = resolved.project_id
         workspace_alias = inp.workspace_alias
     else:
-        project = ProjectRepository(ctx.session).resolve_identifier(
+        project = ProjectRepository(context_target(ctx)).resolve_identifier(
             project_id=inp.project_id,
             project_slug=inp.project_slug,
             project_name=inp.project_name,
@@ -280,7 +280,7 @@ async def _workspace_connect(
 async def _workspace_bootstrap(
     inp: WorkspaceBootstrapInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBootstrapOut]:
-    env = WorkspaceRepository(ctx.session).bootstrap(
+    env = WorkspaceRepository(context_target(ctx)).bootstrap(
         repo_fingerprint=inp.repo_fingerprint,
         workspace_alias=inp.workspace_alias,
         git_remote_url=inp.git_remote_url,
@@ -307,13 +307,13 @@ async def _workspace_bootstrap(
 async def _workspace_list_bindings(
     inp: WorkspaceListBindingsInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> list[WorkspaceBindingOut]:
-    return WorkspaceRepository(ctx.session).list_bindings(project_id=inp.project_id)
+    return WorkspaceRepository(context_target(ctx)).list_bindings(project_id=inp.project_id)
 
 
 async def _workspace_update_profile(
     inp: WorkspaceUpdateProfileInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[WorkspaceBindingOut]:
-    env = WorkspaceRepository(ctx.session).update_profile(
+    env = WorkspaceRepository(context_target(ctx)).update_profile(
         inp.binding_id,
         project_id=inp.project_id,
         framework=inp.framework,
@@ -327,7 +327,7 @@ async def _workspace_update_profile(
 async def _workspace_start_session(
     inp: WorkspaceStartSessionInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> WriteEnvelope[AgentSessionOut]:
-    env = WorkspaceRepository(ctx.session).start_session(
+    env = WorkspaceRepository(context_target(ctx)).start_session(
         runtime=inp.runtime,
         cwd=inp.cwd,
         repo_fingerprint=inp.repo_fingerprint,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Literal, NoReturn
 
 import httpx
@@ -11,6 +11,8 @@ from fastapi import FastAPI, HTTPException, Request
 from starlette.responses import JSONResponse, Response
 
 from stackos.config import Settings
+from stackos.execution_context import normalize_trace_id
+from stackos.local_runtime.connection import LocalConnectionStore
 from stackos.local_runtime.server_session import (
     CONTENT_PATH,
     SCHEDULE_PATHS,
@@ -45,14 +47,93 @@ def _require_single_csrf(request: Request) -> None:
         raise HTTPException(401, {"code": "session_invalid_sign_in_required"})
 
 
-def _inbound_correlation_id(request: Request) -> str | None:
-    csrf = request.headers.get("x-csrf-token")
+def _cookie_secret_tokens(raw_cookie: str) -> list[str]:
+    tokens: list[str] = []
+    if raw_cookie:
+        tokens.append(raw_cookie)
+    for segment in raw_cookie.split(";"):
+        part = segment.strip()
+        if not part:
+            continue
+        tokens.append(part)
+        _, sep, cookie_val = part.partition("=")
+        if sep:
+            cleaned = cookie_val.strip()
+            if cleaned:
+                tokens.append(cleaned)
+    return tokens
+
+
+def _inbound_correlation_id(
+    request: Request,
+    *,
+    settings: Settings | None = None,
+    extra_secrets: Iterable[str] = (),
+) -> str | None:
+    candidates: list[str] = []
     for header_name in ("x-trace-id", "x-request-id"):
         values = request.headers.getlist(header_name)
-        if len(values) != 1:
-            continue
-        candidate = values[0]
-        if is_safe_request_id(candidate) and (not csrf or csrf not in candidate):
+        if len(values) == 1 and is_safe_request_id(values[0]):
+            candidates.append(values[0])
+    if not candidates:
+        return None
+
+    secrets: list[str] = []
+    for value in request.headers.getlist("x-csrf-token"):
+        if value:
+            secrets.append(value)
+        stripped = value.strip()
+        if stripped:
+            secrets.append(stripped)
+    for value in request.headers.getlist("authorization"):
+        if value:
+            secrets.append(value)
+        stripped = value.strip()
+        if stripped:
+            secrets.append(stripped)
+        scheme_token = value.partition(" ")[2].strip()
+        if scheme_token:
+            secrets.append(scheme_token)
+    for value in request.headers.getlist("cookie"):
+        secrets.extend(_cookie_secret_tokens(value))
+
+    scope = getattr(request, "scope", None)
+    app = scope.get("app") if isinstance(scope, dict) else getattr(request, "app", None)
+    app_state = getattr(app, "state", None)
+    if app_state is not None:
+        for attr in ("token", "ui_token"):
+            token_val = getattr(app_state, attr, None)
+            if isinstance(token_val, str) and token_val:
+                secrets.append(token_val)
+
+    active_settings = settings or (
+        getattr(app_state, "settings", None) if app_state is not None else None
+    )
+    if isinstance(active_settings, Settings):
+        try:
+            for binding in LocalConnectionStore(active_settings.state_dir).load_all():
+                cred = binding.credential.get_secret_value()
+                if cred:
+                    secrets.append(cred)
+        except Exception:
+            pass
+        try:
+            saved = ServerSession(active_settings).snapshot()
+            if saved is not None:
+                secrets.extend(_cookie_secret_tokens(saved.cookie.get_secret_value()))
+                saved_csrf = saved.csrf_token.get_secret_value()
+                if saved_csrf:
+                    secrets.append(saved_csrf)
+        except Exception:
+            pass
+
+    for extra in extra_secrets:
+        if isinstance(extra, str) and extra:
+            secrets.append(extra)
+
+    filtered_secrets = [sec for sec in dict.fromkeys(secrets) if sec]
+    for candidate in candidates:
+        if not any(sec in candidate for sec in filtered_secrets):
             return candidate
     return None
 
@@ -136,14 +217,16 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
                 return denied(403, "caller_credentials_denied")
             if request.url.path != "/api/v1/projects" and request.url.query:
                 return denied(400, "query_not_available")
-        inbound_id = _inbound_correlation_id(request)
-        token = request_id_var.set(inbound_id) if inbound_id is not None else None
+        trace_id = normalize_trace_id(_inbound_correlation_id(request, settings=settings))
+        token = request_id_var.set(trace_id)
         try:
             response = await call_next(request)
         finally:
-            if token is not None:
-                request_id_var.reset(token)
+            request_id_var.reset(token)
         response.headers.update(headers)
+        if not getattr(request.state, "catalogue_omit_request_id", False):
+            response.headers.setdefault("X-Request-Id", trace_id)
+        response.headers.setdefault("X-Trace-Id", trace_id)
         return response
 
     def invoke(
@@ -185,6 +268,8 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             )
         except SessionFailure as exc:
             if exc.body is not None:
+                if not exc.request_id:
+                    request.state.catalogue_omit_request_id = True
                 return JSONResponse(
                     exc.body,
                     status_code=exc.status,
@@ -339,6 +424,8 @@ def mount_catalogue(app: FastAPI, settings: Settings) -> None:
             )
         except SessionFailure as exc:
             if exc.body is not None:
+                if not exc.request_id:
+                    request.state.catalogue_omit_request_id = True
                 return JSONResponse(
                     exc.body,
                     status_code=exc.status,

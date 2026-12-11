@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from stackos.mcp.context import context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.operations.spec import (
@@ -94,7 +95,7 @@ async def upgrade_status(inp, ctx, _emitter):
     _authorize(inp, ctx)
     runtime = upgrade_runtime(ctx.extras["scheduler"])
     return _runtime_result(
-        ManagedUpgradeRepository(ctx.session).status(
+        ManagedUpgradeRepository(context_target(ctx)).status(
             inp.upgrade_id, daemon_generation=runtime["daemon_generation"]
         ),
         ctx,

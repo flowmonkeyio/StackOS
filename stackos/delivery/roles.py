@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from stackos.delivery._seam import facade_module, resolve_seam
 from stackos.delivery.worktree import baseline, worktree_snapshot
+from stackos.execution_context import ExecutionContext
 from stackos.host_mcp.project_agents import ProjectAgentError, ProjectAgentService
 from stackos.host_mcp.result import AgentSandbox
 from stackos.host_mcp.service import (
@@ -607,7 +608,7 @@ def assignment_occurrence(
 
 
 def project_agent_source(
-    session: Session,
+    session: Session | ExecutionContext,
     project_id: int,
     directory: Path,
     ref: Any,
@@ -788,7 +789,7 @@ def invalid_agent_role_detail(role: str) -> str:
 
 
 def resolve_delivery_settings(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     project_dir: str | None,

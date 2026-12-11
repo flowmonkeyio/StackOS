@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -23,8 +24,14 @@ from stackos.delivery.worktree import (
     retain_mcp_config,
     worktree_snapshot,
 )
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    current_execution_context,
+    resolve_session_and_context,
+)
 from stackos.host_mcp.agent_execution import ManagedProcessControl, managed_launch_lock
-from stackos.logging import get_logger
+from stackos.logging import get_logger, request_id_var
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
 from stackos.repositories.project_access import (
@@ -42,13 +49,22 @@ def bound_session_factory(
     base_factory: Callable[[], Session],
     principal: Any,
     server_environment_id: str | None,
+    *,
+    trace_id: str | None = None,
+    project_id: int | None = None,
 ) -> Callable[[], Session]:
-    """Wrap ``base_factory`` so background worker sessions carry verified owner scope."""
-    if principal is None and server_environment_id is None:
-        return base_factory
+    """Wrap ``base_factory`` so background worker sessions carry verified owner/trace scope."""
+    active_ctx = current_execution_context()
+    captured_trace_id = (
+        trace_id
+        or (active_ctx.trace_id if active_ctx is not None else None)
+        or request_id_var.get()
+    )
 
     def factory() -> Session:
-        from stackos.execution_context import ExecutionContext
+        from sqlalchemy.exc import UnboundExecutionError
+
+        from stackos.db.connection import engine_server_environment_id
 
         bound = base_factory()
         if principal is not None:
@@ -56,10 +72,25 @@ def bound_session_factory(
             ExecutionContext.for_verified_user(
                 user_id=principal.user_id,
                 environment_id=env_id,
+                trace_id=captured_trace_id,
                 surface="worker",
+                project_id=project_id,
             ).with_session(bound)
         elif server_environment_id is not None:
             bound.info["server_environment_id"] = server_environment_id
+        else:
+            try:
+                bind = bound.get_bind()
+            except UnboundExecutionError:
+                bind = None
+            if engine_server_environment_id(bind) is None and not bound.info.get(
+                "server_environment_id"
+            ):
+                ExecutionContext.for_standalone(
+                    trace_id=captured_trace_id,
+                    surface="worker",
+                    project_id=project_id,
+                ).with_session(bound)
         return bound
 
     return factory
@@ -120,7 +151,7 @@ def retain_reservation(previous: dict[str, Any], admission_id_value: str) -> Non
 
 
 def queue_delivery(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     repo: TrackerRepository,
     project_id: int,
     task_key: str,
@@ -129,6 +160,8 @@ def queue_delivery(
     """Reserve a directory in the existing snapshot before scheduling its task job."""
     from stackos.repositories.projects import ProjectRepository
 
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     td = facade_module()
     if session.new or session.dirty or session.deleted:
         raise ValidationError("Task delivery handoff requires a clean repository transaction")
@@ -138,8 +171,8 @@ def queue_delivery(
         resolve_seam(
             lock_delivery_admission, "_lock_delivery_admission", "lock_delivery_admission"
         )(session)
-        ManagedUpgradeRepository(session).require_unfenced()
-        ProjectRepository(session).require_available(project_id)
+        ManagedUpgradeRepository(target).require_unfenced()
+        ProjectRepository(target).require_available(project_id)
         session.expire_all()
         task = td._task(repo, project_id, task_key)
         previous = (task.metadata_json or {}).get("delivery", {})
@@ -247,15 +280,17 @@ def queue_delivery(
 
 
 def continue_delivery_task(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     task: TrackerTask,
     scheduler: BaseScheduler,
     *,
     event: str,
 ) -> None:
     """Rebind one explicitly admitted cursor, using the existing checkpoint rules."""
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     td = facade_module()
-    repo = TrackerRepository(session)
+    repo = TrackerRepository(target)
     metadata_root = task.metadata_json or {}
     state = deepcopy(metadata_root["delivery"])
     intent = deepcopy(state.get("continuation_intent"))
@@ -412,9 +447,13 @@ def continue_delivery(*, session_factory: Callable[[], Session], scheduler: Base
     continue_task_fn = resolve_seam(
         continue_delivery_task, "_continue_delivery_task", "continue_delivery_task"
     )
-    with lock, session_factory() as session:
+    with lock, session_factory() as session, ExitStack() as stack:
+        _, sess_ctx = resolve_session_and_context(session)
+        target: Session | ExecutionContext = sess_ctx if sess_ctx is not None else session
+        if sess_ctx is not None:
+            stack.enter_context(bind_execution_context(sess_ctx))
         lock_admission(session)
-        if ManagedUpgradeRepository(session).active():
+        if ManagedUpgradeRepository(target).active():
             return
         generation = admission_id_fn(scheduler)
         tasks = session.exec(
@@ -433,7 +472,7 @@ def continue_delivery(*, session_factory: Callable[[], Session], scheduler: Base
             .order_by(col(TrackerTask.id))
         ).all()
         for task in tasks:
-            continue_task_fn(session, task, scheduler, event="daemon_start")
+            continue_task_fn(target, task, scheduler, event="daemon_start")
     drain_requester = resolve_seam(
         request_delivery_drain, "_request_delivery_drain", "request_delivery_drain"
     )
@@ -441,18 +480,22 @@ def continue_delivery(*, session_factory: Callable[[], Session], scheduler: Base
 
 
 def delivery_capacity(
-    session: Session, scheduler: BaseScheduler, project_id: int | None = None
+    session_or_ctx: Session | ExecutionContext,
+    scheduler: BaseScheduler,
+    project_id: int | None = None,
 ) -> dict[str, Any]:
     """One consolidated scalar read for all projects, or the selected project."""
     from stackos.repositories.project_setup import ProjectSetupRepository
 
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     lock = resolve_seam(managed_launch_lock, "managed_launch_lock")
     admission_id_fn = resolve_seam(admission_id, "_admission_id", "admission_id")
     with lock:
         identity = admission_id_fn(scheduler)
-        principal = user_principal(session)
+        principal = user_principal(target)
         if principal is not None and project_id is not None:
-            require_project(session, project_id)
+            require_project(target, project_id)
         query = (
             select(
                 Project.id,
@@ -466,7 +509,7 @@ def delivery_capacity(
             .order_by(col(Project.id))
         )
         if principal is not None:
-            query = query.where(project_owner_filter(session))
+            query = query.where(project_owner_filter(target))
         if project_id is not None:
             query = query.where(Project.id == project_id)
         projects = session.execute(query).all()
@@ -513,7 +556,7 @@ def delivery_capacity(
             }
         # The existing setup owner validates only live ownership scalars, once.
         # Reserved callbacks from a previous daemon remain fenced until retired.
-        for state in ProjectSetupRepository(session).managed_admissions(project_id=project_id):
+        for state in ProjectSetupRepository(target).managed_admissions(project_id=project_id):
             if principal is not None and state.project_id not in owned_project_id_set:
                 continue
             totals = counts.setdefault(state.project_id, [0, 0])
@@ -555,14 +598,18 @@ def reserve_delivery(
     )
     admission_id_fn = resolve_seam(admission_id, "_admission_id", "admission_id")
     capacity_fn = resolve_seam(delivery_capacity, "delivery_capacity")
-    with lock, session_factory() as session:
+    with lock, session_factory() as session, ExitStack() as stack:
+        _, sess_ctx = resolve_session_and_context(session)
+        target: Session | ExecutionContext = sess_ctx if sess_ctx is not None else session
+        if sess_ctx is not None:
+            stack.enter_context(bind_execution_context(sess_ctx))
         lock_admission(session)
-        if ManagedUpgradeRepository(session).active():
+        if ManagedUpgradeRepository(target).active():
             return None
         identity = admission_id_fn(scheduler)
-        capacities = {row["project_id"]: row for row in capacity_fn(session, scheduler)["projects"]}
-        principal = user_principal(session)
-        sys_env = system_environment_id(session)
+        capacities = {row["project_id"]: row for row in capacity_fn(target, scheduler)["projects"]}
+        principal = user_principal(target)
+        sys_env = system_environment_id(target)
         query = (
             select(TrackerTask)
             .where(
@@ -573,10 +620,10 @@ def reserve_delivery(
         )
         if principal is not None or sys_env is not None:
             query = query.join(Project, col(Project.id) == col(TrackerTask.project_id)).where(
-                project_owner_filter(session)
+                project_owner_filter(target)
             )
         tasks = session.exec(query).all()
-        repo = TrackerRepository(session)
+        repo = TrackerRepository(target)
         for task in tasks:
             capacity = capacities[task.project_id]
             if capacity["running_count"] >= capacity["configured_limit"]:
@@ -595,9 +642,7 @@ def reserve_delivery(
             if state.get("slot_reserved"):
                 continue
             try:
-                project = ProjectRepository(session).require_available(
-                    task.project_id, reserve=True
-                )
+                project = ProjectRepository(target).require_available(task.project_id, reserve=True)
             except (NotFoundError, ConflictError):
                 td._update_delivery(
                     repo, task.project_id, task.key, status="stopped", reason="Project unavailable."
@@ -648,67 +693,118 @@ def drain_delivery(*, session_factory: Callable[[], Session], scheduler: BaseSch
         return
     while reserved := reserve_fn(session_factory, scheduler):
         project_id, task_key, state, owner_principal = reserved
-        job_session_factory = (
-            bound_factory_fn(session_factory, owner_principal, owner_principal.environment_id)
-            if owner_principal is not None
-            else session_factory
-        )
-        run_delivery_fn = resolve_seam(td.run_delivery, "run_delivery")
-        # Keep registration outside managed_launch_lock. Abort must be able to
-        # fence a callback even while scheduler registration is blocked.
-        try:
-            scheduler.add_job(
-                run_delivery_fn,
-                trigger="date",
-                id=state["job_ref"],
-                jobstore="memory",
-                executor=task_executor(scheduler, project_id),
-                kwargs={
-                    "session_factory": job_session_factory,
-                    "project_id": project_id,
-                    "task_key": task_key,
-                    "handoff_id": state["handoff_id"],
-                    "scheduler": scheduler,
-                    **(
-                        {"local_invocations": scheduler.local_invocations}
-                        if state.get("connection_id")
-                        else {}
-                    ),
-                },
-            )
-        except Exception as error:
-            with lock, session_factory() as session:
-                repo = TrackerRepository(session)
-                task = td._task(repo, project_id, task_key)
-                if td._delivery_active(task, state["handoff_id"]):
-                    current = (task.metadata_json or {})["delivery"]
-                    td._update_delivery(
-                        repo,
-                        project_id,
-                        task_key,
-                        # An executor may have dequeued and started the callback
-                        # before add_job raised. It owns its slot until finally.
-                        slot_reserved=current.get("status") == "running",
-                        status="stopped",
-                        reason=str(error),
+        with ExitStack() as drain_stack:
+            active_ctx = current_execution_context()
+            if owner_principal is not None:
+                drain_stack.enter_context(
+                    bind_execution_context(
+                        ExecutionContext.for_verified_user(
+                            user_id=owner_principal.user_id,
+                            environment_id=owner_principal.environment_id,
+                            surface="worker",
+                            project_id=project_id,
+                        )
                     )
-                with suppress(JobLookupError):
-                    scheduler.remove_job(state["job_ref"], jobstore="memory")
-            raise
-        with lock, session_factory() as session:
-            repo = TrackerRepository(session)
-            task = td._task(repo, project_id, task_key)
-            if not td._delivery_active(task, state["handoff_id"]):
-                try:
-                    scheduler.remove_job(state["job_ref"], jobstore="memory")
-                except JobLookupError:
-                    pass  # Dequeued callbacks retain their slot until retirement.
+                )
+            elif (
+                state.get("connection_id")
+                and active_ctx is not None
+                and active_ctx.actor.kind == "verified_user"
+                and active_ctx.project_id in {None, project_id}
+            ):
+                drain_stack.enter_context(
+                    bind_execution_context(
+                        replace(
+                            active_ctx.without_session(),
+                            project_id=project_id,
+                            run_id=None,
+                        )
+                    )
+                )
+            elif not state.get("connection_id"):
+                if (
+                    active_ctx is not None
+                    and active_ctx.actor.kind == "standalone_admin"
+                    and active_ctx.project_id in {None, project_id}
+                ):
+                    drain_ctx = replace(
+                        active_ctx.without_session(),
+                        project_id=project_id,
+                        run_id=None,
+                    )
                 else:
-                    current = (task.metadata_json or {}).get("delivery", {})
-                    if current.get("handoff_id") == state["handoff_id"] and current.get(
-                        "slot_reserved"
-                    ):
-                        td._update_delivery(repo, project_id, task_key, slot_reserved=False)
+                    drain_ctx = ExecutionContext.for_standalone(
+                        surface="worker",
+                        project_id=project_id,
+                    )
+                drain_stack.enter_context(bind_execution_context(drain_ctx))
+            job_session_factory = (
+                bound_factory_fn(
+                    session_factory,
+                    owner_principal,
+                    owner_principal.environment_id,
+                )
+                if owner_principal is not None
+                else session_factory
+            )
+            run_delivery_fn = resolve_seam(td.run_delivery, "run_delivery")
+            # Keep registration outside managed_launch_lock. Abort must be able to
+            # fence a callback even while scheduler registration is blocked.
+            try:
+                scheduler.add_job(
+                    run_delivery_fn,
+                    trigger="date",
+                    id=state["job_ref"],
+                    jobstore="memory",
+                    executor=task_executor(scheduler, project_id),
+                    kwargs={
+                        "session_factory": job_session_factory,
+                        "project_id": project_id,
+                        "task_key": task_key,
+                        "handoff_id": state["handoff_id"],
+                        "scheduler": scheduler,
+                        **(
+                            {"local_invocations": scheduler.local_invocations}
+                            if state.get("connection_id")
+                            else {}
+                        ),
+                    },
+                )
+            except Exception as error:
+                with lock, session_factory() as session:
+                    _, err_ctx = resolve_session_and_context(session)
+                    repo = TrackerRepository(err_ctx if err_ctx is not None else session)
+                    task = td._task(repo, project_id, task_key)
+                    if td._delivery_active(task, state["handoff_id"]):
+                        current = (task.metadata_json or {})["delivery"]
+                        td._update_delivery(
+                            repo,
+                            project_id,
+                            task_key,
+                            # An executor may have dequeued and started the callback
+                            # before add_job raised. It owns its slot until finally.
+                            slot_reserved=current.get("status") == "running",
+                            status="stopped",
+                            reason=str(error),
+                        )
+                    with suppress(JobLookupError):
+                        scheduler.remove_job(state["job_ref"], jobstore="memory")
+                raise
+            with lock, session_factory() as session:
+                _, post_ctx = resolve_session_and_context(session)
+                repo = TrackerRepository(post_ctx if post_ctx is not None else session)
+                task = td._task(repo, project_id, task_key)
+                if not td._delivery_active(task, state["handoff_id"]):
+                    try:
+                        scheduler.remove_job(state["job_ref"], jobstore="memory")
+                    except JobLookupError:
+                        pass  # Dequeued callbacks retain their slot until retirement.
+                    else:
+                        current = (task.metadata_json or {}).get("delivery", {})
+                        if current.get("handoff_id") == state["handoff_id"] and current.get(
+                            "slot_reserved"
+                        ):
+                            td._update_delivery(repo, project_id, task_key, slot_reserved=False)
 
 
 def release_delivery_slot(
@@ -721,8 +817,16 @@ def release_delivery_slot(
     """Release one handoff's capacity reservation without draining."""
     td = facade_module()
     lock = resolve_seam(managed_launch_lock, "managed_launch_lock")
-    with lock, session_factory() as session:
-        repo = TrackerRepository(session)
+    with lock, session_factory() as session, ExitStack() as stack:
+        _, sess_ctx = resolve_session_and_context(session)
+        target: Session | ExecutionContext = sess_ctx if sess_ctx is not None else session
+        if sess_ctx is not None:
+            stack.enter_context(
+                bind_execution_context(
+                    replace(sess_ctx.without_session(), project_id=project_id, run_id=None)
+                )
+            )
+        repo = TrackerRepository(target)
         task = session.exec(
             select(TrackerTask).where(
                 TrackerTask.project_id == project_id, TrackerTask.key == task_key
@@ -791,7 +895,11 @@ def missed_delivery_job(
     continue_task_fn = resolve_seam(
         continue_delivery_task, "_continue_delivery_task", "continue_delivery_task"
     )
-    with lock, session_factory() as session:
+    with lock, session_factory() as session, ExitStack() as stack:
+        _, sess_ctx = resolve_session_and_context(session)
+        target: Session | ExecutionContext = sess_ctx if sess_ctx is not None else session
+        if sess_ctx is not None:
+            stack.enter_context(bind_execution_context(sess_ctx.without_session()))
         task = session.exec(
             select(TrackerTask).where(
                 col(TrackerTask.metadata_json)["delivery"]["job_ref"].as_string() == event.job_id,
@@ -801,11 +909,21 @@ def missed_delivery_job(
             )
         ).first()
         if task:
+            if sess_ctx is not None:
+                stack.enter_context(
+                    bind_execution_context(
+                        replace(
+                            sess_ctx.without_session(),
+                            project_id=task.project_id,
+                            run_id=None,
+                        )
+                    )
+                )
             if (task.metadata_json or {})["delivery"].get("continuation_intent"):
-                continue_task_fn(session, task, scheduler, event="missed_launch")
+                continue_task_fn(target, task, scheduler, event="missed_launch")
             else:
                 td._update_delivery(
-                    TrackerRepository(session),
+                    TrackerRepository(target),
                     task.project_id,
                     task.key,
                     slot_reserved=False,

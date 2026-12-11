@@ -9,6 +9,7 @@ from sqlmodel import Session, col, select
 
 from stackos.actions.connectors import ActionConnectorRequest
 from stackos.db.models import Plugin, Resource, ResourceRecord
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ValidationError
 from stackos.repositories.resources import ResourceRepository
 
@@ -36,11 +37,11 @@ def _communication_profile_data(
     *,
     profile_key: str,
 ) -> dict[str, Any]:
-    session = request.session
-    if not isinstance(session, Session):
+    target = request.target
+    if not isinstance(target, ExecutionContext | Session):
         raise ValidationError("Slack profile_ref requires a database session")
     record = _resource_record_by_external_id(
-        session,
+        target,
         project_id=request.project_id,
         resource_key="communication-profile",
         external_id=f"communication-profile:{profile_key}",
@@ -78,17 +79,19 @@ def _communication_profile_data(
 
 
 def _resource_record_by_external_id(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     resource_key: str,
     external_id: str,
 ) -> ResourceRecord | None:
-    ResourceRepository(session).list_resources(
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ResourceRepository(target).list_resources(
         plugin_slug="communications",
         project_id=project_id,
     )
-    return session.exec(
+    return raw_session.exec(
         select(ResourceRecord)
         .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
         .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))

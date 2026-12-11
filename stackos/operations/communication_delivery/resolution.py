@@ -14,6 +14,7 @@ from stackos.communications import (
     merged_provider_profile,
 )
 from stackos.db.models import ResourceRecord
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.operations.communication_platform import (
     CommunicationTargetOut,
     _communication_target_out,
@@ -28,7 +29,7 @@ from .schemas import CommunicationContextInput
 
 
 def _source_context(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     context: CommunicationContextInput,
@@ -53,15 +54,16 @@ def _source_context(
 
 
 def _request_origin(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     request: AgentRequestOut,
 ) -> dict[str, Any]:
+    raw_session, _ = resolve_session_and_context(session)
     metadata = dict(request.metadata_json or {})
     message_data: dict[str, Any] = {}
     if request.source_resource_record_id is not None:
-        record = session.get(ResourceRecord, request.source_resource_record_id)
+        record = raw_session.get(ResourceRecord, request.source_resource_record_id)
         if record is not None and record.project_id == project_id:
             message_data = dict(record.data_json or {})
     provider_key = (
@@ -90,7 +92,9 @@ def _request_origin(
     }
 
 
-def _require_target(session: Session, *, project_id: int, to: str) -> CommunicationTargetOut:
+def _require_target(
+    session: Session | ExecutionContext, *, project_id: int, to: str
+) -> CommunicationTargetOut:
     key = to.strip()
     external_id = key if key.startswith("communication-target:") else f"communication-target:{key}"
     record = communication_record_by_external_id(
@@ -150,7 +154,7 @@ def _origin_target(
 
 
 def _resolve_actor(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     provider_key: str,
@@ -300,7 +304,7 @@ def _normalize_profile_ref(value: str) -> str:
 
 
 def _attached_credential_ref(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     provider_key: str,
@@ -323,7 +327,7 @@ def _attached_credential_ref(
 
 
 def _surface_data(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     provider_key: str,

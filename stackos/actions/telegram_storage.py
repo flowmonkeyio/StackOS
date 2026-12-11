@@ -17,7 +17,7 @@ def store_sent_messages(request: ActionConnectorRequest, messages: list[dict[str
     key = profile_ref.removeprefix("communication-profile:")
     source_id = request.input_json.get("source_agent_request_id")
     source = (
-        AgentRequestRepository(request.session).get(
+        AgentRequestRepository(request.target).get(
             project_id=request.project_id, request_id=source_id
         )
         if source_id is not None
@@ -25,7 +25,7 @@ def store_sent_messages(request: ActionConnectorRequest, messages: list[dict[str
     )
     source_metadata = dict(source.metadata_json or {}) if source else {}
     invoker = source_metadata.get("invoker_ref")
-    resources = ResourceRepository(request.session)
+    resources = ResourceRepository(request.target)
     for message in messages:
         chat_id, message_id = message["chat_id"], message["id"]
         message_ref = f"telegram-message:{chat_id}:{message_id}"

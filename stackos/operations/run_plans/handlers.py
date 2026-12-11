@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.run_plans.schemas import (
@@ -50,7 +50,7 @@ async def run_plan_validate(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> RunPlanValidationOut:
-    return RunPlanRepository(ctx.session).validate_plan(
+    return RunPlanRepository(context_target(ctx)).validate_plan(
         run_plan_json=inp.run_plan_json,
         template_key=_template_key(inp.template_key, inp.workflow_key),
         project_id=inp.project_id,
@@ -69,7 +69,7 @@ async def run_plan_create(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanOut]:
-    env = RunPlanRepository(ctx.session).create(
+    env = RunPlanRepository(context_target(ctx)).create(
         project_id=inp.project_id,
         run_plan_json=inp.run_plan_json,
         template_key=_template_key(inp.template_key, inp.workflow_key),
@@ -92,7 +92,7 @@ async def run_plan_start(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanStartOut]:
-    env = RunPlanRepository(ctx.session).start(inp.run_plan_id, project_id=inp.project_id)
+    env = RunPlanRepository(context_target(ctx)).start(inp.run_plan_id, project_id=inp.project_id)
     return WriteEnvelope[RunPlanStartOut](
         data=env.data,
         run_id=env.run_id,
@@ -105,7 +105,7 @@ async def run_plan_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> RunPlanOut:
-    return RunPlanRepository(ctx.session).get(inp.run_plan_id, project_id=inp.project_id)
+    return RunPlanRepository(context_target(ctx)).get(inp.run_plan_id, project_id=inp.project_id)
 
 
 async def run_plan_get_step(
@@ -113,7 +113,7 @@ async def run_plan_get_step(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> RunPlanStepOut:
-    return RunPlanRepository(ctx.session).get_step(
+    return RunPlanRepository(context_target(ctx)).get_step(
         inp.run_plan_id,
         inp.step_id,
         project_id=inp.project_id,
@@ -125,7 +125,7 @@ async def run_plan_check_consistency(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> RunPlanConsistencyOut:
-    return RunPlanRepository(ctx.session).check_consistency(
+    return RunPlanRepository(context_target(ctx)).check_consistency(
         inp.run_plan_id,
         project_id=inp.project_id,
     )
@@ -136,7 +136,7 @@ async def run_plan_recover(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanOut]:
-    env = RunPlanRepository(ctx.session).recover(
+    env = RunPlanRepository(context_target(ctx)).recover(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         step_id=inp.step_id,
@@ -154,7 +154,7 @@ async def run_plan_reopen(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanReopenOut]:
-    env = RunPlanRepository(ctx.session).reopen(
+    env = RunPlanRepository(context_target(ctx)).reopen(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         step_id=inp.step_id,
@@ -173,7 +173,7 @@ async def run_plan_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[RunPlanSummaryOut]:
-    return RunPlanRepository(ctx.session).list(
+    return RunPlanRepository(context_target(ctx)).list(
         project_id=inp.project_id,
         run_id=inp.run_id,
         status=inp.status,
@@ -198,7 +198,7 @@ async def run_plan_update(
             "runPlan.update requires project scope; use the workspace-bound bridge "
             "or pass project_id or a project-scoped run_token"
         )
-    env = RunPlanRepository(ctx.session).update(
+    env = RunPlanRepository(context_target(ctx)).update(
         run_plan_id=inp.run_plan_id,
         metadata_json=inp.metadata_json,
         approval_key=inp.approval_key,
@@ -221,7 +221,7 @@ async def run_plan_abort(
     # confirmation must not occupy the event loop serving computer poll/report.
     env, cancellation = await run_in_threadpool(
         abort_run_plan,
-        ctx.session,
+        context_target(ctx),
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         reason=inp.reason,
@@ -240,7 +240,7 @@ async def run_plan_claim_step(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanStepOut]:
-    env = RunPlanRepository(ctx.session).claim_step(
+    env = RunPlanRepository(context_target(ctx)).claim_step(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         run_id=ctx.run_id,
@@ -259,7 +259,7 @@ async def run_plan_record_step(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanOut]:
-    env = RunPlanRepository(ctx.session).record_step(
+    env = RunPlanRepository(context_target(ctx)).record_step(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         run_id=ctx.run_id,

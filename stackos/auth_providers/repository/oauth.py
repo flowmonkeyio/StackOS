@@ -215,7 +215,7 @@ class OAuthLifecycleMixin:
         if safe_config.get("oauth_connection_status") != "connected":
             safe_config["oauth_connection_status"] = "pending"
         assert row.id is not None
-        IntegrationCredentialRepository(self._s).set(
+        IntegrationCredentialRepository(self._target).set(
             credential_ref=credential.credential_ref,
             provider_key=credential.provider_key,
             secret_payload=self._encode_payload(payload),
@@ -619,7 +619,7 @@ class OAuthLifecycleMixin:
 
         digest = self._state_digest(state)
         now = utcnow()
-        principal = user_principal(self._s)
+        principal = user_principal(self._target)
         owner_filters = []
         if principal is not None:
             owner_filters = [
@@ -722,7 +722,7 @@ class OAuthLifecycleMixin:
         assert row.id is not None
         try:
             decoded = json.loads(
-                IntegrationCredentialRepository(self._s).get_decrypted(row.id).decode("utf-8")
+                IntegrationCredentialRepository(self._target).get_decrypted(row.id).decode("utf-8")
             )
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ConflictError("OAuth credential payload is not valid JSON") from exc

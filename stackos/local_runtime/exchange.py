@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from stackos.db.model_runtime import LocalRuntimeConnection
+from stackos.execution_context import current_execution_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.result import AgentRunResult, AgentSandbox
 from stackos.host_mcp.service import (
@@ -23,7 +24,9 @@ from stackos.host_mcp.service import (
     AgentExecutionScope,
     retire_reconciled_invocation,
 )
+from stackos.logging import request_id_var
 from stackos.repositories.base import ConflictError, ValidationError
+from stackos.validation_errors import is_safe_request_id
 
 StopOutcome = Literal["stopped", "prevented", "unconfirmed"]
 
@@ -69,6 +72,7 @@ class InvocationCommand(BaseModel):
     host_key: str
     model: str | None
     launch: NativeLaunch
+    trace_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class InvocationReport(BaseModel):
@@ -105,6 +109,7 @@ class InvocationHandoff:
     consumer_uncertain: bool = False
     stop_confirmed: Event = field(default_factory=Event)
     stop_outcome: str | None = None
+    trace_id: str | None = None
 
     def outcome(self) -> AgentRunResult:
         if self.report is not None and self.report.outcome is not None:
@@ -210,7 +215,12 @@ class InvocationExchange:
                 raise ConflictError("Computer has unresolved work; manual reconciliation required")
 
     def offer(
-        self, connection: LocalRuntimeConnection, call: ActiveInvocation, launch: NativeLaunch
+        self,
+        connection: LocalRuntimeConnection,
+        call: ActiveInvocation,
+        launch: NativeLaunch,
+        *,
+        trace_id: str | None = None,
     ) -> InvocationHandoff:
         with self._lock:
             if (
@@ -239,7 +249,23 @@ class InvocationExchange:
                     raise ConflictError(
                         "attempt already bound to a computer; refusing duplicate admission"
                     )
-            handoff = InvocationHandoff(call, _identity(connection), launch.model_copy(deep=True))
+            active_ctx = current_execution_context()
+            raw_trace_id = (
+                trace_id
+                or (active_ctx.trace_id if active_ctx is not None else None)
+                or request_id_var.get()
+            )
+            safe_trace_id = (
+                raw_trace_id
+                if isinstance(raw_trace_id, str) and is_safe_request_id(raw_trace_id)
+                else None
+            )
+            handoff = InvocationHandoff(
+                call,
+                _identity(connection),
+                launch.model_copy(deep=True),
+                trace_id=safe_trace_id,
+            )
             call.process_control.delegate_stop(lambda timeout: self._stop(handoff, timeout))
             self._calls[connection.id] = handoff
 
@@ -261,6 +287,7 @@ class InvocationExchange:
         launch_allowed: Callable[[], bool],
         before_offer: Callable[[], None] | None = None,
         on_offer: Callable[[InvocationHandoff], None] | None = None,
+        trace_id: str | None = None,
     ) -> AgentRunResult:
         """Transport one owned invocation; its caller retains admission and lifecycle."""
         with managed_launch_lock:
@@ -269,7 +296,7 @@ class InvocationExchange:
             self.require_available(connection)
             if before_offer is not None:
                 before_offer()
-            handoff = self.offer(connection, call, launch)
+            handoff = self.offer(connection, call, launch, trace_id=trace_id)
             if on_offer is not None:
                 on_offer(handoff)
         while not handoff.ready.wait(1):
@@ -362,6 +389,7 @@ class InvocationExchange:
                     host_key=call.host_key,
                     model=call.model,
                     launch=handoff.launch.model_dump(),
+                    **({"trace_id": handoff.trace_id} if handoff.trace_id is not None else {}),
                 )
             return deepcopy(response)
 

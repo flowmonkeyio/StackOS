@@ -17,7 +17,11 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
-from stackos.api.deps import get_engine, get_session
+from stackos.api.deps import (
+    build_request_execution_context,
+    get_engine,
+    get_execution_context,
+)
 from stackos.api.envelopes import WriteResponse, write_response
 from stackos.api.pagination import (
     PageResponse,
@@ -38,6 +42,11 @@ from stackos.context import (
     ProjectEventOut,
 )
 from stackos.context.repository.utils import MAX_CONTEXT_LIMIT
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    resolve_session_and_context,
+)
 from stackos.host_mcp.service import usage_executions
 from stackos.repositories.base import Page
 from stackos.repositories.tracker.agent_stats import usage_read_token, usage_refresh
@@ -168,10 +177,10 @@ class DecisionRecordRequest(BaseModel):
 async def query_context(
     project_id: int,
     body: ContextQueryRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> ContextQueryOut:
     """Query bounded, projected, sanitized project context."""
-    return ContextRepository(session).query_context(
+    return ContextRepository(ctx).query_context(
         project_id=project_id,
         sources=body.sources,
         fields=body.fields,
@@ -190,7 +199,7 @@ async def context_timeline(
     event_type: str | None = Query(default=None),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ProjectEventOut]:
     """Return the project event timeline.
 
@@ -198,7 +207,7 @@ async def context_timeline(
     `order=desc` is newest-first for the activity feed.
     """
     return page_response(
-        ContextRepository(session).timeline(
+        ContextRepository(ctx).timeline(
             project_id=project_id,
             limit=page.limit,
             after_id=page.after,
@@ -276,6 +285,17 @@ def _timeline_stream(
     engine,
     ui_demand=None,
 ) -> StreamingResponse:
+    base_ctx = build_request_execution_context(request)
+    if project_id is not None:
+        base_ctx = base_ctx.with_scope(project_id=project_id)
+
+    def _bind_poll_session(session: Session) -> ExecutionContext:
+        bind_user_session(session, request, request.app.state.settings)
+        poll_ctx = base_ctx.with_session(session)
+        if project_id is not None:
+            poll_ctx = poll_ctx.with_scope(project_id=project_id)
+        return poll_ctx
+
     demand = None
     if ui_demand is not None:
         if task_key is not None:
@@ -288,211 +308,225 @@ def _timeline_stream(
         except ModelValidationError as exc:
             raise HTTPException(status_code=422, detail="Invalid bounded UI metric demand") from exc
         with Session(engine) as session:
-            bind_user_session(session, request, request.app.state.settings)
-            _ui_usage_scope(session, project_id, task_key, demand)
+            poll_ctx = _bind_poll_session(session)
+            with bind_execution_context(poll_ctx):
+                _ui_usage_scope(poll_ctx, project_id, task_key, demand)
 
     def latest_cursor():
         with Session(engine) as session:
-            bind_user_session(session, request, request.app.state.settings)
-            return ContextRepository(session).latest_tracker_status_event_id(
-                project_id=project_id, task_key=task_key
-            )
+            poll_ctx = _bind_poll_session(session)
+            with bind_execution_context(poll_ctx):
+                return ContextRepository(poll_ctx).latest_tracker_status_event_id(
+                    project_id=project_id, task_key=task_key
+                )
 
     def read_poll(cursor, scan_anchor, previous_usage, previous_projects):
         # Construct, use and close each Session in its worker. Only detached
         # event models and a serialized transient snapshot cross the await.
         with Session(engine) as session:
-            bind_user_session(session, request, request.app.state.settings)
-            read_token = usage_read_token(session, project_id) if demand is not None else None
-            repository = ContextRepository(session)
-            latest = repository.event_position(project_id=project_id)
-            watermark = latest[0] if latest is not None else 0
-            if project_id is None and scan_anchor is not None and scan_anchor[0] > (cursor or 0):
-                # Project purge can free event IDs for reuse. Validate private
-                # progress by its owning project, whose identity is never reused,
-                # even if new events already grew past the old maximum ID.
-                anchor = latest if watermark == scan_anchor[0] else None
-                if watermark > scan_anchor[0]:
-                    anchor = repository.event_position(project_id=None, event_id=scan_anchor[0])
-                if anchor != scan_anchor:
-                    scan_anchor = None
-            scan_cursor = cursor if scan_anchor is None else max(cursor or 0, scan_anchor[0])
-            page = (
-                repository.tracker_status_timeline(
-                    project_id=project_id,
-                    limit=limit,
-                    after_id=scan_cursor,
-                    task_key=task_key,
-                    include_total=False,
-                )
-                if scan_cursor is None or watermark > scan_cursor
-                else Page[ProjectEventOut](items=[])
-            )
-            # Exhausted reads also cover unmatched events. Keep that private
-            # progress separate from the durable cursor carried by status frames.
-            scanned = latest or (0, None)
-            if page.items and (page.next_cursor is not None or page.items[-1].id > watermark):
-                scanned = (page.items[-1].id, page.items[-1].project_id)
-
-            usage = usage_executions(project_id)
-            if request.app.state.settings.process_role == "server" and project_id is None:
-                from sqlmodel import select
-
-                from stackos.db.models import Project
-                from stackos.repositories.project_access import project_owner_filter
-
-                owned = set(session.exec(select(Project.id).where(project_owner_filter(session))))
-                usage = [call for call in usage if call["project_id"] in owned]
-            if task_key:
-                usage = [call for call in usage if call["task_key"] == task_key]
-            projects = None
-            if demand is not None and project_id is None:
-                projects = _ui_usage_scope(
-                    session, project_id, task_key, demand, allow_removed_projects=True
-                )
-            scope_changed = projects is not None and projects != previous_projects
-            # Full replaceable transient snapshot also repairs reconnect/exit state.
-            # It has no durable event ID and never advances the timeline cursor.
-            frame = None
-            if usage != previous_usage or page.items or scope_changed:
-                updates = None
-                current_demand = demand
-                if demand is not None:
-                    if projects is None:
-                        projects = _ui_usage_scope(session, project_id, task_key, demand)
-                    current_demand = TrackerUsageDemand(
-                        projects={
-                            pid: requested
-                            for pid, requested in demand.projects.items()
-                            if pid in projects
-                        }
-                    )
-                    scopes = _ui_usage_updates(
-                        session,
-                        projects,
-                        current_demand,
-                        include_tasks=bool(demand.projects),
-                    )
-                    updates = {
-                        # A changing source during this poll cannot acknowledge
-                        # a concurrent Home read. Null keeps normal invalidation.
-                        "read_token": read_token
-                        if read_token == usage_read_token(session, project_id)
-                        else None,
-                        "projection": "ui",
-                        "scope_complete": True,
-                        "metric_scope": "demand",
-                        "replace": True,
-                        # Coverage for same-poll status companions, including
-                        # legacy writers without a tracker revision. This is
-                        # not an SSE id and never advances the durable cursor.
-                        "covered_event_id": max((item.id for item in page.items), default=None),
-                        "scope": "project" if project_id is not None else "global",
-                        "project_id": project_id,
-                        "projects": [
-                            {key: scope[key] for key in ("project_id", "rev", "metric_demand")}
-                            for scope in scopes
-                        ],
-                        "tasks": [task for scope in scopes for task in scope["tasks"]],
-                        "tickets": [ticket for scope in scopes for ticket in scope["tickets"]],
-                    }
-                elif project_id is not None:
-                    affected = [
-                        item.metadata_json
-                        for item in page.items
-                        if isinstance(item.metadata_json, dict)
-                        and isinstance(item.metadata_json.get("task_key"), str)
-                        and isinstance(item.metadata_json.get("ticket_key"), str)
-                    ]
-                    updates = usage_refresh(
-                        session,
-                        project_id,
-                        None if previous_usage is None else [*usage, *previous_usage, *affected],
+            poll_ctx = _bind_poll_session(session)
+            with bind_execution_context(poll_ctx):
+                read_token = usage_read_token(session, project_id) if demand is not None else None
+                repository = ContextRepository(poll_ctx)
+                latest = repository.event_position(project_id=project_id)
+                watermark = latest[0] if latest is not None else 0
+                if (
+                    project_id is None
+                    and scan_anchor is not None
+                    and scan_anchor[0] > (cursor or 0)
+                ):
+                    # Project purge can free event IDs for reuse. Validate private
+                    # progress by its owning project, whose identity is never reused,
+                    # even if new events already grew past the old maximum ID.
+                    anchor = latest if watermark == scan_anchor[0] else None
+                    if watermark > scan_anchor[0]:
+                        anchor = repository.event_position(project_id=None, event_id=scan_anchor[0])
+                    if anchor != scan_anchor:
+                        scan_anchor = None
+                scan_cursor = cursor if scan_anchor is None else max(cursor or 0, scan_anchor[0])
+                page = (
+                    repository.tracker_status_timeline(
+                        project_id=project_id,
+                        limit=limit,
+                        after_id=scan_cursor,
                         task_key=task_key,
+                        include_total=False,
                     )
-                    updates["replace"] = previous_usage is None
-                frame = sse_frame(
-                    event="tracker-usage",
-                    data={
-                        "executions": usage
-                        if current_demand is None
-                        else [
-                            call
-                            for call in usage
-                            if (
-                                (current := current_demand.projects.get(call["project_id"]))
-                                is not None
-                                and (
-                                    call["task_key"] in current.task_keys
-                                    or call["ticket_key"] in current.ticket_keys
-                                )
-                            )
-                        ],
-                        "updates": updates,
-                    },
+                    if scan_cursor is None or watermark > scan_cursor
+                    else Page[ProjectEventOut](items=[])
                 )
-            return page, usage, projects, frame, scanned
+                # Exhausted reads also cover unmatched events. Keep that private
+                # progress separate from the durable cursor carried by status frames.
+                scanned = latest or (0, None)
+                if page.items and (page.next_cursor is not None or page.items[-1].id > watermark):
+                    scanned = (page.items[-1].id, page.items[-1].project_id)
+
+                usage = usage_executions(project_id)
+                if request.app.state.settings.process_role == "server" and project_id is None:
+                    from sqlmodel import select
+
+                    from stackos.db.models import Project
+                    from stackos.repositories.project_access import project_owner_filter
+
+                    owned = set(
+                        session.exec(select(Project.id).where(project_owner_filter(poll_ctx)))
+                    )
+                    usage = [call for call in usage if call["project_id"] in owned]
+                if task_key:
+                    usage = [call for call in usage if call["task_key"] == task_key]
+                projects = None
+                if demand is not None and project_id is None:
+                    projects = _ui_usage_scope(
+                        poll_ctx, project_id, task_key, demand, allow_removed_projects=True
+                    )
+                scope_changed = projects is not None and projects != previous_projects
+                # Full replaceable transient snapshot also repairs reconnect/exit state.
+                # It has no durable event ID and never advances the timeline cursor.
+                frame = None
+                if usage != previous_usage or page.items or scope_changed:
+                    updates = None
+                    current_demand = demand
+                    if demand is not None:
+                        if projects is None:
+                            projects = _ui_usage_scope(poll_ctx, project_id, task_key, demand)
+                        current_demand = TrackerUsageDemand(
+                            projects={
+                                pid: requested
+                                for pid, requested in demand.projects.items()
+                                if pid in projects
+                            }
+                        )
+                        scopes = _ui_usage_updates(
+                            session,
+                            projects,
+                            current_demand,
+                            include_tasks=bool(demand.projects),
+                        )
+                        updates = {
+                            # A changing source during this poll cannot acknowledge
+                            # a concurrent Home read. Null keeps normal invalidation.
+                            "read_token": read_token
+                            if read_token == usage_read_token(session, project_id)
+                            else None,
+                            "projection": "ui",
+                            "scope_complete": True,
+                            "metric_scope": "demand",
+                            "replace": True,
+                            # Coverage for same-poll status companions, including
+                            # legacy writers without a tracker revision. This is
+                            # not an SSE id and never advances the durable cursor.
+                            "covered_event_id": max((item.id for item in page.items), default=None),
+                            "scope": "project" if project_id is not None else "global",
+                            "project_id": project_id,
+                            "projects": [
+                                {key: scope[key] for key in ("project_id", "rev", "metric_demand")}
+                                for scope in scopes
+                            ],
+                            "tasks": [task for scope in scopes for task in scope["tasks"]],
+                            "tickets": [ticket for scope in scopes for ticket in scope["tickets"]],
+                        }
+                    elif project_id is not None:
+                        affected = [
+                            item.metadata_json
+                            for item in page.items
+                            if isinstance(item.metadata_json, dict)
+                            and isinstance(item.metadata_json.get("task_key"), str)
+                            and isinstance(item.metadata_json.get("ticket_key"), str)
+                        ]
+                        updates = usage_refresh(
+                            session,
+                            project_id,
+                            None
+                            if previous_usage is None
+                            else [*usage, *previous_usage, *affected],
+                            task_key=task_key,
+                        )
+                        updates["replace"] = previous_usage is None
+                    frame = sse_frame(
+                        event="tracker-usage",
+                        data={
+                            "executions": usage
+                            if current_demand is None
+                            else [
+                                call
+                                for call in usage
+                                if (
+                                    (current := current_demand.projects.get(call["project_id"]))
+                                    is not None
+                                    and (
+                                        call["task_key"] in current.task_keys
+                                        or call["ticket_key"] in current.ticket_keys
+                                    )
+                                )
+                            ],
+                            "updates": updates,
+                        },
+                    )
+                return page, usage, projects, frame, scanned
 
     async def authorized(project_ids: Iterable[int] = ()) -> bool:
         if request.app.state.settings.process_role != "server":
             return True
         with Session(engine) as session:
-            return await authorize_stream_poll(
-                session, request, project_id, project_ids=project_ids
-            )
+            poll_ctx = _bind_poll_session(session)
+            with bind_execution_context(poll_ctx):
+                return await authorize_stream_poll(
+                    poll_ctx, request, project_id, project_ids=project_ids
+                )
 
     async def event_source():
-        cursor = after
-        emitted = 0
-        next_heartbeat = time.monotonic() + heartbeat_ms / 1000
-        previous_usage = None
-        previous_projects = None
-        if not await authorized():
-            return
-        if cursor is None and not replay:
-            cursor = await run_in_threadpool(latest_cursor)
-        scan_anchor = None
-        while True:
-            if await request.is_disconnected():
-                break
-            page, usage, projects, frame, scanned = await run_in_threadpool(
-                read_poll, cursor, scan_anchor, previous_usage, previous_projects
-            )
-            # A disconnect during a slow read must not publish its late result
-            # or begin another operation. Worker cleanup owns the SQL lifetime.
-            if await request.is_disconnected():
-                break
-            frame_projects = set(projects or ()) | {call["project_id"] for call in usage}
-            frame_projects.update(item.project_id for item in page.items)
-            if not await authorized(frame_projects):
+        with bind_execution_context(base_ctx):
+            cursor = after
+            emitted = 0
+            next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+            previous_usage = None
+            previous_projects = None
+            if not await authorized():
                 return
-            scan_anchor = scanned
-            if frame is not None:
-                yield frame
-                previous_usage = usage
-                previous_projects = projects
+            if cursor is None and not replay:
+                cursor = await run_in_threadpool(latest_cursor)
+            scan_anchor = None
+            while True:
+                if await request.is_disconnected():
+                    break
+                page, usage, projects, frame, scanned = await run_in_threadpool(
+                    read_poll, cursor, scan_anchor, previous_usage, previous_projects
+                )
+                # A disconnect during a slow read must not publish its late result
+                # or begin another operation. Worker cleanup owns the SQL lifetime.
+                if await request.is_disconnected():
+                    break
+                frame_projects = set(projects or ()) | {call["project_id"] for call in usage}
+                frame_projects.update(item.project_id for item in page.items)
+                if not await authorized(frame_projects):
+                    return
+                scan_anchor = scanned
+                if frame is not None:
+                    yield frame
+                    previous_usage = usage
+                    previous_projects = projects
 
-            if page.items:
-                for item in page.items:
-                    # A consumer can pause between frames. Do not release a
-                    # buffered event after logout or an ownership change.
-                    if not await authorized((item.project_id,)):
-                        return
-                    cursor = item.id
-                    emitted += 1
-                    yield sse_frame(
-                        event=TRACKER_STREAM_EVENT,
-                        data=item.model_dump(mode="json"),
-                        event_id=str(item.id),
-                    )
-                    if max_events is not None and emitted >= max_events:
-                        return
-                next_heartbeat = time.monotonic() + heartbeat_ms / 1000
-            elif time.monotonic() >= next_heartbeat:
-                yield sse_frame(event="heartbeat", data={"cursor": cursor})
-                next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+                if page.items:
+                    for item in page.items:
+                        # A consumer can pause between frames. Do not release a
+                        # buffered event after logout or an ownership change.
+                        if not await authorized((item.project_id,)):
+                            return
+                        cursor = item.id
+                        emitted += 1
+                        yield sse_frame(
+                            event=TRACKER_STREAM_EVENT,
+                            data=item.model_dump(mode="json"),
+                            event_id=str(item.id),
+                        )
+                        if max_events is not None and emitted >= max_events:
+                            return
+                    next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+                elif time.monotonic() >= next_heartbeat:
+                    yield sse_frame(event="heartbeat", data={"cursor": cursor})
+                    next_heartbeat = time.monotonic() + heartbeat_ms / 1000
 
-            await asyncio.sleep(poll_ms / 1000)
+                await asyncio.sleep(poll_ms / 1000)
 
     return StreamingResponse(
         event_source(),
@@ -602,7 +636,7 @@ def _ui_usage_updates(
 
 
 def _ui_usage_scope(
-    session,
+    session: Session | ExecutionContext,
     project_id,
     task_key,
     demand: TrackerUsageDemand,
@@ -618,15 +652,17 @@ def _ui_usage_scope(
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.tracker.utils import DEFAULT_TRACKER_KEY
 
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     if project_id is not None:
-        ProjectRepository(session).require_available(project_id)
+        ProjectRepository(target).require_available(project_id)
         projects = [project_id]
     else:
         projects = list(
-            session.exec(
+            raw_session.exec(
                 select(Project.id)
                 .where(
-                    project_owner_filter(session),
+                    project_owner_filter(target),
                     col(Project.is_active).is_(True),
                     json_kind(col(Project.cleanup_json)).is_(None)
                     | (json_kind(col(Project.cleanup_json)) == "null"),
@@ -645,7 +681,7 @@ def _ui_usage_scope(
         if not (requested.task_keys or requested.ticket_keys or task_key is not None):
             continue
         tasks = dict(
-            session.exec(
+            raw_session.exec(
                 select(TrackerTask.key, TrackerTask.id)
                 .join(TaskTracker, col(TaskTracker.id) == col(TrackerTask.tracker_id))
                 .where(
@@ -663,7 +699,7 @@ def _ui_usage_scope(
             )
         tickets = (
             set(
-                session.exec(
+                raw_session.exec(
                     select(TrackerTicket.key).where(
                         TrackerTicket.project_id == pid,
                         col(TrackerTicket.task_id).in_(tasks.values()),
@@ -697,11 +733,11 @@ async def query_context_snapshots(
     project_id: int,
     run_id: int | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ContextSnapshotOut]:
     """Query sanitized context snapshots for generic project-data views."""
     return page_response(
-        ContextRepository(session).query_snapshots(
+        ContextRepository(ctx).query_snapshots(
             project_id=project_id,
             run_id=run_id,
             limit=page.limit,
@@ -718,11 +754,11 @@ async def query_context_snapshots(
 async def create_context_snapshot(
     project_id: int,
     body: ContextSnapshotCreateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ContextSnapshotOut]:
     """Create a context snapshot through the local/admin REST surface."""
     return write_response(
-        ContextRepository(session).create_snapshot(
+        ContextRepository(ctx).create_snapshot(
             project_id=project_id,
             run_id=body.run_id,
             name=body.name,
@@ -742,11 +778,11 @@ async def query_learnings(
     review_state: str | None = Query(default=None),
     tags: list[str] | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[LearningOut]:
     """Query project learnings without inferring which ones are true."""
     return page_response(
-        ContextRepository(session).query_learnings(
+        ContextRepository(ctx).query_learnings(
             project_id=project_id,
             domain=domain,
             status=status_value,
@@ -766,11 +802,11 @@ async def query_learnings(
 async def create_learning(
     project_id: int,
     body: LearningCreateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[LearningOut]:
     """Record a learning candidate or accepted learning as supplied data."""
     return write_response(
-        ContextRepository(session).create_learning(
+        ContextRepository(ctx).create_learning(
             project_id=project_id,
             statement=body.statement,
             domain=body.domain,
@@ -793,11 +829,11 @@ async def update_learning(
     project_id: int,
     learning_id: int,
     body: LearningUpdateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[LearningOut]:
     """Update learning review/status fields supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).update_learning(
+        ContextRepository(ctx).update_learning(
             project_id=project_id,
             learning_id=learning_id,
             statement=body.statement,
@@ -820,11 +856,11 @@ async def query_experiments(
     status_value: str | None = Query(default=None, alias="status"),
     tags: list[str] | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ExperimentOut]:
     """Query project experiments without declaring a winner."""
     return page_response(
-        ContextRepository(session).query_experiments(
+        ContextRepository(ctx).query_experiments(
             project_id=project_id,
             domain=domain,
             status=status_value,
@@ -843,11 +879,11 @@ async def query_experiments(
 async def create_experiment(
     project_id: int,
     body: ExperimentCreateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ExperimentOut]:
     """Create an experiment as data supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).create_experiment(
+        ContextRepository(ctx).create_experiment(
             project_id=project_id,
             hypothesis=body.hypothesis,
             key=body.key,
@@ -871,11 +907,11 @@ async def create_experiment(
 async def record_experiment_observation(
     project_id: int,
     body: ExperimentObservationRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[ExperimentObservationOut]:
     """Record supplied experiment observation data without interpreting it."""
     return write_response(
-        ContextRepository(session).record_observation(
+        ContextRepository(ctx).record_observation(
             project_id=project_id,
             experiment_id=body.experiment_id,
             metrics_json=body.metrics_json,
@@ -894,11 +930,11 @@ async def query_experiment_observations(
     experiment_id: int | None = Query(default=None),
     run_id: int | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[ExperimentObservationOut]:
     """Query sanitized experiment observations without interpreting them."""
     return page_response(
-        ContextRepository(session).query_observations(
+        ContextRepository(ctx).query_observations(
             project_id=project_id,
             experiment_id=experiment_id,
             run_id=run_id,
@@ -912,11 +948,11 @@ async def query_experiment_observations(
 async def record_experiment_decision(
     project_id: int,
     body: ExperimentDecisionRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[DecisionOut]:
     """Record an explicit experiment decision supplied by agent or human."""
     return write_response(
-        ContextRepository(session).record_experiment_decision(
+        ContextRepository(ctx).record_experiment_decision(
             project_id=project_id,
             experiment_id=body.experiment_id,
             decision=body.decision,
@@ -941,11 +977,11 @@ async def query_decisions(
     status_value: str | None = Query(default=None, alias="status"),
     tags: list[str] | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[DecisionOut]:
     """Query explicit project decisions."""
     return page_response(
-        ContextRepository(session).query_decisions(
+        ContextRepository(ctx).query_decisions(
             project_id=project_id,
             experiment_id=experiment_id,
             run_id=run_id,
@@ -961,11 +997,11 @@ async def query_decisions(
 async def record_decision(
     project_id: int,
     body: DecisionRecordRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[DecisionOut]:
     """Record an explicit decision supplied by an agent or human."""
     return write_response(
-        ContextRepository(session).record_decision(
+        ContextRepository(ctx).record_decision(
             project_id=project_id,
             decision=body.decision,
             title=body.title,
@@ -988,11 +1024,11 @@ async def query_metrics(
     source_type: str | None = Query(default=None),
     source_id: int | None = Query(default=None),
     page: PaginationParams = Depends(pagination_params),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[MetricSnapshotOut]:
     """Query supplied metric snapshots as data, without ranking or decisions."""
     return page_response(
-        ContextRepository(session).query_metrics(
+        ContextRepository(ctx).query_metrics(
             project_id=project_id,
             metric_key=metric_key,
             source_type=source_type,

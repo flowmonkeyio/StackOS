@@ -67,6 +67,7 @@ from stackos.communications import (
 )
 from stackos.communications.target_policy import target_policy_allowed
 from stackos.db.models import Artifact
+from stackos.execution_context import ExecutionContext
 from stackos.integrations.telegram_tdlib.service import TelegramTdlibServiceError
 from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.base import ValidationError
@@ -345,7 +346,7 @@ class TelegramActionConnector:
                 client,
                 payload.content,
                 asset_dir=request.asset_dir,
-                session=request.session,
+                session=request.target,
                 project_id=request.project_id,
             )
         elif isinstance(payload, TelegramAlbumSend):
@@ -354,7 +355,7 @@ class TelegramActionConnector:
                     client,
                     content,
                     asset_dir=request.asset_dir,
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 )
         destination_ref = surface_ref
@@ -543,9 +544,9 @@ class TelegramActionConnector:
         self, request: ActionConnectorRequest, target_ref: str, payload: Any, recipients: list[str]
     ) -> None:
         target_ref = "communication-target:" + target_ref.removeprefix("communication-target:")
-        session = self._session(request)
+        target = self._target(request)
         record = communication_record_by_external_id(
-            session,
+            target,
             project_id=request.project_id,
             resource_key="communication-target",
             external_id=target_ref,
@@ -584,7 +585,7 @@ class TelegramActionConnector:
             )
         source_id = payload.source_agent_request_id
         source = (
-            AgentRequestRepository(session).get(
+            AgentRequestRepository(target).get(
                 project_id=request.project_id,
                 request_id=source_id,
             )
@@ -625,7 +626,7 @@ class TelegramActionConnector:
             client,
             payload.content,
             asset_dir=request.asset_dir,
-            session=request.session,
+            session=request.target,
             project_id=request.project_id,
         )
         items = []
@@ -667,6 +668,13 @@ class TelegramActionConnector:
         return cast(Session, request.session)
 
     @staticmethod
+    def _target(request: ActionConnectorRequest) -> ExecutionContext | Session:
+        target = request.target
+        if target is None:
+            raise ValidationError("Telegram actions require a project-scoped session")
+        return cast(ExecutionContext | Session, target)
+
+    @staticmethod
     def _credential(request: ActionConnectorRequest) -> ResolvedCredential:
         if request.credential is None:
             raise ValidationError("Telegram requires a connected Account")
@@ -675,12 +683,10 @@ class TelegramActionConnector:
     def _profile(
         self, request: ActionConnectorRequest, payload: TelegramProfileInput
     ) -> dict[str, Any]:
-        session = self._session(request)
+        target = self._target(request)
         credential = self._credential(request)
         key = payload.profile_ref.removeprefix("communication-profile:")
-        record = communication_profile_record_by_key(
-            session, project_id=request.project_id, key=key
-        )
+        record = communication_profile_record_by_key(target, project_id=request.project_id, key=key)
         data = dict(record.data_json or {}) if record else {}
         facet = (data.get("provider_facets") or {}).get("telegram") or {}
         if not data or data.get("enabled") is False or facet.get("enabled") is False:
@@ -694,7 +700,7 @@ class TelegramActionConnector:
     def _surface(self, request: ActionConnectorRequest, profile_ref: str, surface_ref: str) -> None:
         profile_ref = "communication-profile:" + profile_ref.removeprefix("communication-profile:")
         record = communication_record_by_external_id(
-            self._session(request),
+            self._target(request),
             project_id=request.project_id,
             resource_key="communication-channel",
             external_id=communication_surface_binding_external_id(
@@ -714,7 +720,7 @@ class TelegramActionConnector:
             return request.credential.credential.auth_method_key == "tdlib-bot-token"
         if request.credential_ref is None or request.session is None:
             return None
-        account = AuthRepository(cast(Session, request.session)).require_attached_account(
+        account = AuthRepository(request.target).require_attached_account(
             project_id=request.project_id,
             credential_ref=request.credential_ref,
             provider_key="telegram",
@@ -812,7 +818,9 @@ class TelegramActionConnector:
                         "Telegram upload artifact is not an active artifact in this project",
                         data={"artifact_ref": artifact_ref},
                     )
-                input_file(file, request.asset_dir, session=session, project_id=request.project_id)
+                input_file(
+                    file, request.asset_dir, session=request.target, project_id=request.project_id
+                )
 
     def _assert_native_file_ownership(self, request: ActionConnectorRequest, payload: Any) -> None:
         """Reject an ``inputFileId`` that belongs to a different TDLib Account."""
@@ -1504,7 +1512,7 @@ class TelegramActionConnector:
                             client,
                             content,
                             asset_dir=request.asset_dir,
-                            session=request.session,
+                            session=request.target,
                             project_id=request.project_id,
                         )
                         for content in payload.contents
@@ -1518,7 +1526,7 @@ class TelegramActionConnector:
                     client,
                     payload.content,
                     asset_dir=request.asset_dir,
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 ),
             }
@@ -1561,7 +1569,7 @@ class TelegramActionConnector:
                     client,
                     payload.content,
                     asset_dir=request.asset_dir,
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 ),
             }
@@ -1580,7 +1588,7 @@ class TelegramActionConnector:
                 client,
                 payload.location,
                 asset_dir=request.asset_dir,
-                session=request.session,
+                session=request.target,
                 project_id=request.project_id,
             )
             if content["@type"] != "inputMessageLiveLocation":
@@ -1711,7 +1719,7 @@ class TelegramActionConnector:
             raise ActionConnectorError("Telegram file download did not complete")
         if request.asset_dir is None or request.session is None:
             raise ValidationError("Telegram file downloads require generated asset storage")
-        session = self._session(request)
+        target = self._target(request)
         source = Path(str((file.get("local") or {}).get("path") or "")).resolve()
         owned_root = client.runtime.files_directory(
             client.account_ref, generation=client.generation
@@ -1721,7 +1729,7 @@ class TelegramActionConnector:
         suffix = source.suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", source.suffix) else ".bin"
         relative = Path("telegram") / str(request.project_id) / (uuid.uuid4().hex + suffix)
         destination = generated_output_path(
-            request.asset_dir, relative, session=session, project_id=request.project_id
+            request.asset_dir, relative, session=target, project_id=request.project_id
         )
         destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.resolve().is_relative_to(request.asset_dir.resolve()):
@@ -1729,7 +1737,7 @@ class TelegramActionConnector:
         shutil.copyfile(source, destination)
         uri = "/generated-assets/" + destination.relative_to(request.asset_dir.resolve()).as_posix()
         artifact = (
-            ArtifactRepository(session)
+            ArtifactRepository(target)
             .create_generated_file(
                 asset_root=request.asset_dir.resolve(),
                 path=destination,

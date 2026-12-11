@@ -158,6 +158,8 @@ def _inject_contextvars(
             event_dict.setdefault("user_id", actor.user_id)
         if actor.connection_id is not None:
             event_dict.setdefault("connection_id", actor.connection_id)
+        if actor.webhook_provider is not None:
+            event_dict.setdefault("webhook_provider", actor.webhook_provider)
         event_dict.setdefault("surface", exec_ctx.surface)
     elif mcp_ctx is not None:
         principal = getattr(mcp_ctx, "principal", None)

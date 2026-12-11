@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.communication_platform import _default_action_ref
@@ -57,15 +57,15 @@ async def _send(
     recipients = inp.recipients if isinstance(inp, CommunicationSendBatchInput) else None
     operation = "communication.sendBatch" if batch else "communication.send"
     project_id = _resolve_project_id(inp.project_id, ctx)
-    _require_project(ctx.session, project_id)
+    _require_project(context_target(ctx), project_id)
     content = _normalize_content(
         text=inp.text,
         content=inp.content,
         attachments=inp.attachments,
         controls=inp.controls,
     )
-    source = _source_context(ctx.session, project_id=project_id, context=inp.context)
-    target = _require_target(ctx.session, project_id=project_id, to=inp.to)
+    source = _source_context(context_target(ctx), project_id=project_id, context=inp.context)
+    target = _require_target(context_target(ctx), project_id=project_id, to=inp.to)
     if (target.send_policy.get("destination_mode") == "recipient-list") != batch:
         _reject(
             code="COMM_TARGET_DESTINATION_MODE",
@@ -90,7 +90,7 @@ async def _send(
             ),
         )
     actor = _resolve_actor(
-        ctx.session,
+        context_target(ctx),
         project_id=project_id,
         provider_key=target.provider_key,
         target=target,
@@ -112,7 +112,7 @@ async def _send(
         },
     )
     surface = _surface_data(
-        ctx.session,
+        context_target(ctx),
         project_id=project_id,
         provider_key=target.provider_key,
         profile_ref=actor["profile_ref"],
@@ -134,7 +134,7 @@ async def _send(
         request_id=ctx.request_id,
     )
     payload = _build_provider_payload(
-        session=ctx.session,
+        session=context_target(ctx),
         project_id=project_id,
         provider_key=target.provider_key,
         action_ref=action_ref or None,
@@ -187,12 +187,12 @@ async def communication_reply(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationSendOut]:
     project_id = _resolve_project_id(inp.project_id, ctx)
-    _require_project(ctx.session, project_id)
-    request = AgentRequestRepository(ctx.session).get(
+    _require_project(context_target(ctx), project_id)
+    request = AgentRequestRepository(context_target(ctx)).get(
         project_id=project_id,
         request_id=inp.request_id,
     )
-    source = _request_origin(ctx.session, project_id=project_id, request=request)
+    source = _request_origin(context_target(ctx), project_id=project_id, request=request)
     content = _normalize_content(
         text=inp.text,
         content=inp.content,
@@ -227,7 +227,7 @@ async def communication_reply(
         )
     target = _origin_target(source, project_id=project_id, provider_key=provider_key)
     actor = _resolve_actor(
-        ctx.session,
+        context_target(ctx),
         project_id=project_id,
         provider_key=provider_key,
         target=target,
@@ -242,7 +242,7 @@ async def communication_reply(
         target=target,
     )
     payload = _build_provider_payload(
-        session=ctx.session,
+        session=context_target(ctx),
         project_id=project_id,
         provider_key=provider_key,
         action_ref=target.action_ref or _default_action_ref(provider_key),
@@ -259,7 +259,7 @@ async def communication_reply(
         ),
         source=source,
         surface=_surface_data(
-            ctx.session,
+            context_target(ctx),
             project_id=project_id,
             provider_key=provider_key,
             profile_ref=actor["profile_ref"],

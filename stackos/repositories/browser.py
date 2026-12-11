@@ -95,7 +95,7 @@ class BrowserRepository(BaseRepository):
     def require_project(self, project_id: int, *, reserve: bool = False) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=reserve)
+        ProjectRepository(self._target).require_available(project_id, reserve=reserve)
 
     def profile_ref(self, *, project_id: int, profile_key: str) -> str:
         return f"browser-profile:project-{project_id}:{profile_key}"
@@ -165,8 +165,8 @@ class BrowserRepository(BaseRepository):
     def get_profile(self, *, project_id: int, profile_ref: str) -> BrowserProfile:
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         row = self._s.exec(
             select(BrowserProfile).where(
                 col(BrowserProfile.project_id) == project_id,
@@ -280,8 +280,8 @@ class BrowserRepository(BaseRepository):
     ) -> tuple[BrowserSession, BrowserProfile]:
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         row = self._s.exec(
             select(BrowserSession, BrowserProfile)
             .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
@@ -308,8 +308,8 @@ class BrowserRepository(BaseRepository):
     ) -> BrowserSessionOut:
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, session_row.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, session_row.project_id)
         if profile is None:
             profile = self._s.get(BrowserProfile, session_row.profile_id)
             if profile is None:

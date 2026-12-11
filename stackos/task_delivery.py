@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -155,6 +155,12 @@ from stackos.delivery.worktree import (
     snapshot_integrity,
     worktree_snapshot,
 )
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    current_execution_context,
+    resolve_session_and_context,
+)
 from stackos.host_mcp.agent_execution import (
     ManagedProcessControl as ManagedProcessControl,
 )
@@ -258,21 +264,38 @@ _snapshot_integrity = snapshot_integrity
 _worktree_snapshot = worktree_snapshot
 
 
+def _session_target(
+    session_or_ctx: Session | ExecutionContext,
+) -> tuple[Session, ExecutionContext | Session]:
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    return session, ctx if ctx is not None else session
+
+
+def _detached_delivery_ctx(ctx: ExecutionContext, *, project_id: int) -> ExecutionContext:
+    return replace(
+        ctx.without_session(),
+        project_id=project_id,
+        run_id=None,
+    )
+
+
 def abort_run_plan(
     session, *, run_plan_id, project_id=None, reason=None, actor=None, scheduler=None
 ):
     """Coordinate the existing lifecycle owner and exact registered native launches."""
     from stackos.repositories.project_access import user_principal
 
-    principal = user_principal(session)
+    session, target = _session_target(session)
+    ctx = target if isinstance(target, ExecutionContext) else None
+    principal = user_principal(target)
     server_environment_id = session.info.get("server_environment_id")
     if principal is not None:
         actor = f"server-user:{principal.environment_id}:{principal.user_id}"
     with managed_launch_lock:
-        plans = RunPlanRepository(session)
+        plans = RunPlanRepository(target)
         plan = plans.get(run_plan_id, project_id=project_id)
         project_id = plan.project_id
-        repo = TrackerRepository(session)
+        repo = TrackerRepository(target)
         task = session.exec(
             select(TrackerTask).where(
                 TrackerTask.project_id == project_id, TrackerTask.key == f"workflow-{run_plan_id}"
@@ -367,7 +390,11 @@ def abort_run_plan(
         with suppress(JobLookupError):
             scheduler.remove_job(state["job_ref"], jobstore="memory")
     bound_factory = _bound_session_factory(
-        lambda: Session(session.get_bind()), principal, server_environment_id
+        lambda: Session(session.get_bind()),
+        principal,
+        server_environment_id,
+        trace_id=ctx.trace_id if ctx is not None else None,
+        project_id=project_id,
     )
     if task and state.get("slot_reserved") and state.get("handoff_id"):
         # Only confirmed termination/prevention can free an aborted handoff's
@@ -388,23 +415,24 @@ def abort_audit_run(session, run_id, *, cascade=False, project_id=None, schedule
     """Keep legacy explicit audit abort adapters on the same workflow stop boundary."""
     from stackos.repositories.runs import RunRepository
 
-    runs = RunRepository(session)
+    session, target = _session_target(session)
+    runs = RunRepository(target)
     root = runs.get(run_id)
     if project_id is not None and root.project_id != project_id:
         raise ValidationError("Run does not belong to the project")
     targets = [root]
     if cascade:
-        for target in targets:
-            targets.extend(runs.children(target.id))
-    for target in targets:
-        plan = session.exec(select(RunPlan).where(RunPlan.run_id == target.id)).first()
+        for target_run in targets:
+            targets.extend(runs.children(target_run.id))
+    for target_run in targets:
+        plan = session.exec(select(RunPlan).where(RunPlan.run_id == target_run.id)).first()
         if plan and plan.status in {
             RunPlanStatus.DRAFT,
             RunPlanStatus.STARTED,
             RunPlanStatus.ABORTED,
         }:
             abort_run_plan(
-                session,
+                target,
                 run_plan_id=plan.id,
                 project_id=root.project_id,
                 reason="run-aborted",
@@ -414,7 +442,7 @@ def abort_audit_run(session, run_id, *, cascade=False, project_id=None, schedule
 
 
 def _begin_manual_task_rejection(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     task_key: str,
@@ -424,11 +452,12 @@ def _begin_manual_task_rejection(
     """Reject a manual task and fence any active managed invocations on the caller session."""
     from stackos.repositories.project_access import user_principal
 
-    principal = user_principal(session)
+    session, target = _session_target(session)
+    principal = user_principal(target)
     if principal is not None:
         actor = f"server-user:{principal.environment_id}:{principal.user_id}"
     with managed_launch_lock:
-        repo = TrackerRepository(session)
+        repo = TrackerRepository(target)
         task = session.exec(
             select(TrackerTask).where(
                 TrackerTask.project_id == project_id, TrackerTask.key == task_key
@@ -505,7 +534,7 @@ def _retire_cancelled_invocations(
 
 
 def _finish_manual_task_rejection(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     task_key: str,
@@ -518,9 +547,11 @@ def _finish_manual_task_rejection(
     """Persist cancellation confirmation, release slot reservation, and request drain."""
     from stackos.repositories.project_access import user_principal
 
-    principal = user_principal(session)
+    session, target = _session_target(session)
+    ctx = target if isinstance(target, ExecutionContext) else None
+    principal = user_principal(target)
     server_environment_id = session.info.get("server_environment_id")
-    repo = TrackerRepository(session)
+    repo = TrackerRepository(target)
     if state and state.get("connection_id"):
         with managed_launch_lock:
             session.expire_all()
@@ -562,13 +593,17 @@ def _finish_manual_task_rejection(
                 _update_delivery(repo, project_id, task_key, slot_reserved=False)
     if scheduler is not None and (calls or state.get("slot_reserved") or state.get("job_ref")):
         bound_factory = _bound_session_factory(
-            lambda: Session(session.get_bind()), principal, server_environment_id
+            lambda: Session(session.get_bind()),
+            principal,
+            server_environment_id,
+            trace_id=ctx.trace_id if ctx is not None else None,
+            project_id=project_id,
         )
         _request_delivery_drain(bound_factory, scheduler)
 
 
 def reject_manual_task_delivery(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     task_key: str,
@@ -577,8 +612,9 @@ def reject_manual_task_delivery(
     scheduler: Any = None,
 ) -> Any:
     """Reject a manual tracker task and cancel/retire any active managed invocations."""
+    _, target = _session_target(session)
     env, state, calls, expected = _begin_manual_task_rejection(
-        session,
+        target,
         project_id=project_id,
         task_key=task_key,
         reason=reason,
@@ -586,7 +622,7 @@ def reject_manual_task_delivery(
     )
     cancellation, unconfirmed = _retire_cancelled_invocations(calls, expected)
     _finish_manual_task_rejection(
-        session,
+        target,
         project_id=project_id,
         task_key=task_key,
         state=state,
@@ -967,7 +1003,8 @@ def _prepare_candidate_reconciliation(session, repo, project_id, task, previous,
         or ticket.status != TrackerItemStatus.FAILED
         or ticket.blocked_by
         or ticket.blocker_reason
-        or _workflow_step(RunPlanRepository(session), previous, ticket) is not None
+        or _workflow_step(RunPlanRepository(_session_target(session)[1]), previous, ticket)
+        is not None
         or delivery.get("validated_outcome") is not None
         or delivery.get("validation_error") != "Repair requires a new descendant commit"
         or delivery.get("exit_code") != 0
@@ -1146,7 +1183,8 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
         or ticket.kind != TrackerTicketKind.TICKET
         or ticket.status not in {TrackerItemStatus.IN_PROGRESS, TrackerItemStatus.FAILED}
         or previous.get("ticket_key") != ticket.key
-        or _workflow_step(RunPlanRepository(session), previous, ticket) is not None
+        or _workflow_step(RunPlanRepository(_session_target(session)[1]), previous, ticket)
+        is not None
         or ticket.blocked_by
         or delivery.get("validated_outcome") != "success"
         or delivery.get("selected_role")
@@ -1421,7 +1459,7 @@ def _validate_start_placement(task, *, workflow: bool) -> None:
 
 def start_delivery(
     *,
-    session: Session,
+    session: Session | ExecutionContext,
     session_factory: Callable[[], Session],
     scheduler: BaseScheduler,
     project_id: int,
@@ -1448,7 +1486,8 @@ def start_delivery(
     _resolved_settings is daemon-internal and absent from operation input schemas.
     It carries source settings already validated for this project and directory.
     """
-    repo = TrackerRepository(session)
+    session, target = _session_target(session)
+    repo = TrackerRepository(target)
     task = _task(repo, project_id, task_key)
     previous = (task.metadata_json or {}).get("delivery", {})
     replaying = False
@@ -1506,7 +1545,7 @@ def start_delivery(
     if not replaying:
         _workflow_scope(repo, project_id, task, run_plan_id, step_id)
     plan = (
-        RunPlanRepository(session).get(run_plan_id, project_id=project_id) if run_plan_id else None
+        RunPlanRepository(target).get(run_plan_id, project_id=project_id) if run_plan_id else None
     )
     setup_request_id = (plan.metadata_json or {}).get("project_setup_request_id") if plan else None
     if setup_request_id:
@@ -1550,7 +1589,7 @@ def start_delivery(
     if plan and controller_run_id is not None and controller_run_id != plan.run_id:
         raise ValidationError("Delivery controller run does not match the workflow plan")
     if plan and not replaying:
-        RunPlanRepository(session).validate_delivery_controller(
+        RunPlanRepository(target).validate_delivery_controller(
             run_plan_id=plan.id, project_id=project_id, run_id=plan.run_id
         )
     if (project_dir is None) == (connection_id is None):
@@ -1564,7 +1603,7 @@ def start_delivery(
     if connection_id:
         from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
-        row = LocalRuntimeConnectionRepository(session).owned(project_id, connection_id)
+        row = LocalRuntimeConnectionRepository(target).owned(project_id, connection_id)
         if LocalRuntimeConnectionRepository.public(row)["status"] != "authorized":
             raise ValidationError("Computer authorization unavailable")
         if local_invocations is None:
@@ -1898,8 +1937,15 @@ def _record_native_session(
     task_key, ticket_key = call.scope.task_key, call.scope.ticket_key
     if task_key is None or ticket_key is None or phase is None:
         raise ValidationError("Native session persistence requires a task phase")
-    with managed_launch_lock, session_factory() as session:
-        repo = TrackerRepository(session)
+    with managed_launch_lock, session_factory() as session, ExitStack() as transition_stack:
+        _, target = _session_target(session)
+        if isinstance(target, ExecutionContext):
+            transition_stack.enter_context(
+                bind_execution_context(
+                    _detached_delivery_ctx(target, project_id=call.scope.project_id)
+                )
+            )
+        repo = TrackerRepository(target)
         task = _task(repo, call.scope.project_id, task_key)
         ticket = repo.brief(project_id=call.scope.project_id, ticket_key=ticket_key).ticket
         automatic = deepcopy((ticket.completion_evidence_json or {}).get("automatic_delivery", {}))
@@ -1988,9 +2034,16 @@ def _record_execution_transition(
 ) -> None:
     assert call.scope.ticket_key is not None  # This callback belongs only to task delivery.
     assert call.scope.task_key is not None
-    with managed_launch_lock, session_factory() as session:
+    with managed_launch_lock, session_factory() as session, ExitStack() as transition_stack:
+        _, target = _session_target(session)
+        if isinstance(target, ExecutionContext):
+            transition_stack.enter_context(
+                bind_execution_context(
+                    _detached_delivery_ctx(target, project_id=call.scope.project_id)
+                )
+            )
         if call.scope.phase is not None:
-            repo = TrackerRepository(session)
+            repo = TrackerRepository(target)
             task = _task(repo, call.scope.project_id, call.scope.task_key)
             if (
                 handoff_id is not None
@@ -2053,6 +2106,45 @@ def run_delivery(
     scheduler: BaseScheduler | None = None,
     local_invocations=None,
 ) -> None:
+    with ExitStack() as ctx_stack:
+        session_ctx_bound = False
+        active_ctx = current_execution_context()
+        if active_ctx is not None:
+            ctx_stack.enter_context(
+                bind_execution_context(_detached_delivery_ctx(active_ctx, project_id=project_id))
+            )
+
+        def _bind_from_session(session: Session) -> ExecutionContext | Session:
+            nonlocal session_ctx_bound
+            _, target = _session_target(session)
+            if isinstance(target, ExecutionContext) and not session_ctx_bound:
+                ctx_stack.enter_context(
+                    bind_execution_context(_detached_delivery_ctx(target, project_id=project_id))
+                )
+                session_ctx_bound = True
+            return target
+
+        _run_delivery_body(
+            session_factory=session_factory,
+            project_id=project_id,
+            task_key=task_key,
+            handoff_id=handoff_id,
+            scheduler=scheduler,
+            local_invocations=local_invocations,
+            bind_from_session=_bind_from_session,
+        )
+
+
+def _run_delivery_body(
+    *,
+    session_factory: Callable[[], Session],
+    project_id: int,
+    task_key: str,
+    handoff_id: str,
+    scheduler: BaseScheduler | None = None,
+    local_invocations=None,
+    bind_from_session: Callable[[Session], ExecutionContext | Session],
+) -> None:
     cancellation: Event | None = None
 
     def invocation_cancelled() -> bool:
@@ -2062,10 +2154,11 @@ def run_delivery(
         with session_factory() as session:
             from stackos.db.models import Project
 
+            target = bind_from_session(session)
             project = session.get(Project, project_id)
             if project is None or project.cleanup_json is not None:
                 return False
-            repo = TrackerRepository(session)
+            repo = TrackerRepository(target)
             return not invocation_cancelled() and _delivery_active(
                 _task(repo, project_id, task_key), handoff_id
             )
@@ -2106,7 +2199,8 @@ def run_delivery(
     try:
         while True:
             with managed_launch_lock, session_factory() as session:
-                repo = TrackerRepository(session)
+                target = bind_from_session(session)
+                repo = TrackerRepository(target)
                 task = _task(repo, project_id, task_key)
                 if invocation_cancelled() or not _delivery_active(
                     task, handoff_id, allow_completion=True
@@ -2148,7 +2242,7 @@ def run_delivery(
                 _workflow_scope(
                     repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                 )
-                plans = RunPlanRepository(session)
+                plans = RunPlanRepository(target)
                 if state.get("run_plan_id"):
                     plans.validate_delivery_controller(
                         run_plan_id=state["run_plan_id"],
@@ -2338,7 +2432,7 @@ def run_delivery(
 
                     matching = {
                         b.project_id
-                        for b in WorkspaceRepository(session).list_bindings()
+                        for b in WorkspaceRepository(target).list_bindings()
                         if b.last_known_root
                         and Path(b.last_known_root).resolve()
                         == Path(state["project_dir"]).resolve()
@@ -2451,7 +2545,8 @@ def run_delivery(
                     evidence.setdefault("launch_baseline_clean", baseline_clean)
                     failure_code = "unknown"
                 with managed_launch_lock, session_factory() as session:
-                    repo = TrackerRepository(session)
+                    target = bind_from_session(session)
+                    repo = TrackerRepository(target)
                     task = _task(repo, project_id, task_key)
                     if invocation_cancelled() or not _delivery_active(task, handoff_id):
                         return
@@ -2462,7 +2557,7 @@ def run_delivery(
                         reporting_correction is not None
                         and _reporting_basis(
                             repo,
-                            RunPlanRepository(session),
+                            RunPlanRepository(target),
                             project_id,
                             ticket_key,
                             state,
@@ -3164,7 +3259,8 @@ def run_delivery(
                 )
                 accepted = valid and decision == "success"
                 with managed_launch_lock, session_factory() as session:
-                    repo = TrackerRepository(session)
+                    target = bind_from_session(session)
+                    repo = TrackerRepository(target)
                     task = _task(repo, project_id, task_key)
                     if invocation_cancelled() or not _delivery_active(task, handoff_id):
                         evidence[phase]["validated_outcome"] = None
@@ -3224,7 +3320,7 @@ def run_delivery(
                         if (
                             _reporting_basis(
                                 repo,
-                                RunPlanRepository(session),
+                                RunPlanRepository(target),
                                 project_id,
                                 ticket_key,
                                 state,
@@ -3296,7 +3392,7 @@ def run_delivery(
                     elif accepted and phase == "review":
                         patch.update(status="complete", outcome=value["summary"])
                     if workflow_step is not None:
-                        plans = RunPlanRepository(session)
+                        plans = RunPlanRepository(target)
                         current_step = plans.get_step(
                             state["run_plan_id"], workflow_step.step_id, project_id=project_id
                         )
@@ -3604,7 +3700,8 @@ def run_delivery(
     except Exception as error:
         evidence.pop("review_replacement_active", None)
         with managed_launch_lock, session_factory() as session:
-            repo = TrackerRepository(session)
+            target = bind_from_session(session)
+            repo = TrackerRepository(target)
             task = _task(repo, project_id, task_key)
             if invocation_cancelled() or not _delivery_active(task, handoff_id):
                 if (
@@ -3630,7 +3727,7 @@ def run_delivery(
                     "execution_requirement_mismatch"
                 ):
                     evidence["execution_requirement_mismatch"] = deepcopy(error.data)
-                plans = RunPlanRepository(session)
+                plans = RunPlanRepository(target)
                 ticket = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
                 step = _workflow_step(plans, state, ticket)
                 _save_evidence(

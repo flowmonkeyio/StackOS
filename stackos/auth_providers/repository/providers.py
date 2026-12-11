@@ -27,7 +27,7 @@ class ProviderMetadataMixin:
         """Refresh current auth metadata for one provider key or the full catalog."""
         from stackos.repositories.plugins import PluginRepository
 
-        PluginRepository(self._s).sync_builtin_plugins()
+        PluginRepository(self._target).sync_builtin_plugins()
         source_stmt = (
             select(Provider, Plugin)
             .join(Plugin, col(Provider.plugin_id) == col(Plugin.id))
@@ -322,4 +322,4 @@ class ProviderMetadataMixin:
     def _require_project(self, project_id: int) -> None:
         from stackos.repositories.project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)

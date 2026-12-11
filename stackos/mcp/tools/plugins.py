@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ConfigDict
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -115,7 +115,7 @@ async def _plugin_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> list[PluginOut]:
-    return PluginRepository(ctx.session).list_plugins(project_id=inp.project_id)
+    return PluginRepository(context_target(ctx)).list_plugins(project_id=inp.project_id)
 
 
 async def _plugin_enable(
@@ -123,7 +123,7 @@ async def _plugin_enable(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ProjectPluginOut]:
-    env = PluginRepository(ctx.session).enable(
+    env = PluginRepository(context_target(ctx)).enable(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
         config_json=inp.config_json,
@@ -140,7 +140,7 @@ async def _plugin_disable(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ProjectPluginOut]:
-    env = PluginRepository(ctx.session).disable(
+    env = PluginRepository(context_target(ctx)).disable(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
     )
@@ -156,7 +156,7 @@ async def _catalog_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CatalogOut:
-    return PluginRepository(ctx.session).catalog(project_id=inp.project_id)
+    return PluginRepository(context_target(ctx)).catalog(project_id=inp.project_id)
 
 
 async def _catalog_describe(
@@ -164,7 +164,7 @@ async def _catalog_describe(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CatalogOut:
-    return PluginRepository(ctx.session).catalog(
+    return PluginRepository(context_target(ctx)).catalog(
         plugin_slug=inp.plugin_slug,
         project_id=inp.project_id,
     )
@@ -175,7 +175,7 @@ async def _capability_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> list[CapabilityOut]:
-    return PluginRepository(ctx.session).list_capabilities(
+    return PluginRepository(context_target(ctx)).list_capabilities(
         plugin_slug=inp.plugin_slug,
         project_id=inp.project_id,
     )
@@ -186,7 +186,7 @@ async def _capability_describe(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CapabilityOut:
-    return PluginRepository(ctx.session).get_capability(
+    return PluginRepository(context_target(ctx)).get_capability(
         key=inp.key,
         plugin_slug=inp.plugin_slug,
     )
@@ -197,7 +197,7 @@ async def _provider_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> list[ProviderOut]:
-    return PluginRepository(ctx.session).list_providers(
+    return PluginRepository(context_target(ctx)).list_providers(
         plugin_slug=inp.plugin_slug,
         project_id=inp.project_id,
     )
@@ -208,7 +208,9 @@ async def _provider_describe(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ProviderOut:
-    return PluginRepository(ctx.session).get_provider(key=inp.key, plugin_slug=inp.plugin_slug)
+    return PluginRepository(context_target(ctx)).get_provider(
+        key=inp.key, plugin_slug=inp.plugin_slug
+    )
 
 
 def register(registry: ToolRegistry) -> None:

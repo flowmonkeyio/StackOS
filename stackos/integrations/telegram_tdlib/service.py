@@ -9,6 +9,7 @@ Neither credentials nor account policy are stored here.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -213,7 +214,8 @@ class TelegramTdlibService:
                         bootstrap_receipt=registration.receipt,
                     )
                     self._sessions[account_ref] = entry
-                    entry.receiver = asyncio.create_task(
+                    entry.receiver = contextvars.Context().run(
+                        asyncio.create_task,
                         self._receive_updates(entry),
                         name=f"telegram-tdlib-updates-{account_ref}",
                     )

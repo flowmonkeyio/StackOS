@@ -8,7 +8,6 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -18,6 +17,13 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from stackos import claude_mcp
+from stackos.execution_context import (
+    ContextThreadPoolExecutor,
+    ExecutionContext,
+    ProcessRole,
+    current_execution_context,
+    spawn_context_thread,
+)
 from stackos.host_mcp.accounts import (
     DesiredAccount,
     HostAccountError,
@@ -398,7 +404,44 @@ def _register(call: ActiveInvocation) -> None:
     with _active_invocations_lock:
         _active_invocations[call.invocation_id] = call
         if _collector is None:
-            _collector = Thread(target=_collect, name="stackos-agent-usage", daemon=True)
+            from stackos.config import get_settings
+
+            active_settings: Any | None
+            try:
+                active_settings = get_settings()
+            except Exception:
+                active_settings = None
+            active_ctx = current_execution_context()
+            role: ProcessRole = "standalone"
+            env_id: str | None = None
+            if active_settings is not None:
+                candidate_role = active_settings.process_role
+                candidate_env = active_settings.environment_id
+                if candidate_role == "server":
+                    if candidate_env:
+                        role = "server"
+                        env_id = candidate_env
+                    elif active_ctx is not None and active_ctx.actor.environment_id:
+                        role = "server"
+                        env_id = active_ctx.actor.environment_id
+                elif candidate_role in {"runtime", "standalone"}:
+                    role = candidate_role
+                    env_id = candidate_env if candidate_role == "runtime" else None
+            elif active_ctx is not None:
+                role = active_ctx.actor.process_role
+                env_id = active_ctx.actor.environment_id
+            sampler_ctx = ExecutionContext.for_system(
+                purpose="agent_usage_sampler",
+                process_role=role,
+                environment_id=env_id,
+                surface="system",
+            )
+            _collector = spawn_context_thread(
+                target=_collect,
+                name="stackos-agent-usage",
+                daemon=True,
+                ctx=sampler_ctx,
+            )
             _collector.start()
 
 
@@ -1613,7 +1656,7 @@ def inspect_all(
     home_dir = home or default_home()
     definitions = _definitions()
     bases = {d.policy.host_key: _catalog_account(d, data_dir=data_dir) for d in definitions}
-    with ThreadPoolExecutor(
+    with ContextThreadPoolExecutor(
         max_workers=len(definitions),
         thread_name_prefix="stackos-host-inspect",
     ) as executor:

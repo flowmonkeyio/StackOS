@@ -15,7 +15,7 @@ from stackos.integrations.telegram_tdlib.update_types import (
     TELEGRAM_ACCOUNT_UPDATE_TYPES,
     TELEGRAM_CHAT_SURFACE_REF_PATTERN,
 )
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.base import Page, ValidationError
@@ -47,13 +47,13 @@ async def communication_profile_account_usage(
     _emitter: ProgressEmitter,
 ) -> CommunicationProfileAccountUsageOut:
     if inp.project_id is not None:
-        _require_project(ctx.session, inp.project_id)
+        _require_project(context_target(ctx), inp.project_id)
     return CommunicationProfileAccountUsageOut(
         project_id=inp.project_id,
         uses=[
             CommunicationProfileAccountUseOut.model_validate(item)
             for item in communication_profile_account_uses(
-                ctx.session,
+                context_target(ctx),
                 project_id=inp.project_id,
             )
         ],
@@ -65,7 +65,7 @@ async def communication_profile_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[CommunicationProfileOut]:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     _validate_identity(inp.identity)
     _validate_no_setup_secrets(
@@ -79,13 +79,13 @@ async def communication_profile_upsert(
     provider_facets = normalize_communication_profile_facets(inp.provider_facets)
     _validate_telegram_retention_selection(provider_facets, inp.visibility_policy)
     validate_communication_profile_account_bindings(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         profile_ref=profile_ref,
         provider_facets=provider_facets,
     )
     validate_communication_profile_ingress_ownership(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         profile_ref=profile_ref,
         provider_facets=provider_facets,
@@ -108,7 +108,7 @@ async def communication_profile_upsert(
         "approval_policy": inp.approval_policy,
         "metadata_json": inp.metadata_json,
     }
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-profile",
@@ -119,7 +119,7 @@ async def communication_profile_upsert(
     )
     return WriteEnvelope(
         data=_communication_profile_out(
-            ctx.session,
+            context_target(ctx),
             env.data.id,
             env.data.project_id,
             env.data.data_json,
@@ -209,17 +209,19 @@ async def communication_profile_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> CommunicationProfileOut:
-    _require_project(ctx.session, inp.project_id)
+    _require_project(context_target(ctx), inp.project_id)
     _validate_profile_key(inp.key)
     row = _record_by_resource_external_id(
-        ctx.session,
+        context_target(ctx),
         project_id=inp.project_id,
         resource_key="communication-profile",
         external_id=_communication_profile_ref(inp.key),
     )
     if row is None:
         raise ValidationError("communication profile was not found")
-    return _communication_profile_out(ctx.session, row.id, row.project_id, row.data_json or {})
+    return _communication_profile_out(
+        context_target(ctx), row.id, row.project_id, row.data_json or {}
+    )
 
 
 async def communication_profile_list(
@@ -227,8 +229,8 @@ async def communication_profile_list(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> Page[CommunicationProfileOut]:
-    _require_project(ctx.session, inp.project_id)
-    records = ResourceRepository(ctx.session).query_records(
+    _require_project(context_target(ctx), inp.project_id)
+    records = ResourceRepository(context_target(ctx)).query_records(
         project_id=inp.project_id,
         plugin_slug="communications",
         resource_key="communication-profile",
@@ -238,7 +240,7 @@ async def communication_profile_list(
     return Page(
         items=[
             _communication_profile_out(
-                ctx.session,
+                context_target(ctx),
                 record.id,
                 record.project_id,
                 record.data_json or {},

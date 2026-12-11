@@ -9,6 +9,7 @@ from sqlmodel import Session, col, select
 from stackos.auth_providers import AuthRepository
 from stackos.communications.resources import communication_record_by_external_id
 from stackos.db.models import Credential, Plugin, ProjectCredential, Resource, ResourceRecord
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import ConflictError, ValidationError
 
 _PROVIDER_OWNED_INGRESS_KEYS = frozenset({"slack-bot"})
@@ -30,7 +31,7 @@ def communication_profile_ref(key: str) -> str:
 
 
 def communication_profile_record_by_key(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     key: str,
@@ -44,7 +45,7 @@ def communication_profile_record_by_key(
 
 
 def validate_communication_profile_account_bindings(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_ref: str,
@@ -117,7 +118,7 @@ def normalize_communication_profile_facets(
 
 
 def communication_profile_binding_summary(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     provider_facets: dict[str, dict[str, Any]],
@@ -151,12 +152,14 @@ def communication_profile_binding_summary(
 
 
 def communication_profile_account_uses(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Project Account usage derived from canonical communication profile facets."""
 
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
     stmt = (
         select(ResourceRecord, Resource, Plugin)
         .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
@@ -169,7 +172,7 @@ def communication_profile_account_uses(
     if project_id is not None:
         stmt = stmt.where(col(ResourceRecord.project_id) == project_id)
     uses: list[dict[str, Any]] = []
-    for record, _resource, _plugin in session.exec(stmt).all():
+    for record, _resource, _plugin in raw_session.exec(stmt).all():
         data = dict(record.data_json or {})
         profile_key = str(data.get("key") or "").strip()
         profile_ref = str(data.get("profile_ref") or record.external_id)
@@ -184,7 +187,7 @@ def communication_profile_account_uses(
                 continue
             uses.append(
                 _communication_profile_account_use(
-                    session,
+                    target,
                     project_id=record.project_id,
                     profile_ref=profile_ref,
                     profile_key=profile_key,
@@ -205,7 +208,7 @@ def communication_profile_account_uses(
 
 
 def _communication_profile_account_use(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_ref: str,
@@ -215,6 +218,7 @@ def _communication_profile_account_use(
     provider_key: str,
     facet: dict[str, Any],
 ) -> dict[str, Any]:
+    raw_session, _ = resolve_session_and_context(session)
     credential_ref = str(facet.get("credential_ref") or "").strip() or None
     ingress_enabled = (
         provider_ingress_enabled(facet) if provider_key in _PROVIDER_OWNED_INGRESS_KEYS else False
@@ -222,7 +226,7 @@ def _communication_profile_account_use(
     binding_state = "unconfigured"
     repair_message = "Select an Account attached to this project."
     if credential_ref:
-        credential = session.exec(
+        credential = raw_session.exec(
             select(Credential).where(col(Credential.credential_ref) == credential_ref)
         ).first()
         if credential is None:
@@ -239,7 +243,7 @@ def _communication_profile_account_use(
             repair_message = "Reconnect or test the selected Account before using this profile."
         else:
             assert credential.id is not None
-            attachment = session.exec(
+            attachment = raw_session.exec(
                 select(ProjectCredential).where(
                     col(ProjectCredential.project_id) == project_id,
                     col(ProjectCredential.credential_id) == credential.id,
@@ -296,7 +300,7 @@ def provider_ingress_enabled(facet: dict[str, Any]) -> bool:
 
 
 def validate_communication_profile_ingress_ownership(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile_ref: str,
@@ -305,6 +309,7 @@ def validate_communication_profile_ingress_ownership(
 ) -> None:
     """Ensure each inbound-enabled provider Account has only one profile owner."""
 
+    raw_session, _ = resolve_session_and_context(session)
     if not profile_enabled:
         return
     for provider_key, facet in provider_facets.items():
@@ -336,7 +341,7 @@ def validate_communication_profile_ingress_ownership(
                 },
             )
         _assert_provider_ingress_account_available(
-            session,
+            raw_session,
             project_id=project_id,
             profile_ref=profile_ref,
             provider_key=provider_key,

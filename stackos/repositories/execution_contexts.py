@@ -263,7 +263,7 @@ class ExecutionContextRepository(BaseRepository):
     ) -> Page[ExecutionContextOut]:
         from stackos.repositories.project_access import user_principal
 
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             self._require_project(project_id)
         n = _normalise_limit(limit)
         filters: list[Any] = [col(ExecutionContext.project_id) == project_id]
@@ -739,7 +739,7 @@ class ExecutionContextRepository(BaseRepository):
 
         if project_id is None:
             raise ValidationError("project_id is required for execution context lookup")
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             self._require_project(project_id)
         ref = _clean_required(context_ref, "context_ref")
         filters: list[Any] = [
@@ -784,7 +784,7 @@ class ExecutionContextRepository(BaseRepository):
     def _require_project(self, project_id: int) -> None:
         from stackos.repositories.project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
 
     def _manifest_for_ref(
         self,
@@ -893,7 +893,7 @@ class ExecutionContextRepository(BaseRepository):
     ) -> None:
         if credential_ref is None:
             return
-        AuthRepository(self._s).require_attached_account(
+        AuthRepository(self._target).require_attached_account(
             project_id=project_id,
             credential_ref=credential_ref,
             provider_key=provider_key,

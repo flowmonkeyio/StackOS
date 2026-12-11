@@ -11,10 +11,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel
-from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
-from stackos.api.deps import get_session
+from stackos.api.deps import get_execution_context
 from stackos.api.envelopes import WriteResponse, write_response
 from stackos.api.pagination import (
     PageResponse,
@@ -23,6 +22,7 @@ from stackos.api.pagination import (
     pagination_params,
 )
 from stackos.db.models import RunKind, RunStatus
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.runs import RunOut, RunRepository
 
 project_router = APIRouter(prefix="/api/v1/projects", tags=["runs"])
@@ -47,11 +47,11 @@ async def list_runs(
     kind: RunKind | None = None,
     status: RunStatus | None = None,
     parent_run_id: int | None = None,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> PageResponse[RunOut]:
     """Cursor-paginated runs list, scoped to a project."""
     return page_response(
-        RunRepository(session).list(
+        RunRepository(ctx).list(
             project_id=project_id,
             kind=kind,
             status=status,
@@ -63,18 +63,18 @@ async def list_runs(
 
 
 @run_router.get("/{run_id}", response_model=RunOut)
-async def get_run(run_id: int, session: Session = Depends(get_session)) -> RunOut:
+async def get_run(run_id: int, ctx: ExecutionContext = Depends(get_execution_context)) -> RunOut:
     """Fetch one run by id."""
-    return RunRepository(session).get(run_id)
+    return RunRepository(ctx).get(run_id)
 
 
 @run_router.get("/{run_id}/children", response_model=list[RunOut])
 async def get_run_children(
     run_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[RunOut]:
     """Direct children of a parent run."""
-    return RunRepository(session).children(run_id)
+    return RunRepository(ctx).children(run_id)
 
 
 @run_router.post(
@@ -86,7 +86,7 @@ async def abort_run(
     run_id: int,
     request: Request,
     cascade: bool = Query(False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[RunOut]:
     """Abort a run; ``?cascade=true`` walks live children too."""
     from stackos.task_delivery import abort_audit_run
@@ -94,7 +94,7 @@ async def abort_run(
     return write_response(
         await run_in_threadpool(
             abort_audit_run,
-            session,
+            ctx,
             run_id,
             cascade=cascade,
             scheduler=getattr(request.app.state, "scheduler", None),
@@ -108,7 +108,7 @@ async def abort_run(
 )
 async def heartbeat(
     run_id: int,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> HeartbeatResponse:
     """Idempotent heartbeat update.
 
@@ -116,7 +116,7 @@ async def heartbeat(
     reaped between the load and this call. We propagate that None so the
     M9 daemon's heartbeat loop can keep polling without crashing.
     """
-    env = RunRepository(session).heartbeat(run_id)
+    env = RunRepository(ctx).heartbeat(run_id)
     return HeartbeatResponse(data=env.data, run_id=env.run_id, project_id=env.project_id)
 
 

@@ -352,7 +352,7 @@ class XAIImagineActionConnector:
                                 artifact_path(
                                     asset_dir,
                                     str(ref),
-                                    session=request.session,
+                                    session=request.target,
                                     project_id=request.project_id,
                                 )
                                 for ref in payload["input_image_refs"]
@@ -382,7 +382,7 @@ class XAIImagineActionConnector:
                             "image_path": artifact_path(
                                 asset_dir,
                                 str(payload["input_image_ref"]),
-                                session=request.session,
+                                session=request.target,
                                 project_id=request.project_id,
                             )
                             if isinstance(payload.get("input_image_ref"), str)
@@ -391,7 +391,7 @@ class XAIImagineActionConnector:
                                 artifact_path(
                                     asset_dir,
                                     str(ref),
-                                    session=request.session,
+                                    session=request.target,
                                     project_id=request.project_id,
                                 )
                                 for ref in payload.get("reference_image_refs", [])
@@ -453,7 +453,7 @@ def _register_generated_media_artifacts(
     if not isinstance(items, list):
         return output_json
     asset_dir = (request.asset_dir or Settings().generated_assets_dir).resolve()
-    repository = ArtifactRepository(request.session)
+    repository = ArtifactRepository(request.target)
     registered_items: list[Any] = []
     artifact_refs: list[str] = []
     for item in items:
@@ -464,7 +464,7 @@ def _register_generated_media_artifacts(
         if not isinstance(uri, str) or not uri.startswith("/generated-assets/"):
             registered_items.append(item)
             continue
-        path = artifact_path(asset_dir, uri, session=request.session, project_id=request.project_id)
+        path = artifact_path(asset_dir, uri, session=request.target, project_id=request.project_id)
         file_format = str(item.get("file_format") or path.suffix.removeprefix(".") or "bin")
         artifact = repository.create_generated_file(
             asset_root=asset_dir,

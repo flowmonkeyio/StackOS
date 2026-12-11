@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.spec import (
@@ -250,7 +250,7 @@ async def skill_preset_resolve_for_workflow(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> SkillPresetWorkflowResolutionOut:
-    workflow = WorkflowTemplateLoader(ctx.session).describe_template(
+    workflow = WorkflowTemplateLoader(context_target(ctx)).describe_template(
         key=inp.workflow_key,
         project_id=inp.project_id,
         repo_root=inp.repo_root,

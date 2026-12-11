@@ -244,7 +244,7 @@ class GoogleVeoVideoActionConnector:
                     asset_dir,
                     ref,
                     label=path_key,
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 )
                 if (
@@ -326,7 +326,7 @@ class GoogleVeoVideoActionConnector:
                         asset_dir,
                         str(payload["input_image_ref"]),
                         label="input_image_ref",
-                        session=request.session,
+                        session=request.target,
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("input_image_ref"), str)
@@ -335,7 +335,7 @@ class GoogleVeoVideoActionConnector:
                         asset_dir,
                         str(payload["last_frame_ref"]),
                         label="last_frame_ref",
-                        session=request.session,
+                        session=request.target,
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("last_frame_ref"), str)

@@ -21,7 +21,13 @@ from starlette.types import Receive, Scope, Send
 
 from stackos.auth import ensure_token
 from stackos.config import Settings, get_settings
-from stackos.local_runtime.catalogue import mount_catalogue
+from stackos.execution_context import (
+    ExecutionContext,
+    bind_execution_context,
+    normalize_trace_id,
+    spawn_context_thread,
+)
+from stackos.local_runtime.catalogue import _inbound_correlation_id, mount_catalogue
 from stackos.local_runtime.connection import (
     LocalBinding,
     LocalConnectionStore,
@@ -31,7 +37,7 @@ from stackos.local_runtime.connection import (
 from stackos.local_runtime.native import NativeAgentRunner
 from stackos.local_runtime.ui import _mount_ui
 from stackos.local_runtime.worker import OutboundWorker
-from stackos.logging import configure_logging, get_logger
+from stackos.logging import configure_logging, get_logger, request_id_var
 from stackos.operations.desktop import AVAILABILITY_PATH
 
 _log = get_logger("stackos.local_runtime")
@@ -49,9 +55,25 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
     # or replays an invocation for the same credential in this runtime lifetime.
     consumers: dict[str, tuple[LocalBinding, Event, Thread]] = {}
     workers: dict[str, OutboundWorker] = {}
+    supervisor_ctx = ExecutionContext.for_system(
+        purpose="runtime_supervisor",
+        process_role="runtime",
+        environment_id=settings.environment_id,
+        surface="worker",
+    )
 
     def consume(binding: LocalBinding, retired: Event) -> None:
-        with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+        worker_ctx = ExecutionContext.for_system(
+            purpose="runtime_supervisor",
+            process_role="runtime",
+            environment_id=binding.environment_id,
+            surface="worker",
+            project_id=binding.project_id,
+        )
+        with (
+            bind_execution_context(worker_ctx),
+            httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client,
+        ):
             runner = NativeAgentRunner(
                 store,
                 mcp_config_ref=settings.native_mcp_config_ref,
@@ -78,47 +100,56 @@ def consume_invocations(settings: Settings, stop: Event) -> None:
                 if retired.wait(1):
                     return
 
-    try:
-        while not stop.is_set():
-            try:
-                bindings = selected_bindings(settings)
-            except (ValueError, OSError) as exc:
-                _log.warning(
-                    "local_runtime.supervisor.fenced",
-                    environment_id=settings.environment_id,
-                    error_type=type(exc).__name__,
-                )
-                return  # Whole-store integrity failure fences all admissions.
-            for binding, retired, _ in consumers.values():
-                if binding not in bindings:
-                    retired.set()  # Never signal an active native process.
-            for binding in bindings:
-                if binding.connection_id in consumers:
-                    continue
+    with bind_execution_context(supervisor_ctx):
+        try:
+            while not stop.is_set():
                 try:
-                    local_binding(settings, binding=binding)
-                except (ValueError, OSError):
-                    continue
-                retired = Event()
-                pinned = binding.model_copy(deep=True)
-                thread = Thread(
-                    target=consume,
-                    args=(pinned, retired),
-                    daemon=True,
-                    name=f"stackos-local-{binding.connection_id}",
-                )
-                consumers[binding.connection_id] = (pinned, retired, thread)
-                _log.info(
-                    "local_runtime.worker.started",
-                    connection_id=pinned.connection_id,
-                    project_id=pinned.project_id,
-                    environment_id=pinned.environment_id,
-                )
-                thread.start()
-            stop.wait(1)
-    finally:
-        for _, retired, _ in consumers.values():
-            retired.set()
+                    bindings = selected_bindings(settings)
+                except (ValueError, OSError) as exc:
+                    _log.warning(
+                        "local_runtime.supervisor.fenced",
+                        environment_id=settings.environment_id,
+                        error_type=type(exc).__name__,
+                    )
+                    return  # Whole-store integrity failure fences all admissions.
+                for binding, retired, _ in consumers.values():
+                    if binding not in bindings:
+                        retired.set()  # Never signal an active native process.
+                for binding in bindings:
+                    if binding.connection_id in consumers:
+                        continue
+                    try:
+                        local_binding(settings, binding=binding)
+                    except (ValueError, OSError):
+                        continue
+                    retired = Event()
+                    pinned = binding.model_copy(deep=True)
+                    worker_ctx = ExecutionContext.for_system(
+                        purpose="runtime_supervisor",
+                        process_role="runtime",
+                        environment_id=pinned.environment_id,
+                        surface="worker",
+                        project_id=pinned.project_id,
+                    )
+                    thread = spawn_context_thread(
+                        target=consume,
+                        args=(pinned, retired),
+                        daemon=True,
+                        name=f"stackos-local-{binding.connection_id}",
+                        ctx=worker_ctx,
+                    )
+                    consumers[binding.connection_id] = (pinned, retired, thread)
+                    _log.info(
+                        "local_runtime.worker.started",
+                        connection_id=pinned.connection_id,
+                        project_id=pinned.project_id,
+                        environment_id=pinned.environment_id,
+                    )
+                    thread.start()
+                stop.wait(1)
+        finally:
+            for _, retired, _ in consumers.values():
+                retired.set()
 
 
 def selected_bindings(settings: Settings) -> list[LocalBinding]:
@@ -229,11 +260,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not usable:
             raise ValueError("Selected computer connections need attention")
         stop = Event()
-        consumer = Thread(
+        supervisor_ctx = ExecutionContext.for_system(
+            purpose="runtime_supervisor",
+            process_role="runtime",
+            environment_id=settings.environment_id,
+            surface="worker",
+        )
+        consumer = spawn_context_thread(
             target=consume_invocations,
             args=(settings, stop),
             name="stackos-local-invocations",
             daemon=True,
+            ctx=supervisor_ctx,
         )
         consumer.start()
         _log.info(
@@ -265,6 +303,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             request.headers.get("Authorization", ""), f"Bearer {app.state.token}"
         ):
             raise HTTPException(403, "Native desktop authentication required")
+        trace_id = normalize_trace_id(_inbound_correlation_id(request, settings=settings))
         try:
             initial = selected_bindings(settings)
             if not initial:
@@ -297,14 +336,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = None
             try:
                 local_binding(settings, binding=binding)
+                cred_secret = binding.credential.get_secret_value()
+                stream_trace_id = (
+                    trace_id if cred_secret not in trace_id else normalize_trace_id(None)
+                )
                 async with asyncio.timeout(5):
                     response = await upstream_client.send(
                         upstream_client.build_request(
                             "POST",
                             binding.server_url + AVAILABILITY_PATH,
                             headers={
-                                "Authorization": f"Bearer {binding.credential.get_secret_value()}",
+                                "Authorization": f"Bearer {cred_secret}",
                                 "Origin": binding.server_url,
+                                "X-Request-Id": stream_trace_id,
+                                "X-Trace-Id": stream_trace_id,
                             },
                         ),
                         stream=True,
@@ -395,25 +440,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await cleanup()
 
         return AvailabilityStream(
-            events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"}
+            events(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Request-Id": trace_id,
+                "X-Trace-Id": trace_id,
+            },
         )
 
     @app.get("/api/v1/health", response_model=None)
     def health(request: Request) -> JSONResponse:
-        pairs = list(request.query_params.multi_items())
-        local = pairs == [("readiness", "local")]
-        exact = len(pairs) == 1 and pairs[0][0] == "connection_id" and bool(pairs[0][1])
-        if pairs and not local and not exact:
-            raise HTTPException(400, "Unknown readiness mode")
+        trace_id = normalize_trace_id(_inbound_correlation_id(request, settings=settings))
+        token = request_id_var.set(trace_id)
         try:
-            status, body = connection_health(
-                settings,
-                local=local,
-                connection_id=request.query_params.get("connection_id") if exact else None,
+            pairs = list(request.query_params.multi_items())
+            local = pairs == [("readiness", "local")]
+            exact = len(pairs) == 1 and pairs[0][0] == "connection_id" and bool(pairs[0][1])
+            if pairs and not local and not exact:
+                raise HTTPException(400, "Unknown readiness mode")
+            try:
+                status, body = connection_health(
+                    settings,
+                    local=local,
+                    connection_id=request.query_params.get("connection_id") if exact else None,
+                )
+            except (ValueError, OSError, httpx.HTTPError):
+                raise HTTPException(503, "Selected computer connection needs attention") from None
+            return JSONResponse(
+                body,
+                status_code=status,
+                headers={"X-Request-Id": trace_id, "X-Trace-Id": trace_id},
             )
-        except (ValueError, OSError, httpx.HTTPError):
-            raise HTTPException(503, "Selected computer connection needs attention") from None
-        return JSONResponse(body, status_code=status)
+        finally:
+            request_id_var.reset(token)
 
     mount_catalogue(app, settings)
     _mount_ui(app, settings)

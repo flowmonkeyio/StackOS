@@ -18,7 +18,9 @@ from typing import Annotated, Any
 import typer
 
 from stackos.config import Settings, get_settings
+from stackos.execution_context import normalize_trace_id
 from stackos.host_mcp.bridge import WORKSPACE_ROOT_ENV
+from stackos.logging import request_id_var
 from stackos.mcp.bridge import AgentBridgeProxy, bridge_error
 from stackos.mcp.bridge.diagnostics import (
     BridgeLifecycle,
@@ -880,6 +882,7 @@ def mcp_bridge(
         else:
             token = settings.token_path.read_text(encoding="utf-8").strip()
             headers = {"Authorization": f"Bearer {token}"}
+        lifecycle.headers = headers
         phase = "workspace_hints"
         lifecycle.stage(phase)
         started_at = time.monotonic()
@@ -973,89 +976,100 @@ def mcp_bridge(
                 initialize_started_at = started_at = time.monotonic()
                 method = payload.get("method") if isinstance(payload, dict) else None
                 phase = "initialize" if method == "initialize" else "request"
-                lifecycle.stage(phase)
+                request_trace_id = normalize_trace_id(None)
+                trace_token = request_id_var.set(request_trace_id)
                 try:
-                    out = proxy.handle(client, payload=payload, line=line, request_id=request_id)
-                except Exception as original_exc:
-                    retry_failure = None
-                    recovery_failure = None
-                    autostart = "skipped"
-                    recovered = False
-                    # Port liveness after an error does not prove the request
-                    # was never applied. Only these single-request, nonmutating
-                    # methods can replay after a connection-establishment error.
-                    if (
-                        isinstance(method, str)
-                        and method in {"initialize", "ping"}
-                        and has_request_id
-                        and isinstance(original_exc, (httpx.ConnectError, httpx.ConnectTimeout))
-                        and not autostart_attempted
-                        and settings.process_role == "standalone"
-                        and daemon_processes._is_loopback_host(bridge_host)
-                    ):
-                        try:
-                            if not daemon_processes._tcp_can_connect(
-                                bridge_host, bridge_port, timeout=0.25
-                            ):
-                                autostart_attempted = True
-                                ok, _message = _autostart_bridge_daemon(
-                                    settings, bridge_host, bridge_port
-                                )
-                                autostart = "succeeded" if ok else "failed"
-                                if ok:
-                                    try:
-                                        out = proxy.handle(
-                                            client,
-                                            payload=payload,
-                                            line=line,
-                                            request_id=request_id,
-                                        )
-                                    except Exception as retry_exc:
-                                        retry_failure = retry_exc
-                                    else:
-                                        recovered = True
-                        except Exception as recovery_exc:
-                            recovery_failure = recovery_exc
-                            autostart = "error"
-                    diagnostic = emit_bridge_diagnostic(
-                        phase=phase,
-                        started_at=started_at,
-                        original=original_exc,
-                        retry=retry_failure,
-                        recovery=recovery_failure,
-                        autostart=autostart,
-                        outcome="recovered" if recovered else "failed",
-                        log_path=diagnostic_log_path,
-                        attempt_id=attempt_id,
-                        bridge_started_at=bridge_started_at,
-                    )
-                    if not recovered:
-                        if not has_request_id:
-                            continue
-                        out = bridge_failure_response(request_id, diagnostic)
-
-                if out:
-                    phase = "response_write"
-                    lifecycle.stage(phase)
-                    started_at = time.monotonic()
-                    sys.stdout.write(out)
-                    if not out.endswith("\n"):
-                        sys.stdout.write("\n")
-                    sys.stdout.flush()
-                    if (
-                        method == "initialize"
-                        and has_request_id
-                        and not startup_completed
-                        and "result" in json.loads(out)
-                    ):
-                        emit_bridge_startup_completed(
-                            bridge_started_at=bridge_started_at,
-                            initialize_started_at=initialize_started_at,
-                            response_write_started_at=started_at,
+                    lifecycle.stage(phase, trace_id=request_trace_id)
+                    try:
+                        out = proxy.handle(
+                            client, payload=payload, line=line, request_id=request_id
+                        )
+                    except Exception as original_exc:
+                        retry_failure = None
+                        recovery_failure = None
+                        autostart = "skipped"
+                        recovered = False
+                        # Port liveness after an error does not prove the request
+                        # was never applied. Only these single-request, nonmutating
+                        # methods can replay after a connection-establishment error.
+                        if (
+                            isinstance(method, str)
+                            and method in {"initialize", "ping"}
+                            and has_request_id
+                            and isinstance(original_exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                            and not autostart_attempted
+                            and settings.process_role == "standalone"
+                            and daemon_processes._is_loopback_host(bridge_host)
+                        ):
+                            try:
+                                if not daemon_processes._tcp_can_connect(
+                                    bridge_host, bridge_port, timeout=0.25
+                                ):
+                                    autostart_attempted = True
+                                    ok, _message = _autostart_bridge_daemon(
+                                        settings, bridge_host, bridge_port
+                                    )
+                                    autostart = "succeeded" if ok else "failed"
+                                    if ok:
+                                        try:
+                                            out = proxy.handle(
+                                                client,
+                                                payload=payload,
+                                                line=line,
+                                                request_id=request_id,
+                                            )
+                                        except Exception as retry_exc:
+                                            retry_failure = retry_exc
+                                        else:
+                                            recovered = True
+                            except Exception as recovery_exc:
+                                recovery_failure = recovery_exc
+                                autostart = "error"
+                        diagnostic = emit_bridge_diagnostic(
+                            phase=phase,
+                            started_at=started_at,
+                            original=original_exc,
+                            retry=retry_failure,
+                            recovery=recovery_failure,
+                            autostart=autostart,
+                            outcome="recovered" if recovered else "failed",
                             log_path=diagnostic_log_path,
                             attempt_id=attempt_id,
+                            bridge_started_at=bridge_started_at,
+                            trace_id=request_trace_id,
+                            headers=getattr(proxy, "headers", headers),
                         )
-                        startup_completed = True
+                        if not recovered:
+                            if not has_request_id:
+                                continue
+                            out = bridge_failure_response(request_id, diagnostic)
+
+                    if out:
+                        phase = "response_write"
+                        lifecycle.stage(phase, trace_id=request_trace_id)
+                        started_at = time.monotonic()
+                        sys.stdout.write(out)
+                        if not out.endswith("\n"):
+                            sys.stdout.write("\n")
+                        sys.stdout.flush()
+                        if (
+                            method == "initialize"
+                            and has_request_id
+                            and not startup_completed
+                            and "result" in json.loads(out)
+                        ):
+                            emit_bridge_startup_completed(
+                                bridge_started_at=bridge_started_at,
+                                initialize_started_at=initialize_started_at,
+                                response_write_started_at=started_at,
+                                log_path=diagnostic_log_path,
+                                attempt_id=attempt_id,
+                                trace_id=request_trace_id,
+                                headers=getattr(proxy, "headers", headers),
+                            )
+                            startup_completed = True
+                finally:
+                    request_id_var.reset(trace_token)
             phase = "client"
             started_at = time.monotonic()
     except Exception as exc:

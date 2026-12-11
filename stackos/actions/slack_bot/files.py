@@ -140,7 +140,7 @@ def _artifact_path(request: ActionConnectorRequest, artifact_ref: str) -> Path:
         root,
         artifact_ref,
         label="file.artifact_ref",
-        session=request.session,
+        session=request.target,
         project_id=request.project_id,
     )
 

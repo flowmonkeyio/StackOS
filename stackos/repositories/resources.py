@@ -212,8 +212,8 @@ class ResourceRepository(BaseRepository):
         if row is None:
             raise NotFoundError(f"resource record {record_id} not found")
         record, resource, plugin = row
-        if user_principal(self._s) is not None:
-            require_project(self._s, record.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, record.project_id)
         return self._record_out(record, resource, plugin)
 
     def query_records(
@@ -492,19 +492,19 @@ class ResourceRepository(BaseRepository):
     def _require_project(self, project_id: int, *, reserve: bool = False) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=reserve)
+        ProjectRepository(self._target).require_available(project_id, reserve=reserve)
 
     def _sync_catalog(self) -> None:
         from stackos.repositories.plugins import PluginRepository
 
-        PluginRepository(self._s).sync_builtin_plugins()
+        PluginRepository(self._target).sync_builtin_plugins()
 
     def _disabled_plugin_ids(self, project_id: int | None) -> set[int]:
         if project_id is None:
             return set()
         from stackos.repositories.project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
         return {
             row.plugin_id
             for row in self._s.exec(
@@ -642,8 +642,8 @@ class ArtifactRepository(BaseRepository):
             if connection.dialect.name != "postgresql":
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
             self._s.expire_all()
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
-            require_project(self._s, project_id)
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
+            require_project(self._target, project_id)
             if authorize_in_tx is not None:
                 run_id = authorize_in_tx()
             if resource_record_id is not None:
@@ -828,7 +828,7 @@ class ArtifactRepository(BaseRepository):
         # its state. Reconciliation is allowed only after cleanup has stopped
         # for this exact ownership gap, never during its filesystem phase.
         self._s.exec(update(Project).where(col(Project.id) == project_id).values(id=Project.id))
-        project = ProjectRepository(self._s).get(project_id)
+        project = ProjectRepository(self._target).get(project_id)
         cleanup = project.cleanup_json or {}
         if (
             cleanup.get("status") != "incomplete"
@@ -952,8 +952,8 @@ class ArtifactRepository(BaseRepository):
                 )
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         row = Artifact(
             project_id=project_id,
             plugin_id=plugin.id if plugin is not None else None,
@@ -1133,10 +1133,10 @@ class ArtifactRepository(BaseRepository):
         filters: list[Any] = []
         from stackos.repositories.project_access import project_owner_filter, user_principal
 
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             filters.append(
                 col(Artifact.project_id).in_(
-                    select(Project.id).where(project_owner_filter(self._s))
+                    select(Project.id).where(project_owner_filter(self._target))
                 )
             )
             if project_id is not None:
@@ -1222,7 +1222,7 @@ class ArtifactRepository(BaseRepository):
         from stackos.repositories.project_access import user_principal
 
         metadata = row.metadata_json
-        if user_principal(self._s) is not None and metadata is not None:
+        if user_principal(self._target) is not None and metadata is not None:
             metadata = {k: v for k, v in metadata.items() if k not in {"path", "absolute_path"}}
         return ArtifactOut(
             id=row.id,
@@ -1246,7 +1246,7 @@ class ArtifactRepository(BaseRepository):
     def _artifact_row(self, artifact_id: int, *, project_id: int | None = None) -> Artifact:
         from stackos.repositories.project_access import require_project, user_principal
 
-        principal = user_principal(self._s)
+        principal = user_principal(self._target)
         row = self._s.get(Artifact, artifact_id)
         if row is None:
             if principal is not None:
@@ -1258,7 +1258,7 @@ class ArtifactRepository(BaseRepository):
                 data={"project_id": project_id, "artifact_id": artifact_id},
             )
         if principal is not None:
-            require_project(self._s, row.project_id)
+            require_project(self._target, row.project_id)
         return row
 
     def _set_resource_record(self, row: Artifact, resource_record_id: int | None) -> None:
@@ -1314,12 +1314,12 @@ class ArtifactRepository(BaseRepository):
     def _require_project(self, project_id: int, *, reserve: bool = False) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=reserve)
+        ProjectRepository(self._target).require_available(project_id, reserve=reserve)
 
     def _sync_catalog(self) -> None:
         from stackos.repositories.plugins import PluginRepository
 
-        PluginRepository(self._s).sync_builtin_plugins()
+        PluginRepository(self._target).sync_builtin_plugins()
 
 
 __all__ = [

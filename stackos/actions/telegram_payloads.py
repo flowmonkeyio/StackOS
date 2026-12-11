@@ -20,6 +20,7 @@ from stackos.actions.telegram_schema import (
     TelegramVoice,
     parse_telegram_file_ref,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import ValidationError
 
 
@@ -45,7 +46,7 @@ def input_file(
     file: TelegramFile,
     asset_dir: Path | None,
     *,
-    session: Session | None = None,
+    session: Session | ExecutionContext | None = None,
     project_id: int | None = None,
 ) -> dict[str, Any]:
     if file.file_ref is not None:
@@ -93,7 +94,7 @@ async def message_content(
     content: TelegramContent,
     *,
     asset_dir: Path | None,
-    session: Session | None = None,
+    session: Session | ExecutionContext | None = None,
     project_id: int | None = None,
 ) -> dict[str, Any]:
     data = content.model_dump()

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from pydantic import ValidationError
 
 from stackos.config import Settings
+from stackos.execution_context import ExecutionContext, bind_execution_context
 
 from . import limits
 from .envelope import archive_header, encrypt_payload, fingerprint
@@ -1004,41 +1005,47 @@ def _prune(settings: Settings, policy: BackupPolicy, outcome: dict[str, Any]) ->
 
 
 def run_due_backup(settings: Settings, *, now: datetime | None = None) -> dict[str, Any]:
-    require_standalone_backup(settings)
-    now = now or datetime.now(UTC)
-    if now.tzinfo is None:
-        raise BackupError("invalid_time", "Backup scheduling requires a timezone-aware time.")
-    try:
-        with backup_lock(settings.state_dir):
-            policy = load_policy(settings)
-            if not policy.enabled:
-                return {"status": "skipped", "reason": "disabled"}
-            outcome = _load_outcome(settings)
-            success = outcome.get("last_scheduled_success")
-            if success and now < datetime.fromisoformat(success) + timedelta(
-                hours=policy.interval_hours
-            ):
-                return {"status": "skipped", "reason": "not_due"}
-            attempt = outcome.get("last_attempt")
-            if (
-                attempt
-                and attempt.get("status") in {"failed", "running"}
-                and now < datetime.fromisoformat(attempt["started_at"]) + timedelta(hours=1)
-            ):
-                return {"status": "skipped", "reason": "retry_backoff"}
-            try:
-                result = _create_locked(
-                    settings,
-                    policy,
-                    output=None,
-                    recipient_public_key=None,
-                    scheduled=True,
-                    now=now,
-                )
-            except BackupError as exc:
-                return {"status": "failed", "error": exc.as_dict()}
-            return {"status": "success", **result}
-    except BackupError as exc:
-        if exc.code == "backup_busy":
-            return {"status": "skipped", "reason": "busy"}
-        raise
+    backup_ctx = ExecutionContext.for_system(
+        purpose="scheduled_backup",
+        process_role="standalone",
+        surface="scheduler",
+    )
+    with bind_execution_context(backup_ctx):
+        require_standalone_backup(settings)
+        now = now or datetime.now(UTC)
+        if now.tzinfo is None:
+            raise BackupError("invalid_time", "Backup scheduling requires a timezone-aware time.")
+        try:
+            with backup_lock(settings.state_dir):
+                policy = load_policy(settings)
+                if not policy.enabled:
+                    return {"status": "skipped", "reason": "disabled"}
+                outcome = _load_outcome(settings)
+                success = outcome.get("last_scheduled_success")
+                if success and now < datetime.fromisoformat(success) + timedelta(
+                    hours=policy.interval_hours
+                ):
+                    return {"status": "skipped", "reason": "not_due"}
+                attempt = outcome.get("last_attempt")
+                if (
+                    attempt
+                    and attempt.get("status") in {"failed", "running"}
+                    and now < datetime.fromisoformat(attempt["started_at"]) + timedelta(hours=1)
+                ):
+                    return {"status": "skipped", "reason": "retry_backoff"}
+                try:
+                    result = _create_locked(
+                        settings,
+                        policy,
+                        output=None,
+                        recipient_public_key=None,
+                        scheduled=True,
+                        now=now,
+                    )
+                except BackupError as exc:
+                    return {"status": "failed", "error": exc.as_dict()}
+                return {"status": "success", **result}
+        except BackupError as exc:
+            if exc.code == "backup_busy":
+                return {"status": "skipped", "reason": "busy"}
+            raise

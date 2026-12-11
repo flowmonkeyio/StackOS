@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-from stackos.api.deps import get_session, get_settings
+from stackos.api.deps import get_execution_context, get_settings
 from stackos.api.envelopes import WriteResponse
 from stackos.auth_providers import (
     AccountAuthStatusOut,
@@ -28,6 +28,7 @@ from stackos.auth_providers import (
     AuthTestOut,
 )
 from stackos.config import Settings
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.operations.auth_handlers import TelegramApplicationStatusOut
 from stackos.operations.dispatcher import OperationDispatcher
 from stackos.operations.registry import build_operation_registry
@@ -39,10 +40,10 @@ router = APIRouter(prefix="/api/v1", tags=["auth-providers"])
 
 @router.get("/auth/telegram/application", response_model=TelegramApplicationStatusOut)
 async def auth_telegram_application_status(
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> TelegramApplicationStatusOut:
     """Expose only whether the daemon has a shared TDLib application."""
-    payload = await _dispatch_auth_operation("account.application.status", {}, session=session)
+    payload = await _dispatch_auth_operation("account.application.status", {}, session=ctx)
     return TelegramApplicationStatusOut.model_validate(payload)
 
 
@@ -50,22 +51,24 @@ async def _dispatch_auth_operation(
     name: str,
     arguments: dict[str, Any],
     *,
-    session: Session,
+    session: Session | ExecutionContext,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Execute an exact auth REST route through its registered operation contract."""
-
-    registry = session.info.get("operation_registry")
+    raw_session, ctx = resolve_session_and_context(session)
+    target: ExecutionContext | Session = ctx if ctx is not None else raw_session
+    registry = raw_session.info.get("operation_registry")
     if registry is None:
         registry = build_operation_registry()
+    principal = user_principal(target)
     result = await OperationDispatcher(registry).dispatch(
         name,
         {**arguments, "response_mode": "raw"},
-        session=session,
+        session=target,
         surface="rest",
         settings=settings,
-        trusted_local_admin=user_principal(session) is None,
-        auth_scope="verified-user" if user_principal(session) is not None else None,
+        trusted_local_admin=principal is None,
+        auth_scope="verified-user" if principal is not None else None,
     )
     return result.payload
 
@@ -133,23 +136,23 @@ class AuthCredentialUpdateRequest(BaseModel):
 @router.get("/auth/providers", response_model=list[AuthProviderOut])
 async def list_auth_providers(
     provider_key: str | None = Query(default=None),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> list[AuthProviderOut]:
     """List provider auth metadata synced from StackOS plugin manifests."""
-    return AuthRepository(session).list_providers(provider_key=provider_key)
+    return AuthRepository(ctx).list_providers(provider_key=provider_key)
 
 
 @router.get("/auth/accounts", response_model=AuthStatusOut)
 async def list_accounts(
     provider_key: str | None = Query(default=None),
     summary_only: bool = Query(default=False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> AuthStatusOut:
     """Return the sanitized global Account inventory."""
     payload = await _dispatch_auth_operation(
         "account.list",
         {"provider_key": provider_key, "summary_only": summary_only},
-        session=session,
+        session=ctx,
     )
     return AuthStatusOut.model_validate(payload)
 
@@ -162,13 +165,13 @@ async def list_project_connections(
     project_id: int,
     provider_key: str | None = Query(default=None),
     summary_only: bool = Query(default=False),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> AuthStatusOut:
     """Return Accounts explicitly attached to one project."""
     payload = await _dispatch_auth_operation(
         "connection.list",
         {"project_id": project_id, "provider_key": provider_key, "summary_only": summary_only},
-        session=session,
+        session=ctx,
     )
     return AuthStatusOut.model_validate(payload)
 
@@ -180,13 +183,13 @@ async def list_project_connections(
 async def auth_account_session_status(
     project_id: int,
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> AccountSessionOut:
     """Inspect one attached Account's requested and live TDLib session state."""
     payload = await _dispatch_auth_operation(
         "account.session.status",
         {"project_id": project_id, "credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return AccountSessionOut.model_validate(payload)
 
@@ -198,13 +201,13 @@ async def auth_account_session_status(
 async def auth_account_session_connect(
     project_id: int,
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountSessionOut]:
     """Apply one explicit connect command to a project-attached shared Account."""
     payload = await _dispatch_auth_operation(
         "account.session.connect",
         {"project_id": project_id, "credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountSessionOut].model_validate(payload)
 
@@ -216,13 +219,13 @@ async def auth_account_session_connect(
 async def auth_account_session_disconnect(
     project_id: int,
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountSessionOut]:
     """Apply one explicit disconnect command to every project using this Account."""
     payload = await _dispatch_auth_operation(
         "account.session.disconnect",
         {"project_id": project_id, "credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountSessionOut].model_validate(payload)
 
@@ -236,7 +239,7 @@ async def auth_start(
     provider_key: str,
     body: AuthStartRequest | None = Body(default=None),
     settings: Settings = Depends(get_settings),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AuthStartOut]:
     """Start a local-human setup flow without accepting or returning secrets."""
     payload = await _dispatch_auth_operation(
@@ -249,7 +252,7 @@ async def auth_start(
             "return_surface": body.return_surface if body is not None else "accounts",
             "authorization_mode": body.authorization_mode if body is not None else "phone",
         },
-        session=session,
+        session=ctx,
         settings=settings,
     )
     return WriteResponse[AuthStartOut].model_validate(payload)
@@ -261,13 +264,13 @@ async def auth_start(
 )
 async def auth_authorization_status(
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> AccountAuthStatusOut:
     """Read the safe generation-fenced native authorization state."""
     payload = await _dispatch_auth_operation(
         "account.authorization.status",
         {"credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return AccountAuthStatusOut.model_validate(payload)
 
@@ -279,7 +282,7 @@ async def auth_authorization_status(
 async def auth_authorization_submit(
     credential_ref: str,
     body: AuthAuthorizationSubmitRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountAuthStatusOut]:
     """Submit one write-only native authorization answer."""
     payload = await _dispatch_auth_operation(
@@ -289,7 +292,7 @@ async def auth_authorization_submit(
             "generation": body.generation,
             "answer": body.answer,
         },
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountAuthStatusOut].model_validate(payload)
 
@@ -301,13 +304,13 @@ async def auth_authorization_submit(
 async def auth_authorization_cancel(
     credential_ref: str,
     generation: int = Query(gt=0),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountAuthStatusOut]:
     """Fence and cancel one native authorization generation."""
     payload = await _dispatch_auth_operation(
         "account.authorization.cancel",
         {"credential_ref": credential_ref, "generation": generation},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountAuthStatusOut].model_validate(payload)
 
@@ -332,7 +335,7 @@ async def auth_oauth_callback(
         max_length=4096,
     ),
     settings: Settings = Depends(get_settings),
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> Response:
     """Complete one bound OAuth transaction and immediately leave the callback URL."""
 
@@ -362,8 +365,9 @@ async def auth_oauth_callback(
         )
     result = None
     if state_value is not None:
+        session = ctx.require_session()
         try:
-            result = await AuthRepository(session).complete_oauth_callback(
+            result = await AuthRepository(ctx).complete_oauth_callback(
                 state=state_value,
                 code=code,
                 provider_error=provider_error,
@@ -424,7 +428,7 @@ async def auth_oauth_callback(
 async def auth_store_credential(
     provider_key: str,
     body: AuthCredentialSetRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AuthCredentialSetOut]:
     """Create a reusable Account through the local-admin auth surface."""
     payload = await _dispatch_auth_operation(
@@ -437,7 +441,7 @@ async def auth_store_credential(
             "expires_at": body.expires_at,
             "attach_project_id": body.attach_project_id,
         },
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AuthCredentialSetOut].model_validate(payload)
 
@@ -448,13 +452,13 @@ async def auth_store_credential(
 )
 async def auth_get_credential(
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> AuthCredentialEditOut:
     """Return editable non-secret values and secret-presence flags."""
     payload = await _dispatch_auth_operation(
         "account.get",
         {"credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return AuthCredentialEditOut.model_validate(payload)
 
@@ -466,7 +470,7 @@ async def auth_get_credential(
 async def auth_update_credential(
     credential_ref: str,
     body: AuthCredentialUpdateRequest,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AuthCredentialSetOut]:
     """Update safe fields and explicitly supplied secrets without exposing either."""
     payload = await _dispatch_auth_operation(
@@ -476,7 +480,7 @@ async def auth_update_credential(
             "fields": body.fields,
             "display_name": body.display_name,
         },
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AuthCredentialSetOut].model_validate(payload)
 
@@ -487,13 +491,13 @@ async def auth_update_credential(
 )
 async def auth_test(
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AuthTestOut]:
     """Run a sanitized provider credential test without returning secrets."""
     payload = await _dispatch_auth_operation(
         "account.test",
         {"credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AuthTestOut].model_validate(payload)
 
@@ -504,13 +508,13 @@ async def auth_test(
 )
 async def auth_revoke(
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AuthRevokeOut]:
     """Revoke a provider credential through the local-admin REST surface."""
     payload = await _dispatch_auth_operation(
         "account.revoke",
         {"credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AuthRevokeOut].model_validate(payload)
 
@@ -522,13 +526,13 @@ async def auth_revoke(
 async def attach_account(
     project_id: int,
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountOut]:
     """Attach one global Account to a project Connection."""
     payload = await _dispatch_auth_operation(
         "connection.attach",
         {"project_id": project_id, "credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountOut].model_validate(payload)
 
@@ -540,13 +544,13 @@ async def attach_account(
 async def detach_account(
     project_id: int,
     credential_ref: str,
-    session: Session = Depends(get_session),
+    ctx: ExecutionContext = Depends(get_execution_context),
 ) -> WriteResponse[AccountOut]:
     """Detach an Account without revoking or deleting it."""
     payload = await _dispatch_auth_operation(
         "connection.detach",
         {"project_id": project_id, "credential_ref": credential_ref},
-        session=session,
+        session=ctx,
     )
     return WriteResponse[AccountOut].model_validate(payload)
 

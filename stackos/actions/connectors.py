@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from stackos.auth_providers import ResolvedCredential
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import NotFoundError
 
 ActionProgressCallback = Callable[[dict[str, Any]], None]
@@ -45,6 +46,7 @@ class ActionConnectorRequest:
     credential: ResolvedCredential | None = field(default=None, repr=False)
     asset_dir: Path | None = None
     session: Any | None = field(default=None, repr=False)
+    execution_context: ExecutionContext | None = field(default=None, repr=False)
     dry_run: bool = False
     idempotency_key: str | None = field(default=None, repr=False)
     action_call_id: int | None = field(default=None, repr=False)
@@ -59,6 +61,13 @@ class ActionConnectorRequest:
     # Authoritative persisted manifest schema, supplied by the action repository.
     # Adapters may pass it to native validation without storing a second copy.
     input_schema_json: Mapping[str, Any] | None = field(default=None, repr=False)
+
+    @property
+    def target(self) -> ExecutionContext | Any:
+        """Return the explicit ``ExecutionContext`` when bound, else ``session``."""
+        if self.execution_context is not None and self.execution_context.session is not None:
+            return self.execution_context
+        return self.session
 
 
 class ActionConnectorResult(BaseModel):

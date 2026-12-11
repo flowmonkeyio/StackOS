@@ -10,7 +10,7 @@ from stackos.db.model_runtime import LocalRuntimeConnection
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import AgentExecutionScope
 from stackos.local_runtime.exchange import InvocationCommand, InvocationReport
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.spec import (
@@ -164,7 +164,7 @@ class LocalRuntimeReportOut(BaseModel):
 async def authorize(
     inp: ConnectionInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> LocalRuntimeAuthorizeOut:
-    raw = LocalRuntimeConnectionRepository(ctx.session).authorize(
+    raw = LocalRuntimeConnectionRepository(context_target(ctx)).authorize(
         inp.project_id, ctx.extras["settings"].server_url
     )
     return LocalRuntimeAuthorizeOut.model_validate(raw)
@@ -173,7 +173,7 @@ async def authorize(
 async def list_connections(
     inp: ConnectionInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> LocalRuntimeListOut:
-    repo = LocalRuntimeConnectionRepository(ctx.session)
+    repo = LocalRuntimeConnectionRepository(context_target(ctx))
     rows = repo.list_rows(inp.project_id)
     return LocalRuntimeListOut(
         items=[
@@ -188,13 +188,13 @@ async def list_connections(
 def _execution_state(ctx: MCPContext, row: LocalRuntimeConnection) -> dict[str, Any]:
     from stackos.task_delivery import connection_execution_state
 
-    return connection_execution_state(ctx.session, row, ctx.extras["local_invocations"])
+    return connection_execution_state(context_target(ctx), row, ctx.extras["local_invocations"])
 
 
 async def status(
     inp: ConnectionRefInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> LocalRuntimeConnectionStatusOut:
-    repo = LocalRuntimeConnectionRepository(ctx.session)
+    repo = LocalRuntimeConnectionRepository(context_target(ctx))
     row = repo.owned(inp.project_id, inp.connection_id)
     if row.server_origin != ctx.extras["settings"].server_url:
         raise ValidationError("connection belongs to another server")
@@ -210,11 +210,13 @@ async def reconcile(
 
     if ctx.extras.get("auth_scope") == "local-runtime":
         raise ValidationError("Verified owner confirmation required")
-    row = LocalRuntimeConnectionRepository(ctx.session).owned(inp.project_id, inp.connection_id)
+    row = LocalRuntimeConnectionRepository(context_target(ctx)).owned(
+        inp.project_id, inp.connection_id
+    )
     if row.server_origin != ctx.extras["settings"].server_url:
         raise ValidationError("connection belongs to another server")
     raw = reconcile_connected_delivery(
-        ctx.session,
+        context_target(ctx),
         row,
         ctx.extras["local_invocations"],
         task_key=inp.task_key,
@@ -228,14 +230,18 @@ async def reconcile(
 async def revoke(
     inp: ConnectionRefInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> LocalRuntimeRevokeOut:
-    raw = LocalRuntimeConnectionRepository(ctx.session).revoke(inp.project_id, inp.connection_id)
+    raw = LocalRuntimeConnectionRepository(context_target(ctx)).revoke(
+        inp.project_id, inp.connection_id
+    )
     return LocalRuntimeRevokeOut.model_validate(raw)
 
 
 def _exchange_connection(inp: ConnectionRefInput, ctx: MCPContext) -> LocalRuntimeConnection:
     if ctx.extras.get("auth_scope") != "local-runtime":
         raise ValidationError("invocation exchange requires the bound computer credential")
-    row = LocalRuntimeConnectionRepository(ctx.session).owned(inp.project_id, inp.connection_id)
+    row = LocalRuntimeConnectionRepository(context_target(ctx)).owned(
+        inp.project_id, inp.connection_id
+    )
     if (
         row.server_origin != ctx.extras["settings"].server_url
         or LocalRuntimeConnectionRepository.public(row)["status"] != "authorized"

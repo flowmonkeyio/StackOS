@@ -47,6 +47,7 @@ from stackos.db.models import (
     TrackerTask,
     WorkflowTemplate,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import usage_executions
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
@@ -74,11 +75,19 @@ class ProjectCleanupResult(BaseModel):
 
 class ProjectCleanupService:
     def __init__(
-        self, session: Session, settings: Settings, *, browser: BrowserRuntime | None = None
+        self,
+        session_or_ctx: Session | ExecutionContext,
+        settings: Settings,
+        *,
+        browser: BrowserRuntime | None = None,
     ) -> None:
-        self.session = session
+        self.session, self._ctx = resolve_session_and_context(session_or_ctx)
         self.settings = settings
         self.browser = browser or get_browser_runtime()
+
+    @property
+    def _target(self) -> ExecutionContext | Session:
+        return self._ctx if self._ctx is not None else self.session
 
     async def delete(
         self, project_id: int, *, confirmation: dict[str, Any]
@@ -112,7 +121,7 @@ class ProjectCleanupService:
             # stale retry cannot recreate the lock after that commit.
             self.session.exec(
                 update(Project)
-                .where(col(Project.id) == project_id, project_owner_filter(self.session))
+                .where(col(Project.id) == project_id, project_owner_filter(self._target))
                 .values(id=Project.id)
             )
             row = self._project(project_id)
@@ -177,12 +186,12 @@ class ProjectCleanupService:
             try:
                 # Recovery can read/hash response files. Persist custody before
                 # deleting those sources, outside the global launch boundary.
-                ActionRepository(self.session).recover_generated_file_custody(
+                ActionRepository(self._target).recover_generated_file_custody(
                     project_id=project_id, asset_root=self.settings.generated_assets_dir
                 )
                 self.session.commit()
                 for job in jobs:
-                    ScheduledJobRepository(self.session)._reconcile(project_id, job.id)
+                    ScheduledJobRepository(self._target)._reconcile(project_id, job.id)
                 self._clean_files(project_id)
                 self._purge(project_id, operation_id=operation_id)
                 # Retire the pathname only after purge commits. A failed purge
@@ -222,12 +231,12 @@ class ProjectCleanupService:
 
     def _project(self, project_id: int) -> Project | None:
         try:
-            require_project(self.session, project_id)
+            require_project(self._target, project_id)
         except NotFoundError:
             return None
         return self.session.exec(
             select(Project)
-            .where(Project.id == project_id, project_owner_filter(self.session))
+            .where(Project.id == project_id, project_owner_filter(self._target))
             .execution_options(populate_existing=True)
         ).first()
 
@@ -277,7 +286,7 @@ class ProjectCleanupService:
             blockers.append("durable_action")
         from stackos.repositories.project_setup import ProjectSetupRepository
 
-        if ProjectSetupRepository(s).managed_admissions(project_id=project_id):
+        if ProjectSetupRepository(self._target).managed_admissions(project_id=project_id):
             # Ownership survives an expired claim, terminal request status or
             # daemon restart until setup's native owner confirms retirement.
             blockers.append("managed_setup")

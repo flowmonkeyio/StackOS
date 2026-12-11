@@ -131,7 +131,7 @@ class ActionExecutionMixin:
         provider_context = runtime_context.provider_context_json
         provider_context_for_audit = provider_context or None
         availability = build_action_availability(
-            self._s,
+            self._target,
             manifest=manifest,
             connector_keys=set(self._connectors.list_keys()),
             project_id=project_id,
@@ -194,7 +194,7 @@ class ActionExecutionMixin:
         )
         from stackos.repositories.project_access import user_principal
 
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             if effective_output_policy.get("directory_path"):
                 raise ValidationError(
                     "output_policy_json.path is local-only; download the server output explicitly",
@@ -639,19 +639,19 @@ class ActionExecutionMixin:
             credential_ref=resolved_ref,
         )
         if manifest.enforce_budget and manifest.budget_kind and estimated_cost_cents:
-            IntegrationBudgetRepository(self._s).record_call(
+            IntegrationBudgetRepository(self._target).record_call(
                 project_id=project_id,
                 kind=manifest.budget_kind,
                 cost_usd=estimated_cost_cents / 100,
             )
         materialized_payload, sensitive_values = materialize_secret_refs(
             payload,
-            resolve=lambda secret_ref: PayloadSecretRepository(self._s).resolve(
+            resolve=lambda secret_ref: PayloadSecretRepository(self._target).resolve(
                 project_id=project_id,
                 secret_ref=secret_ref,
             ),
         )
-        refs = ProviderObjectReferenceRepository(self._s, project_id=project_id)
+        refs = ProviderObjectReferenceRepository(self._target, project_id=project_id)
 
         def redact_output(value: Any) -> Any:
             return redact_secret_values(
@@ -832,7 +832,7 @@ class ActionExecutionMixin:
             and manifest.budget_kind
             and actual_cost_cents > estimated_cost_cents
         ):
-            IntegrationBudgetRepository(self._s).record_call(
+            IntegrationBudgetRepository(self._target).record_call(
                 project_id=project_id,
                 kind=manifest.budget_kind,
                 cost_usd=(actual_cost_cents - estimated_cost_cents) / 100,
@@ -1000,7 +1000,7 @@ class ActionExecutionMixin:
         if not manifest.requires_credential and credential_ref is None:
             return None
         try:
-            return await AuthRepository(self._s).resolve_for_execution(
+            return await AuthRepository(self._target).resolve_for_execution(
                 project_id=project_id,
                 provider_key=manifest.provider_key,
                 credential_ref=credential_ref,
@@ -1053,6 +1053,7 @@ class ActionExecutionMixin:
             credential=credential,
             asset_dir=self._asset_dir,
             session=self._s,
+            execution_context=self._ctx,
             dry_run=dry_run,
             idempotency_key=idempotency_key,
             action_call_id=action_call_id,

@@ -119,7 +119,7 @@ class TrackerQueryMixin:
         from stackos.repositories.tracker.agent_stats import usage_read_token
 
         if project_id is not None:
-            ProjectRepository(self._s).require_available(project_id)
+            ProjectRepository(self._target).require_available(project_id)
         read_token = usage_read_token(self._s, project_id)
         rows = list(
             self._s.exec(

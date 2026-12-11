@@ -35,6 +35,7 @@ from stackos.db.models import (
     Project,
     ProjectCredential,
 )
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 
 from .durable_artifacts import (
@@ -147,7 +148,12 @@ class DurableActionMixin:
     """Repository methods for generic durable dispatch without provider decisions."""
 
     _s: Session
+    _ctx: ExecutionContext | None
     _asset_dir: Path | None
+
+    @property
+    def _target(self) -> ExecutionContext | Session:
+        return self._ctx if self._ctx is not None else self._s
 
     def validate_durable_action_items(
         self, items: list[dict[str, Any]] | None
@@ -381,8 +387,8 @@ class DurableActionMixin:
 
         if limit < 1:
             raise ValidationError("durable action dispatch limit must be positive")
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         now = _as_naive_utc(now or utcnow())
         stmt = (
             select(DurableActionJob)
@@ -418,7 +424,7 @@ class DurableActionMixin:
             )
         )
         if principal is not None or sys_env is not None:
-            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            scoped_projects = select(Project.id).where(project_owner_filter(self._target))
             stmt = stmt.where(col(DurableActionJob.project_id).in_(scoped_projects))
         jobs = self._s.exec(
             stmt.order_by(col(DurableActionJob.due_at), col(DurableActionJob.id))
@@ -436,15 +442,15 @@ class DurableActionMixin:
             user_principal,
         )
 
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         current = _as_naive_utc(now or utcnow())
         stmt = select(DurableActionJob).where(
             DurableActionJob.expires_at.is_not(None),  # type: ignore[union-attr]
             DurableActionJob.expires_at <= current,  # type: ignore[operator]
         )
         if principal is not None or sys_env is not None:
-            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            scoped_projects = select(Project.id).where(project_owner_filter(self._target))
             stmt = stmt.where(col(DurableActionJob.project_id).in_(scoped_projects))
         expired = list(self._s.exec(stmt).all())
         changed = 0
@@ -587,7 +593,7 @@ class DurableActionMixin:
         """Persist item attempt UUIDs and rate leases before connector dispatch."""
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=True)
+        ProjectRepository(self._target).require_available(project_id, reserve=True)
 
         if limit < 1:
             raise ValidationError("durable action item claim limit must be positive")
@@ -1318,10 +1324,10 @@ class DurableActionMixin:
             user_principal,
         )
 
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         scoped_projects = (
-            select(Project.id).where(project_owner_filter(self._s))
+            select(Project.id).where(project_owner_filter(self._target))
             if principal is not None or sys_env is not None
             else None
         )

@@ -3,14 +3,14 @@
 from sqlmodel import Session, select
 
 from stackos.db.models import ManagedUpgrade, TrackerTask
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
-from stackos.repositories.base import ConflictError, NotFoundError
+from stackos.execution_context import ExecutionContext
+from stackos.repositories.base import BaseRepository, ConflictError, NotFoundError
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
 
 
-class ManagedUpgradeRepository:
+class ManagedUpgradeRepository(BaseRepository):
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self.session, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
 
     def active(self):
         return self.session.exec(select(ManagedUpgrade).where(ManagedUpgrade.active == 1)).first()

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from stackos.config import Settings
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
@@ -92,7 +92,7 @@ async def _project_reconcile_file_ownership(
     if not isinstance(settings, Settings):
         raise ValidationError("project cleanup settings are unavailable")
     try:
-        ArtifactRepository(ctx.session).reconcile_generated_file(
+        ArtifactRepository(context_target(ctx)).reconcile_generated_file(
             **inp.model_dump(
                 include={
                     "project_id",
@@ -116,7 +116,7 @@ async def _project_reconcile_file_ownership(
                 "error_code": type(exc).__name__,
             },
         ) from None
-    project = ProjectRepository(ctx.session).get(inp.project_id)
+    project = ProjectRepository(context_target(ctx)).get(inp.project_id)
     return WriteEnvelope[ProjectFileOwnershipResult](
         data=ProjectFileOwnershipResult(
             project_id=inp.project_id,

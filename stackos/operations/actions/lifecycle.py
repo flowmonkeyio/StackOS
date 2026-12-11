@@ -6,7 +6,7 @@ from typing import Any
 
 from stackos.actions import ActionRepository
 from stackos.actions.repository.durable import DurableActionJobOut
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import active_run_plan_step
@@ -30,7 +30,7 @@ async def action_call_items(
     _emitter: ProgressEmitter,
 ) -> ActionCallDurableItemsOut:
     project_id = _project_id(inp.project_id, ctx)
-    repo = ActionRepository(ctx.session)
+    repo = ActionRepository(context_target(ctx))
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
     items = repo.list_durable_action_items(project_id=project_id, job_id=job.id)
     return ActionCallDurableItemsOut(
@@ -47,7 +47,7 @@ async def action_call_pause(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DurableActionJobOut]:
     project_id = _project_id(inp.project_id, ctx)
-    repo = ActionRepository(ctx.session)
+    repo = ActionRepository(context_target(ctx))
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
     result = repo.pause_durable_action_job(project_id=project_id, job_id=job.id)
     return WriteEnvelope(data=result, project_id=project_id, run_id=ctx.run_id)
@@ -59,7 +59,7 @@ async def action_call_resume(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DurableActionJobOut]:
     project_id = _project_id(inp.project_id, ctx)
-    repo = ActionRepository(ctx.session)
+    repo = ActionRepository(context_target(ctx))
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
     call = repo.get_call(project_id=project_id, action_call_id=inp.action_call_id)
     if ctx.run_token:
@@ -85,7 +85,7 @@ async def action_call_retry(
     project_id = _project_id(inp.project_id, ctx)
     settings = ctx.extras.get("settings")
     asset_dir = getattr(settings, "generated_assets_dir", None)
-    repo = ActionRepository(ctx.session, asset_dir=asset_dir)
+    repo = ActionRepository(context_target(ctx), asset_dir=asset_dir)
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
     call = repo.get_call(project_id=project_id, action_call_id=inp.action_call_id)
     if ctx.run_token:
@@ -113,7 +113,7 @@ async def action_call_cancel(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[DurableActionJobOut]:
     project_id = _project_id(inp.project_id, ctx)
-    repo = ActionRepository(ctx.session)
+    repo = ActionRepository(context_target(ctx))
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
     result = repo.cancel_durable_action_job(project_id=project_id, job_id=job.id)
     return WriteEnvelope(data=result, project_id=project_id, run_id=ctx.run_id)

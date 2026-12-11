@@ -11,6 +11,7 @@ from sqlmodel import Session
 
 from stackos.communications.contracts import CommunicationDecision
 from stackos.communications.resources import communication_record_by_external_id
+from stackos.execution_context import ExecutionContext
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,7 @@ class CommunicationPolicyEvent:
 
 
 def evaluate_inbound_policy(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     profile: CommunicationPolicyProfile,
@@ -444,7 +445,7 @@ def _matches_mention(
 
 
 def _interaction_allowed(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     interaction: CommunicationInteractionCheck,

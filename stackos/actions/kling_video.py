@@ -251,7 +251,7 @@ class KlingVideoActionConnector:
                     asset_dir,
                     ref,
                     label=path_key,
-                    session=request.session,
+                    session=request.target,
                     project_id=request.project_id,
                 )
                 suffix = candidate.suffix.lower().lstrip(".")
@@ -336,7 +336,7 @@ class KlingVideoActionConnector:
                         asset_dir,
                         str(payload["input_image_ref"]),
                         label="input_image_ref",
-                        session=request.session,
+                        session=request.target,
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("input_image_ref"), str)
@@ -345,7 +345,7 @@ class KlingVideoActionConnector:
                         asset_dir,
                         str(payload["image_tail_ref"]),
                         label="image_tail_ref",
-                        session=request.session,
+                        session=request.target,
                         project_id=request.project_id,
                     )
                     if isinstance(payload.get("image_tail_ref"), str)

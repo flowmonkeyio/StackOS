@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlmodel import Session
 
+from stackos.execution_context import ExecutionContext
 from stackos.mcp.context import MCPContext
 from stackos.repositories.base import ValidationError
 from stackos.repositories.projects import ProjectRepository
@@ -29,7 +30,7 @@ def _resolve_project_id(project_id: int | None, ctx: MCPContext) -> int:
     return int(resolved)
 
 
-def _require_project(session: Session, project_id: int) -> None:
+def _require_project(session: Session | ExecutionContext, project_id: int) -> None:
     ProjectRepository(session).get(project_id)
 
 

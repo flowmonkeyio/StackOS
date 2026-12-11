@@ -78,6 +78,25 @@ def get_engine(request: Request) -> Engine:
     return engine
 
 
+def _request_path(request: Request) -> str:
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict) and isinstance(scope.get("path"), str):
+        return scope["path"]
+    url = getattr(request, "url", None)
+    path = getattr(url, "path", "")
+    return path if isinstance(path, str) else ""
+
+
+def _request_headers(request: Request) -> Any | None:
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict) and "headers" not in scope:
+        return None
+    try:
+        return getattr(request, "headers", None)
+    except KeyError:
+        return None
+
+
 def build_request_execution_context(
     request: Request,
     session: Session | None = None,
@@ -90,22 +109,48 @@ def build_request_execution_context(
     """
     app_state = _request_app_state(request)
     active_settings = settings or getattr(app_state, "settings", None)
-    headers = getattr(request, "headers", None)
+    headers = _request_headers(request)
     trace_id = normalize_trace_id(
         request_id_var.get(),
         headers.get("x-trace-id") if headers is not None else None,
         headers.get("x-request-id") if headers is not None else None,
     )
-    url = getattr(request, "url", None)
-    path = getattr(url, "path", "") or ""
+    path = _request_path(request)
     surface: SurfaceKind = "mcp" if path.startswith("/mcp") else "rest"
     state = getattr(request, "state", None)
     principal = getattr(state, "principal", None)
     connection_id = getattr(state, "local_runtime_connection_id", None)
     auth_scope = getattr(state, "auth_scope", None)
+    existing_ctx = getattr(state, "execution_context", None)
+
+    from stackos.auth import webhook_provider_for_path
+
+    webhook_provider = webhook_provider_for_path(path)
+    if webhook_provider is not None:
+        is_server = active_settings is not None and active_settings.process_role == "server"
+        return ExecutionContext.for_webhook_ingress(
+            provider=webhook_provider,
+            process_role="server" if is_server else "standalone",
+            environment_id=active_settings.environment_id
+            if is_server and active_settings
+            else None,
+            trace_id=trace_id,
+            session=session,
+        )
 
     if active_settings is not None and active_settings.process_role == "server":
         if principal is None:
+            if (
+                isinstance(existing_ctx, ExecutionContext)
+                and existing_ctx.actor.kind == "public_auth"
+            ) or auth_scope == "public-auth":
+                return ExecutionContext.for_public_auth(
+                    process_role="server",
+                    environment_id=active_settings.environment_id,
+                    trace_id=trace_id,
+                    surface=surface,
+                    session=session,
+                )
             raise ToolNotGrantedError("verified environment principal required")
         env_id = active_settings.environment_id or principal.environment_id
         if principal.environment_id != env_id:
@@ -149,6 +194,16 @@ def build_request_execution_context(
             auth_scope=auth_scope if isinstance(auth_scope, str) else "verified-user",
         )
 
+    if (
+        isinstance(existing_ctx, ExecutionContext) and existing_ctx.actor.kind == "public_auth"
+    ) or auth_scope == "public-auth":
+        return ExecutionContext.for_public_auth(
+            process_role="standalone",
+            trace_id=trace_id,
+            surface=surface,
+            session=session,
+        )
+
     return ExecutionContext.for_standalone(
         trace_id=trace_id,
         surface=surface,
@@ -166,15 +221,32 @@ def get_session(request: Request, engine: Engine = Depends(get_engine)) -> Itera
     on the dependency boundary (would defeat repo-level transaction
     semantics).
     """
+    from stackos.auth import webhook_provider_for_path
+
     with Session(engine) as session:
         app_state = _request_app_state(request)
         session.info["operation_services"] = getattr(app_state, "operation_services", {})
         session.info["operation_registry"] = get_operation_registry(request)
         settings = getattr(app_state, "settings", None)
         principal = getattr(request.state, "principal", None)
+        existing_ctx = getattr(request.state, "execution_context", None)
+        auth_scope = getattr(request.state, "auth_scope", None)
+        is_public_or_webhook = (
+            (
+                isinstance(existing_ctx, ExecutionContext)
+                and existing_ctx.actor.kind in {"public_auth", "webhook_ingress"}
+            )
+            or auth_scope == "public-auth"
+            or webhook_provider_for_path(_request_path(request)) is not None
+        )
         if settings is not None and settings.process_role == "server":
             session.info["server_environment_id"] = settings.environment_id
-        if settings is None or settings.process_role != "server" or principal is not None:
+        if (
+            settings is None
+            or settings.process_role != "server"
+            or principal is not None
+            or is_public_or_webhook
+        ):
             build_request_execution_context(request, session=session, settings=settings)
         else:
             session.info["user_principal"] = None
@@ -187,9 +259,21 @@ def get_session(request: Request, engine: Engine = Depends(get_engine)) -> Itera
 def get_execution_context(
     request: Request,
     session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> ExecutionContext:
     """Resolve the verified per-request ``ExecutionContext`` bound to ``session``."""
-    return build_request_execution_context(request, session=session)
+    app_state = _request_app_state(request)
+    if app_state is not None:
+        op_services = getattr(app_state, "operation_services", None)
+        if op_services is not None:
+            session.info.setdefault("operation_services", op_services)
+        op_registry = getattr(app_state, "operation_registry", None)
+        if op_registry is not None:
+            session.info.setdefault("operation_registry", op_registry)
+    active_settings = (
+        settings if isinstance(settings, Settings) else getattr(app_state, "settings", None)
+    )
+    return build_request_execution_context(request, session=session, settings=active_settings)
 
 
 def get_if_match(if_match: Annotated[str | None, Header(alias="If-Match")] = None) -> str | None:

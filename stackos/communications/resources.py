@@ -5,11 +5,12 @@ from __future__ import annotations
 from sqlmodel import Session, col, select
 
 from stackos.db.models import Plugin, Resource, ResourceRecord
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.resources import ResourceRepository
 
 
 def communication_record_by_external_id(
-    session: Session,
+    session: Session | ExecutionContext,
     *,
     project_id: int,
     resource_key: str,
@@ -17,11 +18,13 @@ def communication_record_by_external_id(
 ) -> ResourceRecord | None:
     """Resolve one communications resource record by external id."""
 
-    ResourceRepository(session).list_resources(
+    raw_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else raw_session
+    ResourceRepository(target).list_resources(
         plugin_slug="communications",
         project_id=project_id,
     )
-    return session.exec(
+    return raw_session.exec(
         select(ResourceRecord)
         .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
         .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))

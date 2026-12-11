@@ -13,7 +13,7 @@ from pydantic import ConfigDict
 from sqlmodel import select
 
 from stackos.db.models import Project
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -51,7 +51,7 @@ class CostQueryAllInput(MCPInput):
 async def _cost_query_project(
     inp: CostQueryProjectInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> dict[str, Any]:
-    return RunRepository(ctx.session).cost(inp.project_id, month=inp.month)
+    return RunRepository(context_target(ctx)).cost(inp.project_id, month=inp.month)
 
 
 async def _cost_query_all(
@@ -64,7 +64,7 @@ async def _cost_query_all(
     SQL-side group-by once query volume justifies it, but at M3 the
     project count is small enough that the loop is fine.
     """
-    repo = RunRepository(ctx.session)
+    repo = RunRepository(context_target(ctx))
     projects = ctx.session.exec(select(Project)).all()
     by_project: dict[int, dict[str, Any]] = {}
     grand_total_cents = 0

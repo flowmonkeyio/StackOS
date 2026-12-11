@@ -135,7 +135,7 @@ class CredentialStatusMixin:
             .join(Project, col(Project.id) == col(ProjectCredential.project_id))
             .where(
                 col(ProjectCredential.credential_id).in_(credential_ids),
-                project_owner_filter(self._s),
+                project_owner_filter(self._target),
             )
             .order_by(col(ProjectCredential.project_id).asc())
         ).all():
@@ -340,7 +340,7 @@ class CredentialStatusMixin:
             .join(Project, col(Project.id) == col(ProjectCredential.project_id))
             .where(
                 col(ProjectCredential.credential_id) == credential_id,
-                project_owner_filter(self._s),
+                project_owner_filter(self._target),
             )
             .order_by(col(ProjectCredential.project_id).asc())
         ).all()

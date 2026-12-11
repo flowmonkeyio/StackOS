@@ -227,7 +227,7 @@ class CredentialResolutionMixin:
                 required_scopes=tuple(required_scopes or ()),
             )
         assert row.id is not None
-        secret_payload = IntegrationCredentialRepository(self._s).get_decrypted(row.id)
+        secret_payload = IntegrationCredentialRepository(self._target).get_decrypted(row.id)
         self.record_usage_event(
             credential=credential,
             provider_key=credential.provider_key,
@@ -649,7 +649,7 @@ class CredentialResolutionMixin:
         assert row.id is not None
         try:
             payload = json.loads(
-                IntegrationCredentialRepository(self._s).get_decrypted(row.id).decode("utf-8")
+                IntegrationCredentialRepository(self._target).get_decrypted(row.id).decode("utf-8")
             )
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ConflictError("OAuth credential payload is not valid JSON") from exc

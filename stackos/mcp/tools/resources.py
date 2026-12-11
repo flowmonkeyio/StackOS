@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ConfigDict
 
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.server import ToolRegistry
 from stackos.mcp.streaming import ProgressEmitter
@@ -73,7 +73,7 @@ async def _resource_get(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ResourceGetOut:
-    repo = ResourceRepository(ctx.session)
+    repo = ResourceRepository(context_target(ctx))
     if inp.record_id is not None:
         record = repo.get_record(inp.record_id)
         if inp.project_id is not None and record.project_id != inp.project_id:
@@ -94,7 +94,7 @@ async def _resource_query(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> ResourceQueryOut:
-    return ResourceRepository(ctx.session).query(
+    return ResourceRepository(context_target(ctx)).query(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
         resource_key=inp.resource_key,
@@ -108,7 +108,7 @@ async def _resource_upsert(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[ResourceRecordOut]:
-    env = ResourceRepository(ctx.session).upsert_record(
+    env = ResourceRepository(context_target(ctx)).upsert_record(
         project_id=inp.project_id,
         plugin_slug=inp.plugin_slug,
         resource_key=inp.resource_key,

@@ -6,7 +6,7 @@ from typing import Any
 
 from stackos.actions import ActionRepository
 from stackos.db.models import ActionCallStatus
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.permissions import active_run_plan_step
 
@@ -47,7 +47,7 @@ async def _execute_delivery(
     if ctx.run_token:
         plan, step = active_run_plan_step(ctx, operation)
         plan_id, step_id = plan.id, step.id
-    env = await ActionRepository(ctx.session, asset_dir=asset_dir).execute(
+    env = await ActionRepository(context_target(ctx), asset_dir=asset_dir).execute(
         project_id=project_id,
         action_ref=action_ref,
         input_json=input_json,

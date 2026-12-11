@@ -43,11 +43,12 @@ Timezone is ``UTC`` for the scheduler globally.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from typing import Any
 
 from apscheduler.events import EVENT_JOB_MISSED, EVENT_SCHEDULER_STARTED
 from apscheduler.executors.asyncio import AsyncIOExecutor
-from apscheduler.executors.pool import ThreadPoolExecutor
+from apscheduler.executors.pool import BasePoolExecutor, ThreadPoolExecutor
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -56,6 +57,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from stackos.config import Settings
+from stackos.execution_context import ContextThreadPoolExecutor
 from stackos.task_capacity import MAX_TASK_CAPACITY
 
 # Stable job_id prefixes so operators and tests can find / cancel jobs by
@@ -69,6 +71,15 @@ REAPER_MISFIRE_GRACE_SECONDS = 600  # 10 min — reaper should run promptly
 RUNNER_MISFIRE_GRACE_SECONDS = 7200  # 2h
 
 
+class ContextAPSchedulerThreadPoolExecutor(ThreadPoolExecutor):
+    """APScheduler ``ThreadPoolExecutor`` that copies contextvars into worker threads."""
+
+    def __init__(self, max_workers: int = 10, pool_kwargs: dict[str, Any] | None = None) -> None:
+        pool_kwargs = pool_kwargs or {}
+        pool = ContextThreadPoolExecutor(int(max_workers), **pool_kwargs)
+        BasePoolExecutor.__init__(self, pool)
+
+
 def task_executor(scheduler: BaseScheduler, project_id: int) -> str:
     """Reuse APScheduler's executor owner without an aggregate project ceiling."""
     alias = f"task-delivery:{project_id}"
@@ -77,7 +88,10 @@ def task_executor(scheduler: BaseScheduler, project_id: int) -> str:
     # scheduler shutdown owns its retirement along with every other executor.
     with scheduler._executors_lock:
         if alias not in scheduler._executors:
-            scheduler.add_executor(ThreadPoolExecutor(max_workers=MAX_TASK_CAPACITY), alias=alias)
+            scheduler.add_executor(
+                ContextAPSchedulerThreadPoolExecutor(max_workers=MAX_TASK_CAPACITY),
+                alias=alias,
+            )
     return alias
 
 
@@ -96,7 +110,7 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
     _ = settings
     executors: dict[str, Any] = {
         "default": AsyncIOExecutor(),
-        "long": ThreadPoolExecutor(max_workers=3),
+        "long": ContextAPSchedulerThreadPoolExecutor(max_workers=3),
     }
     jobstores: dict[str, Any] = {
         # Kept available for simple picklable jobs.
@@ -156,7 +170,8 @@ def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
         loop = None  # Configuration-only callers need no live callback dispatcher.
     if loop is not None:
         scheduler.task_delivery_drain = lambda: loop.call_soon_threadsafe(
-            lambda: drain_delivery(session_factory=_scheduler_session, scheduler=scheduler)
+            lambda: drain_delivery(session_factory=_scheduler_session, scheduler=scheduler),
+            context=contextvars.Context(),
         )
 
     scheduler.add_listener(

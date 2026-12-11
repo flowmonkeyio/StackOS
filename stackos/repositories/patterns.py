@@ -19,8 +19,9 @@ from sqlmodel import Session, col, select
 from stackos.db.model_base import _utcnow
 from stackos.db.model_patterns import PatternDeletion
 from stackos.db.models import Pattern
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
+from stackos.execution_context import ExecutionContext
 from stackos.repositories.base import (
+    BaseRepository,
     ConflictError,
     NotFoundError,
     Page,
@@ -142,9 +143,9 @@ def _summary(row: Any) -> PatternSummary:
     )
 
 
-class PatternRepository:
+class PatternRepository(BaseRepository):
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
 
     def _dialect_insert(self, table: Any) -> Any:
         bind = self._s.get_bind()

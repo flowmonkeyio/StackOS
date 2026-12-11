@@ -40,6 +40,11 @@ from stackos.repositories.tracker.inspection_scope import (
 
 class TaskResultsMixin:
     _s: Session
+    _ctx: Any
+
+    @property
+    def _target(self) -> Any:
+        return self._ctx if self._ctx is not None else self._s
 
     def task_results(
         self,
@@ -218,17 +223,17 @@ class TaskResultsMixin:
         )
 
     def _result_data(self, row: Any) -> Any:
-        context = ContextRepository(self._s)
+        context = ContextRepository(self._target)
         data: Any
         if isinstance(row, ResourceRecord):
             resource = self._s.get(Resource, row.resource_id)
             assert resource is not None
             plugin = self._s.get(Plugin, resource.plugin_id)
             assert plugin is not None
-            data = ResourceRepository(self._s)._record_out(row, resource, plugin)
+            data = ResourceRepository(self._target)._record_out(row, resource, plugin)
         elif isinstance(row, Artifact):
             plugin = self._s.get(Plugin, row.plugin_id) if row.plugin_id is not None else None
-            data = ArtifactRepository(self._s)._artifact_out(row, plugin)
+            data = ArtifactRepository(self._target)._artifact_out(row, plugin)
         elif isinstance(row, Learning):
             data = context._learning_out(row)
         elif isinstance(row, Decision):

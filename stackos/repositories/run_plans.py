@@ -360,7 +360,7 @@ class RunPlanRepository(BaseRepository):
             )
             self._s.add(approval_row)
 
-        TrackerRepository(self._s).mirror_run_plan_created(
+        TrackerRepository(self._target).mirror_run_plan_created(
             plan=row,
             steps=list(step_rows.values()),
             created_by=created_by,
@@ -391,7 +391,7 @@ class RunPlanRepository(BaseRepository):
             )
 
         token = _token()
-        env = RunRepository(self._s).start(
+        env = RunRepository(self._target).start(
             project_id=row.project_id,
             kind=RunKind.RUN_PLAN,
             client_session_id=token,
@@ -423,7 +423,7 @@ class RunPlanRepository(BaseRepository):
                 snapshot.run_id = run.id
                 self._s.add(snapshot)
         self._s.add(row)
-        TrackerRepository(self._s).mirror_run_plan_started(plan=row)
+        TrackerRepository(self._target).mirror_run_plan_started(plan=row)
         self._s.commit()
         self._s.refresh(row)
         return Envelope(
@@ -602,7 +602,7 @@ class RunPlanRepository(BaseRepository):
             item.updated_at = now
             self._s.add(item)
 
-        TrackerRepository(self._s).mirror_run_plan_reopened(
+        TrackerRepository(self._target).mirror_run_plan_reopened(
             plan=plan,
             steps=steps,
             actor=actor,
@@ -651,12 +651,14 @@ class RunPlanRepository(BaseRepository):
 
         stmt = select(RunPlan)
         if project_id is not None:
-            if user_principal(self._s) is not None:
-                require_project(self._s, project_id)
+            if user_principal(self._target) is not None:
+                require_project(self._target, project_id)
             stmt = stmt.where(RunPlan.project_id == project_id)
-        elif user_principal(self._s) is not None:
+        elif user_principal(self._target) is not None:
             stmt = stmt.where(
-                col(RunPlan.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+                col(RunPlan.project_id).in_(
+                    select(Project.id).where(project_owner_filter(self._target))
+                )
             )
         if run_id is not None:
             stmt = stmt.where(RunPlan.run_id == run_id)
@@ -851,7 +853,7 @@ class RunPlanRepository(BaseRepository):
         self._s.add(step)
         self._s.add(plan)
         self._touch_linked_run(plan, step_id=step.step_id, now=now)
-        TrackerRepository(self._s).mirror_run_plan_step_claimed(plan=plan, step=step)
+        TrackerRepository(self._target).mirror_run_plan_step_claimed(plan=plan, step=step)
         self._s.commit()
         self._s.refresh(step)
         return Envelope(
@@ -921,7 +923,7 @@ class RunPlanRepository(BaseRepository):
         self._s.add(step)
         self._s.add(plan)
         self._touch_linked_run(plan, step_id=step.step_id, now=now)
-        TrackerRepository(self._s).mirror_run_plan_step_recorded(plan=plan, step=step)
+        TrackerRepository(self._target).mirror_run_plan_step_recorded(plan=plan, step=step)
         self._sync_terminal_status(plan, status, now=now)
         if _commit:
             self._s.commit()
@@ -1119,7 +1121,7 @@ class RunPlanRepository(BaseRepository):
         plugin_slug: str | None,
         source: str | None,
     ) -> LoadedWorkflowTemplate:
-        return WorkflowTemplateLoader(self._s).describe_template(
+        return WorkflowTemplateLoader(self._target).describe_template(
             key=key,
             project_id=project_id,
             repo_root=repo_root,
@@ -1130,7 +1132,7 @@ class RunPlanRepository(BaseRepository):
     def _require_project(self, project_id: int, *, reserve: bool = True) -> None:
         from stackos.repositories.projects import ProjectRepository
 
-        ProjectRepository(self._s).require_available(project_id, reserve=reserve)
+        ProjectRepository(self._target).require_available(project_id, reserve=reserve)
 
     @staticmethod
     def _require_plan_project(plan: RunPlan, project_id: int | None) -> None:
@@ -1189,8 +1191,8 @@ class RunPlanRepository(BaseRepository):
         row = self._s.get(RunPlan, run_plan_id)
         if row is None:
             raise NotFoundError(f"run plan {run_plan_id} not found")
-        if user_principal(self._s) is not None:
-            require_project(self._s, row.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, row.project_id)
         return row
 
     def _fetch_step(self, run_plan_id: int, step_id: str) -> RunPlanStep:

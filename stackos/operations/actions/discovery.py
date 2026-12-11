@@ -7,7 +7,7 @@ from typing import Any
 
 from stackos.action_availability import ActionAvailabilityOut
 from stackos.actions import ActionDescribeOut, ActionRepository, ActionValidationOut
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.repositories.plugins import ActionOut, ActionSummaryOut, PluginRepository
 
@@ -26,7 +26,7 @@ async def action_list(
     _emitter: ProgressEmitter,
 ) -> ActionListOut:
     project_id = inp.project_id if inp.project_id is not None else ctx.project_id
-    repo = PluginRepository(ctx.session)
+    repo = PluginRepository(context_target(ctx))
     # Schema search deliberately retains the detailed path. Unfiltered inventory
     # needs metadata and current availability only, never schema-rich ActionOut.
     read_actions = repo.list_actions if (inp.query or "").strip() else repo.list_action_summaries
@@ -228,7 +228,7 @@ async def action_describe(
     _emitter: ProgressEmitter,
 ) -> ActionDescribeOut:
     project_id = inp.project_id if inp.project_id is not None else ctx.project_id
-    return ActionRepository(ctx.session).describe(
+    return ActionRepository(context_target(ctx)).describe(
         action_ref=inp.action_ref,
         plugin_slug=inp.plugin_slug,
         action_key=inp.action_key,
@@ -244,7 +244,7 @@ async def action_validate(
     project_id = inp.project_id if inp.project_id is not None else ctx.project_id
     settings = ctx.extras.get("settings")
     asset_dir = getattr(settings, "generated_assets_dir", None)
-    return ActionRepository(ctx.session, asset_dir=asset_dir).validate(
+    return ActionRepository(context_target(ctx), asset_dir=asset_dir).validate(
         project_id=project_id,
         action_ref=inp.action_ref,
         plugin_slug=inp.plugin_slug,

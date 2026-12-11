@@ -27,8 +27,9 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import Session
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import ClientDisconnect
 from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from stackos.config import Settings
 from stackos.crypto import CryptoError, decrypt, encrypt, load_seed
@@ -307,8 +308,55 @@ def _ui_scope_for_request(path: str, method: str, *, registry: object | None = N
     return None
 
 
-class BearerTokenMiddleware(BaseHTTPMiddleware):
-    """Reject requests whose bearer token does not match an allowed scope.
+_SERVER_PUBLIC_AUTH_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/auth/callback"),
+        ("GET", "/api/v1/auth/oauth/callback"),
+        *(
+            ("POST", f"/api/v1/auth/{name}")
+            for name in ("register", "login", "verify", "callback", "resend", "recover")
+        ),
+    }
+)
+
+
+def webhook_provider_for_path(path: str) -> str | None:
+    """Return the webhook provider key for Slack/HubSpot ingress paths, else None."""
+    if path == "/api/v1/ingress/slack" or path.startswith("/api/v1/ingress/slack/"):
+        return "slack"
+    if path == "/api/v1/ingress/hubspot" or path.startswith("/api/v1/ingress/hubspot/"):
+        return "hubspot"
+    return None
+
+
+def _request_trace_id(request: Request) -> str:
+    return normalize_trace_id(
+        request_id_var.get(),
+        request.headers.get("x-trace-id"),
+        request.headers.get("x-request-id"),
+    )
+
+
+def _wrap_send_headers(send: Send, extra_headers: dict[str, str]) -> Send:
+    lower_keys = {key.lower().encode("latin-1") for key in extra_headers}
+    encoded_extra = [
+        (key.lower().encode("latin-1"), value.encode("latin-1"))
+        for key, value in extra_headers.items()
+    ]
+
+    async def send_with_headers(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            raw_headers = list(message.get("headers", ()))
+            filtered = [(k, v) for k, v in raw_headers if k.lower() not in lower_keys]
+            filtered.extend(encoded_extra)
+            message = {**message, "headers": filtered}
+        await send(message)
+
+    return send_with_headers
+
+
+class BearerTokenMiddleware:
+    """Pure ASGI middleware enforcing standalone bearer tokens and server user sessions.
 
     The daemon token is write-capable local-admin authority used by REST callers
     and the local MCP bridge process. The bridge does not reveal that token to
@@ -319,28 +367,65 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
     Token values are supplied at construction time so middleware setup never
     re-reads the file at request time. Token rotation requires a daemon restart,
     which matches the spec (rotation runs via `make install`).
+
+    Because this middleware is pure ASGI rather than Starlette's
+    ``BaseHTTPMiddleware``, ``bind_execution_context`` stays active across the
+    entire downstream lifetime, including ``StreamingResponse`` / SSE body
+    generators, ``FileResponse`` streaming, and ``BackgroundTask`` callbacks.
     """
 
-    def __init__(self, app: object, *, token: str, ui_token: str | None = None) -> None:
-        super().__init__(app)  # type: ignore[arg-type]
+    def __init__(self, app: ASGIApp, *, token: str, ui_token: str | None = None) -> None:
+        self.app = app
         self._token = token
-        self._ui_token = ui_token or derive_ui_token(token)
+        self._ui_token = (
+            ui_token if ui_token is not None else (derive_ui_token(token) if token else "")
+        )
 
-    async def dispatch(
-        self,
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        """Compare the bearer token in constant time before forwarding."""
-        settings = getattr(request.app.state, "settings", None)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Verify request authority and bind ``ExecutionContext`` for the full ASGI call."""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive)
+        app_obj = scope.get("app")
+        app_state = getattr(app_obj, "state", None)
+        settings = getattr(app_state, "settings", None)
         if settings is not None and settings.process_role == "server":
-            return await _server_dispatch(request, call_next, settings)
-        if request.method == "GET" and request.url.path == _OAUTH_CALLBACK_PATH:
+            await _server_dispatch(self.app, scope, receive, send, request, settings)
+            return
+
+        path = request.url.path
+        webhook_provider = webhook_provider_for_path(path)
+        if webhook_provider is not None:
+            webhook_ctx = ExecutionContext.for_webhook_ingress(
+                provider=webhook_provider,
+                process_role="standalone",
+                trace_id=_request_trace_id(request),
+            )
+            request.state.auth_scope = webhook_ctx.auth_scope
+            request.state.execution_context = webhook_ctx
+            with bind_execution_context(webhook_ctx):
+                await self.app(scope, receive, send)
+            return
+
+        if request.method == "GET" and path == _OAUTH_CALLBACK_PATH:
             # This exact route is authorized by the short-lived, bound,
             # one-time OAuth transaction. No other method/path inherits it.
-            return await call_next(request)
-        if not requires_auth(request.url.path):
-            return await call_next(request)
+            oauth_ctx = ExecutionContext.for_public_auth(
+                process_role="standalone",
+                trace_id=_request_trace_id(request),
+                surface="rest",
+            )
+            request.state.auth_scope = oauth_ctx.auth_scope
+            request.state.execution_context = oauth_ctx
+            with bind_execution_context(oauth_ctx):
+                await self.app(scope, receive, send)
+            return
+
+        if not requires_auth(path):
+            await self.app(scope, receive, send)
+            return
 
         header = request.headers.get("authorization", "")
         scheme, _, value = header.partition(" ")
@@ -350,40 +435,41 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
                 reason_code="missing_bearer_token",
                 status_code=401,
                 method=request.method,
-                path=request.url.path,
+                path=path,
             )
-            return JSONResponse(
+            response = JSONResponse(
                 {"detail": "missing bearer token"},
                 status_code=401,
                 headers={"www-authenticate": 'Bearer realm="stackos"'},
             )
-        surface: SurfaceKind = "mcp" if request.url.path.startswith("/mcp") else "rest"
-        if secrets.compare_digest(value, self._token):
+            await response(scope, receive, send)
+            return
+
+        surface: SurfaceKind = "mcp" if path.startswith("/mcp") else "rest"
+        if self._token and secrets.compare_digest(value, self._token):
             request.state.auth_scope = "daemon-admin"
             ctx = ExecutionContext.for_standalone(
-                trace_id=normalize_trace_id(
-                    request_id_var.get(),
-                    request.headers.get("x-trace-id"),
-                    request.headers.get("x-request-id"),
-                ),
+                trace_id=_request_trace_id(request),
                 surface=surface,
                 auth_scope="daemon-admin",
             )
+            request.state.execution_context = ctx
             with bind_execution_context(ctx):
-                return await call_next(request)
+                await self.app(scope, receive, send)
+            return
 
-        if secrets.compare_digest(value, self._ui_token):
-            registry = getattr(request.app.state, "operation_registry", None)
-            scope = _ui_scope_for_request(request.url.path, request.method, registry=registry)
-            if scope is None:
+        if self._ui_token and secrets.compare_digest(value, self._ui_token):
+            registry = getattr(app_state, "operation_registry", None)
+            ui_scope = _ui_scope_for_request(path, request.method, registry=registry)
+            if ui_scope is None:
                 _log.warning(
                     "auth.denied",
                     reason_code="ui_scope_denied",
                     status_code=403,
                     method=request.method,
-                    path=request.url.path,
+                    path=path,
                 )
-                return JSONResponse(
+                response = JSONResponse(
                     {
                         "detail": (
                             "UI token can only read REST data, call read-only or explicitly "
@@ -394,10 +480,16 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
                     },
                     status_code=403,
                 )
-            if scope == "ui-plugin-enable":
+                await response(scope, receive, send)
+                return
+            downstream_receive: Receive = receive
+            if ui_scope == "ui-plugin-enable":
                 # Authorize the actual body, not the lossy Pydantic projection:
                 # unknown keys and even config_json:null are outside UI authority.
-                body = await request.body()
+                try:
+                    body = await request.body()
+                except ClientDisconnect:
+                    return
                 try:
                     empty = not body or json.loads(body) == {}
                 except (ValueError, UnicodeDecodeError):
@@ -408,37 +500,49 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
                         reason_code="ui_plugin_enable_body_denied",
                         status_code=403,
                         method=request.method,
-                        path=request.url.path,
+                        path=path,
                     )
-                    return JSONResponse(
+                    response = JSONResponse(
                         {"detail": "UI plugin enablement accepts only an absent body or {}"},
                         status_code=403,
                     )
-            request.state.auth_scope = scope
+                    await response(scope, receive, send)
+                    return
+                body_replayed = False
+
+                async def replay_receive() -> Message:
+                    nonlocal body_replayed
+                    if not body_replayed:
+                        body_replayed = True
+                        return {"type": "http.request", "body": body, "more_body": False}
+                    return await receive()
+
+                downstream_receive = replay_receive
+
+            request.state.auth_scope = ui_scope
             ctx = ExecutionContext.for_standalone(
-                trace_id=normalize_trace_id(
-                    request_id_var.get(),
-                    request.headers.get("x-trace-id"),
-                    request.headers.get("x-request-id"),
-                ),
+                trace_id=_request_trace_id(request),
                 surface=surface,
-                auth_scope=scope,
+                auth_scope=ui_scope,
             )
+            request.state.execution_context = ctx
             with bind_execution_context(ctx):
-                return await call_next(request)
+                await self.app(scope, downstream_receive, send)
+            return
 
         _log.warning(
             "auth.denied",
             reason_code="invalid_bearer_token",
             status_code=401,
             method=request.method,
-            path=request.url.path,
+            path=path,
         )
-        return JSONResponse(
+        response = JSONResponse(
             {"detail": "invalid bearer token"},
             status_code=401,
             headers={"www-authenticate": 'Bearer realm="stackos"'},
         )
+        await response(scope, receive, send)
 
 
 @dataclass(frozen=True)
@@ -781,45 +885,67 @@ def check_server_origin(request: Request, settings: Settings, *, required: bool)
 
 
 async def _server_dispatch(
+    app: ASGIApp,
+    scope: Scope,
+    receive: Receive,
+    send: Send,
     request: Request,
-    call_next: RequestResponseEndpoint,
     settings: Settings,
-) -> Response:
+) -> None:
     """No local-admin/bootstrap fallback in a selected online environment."""
     path, method = request.url.path, request.method
     if not (path.startswith(("/api/", "/mcp", "/generated-assets"))):
-        response = await call_next(request)
         if path == "/sign-in":
             # The shared callback UI inherits the old confirmation page's
             # framing and query-referrer boundaries without separate HTML.
-            response.headers.update(
+            wrapped_send = _wrap_send_headers(
+                send,
                 {
                     "Cache-Control": "no-store",
                     "Referrer-Policy": "strict-origin",
                     "Content-Security-Policy": "frame-ancestors 'none'",
-                }
+                },
             )
-        return response
+            await app(scope, receive, wrapped_send)
+            return
+        await app(scope, receive, send)
+        return
+
+    api_send = (
+        _wrap_send_headers(
+            send,
+            {
+                "Cache-Control": "no-store",
+                # Chromium makes form Origin null under no-referrer. Sending
+                # only the origin preserves CSRF enforcement without the code.
+                "Referrer-Policy": (
+                    "strict-origin"
+                    if (method, path) == ("GET", "/api/v1/auth/callback")
+                    else "no-referrer"
+                ),
+            },
+        )
+        if path.startswith("/api/v1/")
+        else send
+    )
+
+    dispatch_ctx: ExecutionContext | None = None
     try:
         check_server_origin(request, settings, required=method not in {"GET", "HEAD", "OPTIONS"})
-        public = {
-            ("GET", "/api/v1/health"),
-            ("GET", "/api/v1/auth/callback"),
-            ("GET", "/api/v1/auth/oauth/callback"),
-        }
-        public.update(
-            ("POST", f"/api/v1/auth/{name}")
-            for name in (
-                "register",
-                "login",
-                "verify",
-                "callback",
-                "resend",
-                "recover",
+        trace_id = _request_trace_id(request)
+        surface: SurfaceKind = "mcp" if path.startswith("/mcp") else "rest"
+        if (method, path) == ("GET", "/api/v1/health"):
+            dispatch_ctx = None
+        elif (method, path) in _SERVER_PUBLIC_AUTH_ROUTES:
+            public_ctx = ExecutionContext.for_public_auth(
+                process_role="server",
+                environment_id=settings.environment_id,
+                trace_id=trace_id,
+                surface=surface,
             )
-        )
-        if (method, path) in public:
-            response = await call_next(request)
+            request.state.auth_scope = public_ctx.auth_scope
+            request.state.execution_context = public_ctx
+            dispatch_ctx = public_ctx
         elif request.headers.get("Authorization", "").startswith("Bearer stackos_runtime_"):
             # A computer credential is never a user session or local-admin token.
             # Admit only its finite operation set, even when cookies are also sent.
@@ -834,8 +960,15 @@ async def _server_dispatch(
             if method != "POST" or path not in allowed_paths:
                 raise HTTPException(403, {"code": "runtime_scope_denied"})
             with Session(request.app.state.engine) as session:
+                auth_ctx = ExecutionContext.for_public_auth(
+                    process_role="server",
+                    environment_id=settings.environment_id,
+                    trace_id=trace_id,
+                    surface=surface,
+                    session=session,
+                )
                 try:
-                    runtime_connection = LocalRuntimeConnectionRepository(session).authenticate(
+                    runtime_connection = LocalRuntimeConnectionRepository(auth_ctx).authenticate(
                         request.headers["Authorization"][7:],
                         environment_id=settings.environment_id or "",
                         server_origin=settings.server_url or "",
@@ -851,26 +984,33 @@ async def _server_dispatch(
                 user_id=runtime_connection.owner_user_id,
                 environment_id=runtime_connection.environment_id,
                 connection_id=runtime_connection.id,
-                trace_id=normalize_trace_id(
-                    request_id_var.get(),
-                    request.headers.get("x-trace-id"),
-                    request.headers.get("x-request-id"),
-                ),
-                surface="mcp" if path.startswith("/mcp") else "rest",
+                trace_id=trace_id,
+                surface=surface,
                 auth_scope="local-runtime",
             )
-            with bind_execution_context(runtime_ctx):
-                response = await call_next(request)
+            request.state.execution_context = runtime_ctx
+            dispatch_ctx = runtime_ctx
+        elif path == "/api/v1/auth/ui-token":
+            raise HTTPException(401, {"code": "sign_in_required"})
         else:
-            if path == "/api/v1/auth/ui-token":
-                raise HTTPException(401, {"code": "sign_in_required"})
             with Session(request.app.state.engine) as session:
-                auth = ServerAuth(settings, session)
+                auth_lookup_ctx = ExecutionContext.for_public_auth(
+                    process_role="server",
+                    environment_id=settings.environment_id,
+                    trace_id=trace_id,
+                    surface=surface,
+                    session=session,
+                )
+                auth = ServerAuth(settings, auth_lookup_ctx)
                 row = auth.resolve(request)
                 if method not in {"GET", "HEAD", "OPTIONS"}:
                     auth.csrf(request, row)
-                # Refresh/logout must remain usable after the access JWT expires.
-                if path not in {"/api/v1/auth/refresh", "/api/v1/auth/logout"}:
+                # Refresh/logout must remain usable after the access JWT expires;
+                # auth.resolve already verified the environment-bound session cookie.
+                if path in {"/api/v1/auth/refresh", "/api/v1/auth/logout"}:
+                    principal = UserPrincipal(row.user_id, row.environment_id)
+                    request.state.principal = principal
+                else:
                     access_token = auth.tokens(row)["access_token"]
                     try:
                         principal = await auth.principal(access_token)
@@ -899,6 +1039,14 @@ async def _server_dispatch(
                 }:
                     raise HTTPException(403, {"code": "password_reset_required"})
                 request.state.user_session_digest = row.token_digest
+                user_ctx = ExecutionContext.for_verified_user(
+                    user_id=principal.user_id,
+                    environment_id=principal.environment_id,
+                    trace_id=trace_id,
+                    surface=surface,
+                    auth_scope="verified-user",
+                )
+                request.state.execution_context = user_ctx
                 if path not in {
                     f"/api/v1/auth/{name}"
                     for name in (
@@ -910,51 +1058,46 @@ async def _server_dispatch(
                 }:
                     from stackos.api.project_access import authorize_request
 
-                    authorize_request(session, request, settings)
-            verified_principal = getattr(request.state, "principal", None)
-            if verified_principal is not None:
-                user_ctx = ExecutionContext.for_verified_user(
-                    user_id=verified_principal.user_id,
-                    environment_id=verified_principal.environment_id,
-                    trace_id=normalize_trace_id(
-                        request_id_var.get(),
-                        request.headers.get("x-trace-id"),
-                        request.headers.get("x-request-id"),
-                    ),
-                    surface="mcp" if path.startswith("/mcp") else "rest",
-                    auth_scope="verified-user",
-                )
-                with bind_execution_context(user_ctx):
-                    response = await call_next(request)
-            else:
-                response = await call_next(request)
-        if path.startswith("/api/v1/"):
-            response.headers.update(
-                {
-                    "Cache-Control": "no-store",
-                    # Chromium makes form Origin null under no-referrer. Sending
-                    # only the origin preserves CSRF enforcement without the code.
-                    "Referrer-Policy": "strict-origin"
-                    if (method, path) == ("GET", "/api/v1/auth/callback")
-                    else "no-referrer",
-                }
-            )
-        return response
+                    authorize_request(user_ctx.with_session(session), request, settings)
+            dispatch_ctx = user_ctx
     except HTTPException as exc:
         reason_code = (
             exc.detail.get("code")
             if isinstance(exc.detail, dict) and isinstance(exc.detail.get("code"), str)
             else f"http_{exc.status_code}"
         )
-        _log.warning(
-            "auth.denied",
-            reason_code=reason_code,
-            status_code=exc.status_code,
-            method=method,
-            path=path,
-        )
-        return JSONResponse(
+        denied_ctx = getattr(request.state, "execution_context", None)
+        if isinstance(denied_ctx, ExecutionContext):
+            with bind_execution_context(denied_ctx):
+                _log.warning(
+                    "auth.denied",
+                    reason_code=reason_code,
+                    status_code=exc.status_code,
+                    method=method,
+                    path=path,
+                )
+        else:
+            _log.warning(
+                "auth.denied",
+                reason_code=reason_code,
+                status_code=exc.status_code,
+                method=method,
+                path=path,
+            )
+        error_headers = {
+            k: v for k, v in (exc.headers or {}).items() if k.lower() != "cache-control"
+        }
+        error_headers["Cache-Control"] = "no-store"
+        response = JSONResponse(
             {"detail": exc.detail},
             status_code=exc.status_code,
-            headers={"Cache-Control": "no-store"},
+            headers=error_headers,
         )
+        await response(scope, receive, api_send)
+        return
+
+    if dispatch_ctx is not None:
+        with bind_execution_context(dispatch_ctx):
+            await app(scope, receive, api_send)
+    else:
+        await app(scope, receive, api_send)

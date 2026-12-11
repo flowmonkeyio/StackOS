@@ -10,15 +10,15 @@ from stackos_connectors.connectors.telegram.tdlib.sessions import TelegramApplic
 
 from stackos.crypto.aes_gcm import decrypt, encrypt
 from stackos.db.models import TelegramApplication
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
-from stackos.repositories.base import ConflictError, ValidationError
+from stackos.execution_context import ExecutionContext
+from stackos.repositories.base import BaseRepository, ConflictError, ValidationError
 
 _APPLICATION_KIND = "telegram-application"
 
 
-class TelegramApplicationRepository:
+class TelegramApplicationRepository(BaseRepository):
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
 
     def configured(self) -> bool:
         return self._s.get(TelegramApplication, 1) is not None

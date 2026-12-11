@@ -41,11 +41,11 @@ from urllib.parse import parse_qs, urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
-from sqlmodel import Session
 
-from stackos.api.deps import get_session, get_settings
+from stackos.api.deps import get_execution_context, get_settings
 from stackos.auth import ServerAuth, check_server_origin, session_cookie_name
 from stackos.config import Settings
+from stackos.execution_context import ExecutionContext
 from stackos.logging import get_logger
 
 _log = get_logger("stackos.auth")
@@ -80,9 +80,9 @@ async def get_ui_token(request: Request) -> UiTokenResponse:
 
 def get_server_auth(
     settings: Annotated[Settings, Depends(get_settings)],
-    session: Annotated[Session, Depends(get_session)],
+    ctx: Annotated[ExecutionContext, Depends(get_execution_context)],
 ) -> ServerAuth:
-    return ServerAuth(settings, session)
+    return ServerAuth(settings, ctx)
 
 
 Auth = Annotated[ServerAuth, Depends(get_server_auth)]

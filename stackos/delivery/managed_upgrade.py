@@ -40,6 +40,7 @@ from stackos.delivery.worktree import (
     snapshot_integrity,
     worktree_snapshot,
 )
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.host_mcp.agent_execution import managed_launch_lock
 from stackos.host_mcp.service import (
     ActiveInvocation,
@@ -65,8 +66,18 @@ def upgrade_checkpoint(task: TrackerTask, handoff_id: str | None) -> dict[str, A
     return None
 
 
-def checkpoint_task(session: Session, task: TrackerTask, checkpoint: dict[str, Any]) -> None:
+def _session_target(
+    session_or_ctx: Session | ExecutionContext,
+) -> tuple[Session, ExecutionContext | Session]:
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    return session, ctx if ctx is not None else session
+
+
+def checkpoint_task(
+    session: Session | ExecutionContext, task: TrackerTask, checkpoint: dict[str, Any]
+) -> None:
     """Use tracker revisions, in the caller's transaction, without lifecycle changes."""
+    _, target = _session_target(session)
     metadata = deepcopy(task.metadata_json or {})
     previous = metadata["delivery"].get("upgrade_checkpoint")
     if previous and previous["upgrade_id"] != checkpoint["upgrade_id"]:
@@ -74,7 +85,7 @@ def checkpoint_task(session: Session, task: TrackerTask, checkpoint: dict[str, A
             raise ConflictError("A prior upgrade checkpoint remains unresolved")
         metadata["delivery"].setdefault("upgrade_checkpoint_history", []).append(previous)
     metadata["delivery"]["upgrade_checkpoint"] = checkpoint
-    TrackerRepository(session).update_task(
+    TrackerRepository(target).update_task(
         project_id=task.project_id,
         task_key=task.key,
         patch_json={"metadata_json": metadata},
@@ -107,14 +118,17 @@ def upgrade_settings_digest(state: dict[str, Any]) -> str:
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def upgrade_authority_digest(session: Session, task: TrackerTask, state: dict[str, Any]) -> str:
+def upgrade_authority_digest(
+    session: Session | ExecutionContext, task: TrackerTask, state: dict[str, Any]
+) -> str:
     """Current project/workflow authority, separate from frozen native settings."""
+    session, target = _session_target(session)
     value: dict[str, Any] = {
         "task_context": task.context_json,
         "task_contract": task.definition_of_done_json,
     }
     if state.get("run_plan_id"):
-        plans = RunPlanRepository(session)
+        plans = RunPlanRepository(target)
         plans.validate_delivery_controller(
             run_plan_id=state["run_plan_id"],
             project_id=task.project_id,
@@ -137,16 +151,14 @@ def upgrade_authority_digest(session: Session, task: TrackerTask, state: dict[st
         ]
     if state.get("ticket_key"):
         ticket = (
-            TrackerRepository(session)
+            TrackerRepository(target)
             .brief(project_id=task.project_id, ticket_key=state["ticket_key"])
             .ticket
         )
         value["ticket_context"] = ticket.context_json
         value["ticket_contract"] = ticket.definition_of_done_json
         if ticket.run_plan_step_id is not None and ticket.run_plan_id is not None:
-            plan_out = RunPlanRepository(session).get(
-                ticket.run_plan_id, project_id=task.project_id
-            )
+            plan_out = RunPlanRepository(target).get(ticket.run_plan_id, project_id=task.project_id)
             step = next(s for s in plan_out.steps if s.id == ticket.run_plan_step_id)
             if (
                 ticket.status != TrackerItemStatus.COMPLETE
@@ -169,13 +181,14 @@ def upgrade_authority_digest(session: Session, task: TrackerTask, state: dict[st
 
 
 def upgrade_evidence(
-    session: Session, task: TrackerTask, checkpoint: dict[str, Any]
+    session: Session | ExecutionContext, task: TrackerTask, checkpoint: dict[str, Any]
 ) -> dict[str, Any]:
     """Read the ticket's stored ``automatic_delivery`` evidence for a checkpoint."""
+    _, target = _session_target(session)
     if not checkpoint.get("ticket_key"):
         return {}
     ticket = (
-        TrackerRepository(session)
+        TrackerRepository(target)
         .brief(project_id=task.project_id, ticket_key=checkpoint["ticket_key"])
         .ticket
     )
@@ -253,8 +266,9 @@ def prepare_managed_upgrade(
 
     calls: dict[int, list[ActiveInvocation]] = {}
     with lock, session_factory() as session:
+        session, target = _session_target(session)
         lock_admission(session)
-        upgrades = ManagedUpgradeRepository(session)
+        upgrades = ManagedUpgradeRepository(target)
         row = session.get(ManagedUpgrade, upgrade_id)
         if row is not None:
             if (row.source_identity, row.target_identity) != (source_identity, target_identity):
@@ -284,12 +298,12 @@ def prepare_managed_upgrade(
                 )
             # This ticket checkpoints deliveries only. An active setup has its
             # own request continuation owner and cannot be silently interrupted.
-            if ProjectSetupRepository(session).managed_admissions():
+            if ProjectSetupRepository(target).managed_admissions():
                 raise ConflictError(
                     "Managed setup must retire before upgrade preparation",
                     data={"code": "managed_setup_active", "next_action": "inspect_setup"},
                 )
-            AgentRequestRepository(session).require_native_quiescence()
+            AgentRequestRepository(target).require_native_quiescence()
             tasks = session.exec(
                 select(TrackerTask).where(
                     col(TrackerTask.metadata_json)["delivery"]["status"]
@@ -325,7 +339,7 @@ def prepare_managed_upgrade(
                         data={"project_id": task.project_id, "task_key": task.key},
                     )
                 td._workflow_scope(
-                    TrackerRepository(session),
+                    TrackerRepository(target),
                     task.project_id,
                     task,
                     state.get("run_plan_id"),
@@ -397,7 +411,7 @@ def prepare_managed_upgrade(
                         checkpoint["capture_issues"].append("unsettled_native_outcome")
                 elif checkpoint.get("ticket_key"):
                     ticket = (
-                        TrackerRepository(session)
+                        TrackerRepository(target)
                         .brief(project_id=task_row.project_id, ticket_key=checkpoint["ticket_key"])
                         .ticket
                     )
@@ -411,7 +425,7 @@ def prepare_managed_upgrade(
                         checkpoint["capture_issues"].append("unknown_native_owner")
                 if checkpoint.get("ticket_key"):
                     ticket = (
-                        TrackerRepository(session)
+                        TrackerRepository(target)
                         .brief(project_id=task_row.project_id, ticket_key=checkpoint["ticket_key"])
                         .ticket
                     )
@@ -485,12 +499,13 @@ def prepare_managed_upgrade(
         sleep(0.02)  # Bounded observation of the existing callback retirement acknowledgment.
 
     with lock, session_factory() as session:
+        session, target = _session_target(session)
         lock_admission(session)
         row = session.get(ManagedUpgrade, upgrade_id)
         if row is None or row.revision != revision or row.active != 1:
             raise ConflictError(
                 "Upgrade revision changed during retirement",
-                data=ManagedUpgradeRepository(session).status(upgrade_id),
+                data=ManagedUpgradeRepository(target).status(upgrade_id),
             )
         held = False
         for ref in refs:
@@ -516,7 +531,7 @@ def prepare_managed_upgrade(
                     issues.append("native_retirement_unconfirmed")
             if checkpoint.get("phase"):
                 ticket = (
-                    TrackerRepository(session)
+                    TrackerRepository(target)
                     .brief(project_id=task_row.project_id, ticket_key=checkpoint["ticket_key"])
                     .ticket
                 )
@@ -570,7 +585,7 @@ def prepare_managed_upgrade(
         row.updated_at = datetime.now(UTC).replace(tzinfo=None)
         session.add(row)
         session.commit()
-        result = ManagedUpgradeRepository(session).status(upgrade_id)
+        result = ManagedUpgradeRepository(target).status(upgrade_id)
         if held:
             checkpoint_issues: list[dict[str, Any]] = []
             for ref in refs:
@@ -598,7 +613,7 @@ def prepare_managed_upgrade(
 
 
 def validate_upgrade_checkpoint(
-    session: Session,
+    session: Session | ExecutionContext,
     task: TrackerTask,
     state: dict[str, Any],
     checkpoint: dict[str, Any],
@@ -609,6 +624,8 @@ def validate_upgrade_checkpoint(
     """Validate a retained cursor without re-resolving or replacing its agents."""
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.workspaces import WorkspaceRepository
+
+    session, target = _session_target(session)
 
     td = facade_module()
     settings_digest_fn = resolve_seam(
@@ -640,7 +657,7 @@ def validate_upgrade_checkpoint(
     require_dir_fn = resolve_seam(
         require_delivery_directory, "_require_delivery_directory", "require_delivery_directory"
     )
-    ProjectRepository(session).require_available(task.project_id)
+    ProjectRepository(target).require_available(task.project_id)
     if checkpoint.get("schema_version") != 1 or checkpoint.get("capture_issues"):
         raise ValidationError("Checkpoint capture is incomplete")
     if state.get("status") not in {"queued", "running"} or (
@@ -665,7 +682,7 @@ def validate_upgrade_checkpoint(
     ):
         matching = {
             b.project_id
-            for b in WorkspaceRepository(session).list_bindings()
+            for b in WorkspaceRepository(target).list_bindings()
             if b.last_known_root and Path(b.last_known_root).resolve() == directory
         }
         if matching != {task.project_id}:
@@ -690,15 +707,15 @@ def validate_upgrade_checkpoint(
         except ValueError as error:
             raise ValidationError(str(error)) from None
     td._workflow_scope(
-        TrackerRepository(session),
+        TrackerRepository(target),
         task.project_id,
         task,
         state.get("run_plan_id"),
         state.get("step_id"),
     )
-    if authority_digest_fn(session, task, state) != checkpoint.get("authority_digest"):
+    if authority_digest_fn(target, task, state) != checkpoint.get("authority_digest"):
         raise ValidationError("Current authorization, grants, approvals or contract changed")
-    evidence = evidence_fn(session, task, checkpoint)
+    evidence = evidence_fn(target, task, checkpoint)
     evidence_key = "continuation_evidence_digest" if consumed else "evidence_digest"
     if evidence_digest_fn(evidence) != checkpoint.get(evidence_key):
         raise ValidationError("Checkpoint candidate, session or attempt evidence changed")
@@ -719,7 +736,7 @@ def validate_upgrade_checkpoint(
         raise ValidationError("Checkpoint source fingerprint changed")
     phase: str | None = checkpoint.get("phase")
     ticket = (
-        TrackerRepository(session)
+        TrackerRepository(target)
         .brief(project_id=task.project_id, ticket_key=checkpoint["ticket_key"])
         .ticket
         if checkpoint.get("ticket_key")
@@ -762,7 +779,7 @@ def validate_upgrade_checkpoint(
         role = state.get("agent_assignments", {}).get(checkpoint["ticket_key"], "delivery_agent")
         if ticket is None or ticket.status != TrackerItemStatus.IN_PROGRESS or ticket.blocked_by:
             raise ValidationError("Checkpoint ticket prerequisites or lifecycle changed")
-        mirror = td._workflow_step(RunPlanRepository(session), state, ticket) is not None
+        mirror = td._workflow_step(RunPlanRepository(target), state, ticket) is not None
         selected_role = role if mirror or phase == "delivery" else "review_agent"
         agent = phase_agent_fn(agents[selected_role], native)
         validate_exec_fn(selected_role, agent, phase=phase, native_session=native)
@@ -862,8 +879,9 @@ def finish_managed_upgrade(
             },
         )
     with lock, session_factory() as session:
+        session, target = _session_target(session)
         lock_admission(session)
-        upgrades = ManagedUpgradeRepository(session)
+        upgrades = ManagedUpgradeRepository(target)
         row = session.get(ManagedUpgrade, upgrade_id)
         if row is None:
             raise NotFoundError("Managed upgrade not found", data={"upgrade_id": upgrade_id})
@@ -983,7 +1001,7 @@ def finish_managed_upgrade(
                         metadata["delivery"]
                     )
                     checkpoint["continuation_evidence_digest"] = evidence_digest_fn(evidence)
-                    TrackerRepository(session).update_task(
+                    TrackerRepository(target).update_task(
                         project_id=task.project_id,
                         task_key=task.key,
                         patch_json={"metadata_json": metadata},
@@ -992,13 +1010,13 @@ def finish_managed_upgrade(
                     )
                     if evidence.get("owned_work"):
                         ticket = (
-                            TrackerRepository(session)
+                            TrackerRepository(target)
                             .brief(project_id=task.project_id, ticket_key=checkpoint["ticket_key"])
                             .ticket
                         )
                         completion = deepcopy(ticket.completion_evidence_json or {})
                         completion["automatic_delivery"] = evidence
-                        TrackerRepository(session).update_ticket(
+                        TrackerRepository(target).update_ticket(
                             project_id=task.project_id,
                             ticket_key=ticket.key,
                             patch_json={"completion_evidence_json": completion},
@@ -1019,7 +1037,8 @@ def finish_managed_upgrade(
     )
     drain_requester(session_factory, scheduler)
     with session_factory() as session:
-        return ManagedUpgradeRepository(session).status(upgrade_id, daemon_generation=identity)
+        _, target = _session_target(session)
+        return ManagedUpgradeRepository(target).status(upgrade_id, daemon_generation=identity)
 
 
 __all__ = [

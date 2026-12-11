@@ -11,7 +11,7 @@ from sqlmodel import col, select
 from stackos.actions import ActionExecutionOut, ActionRepository
 from stackos.actions.repository.background import BACKGROUND_ACTION_TASKS
 from stackos.db.models import ActionCallStatus, ApprovalRequest, ApprovalRequestStatus
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.permissions import active_run_plan_step
 from stackos.mcp.streaming import ProgressEmitter
@@ -39,7 +39,7 @@ async def action_call_get(
             "project_id is required unless the agent bridge resolved the workspace project"
         )
 
-    call = ActionRepository(ctx.session).get_call(
+    call = ActionRepository(context_target(ctx)).get_call(
         project_id=project_id,
         action_call_id=inp.action_call_id,
     )
@@ -47,7 +47,9 @@ async def action_call_get(
     output_json = call.response_json
     progress = BACKGROUND_ACTION_TASKS.progress(call.id) if running else None
     if progress is None and running:
-        progress = ActionRepository(ctx.session).durable_action_progress(action_call_id=call.id)
+        progress = ActionRepository(context_target(ctx)).durable_action_progress(
+            action_call_id=call.id
+        )
     return ActionCallGetOut(
         action_call_id=call.id,
         status=call.status,
@@ -138,7 +140,7 @@ async def action_execute(
     )
     settings = ctx.extras.get("settings")
     asset_dir = getattr(settings, "generated_assets_dir", None)
-    env = await ActionRepository(ctx.session, asset_dir=asset_dir).execute(
+    env = await ActionRepository(context_target(ctx), asset_dir=asset_dir).execute(
         project_id=inp.project_id,
         action_ref=inp.action_ref,
         plugin_slug=inp.plugin_slug,
@@ -252,7 +254,7 @@ async def action_run(
             "project_id is required unless the agent bridge resolved the workspace project"
         )
 
-    repo = ActionRepository(ctx.session)
+    repo = ActionRepository(context_target(ctx))
     described = repo.describe(
         project_id=project_id,
         action_ref=inp.action_ref,
@@ -306,7 +308,7 @@ async def action_run(
         metadata["dedupe_source"] = idempotency_key_source
     if inp.intent_summary:
         metadata["intent_summary"] = inp.intent_summary
-    env = await ActionRepository(ctx.session, asset_dir=asset_dir).execute(
+    env = await ActionRepository(context_target(ctx), asset_dir=asset_dir).execute(
         project_id=project_id,
         action_ref=described.manifest.action_ref,
         input_json=inp.input_json,

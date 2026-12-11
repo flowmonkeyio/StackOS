@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from stackos.db.model_tracker import TaskDeliveryCapacity
 from stackos.db.models import Project
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.repositories.base import NotFoundError, ValidationError
 
 DEFAULT_TASK_CAPACITY = 3
@@ -13,10 +14,11 @@ MAX_TASK_CAPACITY = 32
 MAX_CAPACITY_UPDATES = 100
 
 
-def configured_limit(session: Session, project_id: int) -> int:
-    if session.get(Project, project_id) is None:
+def configured_limit(session: Session | ExecutionContext, project_id: int) -> int:
+    raw_session, _ = resolve_session_and_context(session)
+    if raw_session.get(Project, project_id) is None:
         raise NotFoundError("Project not found", data={"project_id": project_id})
-    value = session.exec(
+    value = raw_session.exec(
         select(TaskDeliveryCapacity.concurrent_tasks).where(
             TaskDeliveryCapacity.project_id == project_id
         )
@@ -24,8 +26,9 @@ def configured_limit(session: Session, project_id: int) -> int:
     return value if value is not None else DEFAULT_TASK_CAPACITY
 
 
-def save_limits(session: Session, updates: dict[int, int]) -> list[int]:
+def save_limits(session: Session | ExecutionContext, updates: dict[int, int]) -> list[int]:
     """Commit only changed rows together. The caller drains after this returns."""
+    raw_session, _ = resolve_session_and_context(session)
     if not 1 <= len(updates) <= MAX_CAPACITY_UPDATES:
         raise ValidationError("Provide between 1 and 100 project capacity updates")
     for project_id, limit in updates.items():
@@ -35,10 +38,10 @@ def save_limits(session: Session, updates: dict[int, int]) -> list[int]:
             raise ValidationError("max_concurrent_tasks must be an integer from 1 through 32")
     try:
         # Serialize comparison and writes, including independent REST/CLI sessions.
-        session.execute(
+        raw_session.execute(
             text("UPDATE task_delivery_capacity SET concurrent_tasks=concurrent_tasks WHERE 0")
         )
-        current = {project_id: configured_limit(session, project_id) for project_id in updates}
+        current = {project_id: configured_limit(raw_session, project_id) for project_id in updates}
         changed = [
             project_id for project_id, limit in updates.items() if current[project_id] != limit
         ]
@@ -46,13 +49,13 @@ def save_limits(session: Session, updates: dict[int, int]) -> list[int]:
             statement = insert(TaskDeliveryCapacity).values(
                 project_id=project_id, concurrent_tasks=updates[project_id]
             )
-            session.execute(
+            raw_session.execute(
                 statement.on_conflict_do_update(
                     index_elements=["project_id"], set_={"concurrent_tasks": updates[project_id]}
                 )
             )
-        session.commit()
+        raw_session.commit()
         return changed
     except Exception:
-        session.rollback()
+        raw_session.rollback()
         raise

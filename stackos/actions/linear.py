@@ -198,7 +198,7 @@ class LinearActionConnector:
             raise ValidationError("Linear action requires a repository session")
 
         refs = ProviderObjectReferenceRepository(
-            request.session,
+            request.target,
             project_id=request.project_id,
         )
         variables = _variables_for_action(request, refs)

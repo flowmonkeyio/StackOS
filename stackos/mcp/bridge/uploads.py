@@ -16,6 +16,10 @@ from urllib.parse import urlsplit
 
 from httpx import HTTPError
 
+from stackos.logging import request_id_var
+
+from .diagnostics import scrub_bridge_trace_id
+
 UPLOAD_TOOLS: frozenset[str] = frozenset({"artifact.upload"})
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_DB_INT32 = 2**31 - 1
@@ -215,6 +219,23 @@ def _prepare_upload_headers(headers: dict[str, str]) -> dict[str, str]:
             del sanitized[seen_lower[lower]]
         seen_lower[lower] = key
         sanitized[key] = value
+    fallback_trace = scrub_bridge_trace_id(request_id_var.get(), headers)
+    if "x-request-id" in seen_lower:
+        raw_req_id = sanitized[seen_lower["x-request-id"]]
+        scrubbed_req_id = scrub_bridge_trace_id(raw_req_id, headers)
+        sanitized[seen_lower["x-request-id"]] = (
+            scrubbed_req_id if scrubbed_req_id == raw_req_id else fallback_trace
+        )
+    else:
+        sanitized["X-Request-Id"] = fallback_trace
+    if "x-trace-id" in seen_lower:
+        raw_trace_id = sanitized[seen_lower["x-trace-id"]]
+        scrubbed_trace_id = scrub_bridge_trace_id(raw_trace_id, headers)
+        sanitized[seen_lower["x-trace-id"]] = (
+            scrubbed_trace_id if scrubbed_trace_id == raw_trace_id else fallback_trace
+        )
+    else:
+        sanitized["X-Trace-Id"] = fallback_trace
     sanitized["Accept"] = "application/json"
     return sanitized
 

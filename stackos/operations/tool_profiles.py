@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from stackos.artifacts import redact_secret_text, redact_secrets
 from stackos.auth_providers import AccountOut, AuthRepository, AuthStatusOut
 from stackos.communications import merged_provider_profile
-from stackos.mcp.context import MCPContext
+from stackos.mcp.context import MCPContext, context_target
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.spec import (
@@ -118,8 +118,8 @@ async def tool_profile_resolve(
 ) -> ToolProfileResolveOut:
     """Resolve the safe execution target tuple for one provider/tool profile."""
 
-    ProjectRepository(ctx.session).get(inp.project_id)
-    status = AuthRepository(ctx.session).status(
+    ProjectRepository(context_target(ctx)).get(inp.project_id)
+    status = AuthRepository(context_target(ctx)).status(
         project_id=inp.project_id,
         provider_key=inp.provider_key,
     )
@@ -137,7 +137,7 @@ async def tool_profile_resolve(
 
     if inp.provider_key == "telegram":
         profile, profile_missing, profile_warnings = _resolve_telegram_profile(
-            ResourceRepository(ctx.session).query_records(
+            ResourceRepository(context_target(ctx)).query_records(
                 project_id=inp.project_id,
                 plugin_slug="communications",
                 resource_key=_COMMUNICATION_PROFILE,

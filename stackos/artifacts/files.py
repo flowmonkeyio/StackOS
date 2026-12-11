@@ -40,6 +40,7 @@ from stackos.artifacts.download_headers import (
 from stackos.auth import check_server_origin
 from stackos.config import Settings
 from stackos.db.models import ActionCall, Artifact
+from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.mcp.context import build_context
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import check_call_grant
@@ -93,7 +94,11 @@ class UploadTooLargeError(Exception):
 
 
 def generated_output_path(
-    root: Path, relative: Path, *, session: Session | None, project_id: int
+    root: Path,
+    relative: Path,
+    *,
+    session: Session | ExecutionContext | None,
+    project_id: int,
 ) -> Path:
     """Give existing writers the same private namespace their readers require."""
     # Online project identity is durable, including in an internal background
@@ -172,16 +177,18 @@ class StoredFile:
 
 
 def resolve_file(
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     settings: Settings,
     *,
     project_id: int,
     source: FileSource,
     file_id: int,
 ) -> StoredFile:
-    require_project(session, project_id)
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
+    require_project(target, project_id)
     if source == "artifact":
-        artifact = ArtifactRepository(session).get(file_id)
+        artifact = ArtifactRepository(target).get(file_id)
         if artifact.project_id != project_id:
             raise NotFoundError("project file not found")
         uri = artifact.uri
@@ -435,10 +442,12 @@ def _parse_json_object(value: str, *, field: str) -> dict[str, Any]:
 
 def _authorize_upload_caller(
     request: Request,
-    session: Session,
+    session_or_ctx: Session | ExecutionContext,
     settings: Settings,
     project_id: int,
 ) -> tuple[str, str]:
+    session, ctx = resolve_session_and_context(session_or_ctx)
+    target: Session | ExecutionContext = ctx if ctx is not None else session
     if type(project_id) is not int or project_id <= 0 or project_id > _MAX_DB_INT32:
         raise ValidationError("project_id must be a valid positive integer")
     auth_scope = getattr(request.state, "auth_scope", None)
@@ -448,7 +457,7 @@ def _authorize_upload_caller(
         raise HTTPException(403, {"code": "runtime_scope_denied"})
     if settings.process_role == "server":
         check_server_origin(request, settings, required=True)
-        session_principal = user_principal(session)
+        session_principal = user_principal(target)
         if (
             auth_scope != "verified-user"
             or principal is None
@@ -457,17 +466,17 @@ def _authorize_upload_caller(
             or runtime_conn_id is not None
         ):
             raise ToolNotGrantedError("server file upload requires a verified owner session")
-        ProjectRepository(session).require_available(project_id)
+        ProjectRepository(target).require_available(project_id)
         return f"server-user:{principal.environment_id}:{principal.user_id}", auth_scope
     if auth_scope != "daemon-admin" or principal is not None or runtime_conn_id is not None:
         raise ToolNotGrantedError("standalone file upload requires daemon-admin authority")
-    ProjectRepository(session).require_available(project_id)
+    ProjectRepository(target).require_available(project_id)
     return "local-user:operator", auth_scope
 
 
 def _authorize_upload_run_token(
     *,
-    session: Session,
+    session: Session | ExecutionContext,
     settings: Settings,
     project_id: int,
     run_token: str,
@@ -722,16 +731,18 @@ async def _stream_multipart_upload(
 async def upload_project_file(
     request: Request,
     *,
-    session: Session,
+    session: Session | ExecutionContext,
     settings: Settings,
     project_id: int,
 ) -> tuple[dict[str, Any], bool]:
     """Stream, verify, publish, and atomically register one uploaded project artifact."""
-    actor, auth_scope = _authorize_upload_caller(request, session, settings, project_id)
+    db_session, ctx = resolve_session_and_context(session)
+    target: Session | ExecutionContext = ctx if ctx is not None else db_session
+    actor, auth_scope = _authorize_upload_caller(request, target, settings, project_id)
     placeholder = generated_output_path(
         settings.generated_assets_dir,
         Path("uploads") / uuid4().hex,
-        session=session,
+        session=target,
         project_id=project_id,
     )
     uploads_dir = placeholder.parent
@@ -843,7 +854,7 @@ async def upload_project_file(
             if "run_token" in fields:
                 run_token = fields["run_token"]
                 run_id = _authorize_upload_run_token(
-                    session=session,
+                    session=target,
                     settings=settings,
                     project_id=project_id,
                     run_token=run_token,
@@ -855,7 +866,7 @@ async def upload_project_file(
             final_path = generated_output_path(
                 settings.generated_assets_dir,
                 Path("uploads") / f"{uuid4().hex}{safe_ext}",
-                session=session,
+                session=target,
                 project_id=project_id,
             )
             asset_root = settings.generated_assets_dir.resolve()
@@ -914,7 +925,7 @@ async def upload_project_file(
 
             def _recheck_run_token() -> int:
                 return _authorize_upload_run_token(
-                    session=session,
+                    session=target,
                     settings=settings,
                     project_id=project_id,
                     run_token=bound_token,
@@ -925,7 +936,7 @@ async def upload_project_file(
 
             authorize_in_tx = _recheck_run_token
 
-        payload, replayed = ArtifactRepository(session).create_uploaded_file(
+        payload, replayed = ArtifactRepository(target).create_uploaded_file(
             asset_root=settings.generated_assets_dir,
             path=published_path,
             project_id=project_id,

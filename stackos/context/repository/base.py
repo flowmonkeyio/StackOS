@@ -5,16 +5,16 @@ from __future__ import annotations
 from sqlmodel import Session
 
 from stackos.db.models import ContextSnapshot, Decision, Experiment, Learning
-from stackos.execution_context import ExecutionContext, resolve_session_and_context
-from stackos.repositories.base import NotFoundError
+from stackos.execution_context import ExecutionContext
+from stackos.repositories.base import BaseRepository, NotFoundError
 from stackos.repositories.project_access import require_project
 
 from .support import ContextRepositorySupport
 
 
-class ContextRepositoryBase(ContextRepositorySupport):
+class ContextRepositoryBase(ContextRepositorySupport, BaseRepository):
     def __init__(self, session_or_ctx: Session | ExecutionContext) -> None:
-        self._s, self._ctx = resolve_session_and_context(session_or_ctx)
+        super().__init__(session_or_ctx)
 
     def _get_learning(self, project_id: int, learning_id: int) -> Learning:
         self._require_project(project_id)
@@ -47,7 +47,7 @@ class ContextRepositoryBase(ContextRepositorySupport):
         return row
 
     def _require_project(self, project_id: int) -> None:
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
 
     def _require_snapshot(self, project_id: int, snapshot_id: int | None) -> None:
         if snapshot_id is None:

@@ -496,7 +496,9 @@ def test_pure_asgi_request_id_middleware_preserves_id_in_streaming_body_and_rese
         assert request_id_var.get() == "explode-trace:42"
         raise RuntimeError("route exploded")
 
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(
+        app, base_url="http://127.0.0.1:18510", raise_server_exceptions=False
+    ) as client:
         # X-Trace-Id takes priority over X-Request-Id and stays bound across streaming body.
         resp = client.get(
             "/stream",
@@ -1118,7 +1120,8 @@ def test_catalogue_forwards_safe_trace_id_and_blocks_secret_or_invalid_ids(
             assert hdrs["x-trace-id"] == "cat-trace:42"
             assert hdrs["x-request-id"] == "cat-trace:42"
 
-        # 2. Inbound header matching CSRF or session secret is NOT forwarded.
+        # 2. Inbound header matching CSRF or session secret is scrubbed at ingress and replaced
+        # with a fresh UUID4 before binding request_id_var or calling upstream.
         upstream_headers.clear()
         resp_secret = client.get(
             "/api/v1/projects",
@@ -1129,10 +1132,22 @@ def test_catalogue_forwards_safe_trace_id_and_blocks_secret_or_invalid_ids(
             },
         )
         assert resp_secret.status_code == 200
+        assert "opaque-session-secret" not in resp_secret.headers.get("x-trace-id", "")
+        assert "opaque-session-secret" not in resp_secret.headers.get("x-request-id", "")
+        fresh_trace = resp_secret.headers["x-trace-id"]
+        assert UUID(fresh_trace)
         assert len(upstream_headers) == 2
         for hdrs in upstream_headers:
-            assert "x-request-id" not in hdrs
-            assert "x-trace-id" not in hdrs
+            assert "opaque-session-secret" not in (hdrs.get("x-request-id") or "")
+            assert "opaque-session-secret" not in (hdrs.get("x-trace-id") or "")
+            assert hdrs.get("x-trace-id") == fresh_trace
+            assert hdrs.get("x-request-id") == fresh_trace
+
+        # Direct ServerSession._headers also blocks a secret-tainted request_id_var.
+        saved_row = native.load()
+        tainted_hdrs = ServerSession._headers(saved_row, request_id="opaque-session-secret")
+        assert "X-Request-Id" not in tainted_hdrs
+        assert "X-Trace-Id" not in tainted_hdrs
 
         # 3. Public ServerSession.headers() also forwards active request_id_var correlation.
         upstream_headers.clear()
@@ -1289,3 +1304,1882 @@ def test_outbound_worker_http_denial_logs_fenced_with_trace_id_once(
     assert fenced[0]["request_id"] == seen_traces[0]
     assert fenced[0]["connection_id"] == "conn-revoked"
     assert fenced[0]["error_type"] == "ValueError"
+
+
+# ---------------------------------------------------------------------------
+# 10. Phase F1: Pure-ASGI middleware, dedicated actors, thread/TDLib & trace_id
+# ---------------------------------------------------------------------------
+
+
+def test_execution_context_with_scope_updates_session_info() -> None:
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        base = ExecutionContext.for_verified_user(
+            user_id="user-scope",
+            environment_id="env-scope",
+            trace_id="trace-scope-1",
+            session=session,
+        )
+        assert session.info["execution_context"] is base
+        narrowed = base.with_scope(project_id=42, run_id=7)
+        assert narrowed.project_id == 42
+        assert narrowed.run_id == 7
+        assert narrowed.session is session
+        assert session.info["execution_context"] is narrowed
+
+
+def test_webhook_ingress_and_public_auth_actors_rejected_by_dispatcher() -> None:
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+    registry = OperationRegistry()
+
+    class _PingIn(MCPInput):
+        model_config = ConfigDict(extra="forbid")
+
+    async def _ping(_inp: _PingIn, _ctx: Any, _emit: Any) -> dict[str, bool]:
+        return {"ok": True}
+
+    registry.register(
+        OperationSpec(
+            name="test.ping",
+            summary="Test ping",
+            input_model=_PingIn,
+            output_model=dict,
+            handler=_ping,
+            surfaces=OperationSurfaces(rest=OperationSurface(enabled=True)),
+            purpose="Verify non-user actors cannot invoke operations.",
+            response_policy=OperationResponsePolicy(default_mode="raw", allowed_modes=("raw",)),
+        )
+    )
+
+    with Session(engine) as session:
+        webhook_ctx = ExecutionContext.for_webhook_ingress(
+            provider="slack",
+            process_role="standalone",
+            trace_id="trace-webhook-1",
+            session=session,
+        )
+        assert webhook_ctx.actor.kind == "webhook_ingress"
+        assert webhook_ctx.actor.webhook_provider == "slack"
+        assert webhook_ctx.surface == "webhook"
+        assert webhook_ctx.actor.principal is None
+        assert is_system_maintenance(webhook_ctx) is False
+        with pytest.raises(ToolNotGrantedError, match="webhook_ingress"):
+            asyncio.run(
+                OperationDispatcher(registry).dispatch(
+                    "test.ping",
+                    {},
+                    session=webhook_ctx,
+                    surface="rest",
+                )
+            )
+
+    with Session(engine) as session:
+        public_ctx = ExecutionContext.for_public_auth(
+            process_role="server",
+            environment_id="env-pub",
+            trace_id="trace-pub-1",
+            session=session,
+        )
+        assert public_ctx.actor.kind == "public_auth"
+        assert public_ctx.actor.principal is None
+        assert is_system_maintenance(public_ctx) is False
+        with pytest.raises(ToolNotGrantedError, match="public_auth"):
+            asyncio.run(
+                OperationDispatcher(registry).dispatch(
+                    "test.ping",
+                    {},
+                    session=public_ctx,
+                    surface="rest",
+                )
+            )
+
+
+def test_pure_asgi_middleware_preserves_context_in_timing_logs_and_streaming(
+    tmp_path: Path,
+    jsonl_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import stackos.server as server_mod
+    from stackos.api.deps import get_settings
+    from stackos.auth import BearerTokenMiddleware, ServerAuth
+
+    server_only_settings = Settings(
+        data_dir=tmp_path / "srv-only-data",
+        state_dir=tmp_path / "srv-only-state",
+    ).model_copy(
+        update={
+            "process_role": "server",
+            "environment_id": "env-asgi",
+            "server_url": "http://127.0.0.1:18510",
+            "supabase_url": "https://auth.example.test",
+            "supabase_anon_key": SecretStr("anon-key"),
+        }
+    )
+    server_only_settings.ensure_dirs()
+    _ = server_mod.create_app(server_only_settings)
+    # Server mode must never materialize a standalone auth.token file.
+    assert not server_only_settings.token_path.exists()
+
+    base_settings = Settings(
+        data_dir=tmp_path / "srv-data",
+        state_dir=tmp_path / "srv-state",
+    )
+    base_settings.ensure_dirs()
+    app = server_mod.create_app(base_settings)
+    server_settings = base_settings.model_copy(
+        update={
+            "process_role": "server",
+            "environment_id": "env-asgi",
+            "server_url": "http://127.0.0.1:18510",
+            "supabase_url": "https://auth.example.test",
+            "supabase_anon_key": SecretStr("anon-key"),
+        }
+    )
+
+    principal = UserPrincipal(user_id="user-asgi-1", environment_id="env-asgi")
+
+    async def _fake_principal(self: ServerAuth, access_token: str) -> UserPrincipal:
+        return principal
+
+    monkeypatch.setattr(
+        ServerAuth,
+        "resolve",
+        lambda self, request, *, lock=False: SimpleNamespace(
+            user_id="user-asgi-1",
+            environment_id="env-asgi",
+            recovery=False,
+            token_digest="digest-asgi",
+        ),
+    )
+    monkeypatch.setattr(
+        ServerAuth,
+        "tokens",
+        lambda self, row: {"csrf": "csrf-ok", "access_token": "tok"},
+    )
+    monkeypatch.setattr(ServerAuth, "principal", _fake_principal)
+    monkeypatch.setattr(
+        "stackos.api.project_access.authorize_request",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(server_mod, "_SLOW_REQUEST_MS", 0)
+
+    stream_observed: list[tuple[str | None, str | None, str | None, str | None]] = []
+
+    @app.get("/api/v1/test-asgi-stream")
+    async def _test_stream() -> StreamingResponse:
+        async def _gen() -> AsyncIterator[str]:
+            for idx in range(2):
+                ctx = current_execution_context()
+                stream_observed.append(
+                    (
+                        ctx.actor.kind if ctx else None,
+                        ctx.actor.user_id if ctx else None,
+                        ctx.actor.environment_id if ctx else None,
+                        ctx.trace_id if ctx else None,
+                    )
+                )
+                yield f"data: {idx}\n\n"
+                await asyncio.sleep(0)
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @app.get("/api/v1/test-asgi-boom")
+    async def _test_boom() -> dict[str, str]:
+        raise RuntimeError("boom-secret-detail")
+
+    # Place test GET routes ahead of the SPA static catch-all mount.
+    app.router.routes[0:0] = app.router.routes[-2:]
+    del app.router.routes[-2:]
+
+    assert not hasattr(BearerTokenMiddleware, "dispatch")
+    assert not hasattr(server_mod.RequestTimingMiddleware, "dispatch")
+    assert not hasattr(server_mod.HostHeaderMiddleware, "dispatch")
+
+    with TestClient(
+        app, base_url="http://127.0.0.1:18510", raise_server_exceptions=False
+    ) as client:
+        app.state.settings = server_settings
+        app.dependency_overrides[get_settings] = lambda: server_settings
+        r_stream = client.get(
+            "/api/v1/test-asgi-stream",
+            headers={"X-Trace-Id": "trace-asgi-stream"},
+        )
+        assert r_stream.status_code == 200
+        assert "data: 1" in r_stream.text
+        assert stream_observed == [
+            ("verified_user", "user-asgi-1", "env-asgi", "trace-asgi-stream"),
+            ("verified_user", "user-asgi-1", "env-asgi", "trace-asgi-stream"),
+        ]
+
+        r_boom = client.get(
+            "/api/v1/test-asgi-boom",
+            headers={"X-Trace-Id": "trace-asgi-boom"},
+        )
+        assert r_boom.status_code == 500
+
+    records = _read_jsonl(jsonl_log)
+    slow_records = [
+        e
+        for e in records
+        if e.get("event") == "http.request.slow" and e.get("trace_id") == "trace-asgi-stream"
+    ]
+    assert len(slow_records) >= 1
+    assert slow_records[0]["actor_kind"] == "verified_user"
+    assert slow_records[0]["user_id"] == "user-asgi-1"
+    assert slow_records[0]["environment_id"] == "env-asgi"
+    assert slow_records[0]["surface"] == "rest"
+
+    failed_records = [
+        e
+        for e in records
+        if e.get("event") == "http.request.failed" and e.get("trace_id") == "trace-asgi-boom"
+    ]
+    assert len(failed_records) == 1
+    assert failed_records[0]["actor_kind"] == "verified_user"
+    assert failed_records[0]["user_id"] == "user-asgi-1"
+    assert failed_records[0]["environment_id"] == "env-asgi"
+    assert failed_records[0]["surface"] == "rest"
+    assert failed_records[0]["error_type"] == "RuntimeError"
+    assert "exception" not in failed_records[0]
+    assert "boom-secret-detail" not in json.dumps(failed_records[0])
+
+
+def test_server_refresh_logout_and_webhooks_bind_authentic_execution_contexts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import Depends
+
+    import stackos.server as server_mod
+    from stackos.api.deps import get_execution_context, get_settings
+    from stackos.auth import ServerAuth
+
+    # 1. Server mode: /refresh & /logout bind verified_user; /register binds public_auth.
+    base_server_settings = Settings(
+        data_dir=tmp_path / "s-data",
+        state_dir=tmp_path / "s-state",
+    )
+    base_server_settings.ensure_dirs()
+    server_app = server_mod.create_app(base_server_settings)
+    server_settings = base_server_settings.model_copy(
+        update={
+            "process_role": "server",
+            "environment_id": "env-auth-ctx",
+            "server_url": "http://127.0.0.1:18510",
+            "supabase_url": "https://auth.example.test",
+            "supabase_anon_key": SecretStr("anon-key"),
+        }
+    )
+
+    seen_auth_ctx: list[tuple[str, str, str | None, str | None]] = []
+
+    def _fake_resolve(self: ServerAuth, request: Any, *, lock: bool = False) -> Any:
+        return SimpleNamespace(
+            user_id="user-refresh-1",
+            environment_id="env-auth-ctx",
+            recovery=False,
+            token_digest="digest-refresh",
+        )
+
+    def _fake_csrf(self: ServerAuth, request: Any, row: Any) -> None:
+        return None
+
+    async def _fake_renew(self: ServerAuth, row: Any) -> None:
+        ctx = current_execution_context()
+        assert ctx is not None
+        seen_auth_ctx.append(
+            ("/api/v1/auth/refresh", ctx.actor.kind, ctx.actor.user_id, ctx.actor.environment_id)
+        )
+
+    def _fake_delete_row(self: Any, row: Any) -> None:
+        ctx = current_execution_context()
+        assert ctx is not None
+        seen_auth_ctx.append(
+            ("/api/v1/auth/logout", ctx.actor.kind, ctx.actor.user_id, ctx.actor.environment_id)
+        )
+
+    async def _fake_call(self: ServerAuth, method: str, path: str, **_kw: Any) -> dict[str, Any]:
+        ctx = current_execution_context()
+        assert ctx is not None
+        seen_auth_ctx.append((path, ctx.actor.kind, ctx.actor.user_id, ctx.actor.environment_id))
+        return {}
+
+    monkeypatch.setattr(ServerAuth, "resolve", _fake_resolve)
+    monkeypatch.setattr(ServerAuth, "csrf", _fake_csrf)
+    monkeypatch.setattr(ServerAuth, "renew", _fake_renew)
+    monkeypatch.setattr(
+        ServerAuth, "tokens", lambda self, row: {"csrf": "csrf-ok", "access_token": "tok"}
+    )
+    monkeypatch.setattr(ServerAuth, "call", _fake_call)
+    monkeypatch.setattr(ServerAuth, "invalidate_principal_token", lambda self, tok: None)
+
+    from stackos.repositories.user_sessions import UserSessionRepository
+
+    monkeypatch.setattr(UserSessionRepository, "delete_row", _fake_delete_row)
+
+    with TestClient(server_app, base_url="http://127.0.0.1:18510") as client:
+        server_app.state.settings = server_settings
+        server_app.dependency_overrides[get_settings] = lambda: server_settings
+        origin_headers = {"Origin": "http://127.0.0.1:18510", "X-CSRF-Token": "csrf-ok"}
+        r_ref = client.post("/api/v1/auth/refresh", headers=origin_headers)
+        assert r_ref.status_code == 200
+        r_out = client.post("/api/v1/auth/logout", headers=origin_headers)
+        assert r_out.status_code == 200
+        r_reg = client.post(
+            "/api/v1/auth/register",
+            headers={"Origin": "http://127.0.0.1:18510"},
+            json={"email": "a@example.com", "password": "password123"},
+        )
+        assert r_reg.status_code == 200
+
+    assert (
+        "/api/v1/auth/refresh",
+        "verified_user",
+        "user-refresh-1",
+        "env-auth-ctx",
+    ) in seen_auth_ctx
+    assert (
+        "/api/v1/auth/logout",
+        "verified_user",
+        "user-refresh-1",
+        "env-auth-ctx",
+    ) in seen_auth_ctx
+    assert ("signup", "public_auth", None, "env-auth-ctx") in seen_auth_ctx
+
+    # 2. Standalone mode: Slack and HubSpot webhook paths bind webhook_ingress,
+    # NEVER standalone_admin.
+    standalone_settings = Settings(
+        data_dir=tmp_path / "loc-data",
+        state_dir=tmp_path / "loc-state",
+        process_role="standalone",
+    )
+    standalone_settings.ensure_dirs()
+    standalone_app = server_mod.create_app(standalone_settings)
+
+    webhook_seen: list[tuple[str, str, str | None, str]] = []
+
+    @standalone_app.post("/api/v1/ingress/slack/test-probe")
+    async def _slack_probe(
+        ctx: ExecutionContext = Depends(get_execution_context),
+    ) -> dict[str, Any]:
+        active = current_execution_context()
+        assert active is not None
+        webhook_seen.append(("slack", ctx.actor.kind, ctx.actor.webhook_provider, active.surface))
+        return {"actor": ctx.actor.kind}
+
+    @standalone_app.post("/api/v1/ingress/hubspot/test-probe")
+    async def _hubspot_probe(
+        ctx: ExecutionContext = Depends(get_execution_context),
+    ) -> dict[str, Any]:
+        active = current_execution_context()
+        assert active is not None
+        webhook_seen.append(("hubspot", ctx.actor.kind, ctx.actor.webhook_provider, active.surface))
+        return {"actor": ctx.actor.kind}
+
+    with TestClient(standalone_app) as client:
+        assert client.post("/api/v1/ingress/slack/test-probe").status_code == 200
+        assert client.post("/api/v1/ingress/hubspot/test-probe").status_code == 200
+
+    assert webhook_seen == [
+        ("slack", "webhook_ingress", "slack", "webhook"),
+        ("hubspot", "webhook_ingress", "hubspot", "webhook"),
+    ]
+
+
+def test_context_thread_pool_and_spawn_context_thread_propagate_contextvars() -> None:
+    from stackos.execution_context import ContextThreadPoolExecutor, spawn_context_thread
+
+    origin = ExecutionContext.for_verified_user(
+        user_id="user-pool",
+        environment_id="env-pool",
+        trace_id="trace-pool-99",
+        project_id=17,
+        run_id=88,
+    )
+    pool_seen: dict[str, Any] = {}
+    thread_seen: dict[str, Any] = {}
+
+    def _pool_task() -> None:
+        ctx = current_execution_context()
+        pool_seen["actor_kind"] = ctx.actor.kind if ctx else None
+        pool_seen["user_id"] = ctx.actor.user_id if ctx else None
+        pool_seen["trace_id"] = request_id_var.get()
+        pool_seen["project_id"] = project_id_var.get()
+        pool_seen["run_id"] = run_id_var.get()
+
+    def _thread_task() -> None:
+        ctx = current_execution_context()
+        thread_seen["actor_kind"] = ctx.actor.kind if ctx else None
+        thread_seen["user_id"] = ctx.actor.user_id if ctx else None
+        thread_seen["trace_id"] = request_id_var.get()
+        thread_seen["project_id"] = project_id_var.get()
+
+    with bind_execution_context(origin):
+        with ContextThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(_pool_task).result(timeout=5)
+        t = spawn_context_thread(target=_thread_task, daemon=True)
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive()
+
+    assert pool_seen == {
+        "actor_kind": "verified_user",
+        "user_id": "user-pool",
+        "trace_id": "trace-pool-99",
+        "project_id": 17,
+        "run_id": "88",
+    }
+    assert thread_seen == {
+        "actor_kind": "verified_user",
+        "user_id": "user-pool",
+        "trace_id": "trace-pool-99",
+        "project_id": 17,
+    }
+
+
+def test_run_delivery_and_bound_session_factory_propagate_trace_and_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import stackos.task_delivery as task_delivery
+    from stackos.delivery.capacity import bound_session_factory
+
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+
+    with Session(engine) as seed:
+        proj = Project(slug="deliv-ctx", name="Deliv Ctx", domain="d.test", locale="en-US")
+        seed.add(proj)
+        seed.commit()
+        seed.refresh(proj)
+        assert proj.id is not None
+        pid = proj.id
+
+    with bind_execution_context(
+        ExecutionContext.for_standalone(trace_id="trace-deliv-standalone", project_id=pid)
+    ):
+        standalone_factory = bound_session_factory(
+            lambda: Session(engine), None, None, project_id=pid
+        )
+
+    observed_in_delivery: list[tuple[str | None, str | None, int | None]] = []
+
+    def _capture_task(repo: Any, project_id: int, task_key: str) -> Any:
+        ctx = current_execution_context()
+        observed_in_delivery.append(
+            (
+                ctx.actor.kind if ctx else None,
+                request_id_var.get(),
+                ctx.project_id if ctx else None,
+            )
+        )
+        raise RuntimeError("stop-early")
+
+    monkeypatch.setattr(task_delivery, "_task", _capture_task)
+    # Run outside any outer contextvar binding to verify bound_session_factory
+    # and run_delivery bind it.
+    with pytest.raises(RuntimeError, match="stop-early"):
+        task_delivery.run_delivery(
+            session_factory=standalone_factory,
+            project_id=pid,
+            task_key="task-1",
+            handoff_id="handoff-1",
+        )
+    assert len(observed_in_delivery) == 2
+    assert all(
+        item == ("standalone_admin", "trace-deliv-standalone", pid) for item in observed_in_delivery
+    )
+
+
+@pytest.mark.asyncio
+async def test_workflow_schedule_launch_binds_launch_ctx_through_agent_execution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+    project_dir = tmp_path / "sched-repo"
+    project_dir.mkdir()
+    with Session(engine) as s:
+        proj = Project(
+            slug="sched-proj",
+            name="Sched Proj",
+            domain="sched.test",
+            locale="en-US",
+            project_dir=str(project_dir),
+        )
+        s.add(proj)
+        s.commit()
+        s.refresh(proj)
+        assert proj.id is not None
+        pid = proj.id
+        job = ScheduledJob(
+            project_id=pid,
+            kind="workflow",
+            name="nightly",
+            cron_expr="0 9 * * *",
+            timezone="UTC",
+            enabled=True,
+            goal="Check status",
+            execution_json={"host_key": "codex", "sandbox": "workspace-write"},
+        )
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+
+    settings = Settings(data_dir=tmp_path / "d", state_dir=tmp_path / "s")
+    scheduler = build_scheduler(settings, engine)
+    runtime = WorkflowScheduleRuntime(
+        scheduler,
+        lambda: Session(engine),
+        operation_services={"settings": settings},
+    )
+
+    from stackos.repositories.projects import ScheduledJobRepository
+
+    monkeypatch.setattr(
+        ScheduledJobRepository,
+        "validate_configuration",
+        lambda self, project_id, cfg: {
+            "host_key": "codex",
+            "project_dir": str(project_dir),
+            "sandbox": "workspace-write",
+        },
+    )
+    seen_in_agent: list[tuple[str | None, str | None, str | None, int | None]] = []
+
+    def _fake_run_agent(*_args: Any, **_kwargs: Any) -> AgentRunResult:
+        ctx = current_execution_context()
+        seen_in_agent.append(
+            (
+                ctx.actor.kind if ctx else None,
+                ctx.surface if ctx else None,
+                request_id_var.get(),
+                ctx.project_id if ctx else None,
+            )
+        )
+        return AgentRunResult(
+            0,
+            result={"status": "success", "summary": "done", "run_plan_id": None},
+        )
+
+    monkeypatch.setattr(native_host, "run_agent", _fake_run_agent)
+    await runtime._launch(job, datetime.now(UTC), lambda: True)
+
+    assert len(seen_in_agent) == 1
+    actor_kind, surface, trace_id, observed_pid = seen_in_agent[0]
+    assert actor_kind == "standalone_admin"
+    assert surface == "scheduler"
+    assert trace_id is not None and UUID(trace_id)
+    assert observed_pid == pid
+
+
+@pytest.mark.asyncio
+async def test_tdlib_receiver_isolates_caller_context_and_sinks_mint_fresh_traces(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from stackos.integrations.telegram_tdlib.daemon import build_telegram_runtime
+    from stackos.integrations.telegram_tdlib.service import TelegramTdlibService
+    from stackos.integrations.telegram_tdlib.sessions import TelegramTdlibSessionRegistration
+
+    # 1. Receiver task must NOT inherit caller HTTP trace_id / ExecutionContext.
+    receiver_seen: list[tuple[Any, Any]] = []
+    receiver_done = asyncio.Event()
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self._sent = False
+
+        async def next_update(self) -> dict[str, Any]:
+            if not self._sent:
+                self._sent = True
+                receiver_seen.append((current_execution_context(), request_id_var.get()))
+                receiver_done.set()
+                return {
+                    "@type": "updateAuthorizationState",
+                    "authorization_state": {"@type": "authorizationStateReady"},
+                }
+            await asyncio.sleep(60)
+            return {}
+
+        async def close(self) -> None:
+            return None
+
+    class _FakeRegistry:
+        async def configure(self, **kwargs: Any) -> TelegramTdlibSessionRegistration:
+            return TelegramTdlibSessionRegistration(
+                account_ref="cred_tg_iso",
+                session=_FakeSession(),  # type: ignore[arg-type]
+                receipt=SimpleNamespace(ready=True),  # type: ignore[arg-type]
+            )
+
+        async def close(self, *, account_ref: str, timeout_seconds: float = 10.0) -> None:
+            return None
+
+    svc = TelegramTdlibService(session_registry=_FakeRegistry())  # type: ignore[arg-type]
+    caller_ctx = ExecutionContext.for_standalone(trace_id="caller-http-trace-must-not-leak")
+    with bind_execution_context(caller_ctx):
+        await svc.configure(
+            account_ref="cred_tg_iso",
+            generation=1,
+            config=SimpleNamespace(files_directory=tmp_path),  # type: ignore[arg-type]
+        )
+        await asyncio.wait_for(receiver_done.wait(), timeout=2.0)
+        await svc.close(account_ref="cred_tg_iso", generation=1)
+
+    assert receiver_seen == [(None, None)]
+
+    # 2. Daemon sinks mint a fresh system ExecutionContext per inbound event.
+    engine = make_memory_engine()
+    SQLModel.metadata.create_all(engine)
+    sink_settings = Settings(data_dir=tmp_path / "tg-d", state_dir=tmp_path / "tg-s")
+    runtime = build_telegram_runtime(engine, sink_settings)
+    sink_contexts: list[tuple[str | None, str | None, str | None]] = []
+
+    def _fake_record(self: AuthRepository, **_kw: Any) -> Any:
+        ctx = current_execution_context()
+        sink_contexts.append(
+            (
+                ctx.actor.kind if ctx else None,
+                ctx.actor.system_purpose if ctx else None,
+                ctx.trace_id if ctx else None,
+            )
+        )
+        return SimpleNamespace(status="connected")
+
+    monkeypatch.setattr(AuthRepository, "record_telegram_authorization_state", _fake_record)
+    assert runtime._authorization_sink is not None
+    await runtime._authorization_sink("cred_tg_1", 1, {"@type": "authorizationStateReady"})
+    await runtime._authorization_sink("cred_tg_1", 1, {"@type": "authorizationStateReady"})
+    assert len(sink_contexts) == 2
+    assert sink_contexts[0][:2] == ("system_worker", "tdlib_authorization_sink")
+    assert sink_contexts[1][:2] == ("system_worker", "tdlib_authorization_sink")
+    assert sink_contexts[0][2] is not None and sink_contexts[1][2] is not None
+    assert sink_contexts[0][2] != sink_contexts[1][2]
+
+
+def test_catalogue_mints_trace_id_when_browser_sends_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_dir = tmp_path / "cat-mint-state"
+    state_dir.mkdir(mode=0o700)
+    selected = Settings().model_copy(
+        update={
+            "process_role": "runtime",
+            "environment_id": "cat-mint-env",
+            "server_url": "http://127.0.0.1:19612",
+            "host": "127.0.0.1",
+            "port": 19613,
+            "state_dir": state_dir,
+        }
+    )
+    native = ServerSession(selected)
+    original_client = httpx.Client
+    with original_client() as c:
+        c.cookies.set(session_cookie_name(selected), "opaque-mint-cookie")
+        native.save(
+            c,
+            {
+                "user_id": "u-mint",
+                "environment_id": "cat-mint-env",
+                "csrf_token": "csrf-mint-token",
+            },
+        )
+
+    upstream_headers: list[dict[str, str]] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        upstream_headers.append(dict(request.headers))
+        if request.url.path.endswith("/auth/session"):
+            return httpx.Response(
+                200,
+                json={
+                    "status": "authenticated",
+                    "user_id": "u-mint",
+                    "environment_id": "cat-mint-env",
+                    "csrf_token": "csrf-mint-token",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"items": [], "next_cursor": None, "total_estimate": 0},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: original_client(transport=httpx.MockTransport(upstream), **kw),
+    )
+
+    app = FastAPI()
+    mount_catalogue(app, selected)
+    with TestClient(app, base_url="http://127.0.0.1:19613") as client:
+        resp = client.get(
+            "/api/v1/projects",
+            headers={
+                "Origin": "http://127.0.0.1:19613",
+                "X-CSRF-Token": "csrf-mint-token",
+            },
+        )
+        assert resp.status_code == 200
+        minted = resp.headers.get("x-trace-id")
+        assert minted is not None and UUID(minted)
+        assert resp.headers.get("x-request-id") == minted
+        assert len(upstream_headers) == 2
+        for hdrs in upstream_headers:
+            assert hdrs["x-trace-id"] == minted
+            assert hdrs["x-request-id"] == minted
+
+
+def test_invocation_command_propagates_trace_id_through_outbound_worker_and_retry(
+    tmp_path: Path,
+    jsonl_log: Path,
+) -> None:
+    from stackos.db.model_runtime import LocalRuntimeConnection
+    from stackos.host_mcp.service import ActiveInvocation, AgentExecutionScope
+    from stackos.local_runtime.exchange import InvocationExchange, NativeLaunch
+
+    repo_root = tmp_path / "worker-repo"
+    repo_root.mkdir()
+    resolved_root = repo_root.resolve()
+    root_stat = resolved_root.stat()
+    state_dir = tmp_path / "worker-state"
+    state_dir.mkdir(mode=0o700)
+    store = LocalConnectionStore(state_dir)
+    binding = LocalBinding(
+        server_url="http://127.0.0.1:19621",
+        environment_id="env-prop",
+        user_id="u-prop",
+        project_id=5,
+        connection_id="conn-prop-1",
+        credential=SecretStr("stackos_runtime_prop_secret"),
+        root=str(resolved_root),
+        root_device=root_stat.st_dev,
+        root_inode=root_stat.st_ino,
+    )
+    with store.mutation():
+        store.replace([binding])
+
+    exchange = InvocationExchange()
+    conn_row = LocalRuntimeConnection(
+        id="conn-prop-1",
+        project_id=5,
+        owner_user_id="u-prop",
+        environment_id="env-prop",
+        server_origin="http://127.0.0.1:19621",
+        token_digest="digest",
+        expires_at=datetime.now(UTC).timestamp() + 3600,
+    )
+    exchange.poll(conn_row, None)
+    call = ActiveInvocation(
+        invocation_id="inv-trace-1",
+        host_key="codex",
+        model="gpt-5",
+        started_at=datetime.now(UTC).isoformat(),
+        scope=AgentExecutionScope(
+            project_id=5,
+            agent="delivery_agent",
+            task_key="task-1",
+            ticket_key="T-1",
+            attempt=1,
+        ),
+    )
+    origin_trace = "server-delivery-trace-777"
+    with bind_execution_context(
+        ExecutionContext.for_verified_user(
+            user_id="u-prop",
+            environment_id="env-prop",
+            trace_id=origin_trace,
+            project_id=5,
+        )
+    ):
+        exchange.offer(
+            conn_row,
+            call,
+            NativeLaunch(
+                instructions="Do work",
+                prompt="Run",
+                output_schema={"type": "object"},
+            ),
+        )
+
+    report_attempts = 0
+    seen_report_traces: list[str] = []
+    runner_trace: list[str | None] = []
+
+    def server_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal report_attempts
+        path = request.url.path
+        body = json.loads(request.content)["arguments"]
+        if path.endswith("localRuntime.status/call"):
+            return httpx.Response(
+                200,
+                json={
+                    "connection_id": "conn-prop-1",
+                    "project_id": 5,
+                    "user_id": "u-prop",
+                    "environment_id": "env-prop",
+                    "server_url": "http://127.0.0.1:19621",
+                    "expires_at": conn_row.expires_at,
+                    "status": "authorized",
+                },
+            )
+        if path.endswith("localRuntime.poll/call"):
+            return httpx.Response(200, json=exchange.poll(conn_row, body.get("invocation_id")))
+        if path.endswith("localRuntime.report/call"):
+            report_attempts += 1
+            seen_report_traces.append(request.headers.get("x-trace-id", ""))
+            if report_attempts == 1:
+                return httpx.Response(503, json={"detail": "transient"})
+            from stackos.local_runtime.exchange import InvocationReport
+
+            return httpx.Response(
+                200,
+                json=exchange.report(conn_row, InvocationReport.model_validate(body["report"])),
+            )
+        return httpx.Response(404)
+
+    def _runner(_cmd: Any, _root: Path, _binding: LocalBinding) -> AgentRunResult:
+        runner_trace.append(request_id_var.get())
+        return AgentRunResult(0, result={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(server_transport)) as client:
+        worker = OutboundWorker(client, store, runner=_runner, binding=binding)
+        # First exchange launches, runs under origin_trace, and fails transiently on report.
+        from stackos.local_runtime.connection import UpstreamUnavailable
+
+        with pytest.raises(UpstreamUnavailable):
+            worker.exchange_once()
+        # Second exchange retries the pending report under the SAME origin_trace!
+        reported = worker.exchange_once()
+        assert reported["state"] == "completed"
+
+    assert runner_trace == [origin_trace]
+    assert seen_report_traces == [origin_trace, origin_trace]
+    records = _read_jsonl(jsonl_log)
+    launched = [e for e in records if e.get("event") == "local_runtime.invocation.launched"]
+    reported_logs = [e for e in records if e.get("event") == "local_runtime.invocation.reported"]
+    assert launched and launched[-1]["trace_id"] == origin_trace
+    assert reported_logs and reported_logs[-1]["trace_id"] == origin_trace
+
+
+def test_mcp_bridge_propagates_trace_id_to_mcp_files_and_diagnostics(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from stackos.mcp.bridge.diagnostics import BridgeLifecycle, emit_bridge_diagnostic
+    from stackos.mcp.bridge.proxy import AgentBridgeProxy
+
+    seen_http: list[tuple[str, str, str | None, str | None]] = []
+    file_bytes = b"hello-bridge-trace"
+    file_sha = hashlib.sha256(file_bytes).hexdigest()
+
+    def _bridge_transport(request: httpx.Request) -> httpx.Response:
+        seen_http.append(
+            (
+                request.method,
+                request.url.path,
+                request.headers.get("x-trace-id"),
+                request.headers.get("x-request-id"),
+            )
+        )
+        if request.url.path == "/mcp":
+            body = json.loads(request.content)
+            method = body.get("method")
+            req_id = body.get("id")
+            if method == "tools/call" and body["params"]["name"] == "artifact.download":
+                return httpx.Response(
+                    200,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "structuredContent": {
+                                "download_uri": "/api/v1/projects/7/files/artifact/11",
+                                "sha256": file_sha,
+                                "bytes": len(file_bytes),
+                            },
+                            "content": [{"type": "text", "text": "{}"}],
+                            "isError": False,
+                        },
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}},
+            )
+        if request.url.path == "/api/v1/projects/7/files/upload":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "artifact_id": 11,
+                        "bytes": len(file_bytes),
+                        "sha256": file_sha,
+                        "artifact": {
+                            "id": 11,
+                            "project_id": 7,
+                            "kind": "text",
+                            "uri": "/api/v1/projects/7/files/artifact/11",
+                            "status": "draft",
+                        },
+                    },
+                    "project_id": 7,
+                },
+            )
+        if request.url.path == "/api/v1/projects/7/files/artifact/11":
+            return httpx.Response(200, content=file_bytes)
+        return httpx.Response(404)
+
+    proxy = AgentBridgeProxy(
+        url="http://127.0.0.1:5180/mcp",
+        headers={"Authorization": "Bearer bridge-secret"},
+        connected_project_id=7,
+    )
+    src_file = tmp_path / "src.txt"
+    src_file.write_bytes(file_bytes)
+    dst_file = tmp_path / "dst.txt"
+
+    with httpx.Client(transport=httpx.MockTransport(_bridge_transport)) as client:
+        # 1. Plain MCP call mints and propagates trace_id.
+        ping_payload = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        proxy.handle(client, payload=ping_payload, line=json.dumps(ping_payload), request_id=1)
+
+        # 2. Upload call propagates trace_id to /files/upload.
+        upload_payload = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "artifact.upload",
+                "arguments": {
+                    "project_id": 7,
+                    "kind": "text",
+                    "source_path": str(src_file),
+                },
+            },
+        }
+        proxy.request_daemon(client, json.dumps(upload_payload))
+
+        # 3. Download call shares ONE trace_id across /mcp descriptor AND /files/artifact/11 GET!
+        download_payload = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "artifact.download",
+                "arguments": {
+                    "project_id": 7,
+                    "artifact_id": 11,
+                    "destination_path": str(dst_file),
+                },
+            },
+        }
+        proxy.request_daemon(client, json.dumps(download_payload))
+
+    assert dst_file.read_bytes() == file_bytes
+    assert len(seen_http) == 4
+    for _method, _path, trace_hdr, req_hdr in seen_http:
+        assert trace_hdr is not None and UUID(trace_hdr)
+        assert req_hdr == trace_hdr
+    # Download descriptor (/mcp) and file fetch (/files/artifact/11) share the exact same trace_id!
+    assert seen_http[2][1] == "/mcp"
+    assert seen_http[3][1] == "/api/v1/projects/7/files/artifact/11"
+    assert seen_http[2][2] == seen_http[3][2]
+
+    # 4. Bridge diagnostics JSONL records persist safe trace_id.
+    diag_log = tmp_path / "mcp-bridge.log"
+    attempt_id = uuid4().hex
+    tok = request_id_var.set("bridge-diag-trace-42")
+    try:
+        lc = BridgeLifecycle(attempt_id, 0.0)
+        lc.log_path = diag_log
+        lc.stage("request")
+        emit_bridge_diagnostic(
+            phase="request",
+            started_at=0.0,
+            original=httpx.ReadTimeout("secret-must-not-leak"),
+            log_path=diag_log,
+            attempt_id=attempt_id,
+        )
+    finally:
+        request_id_var.reset(tok)
+
+    diag_entries = [json.loads(line) for line in diag_log.read_text().splitlines() if line.strip()]
+    assert len(diag_entries) == 2
+    assert all(entry.get("trace_id") == "bridge-diag-trace-42" for entry in diag_entries)
+    assert "secret-must-not-leak" not in diag_log.read_text()
+
+
+# ---------------------------------------------------------------------------
+# Phase F1 audit remediation regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_mcp_bridge_scrubs_cookie_auth_csrf_secrets_across_proxy_uploads_downloads_diagnostics(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from stackos.mcp.bridge.diagnostics import (
+        BridgeLifecycle,
+        emit_bridge_diagnostic,
+        scrub_bridge_trace_id,
+    )
+    from stackos.mcp.bridge.downloads import materialize_download
+    from stackos.mcp.bridge.proxy import AgentBridgeProxy
+    from stackos.mcp.bridge.uploads import _prepare_upload_headers
+
+    cookie_secret = "opaque_cookie_val_987654321"
+    bearer_secret = "bearer_tok_secret_112233"
+    csrf_secret = "csrf_secret_445566"
+    active_headers = {
+        "Cookie": f"theme=dark; stackos_session={cookie_secret}; other=v",
+        "Authorization": f"Bearer {bearer_secret}",
+        "X-CSRF-Token": csrf_secret,
+    }
+
+    # 1. Shared helper scrubs Cookie `name=secret` values, Bearer tokens, and CSRF tokens.
+    for tainted in (
+        f"trace-{cookie_secret}",
+        f"stackos_session={cookie_secret}",
+        f"prefix-{bearer_secret}",
+        f"x-{csrf_secret}",
+    ):
+        scrubbed = scrub_bridge_trace_id(tainted, active_headers)
+        assert UUID(scrubbed)
+        assert cookie_secret not in scrubbed
+        assert bearer_secret not in scrubbed
+        assert csrf_secret not in scrubbed
+    assert scrub_bridge_trace_id("clean-trace-id-7", active_headers) == "clean-trace-id-7"
+
+    # 2. proxy.py scrubs BEFORE request_id_var.set and strips stale X-Request-Id/X-Trace-Id.
+    seen_proxy_headers: list[dict[str, str]] = []
+    seen_var_inside_call: list[str | None] = []
+    provider_calls = 0
+
+    def _headers_provider() -> dict[str, str]:
+        nonlocal provider_calls
+        provider_calls += 1
+        return {
+            **active_headers,
+            "X-Request-Id": f"stale-req-{provider_calls}",
+            "x-trace-id": f"stale-trace-{provider_calls}",
+        }
+
+    def _proxy_transport(request: httpx.Request) -> httpx.Response:
+        seen_proxy_headers.append(dict(request.headers))
+        seen_var_inside_call.append(request_id_var.get())
+        body = json.loads(request.content)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {}})
+
+    proxy = AgentBridgeProxy(
+        url="http://127.0.0.1:5180/mcp",
+        headers={**active_headers, "X-Trace-Id": "old-init-trace"},
+        headers_provider=_headers_provider,
+    )
+    with httpx.Client(transport=httpx.MockTransport(_proxy_transport)) as client:
+        tok = request_id_var.set(f"leaked-{cookie_secret}")
+        try:
+            ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+            proxy.handle(client, payload=ping, line=json.dumps(ping), request_id=1)
+        finally:
+            request_id_var.reset(tok)
+        # Second call with clean context must NOT inherit stale headers from headers_provider.
+        ping2 = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
+        proxy.request_daemon(client, json.dumps(ping2))
+
+    assert len(seen_proxy_headers) == 2
+    for hdrs, var_val in zip(seen_proxy_headers, seen_var_inside_call, strict=True):
+        assert cookie_secret not in (hdrs.get("x-trace-id") or "")
+        assert cookie_secret not in (hdrs.get("x-request-id") or "")
+        assert cookie_secret not in (var_val or "")
+        assert "stale-" not in (hdrs.get("x-trace-id") or "")
+        assert "stale-" not in (hdrs.get("x-request-id") or "")
+        assert UUID(hdrs["x-trace-id"])
+    assert "x-trace-id" not in {k.lower() for k in proxy.headers}
+    assert "x-request-id" not in {k.lower() for k in proxy.headers}
+
+    # 3. uploads.py scrubs tainted request_id_var AND tainted caller X-Trace-Id headers.
+    tok = request_id_var.set(f"upload-{cookie_secret}")
+    try:
+        prepared = _prepare_upload_headers({**active_headers, "X-Trace-Id": f"hdr-{cookie_secret}"})
+    finally:
+        request_id_var.reset(tok)
+    assert cookie_secret not in prepared["X-Trace-Id"]
+    assert cookie_secret not in prepared["X-Request-Id"]
+    assert UUID(prepared["X-Trace-Id"])
+    assert UUID(prepared["X-Request-Id"])
+
+    # 4. downloads.py scrubs tainted request_id_var AND tainted caller headers.
+    payload_bytes = b"download-scrub-proof"
+    sha = hashlib.sha256(payload_bytes).hexdigest()
+    seen_dl_headers: list[dict[str, str]] = []
+
+    def _dl_transport(request: httpx.Request) -> httpx.Response:
+        seen_dl_headers.append(dict(request.headers))
+        return httpx.Response(200, content=payload_bytes)
+
+    dst = tmp_path / "dl.bin"
+    with httpx.Client(transport=httpx.MockTransport(_dl_transport)) as client:
+        tok = request_id_var.set(f"dl-{cookie_secret}")
+        try:
+            materialize_download(
+                client,
+                server_url="http://127.0.0.1:5180/mcp",
+                headers={**active_headers, "X-Request-Id": f"req-{cookie_secret}"},
+                tool_name="artifact.download",
+                arguments={"project_id": 5, "artifact_id": 9},
+                descriptor={
+                    "download_uri": "/api/v1/projects/5/files/artifact/9",
+                    "sha256": sha,
+                    "bytes": len(payload_bytes),
+                },
+                destination_path=str(dst),
+            )
+        finally:
+            request_id_var.reset(tok)
+    assert dst.read_bytes() == payload_bytes
+    assert cookie_secret not in seen_dl_headers[0]["x-trace-id"]
+    assert cookie_secret not in seen_dl_headers[0]["x-request-id"]
+    assert UUID(seen_dl_headers[0]["x-trace-id"])
+    assert UUID(seen_dl_headers[0]["x-request-id"])
+
+    # 5. diagnostics.py never writes secret-tainted trace_id to mcp-bridge.log or stderr.
+    diag_log = tmp_path / "scrub-bridge.log"
+    attempt_id = uuid4().hex
+    tok = request_id_var.set(f"diag-{cookie_secret}")
+    try:
+        lc = BridgeLifecycle(attempt_id, 0.0, headers=active_headers)
+        lc.log_path = diag_log
+        lc.stage("request")
+        event = emit_bridge_diagnostic(
+            phase="request",
+            started_at=0.0,
+            original=httpx.ReadTimeout("timeout"),
+            log_path=diag_log,
+            attempt_id=attempt_id,
+            headers=active_headers,
+        )
+    finally:
+        request_id_var.reset(tok)
+    assert "trace_id" not in event
+    raw_diag = diag_log.read_text(encoding="utf-8")
+    assert cookie_secret not in raw_diag
+    assert bearer_secret not in raw_diag
+    assert csrf_secret not in raw_diag
+
+
+def test_local_runtime_health_and_availability_scrub_app_token_auth_and_cookie_from_trace_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import stackos.local_runtime.service as runtime_service
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    folder_stat = folder.stat()
+    state_dir = tmp_path / "rt-state"
+    state_dir.mkdir(mode=0o700)
+    data_dir = tmp_path / "rt-data"
+    data_dir.mkdir(mode=0o700)
+
+    settings = Settings(data_dir=data_dir, state_dir=state_dir).model_copy(
+        update={
+            "process_role": "runtime",
+            "environment_id": "env-rt-scrub",
+            "server_url": "http://127.0.0.1:19510",
+        }
+    )
+    binding_cred = "stackos_runtime_binding_secret_777"
+    binding = LocalBinding(
+        server_url="http://127.0.0.1:19510",
+        environment_id="env-rt-scrub",
+        user_id="user-rt-1",
+        project_id=3,
+        connection_id=str(uuid4()),
+        credential=SecretStr(binding_cred),
+        root=str(folder.resolve()),
+        root_device=folder_stat.st_dev,
+        root_inode=folder_stat.st_ino,
+    )
+    store = LocalConnectionStore(state_dir)
+    with store.mutation():
+        store.replace([binding])
+
+    # Avoid background polling/upstream calls during lifespan startup.
+    monkeypatch.setattr(runtime_service, "connection_state", lambda *_a, **_kw: "authorized")
+    monkeypatch.setattr(runtime_service, "consume_invocations", lambda *_a, **_kw: None)
+
+    seen_health_traces: list[str | None] = []
+
+    def _fake_connection_health(
+        _settings: Settings, *, local: bool = False, connection_id: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        seen_health_traces.append(request_id_var.get())
+        return 200, {"status": "ok", "process_role": "runtime"}
+
+    monkeypatch.setattr(runtime_service, "connection_health", _fake_connection_health)
+
+    upstream_stream_headers: list[dict[str, str]] = []
+
+    class _FakeUpstreamResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        async def aiter_bytes(self) -> AsyncIterator[bytes]:
+            if False:
+                yield b""
+
+        async def aclose(self) -> None:
+            return None
+
+    class _FakeAsyncClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def build_request(
+            self, method: str, url: str, *, headers: dict[str, str]
+        ) -> dict[str, Any]:
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(
+            self, request: dict[str, Any], *, stream: bool = False
+        ) -> _FakeUpstreamResponse:
+            if upstream_stream_headers:
+                raise ValueError("test stream retired")
+            upstream_stream_headers.append(dict(request["headers"]))
+            return _FakeUpstreamResponse()
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(runtime_service.httpx, "AsyncClient", _FakeAsyncClient)
+
+    app = runtime_service.create_app(settings)
+    with TestClient(app, base_url="http://127.0.0.1:5180") as client:
+        desktop_token = app.state.token
+        assert isinstance(desktop_token, str) and desktop_token
+
+        # 1. /api/v1/health scrubs app.state.token, Authorization, Cookie `name=secret`,
+        # and saved binding credential from inbound X-Trace-Id.
+        cookie_secret = "health_cookie_secret_999"
+        auth_secret = "health_bearer_secret_888"
+        for hdrs, forbidden in (
+            ({"X-Trace-Id": f"leak-{desktop_token}"}, desktop_token),
+            (
+                {
+                    "Authorization": f"Bearer {auth_secret}",
+                    "X-Trace-Id": f"leak-{auth_secret}",
+                },
+                auth_secret,
+            ),
+            (
+                {
+                    "Cookie": f"a=1; stackos_session={cookie_secret}",
+                    "X-Trace-Id": f"leak-{cookie_secret}",
+                },
+                cookie_secret,
+            ),
+            ({"X-Trace-Id": f"leak-{binding_cred}"}, binding_cred),
+        ):
+            resp = client.get("/api/v1/health", headers=hdrs)
+            assert resp.status_code == 200
+            assert forbidden not in resp.headers["x-trace-id"]
+            assert forbidden not in resp.headers["x-request-id"]
+            assert UUID(resp.headers["x-trace-id"])
+            assert seen_health_traces[-1] == resp.headers["x-trace-id"]
+
+        # 2. /api/v1/desktop/availability scrubs app.state.token and binding credential
+        # before calling upstream open_stream.
+        with client.stream(
+            "POST",
+            "/api/v1/desktop/availability",
+            headers={
+                "Authorization": f"Bearer {desktop_token}",
+                "X-Trace-Id": f"leak-{desktop_token}",
+            },
+        ) as stream_resp:
+            assert stream_resp.status_code == 200
+            first_chunk = next(stream_resp.iter_bytes())
+            assert first_chunk == b": presence\n\n"
+            assert desktop_token not in stream_resp.headers["x-trace-id"]
+            assert UUID(stream_resp.headers["x-trace-id"])
+
+    assert len(upstream_stream_headers) >= 1
+    assert desktop_token not in upstream_stream_headers[0]["X-Trace-Id"]
+    assert desktop_token not in upstream_stream_headers[0]["X-Request-Id"]
+    assert UUID(upstream_stream_headers[0]["X-Trace-Id"])
+
+
+def test_spawn_context_thread_and_context_pool_detach_session_and_clear_mcp_context() -> None:
+    from stackos.execution_context import ContextThreadPoolExecutor, spawn_context_thread
+    from stackos.mcp.context import current_context, mcp_context_var
+
+    engine = _make_server_engine("env-detach")
+    with Session(engine) as session:
+        bound_ctx = ExecutionContext.for_verified_user(
+            user_id="user-detach",
+            environment_id="env-detach",
+            trace_id="trace-detach-1",
+            project_id=14,
+            run_id=28,
+            session=session,
+        )
+        mcp_ctx = build_context({"project_id": 14}, bound_ctx)
+
+        thread_obs: dict[str, Any] = {}
+        pool_obs: dict[str, Any] = {}
+
+        def _thread_fn() -> None:
+            ec = current_execution_context()
+            thread_obs["ctx"] = ec
+            thread_obs["session"] = ec.session if ec is not None else "missing"
+            thread_obs["mcp"] = current_context()
+            thread_obs["trace_id"] = request_id_var.get()
+
+        def _pool_fn() -> None:
+            ec = current_execution_context()
+            pool_obs["ctx"] = ec
+            pool_obs["session"] = ec.session if ec is not None else "missing"
+            pool_obs["mcp"] = current_context()
+            pool_obs["trace_id"] = request_id_var.get()
+
+        with bind_context(mcp_ctx):
+            assert current_execution_context() is bound_ctx or (
+                current_execution_context() is not None
+                and current_execution_context().session is session
+            )
+            assert current_context() is mcp_ctx
+
+            worker = spawn_context_thread(target=_thread_fn)
+            worker.start()
+            worker.join(timeout=5)
+            assert not worker.is_alive()
+
+            with ContextThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(_pool_fn).result(timeout=5)
+
+            # Parent thread retains its own live session and mcp_context_var.
+            parent_ec = current_execution_context()
+            assert parent_ec is not None and parent_ec.session is session
+            assert mcp_context_var.get() is mcp_ctx
+
+    assert thread_obs["ctx"] is not None
+    assert thread_obs["session"] is None
+    assert thread_obs["mcp"] is None
+    assert thread_obs["trace_id"] == "trace-detach-1"
+
+    assert pool_obs["ctx"] is not None
+    assert pool_obs["session"] is None
+    assert pool_obs["mcp"] is None
+    assert pool_obs["trace_id"] == "trace-detach-1"
+
+
+@pytest.mark.asyncio
+async def test_drain_delivery_and_task_delivery_drain_prevent_cross_tenant_and_session_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stackos.delivery import capacity as capacity_mod
+
+    # 1. drain_delivery with owner_principal=User B under active User A context NEVER inherits
+    # User A's context or mutates User A's session.info["execution_context"].
+    engine = _make_server_engine("env-drain-iso")
+    captured_job_ctx: list[ExecutionContext | None] = []
+    captured_factory_ctx: list[ExecutionContext | None] = []
+
+    class _FakeScheduler:
+        state = 1
+        local_invocations = object()
+
+        def add_job(self, _fn: Any, **_kwargs: Any) -> None:
+            captured_job_ctx.append(current_execution_context())
+            factory = _kwargs["kwargs"]["session_factory"]
+            with factory() as s:
+                captured_factory_ctx.append(s.info.get("execution_context"))
+
+        def remove_job(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+    reserve_calls = 0
+
+    def _fake_reserve(_sf: Any, _sched: Any) -> tuple[int, str, dict[str, Any], Any] | None:
+        nonlocal reserve_calls
+        reserve_calls += 1
+        if reserve_calls == 1:
+            return (
+                202,
+                "task-b",
+                {"job_ref": "task-delivery:b", "handoff_id": "h-b", "connection_id": "conn-b"},
+                UserPrincipal("user-b", "env-drain-iso"),
+            )
+        return None
+
+    monkeypatch.setattr(capacity_mod, "reserve_delivery", _fake_reserve)
+    monkeypatch.setattr("stackos.task_delivery._reserve_delivery", _fake_reserve, raising=False)
+    monkeypatch.setattr("stackos.task_delivery._task", lambda *_a, **_kw: None)
+    monkeypatch.setattr("stackos.task_delivery._delivery_active", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        "stackos.jobs.scheduler.task_executor", lambda _sched, pid: f"task-delivery:{pid}"
+    )
+
+    def _server_sys_session() -> Session:
+        s = Session(engine)
+        ExecutionContext.for_system(
+            purpose="task_delivery_scheduler",
+            process_role="server",
+            environment_id="env-drain-iso",
+            surface="scheduler",
+        ).with_session(s)
+        return s
+
+    with Session(engine) as caller_session:
+        user_a_ctx = ExecutionContext.for_verified_user(
+            user_id="user-a",
+            environment_id="env-drain-iso",
+            trace_id="trace-user-a-999",
+            project_id=101,
+            run_id=55,
+            session=caller_session,
+        )
+        with bind_execution_context(user_a_ctx):
+            capacity_mod.drain_delivery(
+                session_factory=_server_sys_session,
+                scheduler=_FakeScheduler(),  # type: ignore[arg-type]
+            )
+        # Caller's live session.info["execution_context"] MUST remain untouched!
+        assert caller_session.info["execution_context"] is user_a_ctx
+
+    assert len(captured_job_ctx) == 1
+    job_ctx = captured_job_ctx[0]
+    assert job_ctx is not None
+    assert job_ctx.actor.kind == "verified_user"
+    assert job_ctx.actor.user_id == "user-b"
+    assert job_ctx.actor.environment_id == "env-drain-iso"
+    assert job_ctx.project_id == 202
+    assert job_ctx.trace_id != "trace-user-a-999"
+    assert job_ctx.session is None
+
+    assert len(captured_factory_ctx) == 1
+    assert captured_factory_ctx[0] is not None
+    assert captured_factory_ctx[0].actor.user_id == "user-b"
+    assert captured_factory_ctx[0].trace_id == job_ctx.trace_id
+
+    # 2. Standalone drain_delivery detaches caller's session BEFORE scoping and clears run_id.
+    standalone_engine = make_memory_engine()
+    SQLModel.metadata.create_all(standalone_engine)
+    standalone_job_ctx: list[ExecutionContext | None] = []
+    reserve_calls = 0
+
+    def _fake_standalone_reserve(
+        _sf: Any, _sched: Any
+    ) -> tuple[int, str, dict[str, Any], Any] | None:
+        nonlocal reserve_calls
+        reserve_calls += 1
+        if reserve_calls == 1:
+            return (
+                101,
+                "task-s",
+                {"job_ref": "task-delivery:s", "handoff_id": "h-s"},
+                None,
+            )
+        return None
+
+    class _StandaloneScheduler:
+        state = 1
+
+        def add_job(self, _fn: Any, **_kwargs: Any) -> None:
+            standalone_job_ctx.append(current_execution_context())
+
+        def remove_job(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+    monkeypatch.setattr(capacity_mod, "reserve_delivery", _fake_standalone_reserve)
+    monkeypatch.setattr(
+        "stackos.task_delivery._reserve_delivery", _fake_standalone_reserve, raising=False
+    )
+
+    with Session(standalone_engine) as standalone_session:
+        caller_sa_ctx = ExecutionContext.for_standalone(
+            trace_id="trace-sa-101",
+            project_id=101,
+            run_id=77,
+            session=standalone_session,
+        )
+        with bind_execution_context(caller_sa_ctx):
+            capacity_mod.drain_delivery(
+                session_factory=lambda: Session(standalone_engine),
+                scheduler=_StandaloneScheduler(),  # type: ignore[arg-type]
+            )
+        assert standalone_session.info["execution_context"] is caller_sa_ctx
+
+    assert len(standalone_job_ctx) == 1
+    sa_ctx = standalone_job_ctx[0]
+    assert sa_ctx is not None
+    assert sa_ctx.session is None
+    assert sa_ctx.project_id == 101
+    assert sa_ctx.run_id is None
+    assert sa_ctx.trace_id == "trace-sa-101"
+
+    # 3. build_scheduler().task_delivery_drain runs in an isolated empty contextvars.Context().
+    drain_observed_ctx: list[ExecutionContext | None] = []
+    drain_done = asyncio.Event()
+
+    def _spy_drain(**_kwargs: Any) -> None:
+        drain_observed_ctx.append(current_execution_context())
+        drain_done.set()
+
+    monkeypatch.setattr("stackos.task_delivery.drain_delivery", _spy_drain)
+    sched_settings = Settings(
+        data_dir=tmp_path / "sched-data",
+        state_dir=tmp_path / "sched-state",
+        process_role="standalone",
+    )
+    sched_settings.ensure_dirs()
+    scheduler = build_scheduler(sched_settings, standalone_engine)
+    leaked_caller_ctx = ExecutionContext.for_verified_user(
+        user_id="user-a",
+        environment_id="env-drain-iso",
+        trace_id="must-not-leak-into-loop-drain",
+        project_id=999,
+    )
+    with bind_execution_context(leaked_caller_ctx):
+        scheduler.task_delivery_drain()
+    await asyncio.wait_for(drain_done.wait(), timeout=5)
+    assert drain_observed_ctx == [None]
+
+
+@pytest.mark.asyncio
+async def test_host_header_middleware_rejects_forged_host_even_with_ingress_root_path() -> None:
+    from stackos.server import HostHeaderMiddleware, RequestTimingMiddleware
+
+    inner_called = False
+
+    async def _inner(scope: Any, _receive: Any, send: Any) -> None:
+        nonlocal inner_called
+        inner_called = True
+        assert isinstance(scope.get("state"), dict)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    mw = RequestTimingMiddleware(HostHeaderMiddleware(_inner, oauth_callback_host="127.0.0.1"))
+    messages: list[dict[str, Any]] = []
+
+    async def _receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(msg: dict[str, Any]) -> None:
+        messages.append(msg)
+
+    forged_scope = {
+        "type": "http",
+        "method": "GET",
+        "root_path": "/api/v1/ingress/slack",
+        "path": "/api/v1/projects",
+        "headers": [(b"host", b"evil.attacker.test")],
+    }
+    await mw(forged_scope, _receive, _send)
+    assert not inner_called
+    assert isinstance(forged_scope.get("state"), dict)
+    start = next(m for m in messages if m["type"] == "http.response.start")
+    assert start["status"] == 421
+
+
+def test_hermetic_bind_execution_context_and_post_init_session_guard() -> None:
+    from dataclasses import replace
+
+    # 1. Hermetic nesting: unscoped inner ExecutionContext clears outer project_id_var/run_id_var.
+    outer = ExecutionContext.for_standalone(trace_id="outer-trace", project_id=42, run_id=108)
+    inner = ExecutionContext.for_system(
+        purpose="background_sweep", process_role="standalone", trace_id="inner-trace"
+    )
+    with bind_execution_context(outer):
+        assert project_id_var.get() == 42
+        assert run_id_var.get() == "108"
+        with bind_execution_context(inner):
+            assert project_id_var.get() is None
+            assert run_id_var.get() is None
+            assert request_id_var.get() == "inner-trace"
+        assert project_id_var.get() == 42
+        assert run_id_var.get() == "108"
+        assert request_id_var.get() == "outer-trace"
+    assert project_id_var.get() is None
+    assert run_id_var.get() is None
+
+    # 2. Hermetic MCP bind_context also resets outer project_id_var/run_id_var when unscoped.
+    sa_engine = make_memory_engine()
+    SQLModel.metadata.create_all(sa_engine)
+    with Session(sa_engine) as sa_session:
+        unscoped_mcp = build_context({}, sa_session)
+        with bind_execution_context(outer):
+            with bind_context(unscoped_mcp):
+                assert project_id_var.get() is None
+                assert run_id_var.get() is None
+            assert project_id_var.get() == 42
+            assert run_id_var.get() == "108"
+
+    # 3. Direct ExecutionContext(..., session=server_session) and replace(..., session=...)
+    # enforce server role/env invariants and stamp session.info in __post_init__.
+    server_engine = _make_server_engine("env-post-init")
+    with Session(server_engine) as srv_session:
+        with pytest.raises(ValueError, match="mismatched role or environment"):
+            ExecutionContext(
+                trace_id="direct-bad-1",
+                actor=ExecutionActor(kind="standalone_admin", process_role="standalone"),
+                surface="rest",
+                session=srv_session,
+            )
+        wrong_env_unbound = ExecutionContext.for_verified_user(
+            user_id="u1", environment_id="env-wrong", trace_id="replace-bad-1"
+        )
+        with pytest.raises(ValueError, match="mismatched role or environment"):
+            replace(wrong_env_unbound, session=srv_session)
+
+        valid_direct = ExecutionContext(
+            trace_id="direct-ok-1",
+            actor=ExecutionActor(
+                kind="verified_user",
+                process_role="server",
+                environment_id="env-post-init",
+                user_id="u-ok",
+            ),
+            surface="rest",
+            session=srv_session,
+        )
+        assert srv_session.info["execution_context"] is valid_direct
+        assert srv_session.info["user_principal"] == UserPrincipal("u-ok", "env-post-init")
+        assert srv_session.info["server_environment_id"] == "env-post-init"
+
+
+@pytest.mark.asyncio
+async def test_auth_dispatch_error_headers_streaming_exception_and_client_disconnect(
+    tmp_path: Path,
+) -> None:
+    from fastapi import HTTPException
+    from starlette.requests import ClientDisconnect
+
+    from stackos.api.deps import get_execution_context
+    from stackos.auth import BearerTokenMiddleware, _server_dispatch, derive_ui_token
+
+    # 1. _server_dispatch sends middleware HTTPException through api_send
+    # (preserving Referrer-Policy and exc.headers) and does NOT catch downstream
+    # HTTPException after response start.
+    srv_settings = Settings(
+        data_dir=tmp_path / "ad-data",
+        state_dir=tmp_path / "ad-state",
+    ).model_copy(
+        update={
+            "process_role": "server",
+            "environment_id": "env-ad",
+            "server_url": "http://127.0.0.1:18510",
+            "supabase_url": "https://auth.example.test",
+            "supabase_anon_key": SecretStr("anon"),
+        }
+    )
+    app = FastAPI()
+    app.state.settings = srv_settings
+    app.state.engine = _make_server_engine("env-ad")
+
+    err_messages: list[dict[str, Any]] = []
+
+    async def _send_err(msg: dict[str, Any]) -> None:
+        err_messages.append(msg)
+
+    async def _empty_receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    from starlette.requests import Request as StarletteRequest
+
+    ui_token_scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v1/auth/ui-token",
+        "headers": [(b"host", b"127.0.0.1:18510")],
+        "app": app,
+    }
+    await _server_dispatch(
+        app,
+        ui_token_scope,
+        _empty_receive,
+        _send_err,
+        StarletteRequest(ui_token_scope, _empty_receive),
+        srv_settings,
+    )
+    start_msg = next(m for m in err_messages if m["type"] == "http.response.start")
+    assert start_msg["status"] == 401
+    hdr_map = {k.lower(): v for k, v in start_msg["headers"]}
+    assert hdr_map[b"cache-control"] == b"no-store"
+    assert hdr_map[b"referrer-policy"] == b"no-referrer"
+
+    # Downstream streaming HTTPException after response.start must propagate (not double-respond).
+    started_count = 0
+
+    async def _streaming_failing_app(_scope: Any, _receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        raise HTTPException(500, "late streaming error")
+
+    async def _count_send(msg: dict[str, Any]) -> None:
+        nonlocal started_count
+        if msg["type"] == "http.response.start":
+            started_count += 1
+
+    health_scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/v1/health",
+        "headers": [(b"host", b"127.0.0.1:18510")],
+        "app": app,
+    }
+    with pytest.raises(HTTPException, match="late streaming error"):
+        await _server_dispatch(
+            _streaming_failing_app,
+            health_scope,
+            _empty_receive,
+            _count_send,
+            StarletteRequest(health_scope, _empty_receive),
+            srv_settings,
+        )
+    assert started_count == 1
+
+    # 2. BearerTokenMiddleware catches ClientDisconnect on ui-plugin-enable body read cleanly.
+    token = "standalone-admin-tok"
+    ui_tok = derive_ui_token(token)
+    mw = BearerTokenMiddleware(app, token=token, ui_token=ui_tok)
+
+    async def _disconnect_receive() -> dict[str, Any]:
+        raise ClientDisconnect()
+
+    sent_on_disconnect: list[dict[str, Any]] = []
+
+    async def _collect_send(msg: dict[str, Any]) -> None:
+        sent_on_disconnect.append(msg)
+
+    plugin_enable_scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/projects/1/plugins/utils/enable",
+        "headers": [(b"authorization", f"Bearer {ui_tok}".encode())],
+        "app": app,
+    }
+    app.state.settings = Settings(
+        data_dir=tmp_path / "sa-data",
+        state_dir=tmp_path / "sa-state",
+        process_role="standalone",
+    )
+    await mw(plugin_enable_scope, _disconnect_receive, _collect_send)
+    assert sent_on_disconnect == []
+
+    # 3. Synthetic bare Request without `headers` works in get_execution_context and preserves
+    # app.state.operation_services via setdefault.
+    sa_engine = make_memory_engine()
+    SQLModel.metadata.create_all(sa_engine)
+    bare_app = FastAPI()
+    bare_app.state.settings = app.state.settings
+    bare_app.state.operation_services = {"sentinel": True}
+    bare_req = StarletteRequest({"type": "http", "path": "/api/v1/projects", "app": bare_app})
+    with Session(sa_engine) as bare_session:
+        ctx = get_execution_context(bare_req, session=bare_session)
+        assert ctx.actor.kind == "standalone_admin"
+        assert bare_session.info["operation_services"] == {"sentinel": True}
+
+
+def test_outbound_worker_refuses_command_trace_id_containing_binding_credential(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "repo-w"
+    folder.mkdir()
+    folder_stat = folder.stat()
+    state_dir = tmp_path / "state-w"
+    state_dir.mkdir(mode=0o700)
+    store = LocalConnectionStore(state_dir)
+    cred_secret = "stackos_runtime_NEVER_ECHO_IN_TRACE_555"
+    binding = LocalBinding(
+        server_url="http://127.0.0.1:19510",
+        environment_id="env-w",
+        user_id="user-w",
+        project_id=9,
+        connection_id=str(uuid4()),
+        credential=SecretStr(cred_secret),
+        root=str(folder.resolve()),
+        root_device=folder_stat.st_dev,
+        root_inode=folder_stat.st_ino,
+    )
+    with store.mutation():
+        store.replace([binding])
+
+    runner_trace: list[str | None] = []
+    report_headers: list[dict[str, str]] = []
+    inv_id = uuid4().hex
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("localRuntime.status/call"):
+            return httpx.Response(
+                200,
+                json={
+                    "server_url": binding.server_url,
+                    "environment_id": binding.environment_id,
+                    "user_id": binding.user_id,
+                    "project_id": binding.project_id,
+                    "connection_id": binding.connection_id,
+                    "status": "authorized",
+                },
+            )
+        if request.url.path.endswith("localRuntime.poll/call"):
+            return httpx.Response(
+                200,
+                json={
+                    "invocation_id": inv_id,
+                    "scope": {
+                        "project_id": binding.project_id,
+                        "task_key": "t1",
+                        "ticket_key": "tk1",
+                        "agent": "delivery",
+                        "attempt": 1,
+                        "phase": "delivery",
+                    },
+                    "state": "launch",
+                    "needs_attention": False,
+                    "host_key": "codex",
+                    "model": None,
+                    "launch": {
+                        "instructions": "run",
+                        "prompt": "do",
+                        "output_schema": {},
+                    },
+                    "trace_id": f"bad-{cred_secret}",
+                },
+            )
+        if request.url.path.endswith("localRuntime.report/call"):
+            report_headers.append(dict(request.headers))
+            return httpx.Response(200, json={"invocation_id": inv_id, "state": "completed"})
+        raise AssertionError(request.url.path)
+
+    def _runner(_cmd: Any, _root: Path, _binding: LocalBinding) -> AgentRunResult:
+        runner_trace.append(request_id_var.get())
+        return AgentRunResult(exit_code=0, result={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        worker = OutboundWorker(client, store, runner=_runner, binding=binding)
+        res = worker.exchange_once()
+        assert res["state"] == "completed"
+
+    assert len(runner_trace) == 1
+    assert runner_trace[0] is not None
+    assert cred_secret not in runner_trace[0]
+    assert UUID(runner_trace[0])
+    assert len(report_headers) == 1
+    assert cred_secret not in report_headers[0]["x-trace-id"]
+    assert report_headers[0]["x-trace-id"] == runner_trace[0]

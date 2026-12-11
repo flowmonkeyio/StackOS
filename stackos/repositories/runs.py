@@ -191,7 +191,7 @@ class RunRepository(BaseRepository):
         from stackos.repositories.tracker import TrackerRepository
 
         self._validate_owner_ref(owner_ref)
-        item = TrackerRepository(self._s).resolve_owner_item(
+        item = TrackerRepository(self._target).resolve_owner_item(
             project_id=project_id, canonical_item_id=canonical_item_id, alias_ref=alias_ref
         )
         row = self._s.exec(
@@ -414,7 +414,7 @@ class RunRepository(BaseRepository):
         """Read current canonical continuity, never caller-supplied replacement policy."""
         from stackos.repositories.tracker import TrackerRepository
 
-        item = TrackerRepository(self._s).resolve_owner_item(
+        item = TrackerRepository(self._target).resolve_owner_item(
             project_id=project_id, canonical_item_id=canonical_item_id
         )
         native = (
@@ -763,7 +763,7 @@ class RunRepository(BaseRepository):
         event_metadata: dict[str, Any] | None = None,
     ) -> None:
         kind, native_id = row.canonical_item_id.split(":")
-        StackOSEventEmitter(self._s).emit(
+        StackOSEventEmitter(self._target).emit(
             StackOSEvent(
                 project_id=row.project_id,
                 run_id=self._audit_run_id,
@@ -778,8 +778,8 @@ class RunRepository(BaseRepository):
     def _owner_row(self, *, project_id: int, canonical_item_id: str) -> WorkItemOwnership:
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         row = self._s.exec(
             select(WorkItemOwnership)
             .where(
@@ -820,7 +820,7 @@ class RunRepository(BaseRepository):
         if project_id is not None:
             from stackos.repositories.projects import ProjectRepository
 
-            ProjectRepository(self._s).require_available(project_id, reserve=True)
+            ProjectRepository(self._target).require_available(project_id, reserve=True)
         self._validate_run_annotation_owner(metadata_json)
         now = _utcnow()
         row = Run(
@@ -908,13 +908,13 @@ class RunRepository(BaseRepository):
         """
         from stackos.repositories.project_access import require_project, user_principal
 
-        if project_id is not None and user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if project_id is not None and user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         row = self._s.get(Run, run_id)
         if row is None:
             return Envelope[RunOut | None](data=None, run_id=None)
-        if user_principal(self._s) is not None:
-            require_project(self._s, row.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, row.project_id)
         self._require_project_match(row, project_id)
         row.heartbeat_at = _utcnow()
         self._s.add(row)
@@ -983,12 +983,14 @@ class RunRepository(BaseRepository):
 
         stmt = select(Run)
         if project_id is not None:
-            if user_principal(self._s) is not None:
-                require_project(self._s, project_id)
+            if user_principal(self._target) is not None:
+                require_project(self._target, project_id)
             stmt = stmt.where(Run.project_id == project_id)
-        elif user_principal(self._s) is not None:
+        elif user_principal(self._target) is not None:
             stmt = stmt.where(
-                col(Run.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+                col(Run.project_id).in_(
+                    select(Project.id).where(project_owner_filter(self._target))
+                )
             )
         if kind is not None:
             stmt = stmt.where(Run.kind == kind)
@@ -1023,9 +1025,11 @@ class RunRepository(BaseRepository):
         parent = self._fetch(parent_run_id)
         self._require_project_match(parent, project_id)
         stmt = select(Run).where(Run.parent_run_id == parent_run_id)
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             stmt = stmt.where(
-                col(Run.project_id).in_(select(Project.id).where(project_owner_filter(self._s)))
+                col(Run.project_id).in_(
+                    select(Project.id).where(project_owner_filter(self._target))
+                )
             )
         rows = self._s.exec(
             stmt.order_by(Run.id.asc())  # type: ignore[union-attr,attr-defined]
@@ -1042,8 +1046,8 @@ class RunRepository(BaseRepository):
         """
         from stackos.repositories.project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
         target = month or _utcnow().strftime("%Y-%m")
         # Parse safely — SQLite's strftime is fine but we prefer Python
         # date parsing so a malformed month raises ValidationError, not a
@@ -1108,8 +1112,8 @@ class RunRepository(BaseRepository):
             RunPlanLifecycleReconciler,
         )
 
-        principal = user_principal(self._s)
-        sys_env = system_environment_id(self._s)
+        principal = user_principal(self._target)
+        sys_env = system_environment_id(self._target)
         reconciler = RunPlanLifecycleReconciler(self._ctx or self._s)
         reconciler.reconcile_orphaned_run_plans(reason=STALE_RUN_ERROR)
         cutoff = _utcnow() - timedelta(seconds=stale_after_seconds)
@@ -1118,7 +1122,7 @@ class RunRepository(BaseRepository):
             Run.heartbeat_at < cutoff,  # type: ignore[operator]
         )
         if principal is not None or sys_env is not None:
-            scoped_projects = select(Project.id).where(project_owner_filter(self._s))
+            scoped_projects = select(Project.id).where(project_owner_filter(self._target))
             stmt = stmt.where(col(Run.project_id).in_(scoped_projects))
         rows = self._s.exec(stmt).all()
         reaped = 0
@@ -1144,8 +1148,8 @@ class RunRepository(BaseRepository):
         row = self._s.get(Run, run_id)
         if row is None:
             raise NotFoundError(f"run {run_id} not found")
-        if user_principal(self._s) is not None:
-            require_project(self._s, row.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, row.project_id)
         return row
 
     @staticmethod
@@ -1234,9 +1238,9 @@ class RunStepRepository(BaseRepository):
         row = self._s.get(RunStep, step_pk)
         if row is None:
             raise NotFoundError(f"run step {step_pk} not found")
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             run = self._s.get(Run, row.run_id)
-            require_project(self._s, run.project_id if run is not None else None)
+            require_project(self._target, run.project_id if run is not None else None)
         now = _utcnow()
         if row.status == RunStepStatus.PENDING and status == RunStepStatus.RUNNING:
             row.started_at = now
@@ -1270,8 +1274,8 @@ class RunStepRepository(BaseRepository):
         row = self._s.get(Run, run_id)
         if row is None:
             raise NotFoundError(f"run {run_id} not found")
-        if user_principal(self._s) is not None:
-            require_project(self._s, row.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, row.project_id)
         RunRepository._require_project_match(row, project_id)
         return row
 
@@ -1341,8 +1345,8 @@ class RunStepCallRepository(BaseRepository):
         run = self._s.get(Run, row.run_id)
         if run is None:
             raise NotFoundError(f"run {row.run_id} not found")
-        if user_principal(self._s) is not None:
-            require_project(self._s, run.project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, run.project_id)
         RunRepository._require_project_match(run, project_id)
         return row, run
 

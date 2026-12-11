@@ -238,7 +238,7 @@ class ProjectRepository(BaseRepository):
         """
         from .project_access import require_project
 
-        require_project(self._s, project_id)
+        require_project(self._target, project_id)
         if reserve:
             self._s.exec(update(Project).where(col(Project.id) == project_id).values(id=Project.id))
         row = self._s.exec(
@@ -269,13 +269,13 @@ class ProjectRepository(BaseRepository):
 
         from .project_access import project_owner_filter, server_environment_id, user_principal
 
-        principal = user_principal(self._s)
-        if server_environment_id(self._s) is not None and principal is None:
+        principal = user_principal(self._target)
+        if server_environment_id(self._target) is not None and principal is None:
             raise ToolNotGrantedError("verified environment principal required")
         name = validate_project_name(name)
         self._lock_order()
         now = _utcnow()
-        owner_scope = project_owner_filter(self._s)
+        owner_scope = project_owner_filter(self._target)
         if (
             self._s.exec(select(Project.id).where(Project.slug == slug, owner_scope)).first()
             is not None
@@ -316,7 +316,7 @@ class ProjectRepository(BaseRepository):
     ) -> tuple[dict[int, WorkspaceBinding], set[int], dict[Path, set[int]]]:
         from .project_access import user_principal
 
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             return {}, set(), {}
         bindings = self._s.exec(select(WorkspaceBinding)).all()
         by_id: dict[int, WorkspaceBinding] = {}
@@ -350,7 +350,7 @@ class ProjectRepository(BaseRepository):
         from .project_access import user_principal
 
         out = ProjectOut.model_validate(row)
-        if user_principal(self._s) is not None:
+        if user_principal(self._target) is not None:
             return out.model_copy(
                 update={
                     "project_folder_status": "directoryless",
@@ -478,7 +478,7 @@ class ProjectRepository(BaseRepository):
         from .project_access import project_owner_filter
 
         rows = self._s.exec(
-            select(Project).where(Project.name == project_name, project_owner_filter(self._s))
+            select(Project).where(Project.name == project_name, project_owner_filter(self._target))
         ).all()
         if len(rows) == 1:
             return self._out(rows[0])
@@ -497,7 +497,7 @@ class ProjectRepository(BaseRepository):
     ) -> Page[ProjectOut]:
         from .project_access import project_owner_filter
 
-        stmt = select(Project).where(project_owner_filter(self._s))
+        stmt = select(Project).where(project_owner_filter(self._target))
         if active_only:
             stmt = stmt.where(col(Project.is_active).is_(True))
         size = _normalise_limit(limit)
@@ -615,7 +615,7 @@ class ProjectRepository(BaseRepository):
         rows = list(
             self._s.exec(
                 select(Project)
-                .where(project_owner_filter(self._s))
+                .where(project_owner_filter(self._target))
                 .order_by(col(Project.order_index), col(Project.id))
             ).all()
         )
@@ -645,7 +645,7 @@ class ProjectRepository(BaseRepository):
 
         connection = self._s.connection()
         if connection.dialect.name == "postgresql":
-            principal = user_principal(self._s)
+            principal = user_principal(self._target)
             lock_key = (
                 f"projects:order:{principal.environment_id}:{principal.user_id}"
                 if principal is not None
@@ -669,11 +669,13 @@ class ProjectRepository(BaseRepository):
             row = self._s.get(Project, id_or_slug)
         else:
             row = self._s.exec(
-                select(Project).where(Project.slug == id_or_slug, project_owner_filter(self._s))
+                select(Project).where(
+                    Project.slug == id_or_slug, project_owner_filter(self._target)
+                )
             ).first()
         if row is None:
             raise NotFoundError("project or child not found")
-        return require_project(self._s, row.id)
+        return require_project(self._target, row.id)
 
 
 class IntegrationCredentialRepository(BaseRepository):
@@ -803,8 +805,8 @@ class IntegrationBudgetRepository(BaseRepository):
     def _require_tenant_project(self, project_id: int) -> None:
         from .project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
 
     def list(self, project_id: int) -> list[IntegrationBudgetOut]:
         self._require_tenant_project(project_id)
@@ -914,8 +916,8 @@ class ScheduledJobRepository(BaseRepository):
     def _require_tenant_project(self, project_id: int) -> None:
         from .project_access import require_project, user_principal
 
-        if user_principal(self._s) is not None:
-            require_project(self._s, project_id)
+        if user_principal(self._target) is not None:
+            require_project(self._target, project_id)
 
     def list(self, project_id: int) -> list[ScheduledJobOut]:
         self._require_tenant_project(project_id)
@@ -940,7 +942,7 @@ class ScheduledJobRepository(BaseRepository):
         inputs_json: dict[str, Any] | None = None,
         execution_json: dict[str, Any] | None = None,
     ) -> Envelope[ScheduledJobOut]:
-        ProjectRepository(self._s).require_available(project_id, reserve=True)
+        ProjectRepository(self._target).require_available(project_id, reserve=True)
         try:
             config = ScheduleConfiguration.model_validate(
                 {
@@ -996,7 +998,7 @@ class ScheduledJobRepository(BaseRepository):
         enabled: bool,
         project_id: int,
     ) -> Envelope[ScheduledJobOut]:
-        ProjectRepository(self._s).require_available(project_id, reserve=True)
+        ProjectRepository(self._target).require_available(project_id, reserve=True)
         row = self._get(project_id, job_id)
         if enabled:
             self.validate_configuration(
@@ -1076,17 +1078,17 @@ class ScheduledJobRepository(BaseRepository):
         execution = (
             parsed.execution_json.model_dump(exclude_none=True) if parsed.execution_json else {}
         )
-        project = ProjectRepository(self._s).get(project_id)
+        project = ProjectRepository(self._target).get(project_id)
         # A supplied workflow is a method reference, not a concrete run.
         if parsed.template_key:
-            WorkflowTemplateLoader(self._s).describe_template(
+            WorkflowTemplateLoader(self._target).describe_template(
                 key=parsed.template_key, project_id=project_id, repo_root=project.project_dir
             )
         connection = None
         if self._s.info.get("server_environment_id") is not None and execution.get("connection_id"):
             from stackos.repositories.workspaces import LocalRuntimeConnectionRepository
 
-            connection = LocalRuntimeConnectionRepository(self._s).owned(
+            connection = LocalRuntimeConnectionRepository(self._target).owned(
                 project_id, execution["connection_id"]
             )
         if not parsed.enabled:
@@ -1174,7 +1176,7 @@ class ScheduledJobRepository(BaseRepository):
         limit: int | None = None,
         after_id: int | None = None,
     ) -> Page[ScheduledRunOut]:
-        ProjectRepository(self._s).get(project_id)
+        ProjectRepository(self._target).get(project_id)
         statement = select(AgentRequest).where(
             AgentRequest.project_id == project_id,
             AgentRequest.source_kind == "schedule",
@@ -1203,7 +1205,7 @@ class ScheduledJobRepository(BaseRepository):
             plan = None
         run = self._s.get(Run, plan.run_id) if plan and plan.run_id else None
         tasks = (
-            TrackerRepository(self._s)
+            TrackerRepository(self._target)
             .get(
                 project_id=request.project_id,
                 run_plan_id=plan.id,
@@ -1222,7 +1224,7 @@ class ScheduledJobRepository(BaseRepository):
             else None
         )
         metadata = request.metadata_json or {}
-        observed = AgentRequestRepository(self._s).execution_evidence(
+        observed = AgentRequestRepository(self._target).execution_evidence(
             project_id=request.project_id, request_id=request.id
         )
         native = observed["native_execution"]

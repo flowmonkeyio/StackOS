@@ -56,6 +56,11 @@ def _changed(column_before: Any, column_after: Any, path: str) -> Any:
 
 class TaskActivityMixin:
     _s: Session
+    _ctx: Any
+
+    @property
+    def _target(self) -> Any:
+        return self._ctx if self._ctx is not None else self._s
 
     def task_activity(
         self, *, project_id: int, task_key: str, limit: int = 50, cursor: str | None = None
@@ -98,7 +103,7 @@ class TaskActivityMixin:
         items = []
         for row in events:
             assert row.id is not None
-            payload = ContextRepository(self._s)._event_out(row)
+            payload = ContextRepository(self._target)._event_out(row)
             metadata = object_json(payload.metadata_json)
             ticket_key = (
                 scope.tickets[row.source_id].key
