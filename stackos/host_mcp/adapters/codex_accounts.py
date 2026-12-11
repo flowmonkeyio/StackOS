@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -351,7 +351,12 @@ class CodexAccounts:
                 settled.set()
 
         try:
-            spawn_context_thread(target=run_login, daemon=True, name="stackos-codex-login").start()
+            spawn_context_thread(
+                target=run_login,
+                daemon=True,
+                name="stackos-codex-login",
+                thread_cls=Thread,
+            ).start()
         except BaseException:
             if control.stop(timeout=5) in ("stopped", "prevented"):
                 marker.unlink(missing_ok=True)

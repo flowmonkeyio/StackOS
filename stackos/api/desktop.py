@@ -57,11 +57,11 @@ async def native_availability(request: Request) -> StreamingResponse:
                 runtime.disconnect(connection)
 
     async def events() -> AsyncIterator[str]:
-        with bind_execution_context(base_ctx):
-            try:
-                yield "event: ready\ndata: {}\n\n"
-                await asyncio.Event().wait()
-            finally:
+        try:
+            yield "event: ready\ndata: {}\n\n"
+            await asyncio.Event().wait()
+        finally:
+            with bind_execution_context(base_ctx):
                 runtime.disconnect(connection)
 
     connection = runtime.connect(connection_id=connection_id)

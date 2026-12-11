@@ -11,6 +11,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Thread
 from uuid import UUID
 
 from stackos import claude_mcp
@@ -384,7 +385,12 @@ class ClaudeAccounts:
                         self._logins.pop(directory, None)
                     os.close(fd)
 
-            spawn_context_thread(target=retire, daemon=True, name="stackos-claude-login").start()
+            spawn_context_thread(
+                target=retire,
+                daemon=True,
+                name="stackos-claude-login",
+                thread_cls=Thread,
+            ).start()
         except BaseException:
             control.stop()
             os.close(fd)

@@ -16,6 +16,7 @@ from pydantic import ValidationError as ModelValidationError
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
 from stackos.api.deps import (
     build_request_execution_context,
@@ -480,61 +481,65 @@ def _timeline_stream(
                     poll_ctx, request, project_id, project_ids=project_ids
                 )
 
+    class _ContextStreamingResponse(StreamingResponse):
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            with bind_execution_context(base_ctx):
+                await super().__call__(scope, receive, send)
+
     async def event_source() -> AsyncIterator[str]:
-        with bind_execution_context(base_ctx):
-            cursor = after
-            emitted = 0
-            next_heartbeat = time.monotonic() + heartbeat_ms / 1000
-            previous_usage: list[dict[str, Any]] | None = None
-            previous_projects: list[int] | None = None
-            if not await authorized():
+        cursor = after
+        emitted = 0
+        next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+        previous_usage: list[dict[str, Any]] | None = None
+        previous_projects: list[int] | None = None
+        if not await authorized():
+            return
+        if cursor is None and not replay:
+            cursor = await run_in_threadpool(latest_cursor)
+        scan_anchor: tuple[int, int | None] | None = None
+        while True:
+            if await request.is_disconnected():
+                break
+            page, usage, projects, frame, scanned = await run_in_threadpool(
+                read_poll, cursor, scan_anchor, previous_usage, previous_projects
+            )
+            # A disconnect during a slow read must not publish its late result
+            # or begin another operation. Worker cleanup owns the SQL lifetime.
+            if await request.is_disconnected():
+                break
+            frame_projects = set(projects or ()) | {call["project_id"] for call in usage}
+            frame_projects.update(item.project_id for item in page.items)
+            if not await authorized(frame_projects):
                 return
-            if cursor is None and not replay:
-                cursor = await run_in_threadpool(latest_cursor)
-            scan_anchor: tuple[int, int | None] | None = None
-            while True:
-                if await request.is_disconnected():
-                    break
-                page, usage, projects, frame, scanned = await run_in_threadpool(
-                    read_poll, cursor, scan_anchor, previous_usage, previous_projects
-                )
-                # A disconnect during a slow read must not publish its late result
-                # or begin another operation. Worker cleanup owns the SQL lifetime.
-                if await request.is_disconnected():
-                    break
-                frame_projects = set(projects or ()) | {call["project_id"] for call in usage}
-                frame_projects.update(item.project_id for item in page.items)
-                if not await authorized(frame_projects):
-                    return
-                scan_anchor = scanned
-                if frame is not None:
-                    yield frame
-                    previous_usage = usage
-                    previous_projects = projects
+            scan_anchor = scanned
+            if frame is not None:
+                yield frame
+                previous_usage = usage
+                previous_projects = projects
 
-                if page.items:
-                    for item in page.items:
-                        # A consumer can pause between frames. Do not release a
-                        # buffered event after logout or an ownership change.
-                        if not await authorized((item.project_id,)):
-                            return
-                        cursor = item.id
-                        emitted += 1
-                        yield sse_frame(
-                            event=TRACKER_STREAM_EVENT,
-                            data=item.model_dump(mode="json"),
-                            event_id=str(item.id),
-                        )
-                        if max_events is not None and emitted >= max_events:
-                            return
-                    next_heartbeat = time.monotonic() + heartbeat_ms / 1000
-                elif time.monotonic() >= next_heartbeat:
-                    yield sse_frame(event="heartbeat", data={"cursor": cursor})
-                    next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+            if page.items:
+                for item in page.items:
+                    # A consumer can pause between frames. Do not release a
+                    # buffered event after logout or an ownership change.
+                    if not await authorized((item.project_id,)):
+                        return
+                    cursor = item.id
+                    emitted += 1
+                    yield sse_frame(
+                        event=TRACKER_STREAM_EVENT,
+                        data=item.model_dump(mode="json"),
+                        event_id=str(item.id),
+                    )
+                    if max_events is not None and emitted >= max_events:
+                        return
+                next_heartbeat = time.monotonic() + heartbeat_ms / 1000
+            elif time.monotonic() >= next_heartbeat:
+                yield sse_frame(event="heartbeat", data={"cursor": cursor})
+                next_heartbeat = time.monotonic() + heartbeat_ms / 1000
 
-                await asyncio.sleep(poll_ms / 1000)
+            await asyncio.sleep(poll_ms / 1000)
 
-    return StreamingResponse(
+    return _ContextStreamingResponse(
         event_source(),
         media_type="text/event-stream",
         headers={

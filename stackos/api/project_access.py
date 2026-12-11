@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from fastapi import HTTPException, Request
 from sqlmodel import Session
 
+from stackos.api.deps import _request_path, build_request_execution_context, get_operation_registry
 from stackos.config import Settings
 from stackos.execution_context import ExecutionContext, resolve_session_and_context
 from stackos.operations.access_policy import OperationAccessEvaluator
@@ -67,13 +68,11 @@ def bind_user_session(
             and existing_ctx.actor.kind in {"public_auth", "webhook_ingress"}
         )
         or auth_scope == "public-auth"
-        or webhook_provider_for_path(request.url.path) is not None
+        or webhook_provider_for_path(_request_path(request)) is not None
     )
     if settings.process_role == "server":
         session.info["server_environment_id"] = settings.environment_id
     if settings.process_role != "server" or principal is not None or is_public_or_webhook:
-        from stackos.api.deps import build_request_execution_context
-
         return build_request_execution_context(request, session=session, settings=settings)
     session.info["user_principal"] = None
     session.info["local_runtime_connection_id"] = getattr(
@@ -89,10 +88,8 @@ def authorize_request(
 ) -> None:
     bound_ctx = bind_user_session(session_or_ctx, request, settings)
     target: Session | ExecutionContext = bound_ctx if bound_ctx is not None else session_or_ctx
-    path, method = request.url.path, request.method
+    path, method = _request_path(request), getattr(request, "method", "")
     if method == "POST" and (op_match := _OPERATION_CALL.fullmatch(path)) is not None:
-        from stackos.api.deps import get_operation_registry
-
         registry = get_operation_registry(request)
         OperationAccessEvaluator(registry).admit_http_operation(
             op_match.group("operation_name"),

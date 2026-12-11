@@ -461,6 +461,20 @@ def bind_execution_context(ctx: ExecutionContext) -> Iterator[ExecutionContext]:
         execution_context_var.reset(ec_token)
 
 
+def _session_info_matches_context(info: dict[str, Any], ctx: ExecutionContext) -> bool:
+    """Return True when ``session.info`` has not been mutated away from ``ctx``."""
+    if info.get("user_principal") != ctx.actor.principal:
+        return False
+    if info.get("local_runtime_connection_id") != ctx.actor.connection_id:
+        return False
+    if info.get("system_worker_purpose") != ctx.actor.system_purpose:
+        return False
+    raw_env = info.get("server_environment_id")
+    return raw_env is None or (
+        ctx.actor.process_role == "server" and ctx.actor.environment_id == raw_env
+    )
+
+
 def resolve_session_and_context(
     session_or_ctx: Session | ExecutionContext,
 ) -> tuple[Session, ExecutionContext | None]:
@@ -468,8 +482,15 @@ def resolve_session_and_context(
     if isinstance(session_or_ctx, ExecutionContext):
         return session_or_ctx.require_session(), session_or_ctx
     info = getattr(session_or_ctx, "info", None)
-    existing = info.get("execution_context") if isinstance(info, dict) else None
-    return session_or_ctx, existing if isinstance(existing, ExecutionContext) else None
+    if not isinstance(info, dict):
+        return session_or_ctx, None
+    existing = info.get("execution_context")
+    if not isinstance(existing, ExecutionContext):
+        return session_or_ctx, None
+    if not _session_info_matches_context(info, existing):
+        info.pop("execution_context", None)
+        return session_or_ctx, None
+    return session_or_ctx, existing
 
 
 def run_with_execution_context[T](
@@ -493,7 +514,8 @@ def spawn_context_thread(
     name: str | None = None,
     daemon: bool | None = None,
     ctx: ExecutionContext | None = None,
-) -> threading.Thread:
+    thread_cls: Any = threading.Thread,
+) -> Any:
     """Create a ``Thread`` that propagates ``ExecutionContext`` and correlation vars."""
     captured_ctx = ctx if ctx is not None else current_execution_context()
     if captured_ctx is not None:
@@ -532,7 +554,7 @@ def spawn_context_thread(
             if mcp_var is not None and mcp_token is not None:
                 mcp_var.reset(mcp_token)
 
-    return threading.Thread(target=_runner, name=name, daemon=daemon)
+    return thread_cls(target=_runner, name=name, daemon=daemon)
 
 
 class ContextThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):

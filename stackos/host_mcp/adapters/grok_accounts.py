@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Thread
 
 from pydantic import ValidationError
 
@@ -282,7 +283,12 @@ class GrokAccounts:
                         marker.unlink(missing_ok=True)
                     os.close(fd)
 
-            spawn_context_thread(target=retire, daemon=True, name="stackos-grok-login").start()
+            spawn_context_thread(
+                target=retire,
+                daemon=True,
+                name="stackos-grok-login",
+                thread_cls=Thread,
+            ).start()
         except BaseException:
             if control.stop() in ("stopped", "prevented"):
                 marker.unlink(missing_ok=True)
