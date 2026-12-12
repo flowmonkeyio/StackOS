@@ -302,7 +302,7 @@ def test_run_plan_compact_retains_workflow_contract_drift(operation: str) -> Non
 
 def test_browser_runtime_compact_keeps_readiness_and_repair() -> None:
     payload = {
-        "provider": "gstack",
+        "provider": "playwright",
         "package_installed": False,
         "package_version": "1.84.1.0",
         "browser_downloaded": False,
@@ -323,7 +323,7 @@ def test_browser_session_discovery_compact_keeps_health_without_native_context()
         "profile_id": 4,
         "profile_ref": "browser-profile:project-1:default",
         "session_ref": "browser-session:project-1:default:main",
-        "provider": "gstack",
+        "provider": "playwright",
         "status": "failed",
         "healthy": False,
         "repair": "The owned process is unavailable; stop this session before restarting.",

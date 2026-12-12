@@ -9,7 +9,7 @@ from stackos.browser.runtime import (
     NativeSessionState,
     browser_profile_dir,
     get_browser_runtime,
-    gstack_state_file,
+    owner_file,
     safe_browser_key,
 )
 from stackos.config import get_settings
@@ -49,11 +49,10 @@ def _native_session_args(
         "profile_dir": browser_profile_dir(
             data_dir, project_id=project_id, profile_key=profile_key
         ),
-        "state_file": gstack_state_file(
+        "state_file": owner_file(
             data_dir,
             project_id=project_id,
             profile_key=profile_key,
-            session_key=session_ref.rsplit(":", 1)[-1],
         ),
         "data_dir": data_dir,
     }
@@ -131,7 +130,7 @@ async def _browser_session_start(
         env = repo.create_profile(
             project_id=inp.project_id,
             profile_key=key,
-            name=inp.name or key,
+            name=inp.name,
             metadata_json=inp.metadata_json,
         )
         profile = repo.get_profile(project_id=inp.project_id, profile_ref=env.data.profile_ref)
@@ -148,25 +147,31 @@ async def _browser_session_start(
         profile_ref=profile.profile_ref,
         profile_key=profile.profile_key,
     )
-    state = await runtime.start_session(
-        **native_args, admit=lambda: repo.require_project(inp.project_id)
-    )
+
+    def admit() -> None:
+        # Make even a launch interrupted by a daemon restart discoverable.
+        repo.create_or_update_session(
+            project_id=inp.project_id,
+            profile=profile,
+            session_ref=session_ref,
+            metadata_json=inp.metadata_json,
+            status="starting",
+        )
+
+    state = await runtime.start_session(**native_args, admit=admit)
     repo.create_or_update_session(
         project_id=inp.project_id,
         profile=profile,
         session_ref=session_ref,
         metadata_json=inp.metadata_json,
     )
-    repo.reconcile_sessions(project_id=inp.project_id, states={session_ref: state})
     row, profile = repo.get_session(project_id=inp.project_id, session_ref=session_ref)
-    native_cli = await runtime.session_context(**native_args, observed=state)
     return WriteEnvelope(
         data=repo.session_out(
             row,
             profile,
             state=state,
             include_native_cli=True,
-            native_cli=native_cli.to_dict(),
         ),
         run_id=ctx.run_id,
         project_id=inp.project_id,
@@ -221,13 +226,11 @@ async def _browser_session_status(
     )
     state = await runtime.inspect_session(**native_args)
     repo.reconcile_sessions(project_id=inp.project_id, states={row.session_ref: state})
-    native_cli = await runtime.session_context(**native_args, observed=state)
     return repo.session_out(
         row,
         profile,
         state=state,
         include_native_cli=True,
-        native_cli=native_cli.to_dict(),
     )
 
 
@@ -236,7 +239,7 @@ def operation_specs():
     definitions = (
         (
             "browser.runtime.status",
-            "Diagnose gstack installation or startup failures. Skip this check for routine "
+            "Diagnose Playwright or Chromium setup failures. Skip this check for routine "
             "session discovery.",
             BrowserRuntimeStatusInput,
             BrowserRuntimeStatusOut,
@@ -263,7 +266,7 @@ def operation_specs():
         ),
         (
             "browser.session.start",
-            "Start or reuse a healthy visible gstack session by profile and session_key. "
+            "Start or reuse a healthy visible Playwright session by profile and session_key. "
             "Keep its stable session_ref and cli_argv.",
             BrowserSessionStartInput,
             WriteEnvelope[BrowserSessionOut],

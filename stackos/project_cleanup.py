@@ -23,7 +23,12 @@ from sqlmodel import Session, col, select
 
 from stackos.actions import ActionRepository
 from stackos.actions.repository.background import BACKGROUND_ACTION_TASKS
-from stackos.browser.runtime import BROWSER_PROFILE_DIRNAME, BrowserRuntime, get_browser_runtime
+from stackos.browser.runtime import (
+    BROWSER_PROFILE_DIRNAME,
+    BROWSER_PROVIDER,
+    BrowserRuntime,
+    get_browser_runtime,
+)
 from stackos.config import Settings
 from stackos.db.models import (
     ActionCall,
@@ -320,6 +325,7 @@ class ProjectCleanupService:
             data / "projects" / str(project_id),
             data / "browser-profiles" / BROWSER_PROFILE_DIRNAME / f"project-{project_id}",
             data / "browser-state" / "gstack" / f"project-{project_id}",
+            data / "browser-state" / BROWSER_PROVIDER / f"project-{project_id}",
             assets / "telegram" / str(project_id),
             *[
                 assets / kind / f"project-{project_id}"

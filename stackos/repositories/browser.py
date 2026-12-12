@@ -1,11 +1,11 @@
-"""Durable profile/session identity for the native gstack browser lifecycle."""
+"""Durable profile/session identity for the Playwright browser lifecycle."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, col, select
@@ -25,7 +25,7 @@ def _required_id(value: int | None) -> int:
     return int(value)
 
 
-_CANONICAL_BROWSER_KEY = r"[a-z0-9](?:[a-z0-9_.-]{0,158}[a-z0-9])?"
+_CANONICAL_BROWSER_KEY = r"[a-z0-9_](?:[a-z0-9_.-]{0,158}[a-z0-9_])?"
 _SESSION_REF_RE = re.compile(
     rf"^browser-session:project-([1-9][0-9]*):({_CANONICAL_BROWSER_KEY}):({_CANONICAL_BROWSER_KEY})$"
 )
@@ -113,7 +113,7 @@ class BrowserRepository:
         *,
         project_id: int,
         profile_key: str,
-        name: str,
+        name: str | None,
         metadata_json: dict[str, Any] | None,
     ) -> Envelope[BrowserProfileOut]:
         self.require_project(project_id, reserve=True)
@@ -129,17 +129,18 @@ class BrowserRepository:
             row = BrowserProfile(
                 project_id=project_id,
                 profile_key=profile_key,
-                name=name,
+                name=name or profile_key,
                 provider=BROWSER_PROVIDER,
                 profile_ref=ref,
                 metadata_json=metadata_json,
             )
         else:
-            row.name = name
+            row.name = name or row.name
             row.provider = BROWSER_PROVIDER
             row.status = "ready"
             row.profile_ref = ref
-            row.metadata_json = metadata_json
+            if metadata_json is not None:
+                row.metadata_json = metadata_json
             row.updated_at = now
         self._s.add(row)
         self._s.commit()
@@ -155,8 +156,16 @@ class BrowserRepository:
                 .order_by(col(BrowserProfile.id).asc())
             ).all()
         )
+        # Profile identity and storage survive the driver change. Report the active
+        # provider even before first session reconciliation persists the new value.
         return Page(
-            items=[BrowserProfileOut.model_validate(row) for row in rows], total_estimate=len(rows)
+            items=[
+                BrowserProfileOut.model_validate(row).model_copy(
+                    update={"provider": BROWSER_PROVIDER}
+                )
+                for row in rows
+            ],
+            total_estimate=len(rows),
         )
 
     def get_profile(self, *, project_id: int, profile_ref: str) -> BrowserProfile:
@@ -180,6 +189,7 @@ class BrowserRepository:
         profile: BrowserProfile,
         session_ref: str,
         metadata_json: dict[str, Any] | None,
+        status: Literal["running", "starting"] = "running",
     ) -> Envelope[BrowserSessionOut]:
         self.require_project(project_id, reserve=True)
         row = self._s.exec(
@@ -196,15 +206,19 @@ class BrowserRepository:
                 profile_id=_required_id(profile.id),
                 session_ref=session_ref,
                 provider=BROWSER_PROVIDER,
-                status="running",
+                status=status,
                 headless=False,
                 metadata_json=metadata_json,
             )
         else:
             row.profile_id = _required_id(profile.id)
             row.provider = BROWSER_PROVIDER
-            row.status = "running"
-            row.metadata_json = metadata_json
+            if status == "starting" or row.status not in {"starting", "running"}:
+                row.started_at = now
+            row.status = status
+            row.headless = False
+            if metadata_json is not None:
+                row.metadata_json = metadata_json
             row.ended_at = None
             row.updated_at = now
         self._s.add(profile)
@@ -219,7 +233,10 @@ class BrowserRepository:
             self._s.exec(
                 select(BrowserSession, BrowserProfile)
                 .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
-                .where(col(BrowserSession.project_id) == project_id)
+                .where(
+                    col(BrowserSession.project_id) == project_id,
+                    col(BrowserProfile.project_id) == project_id,
+                )
                 .order_by(col(BrowserSession.id).asc())
             ).all()
         )
@@ -235,29 +252,38 @@ class BrowserRepository:
         self.require_project(project_id)
         rows = list(
             self._s.exec(
-                select(BrowserSession).where(col(BrowserSession.project_id) == project_id)
+                select(BrowserSession, BrowserProfile)
+                .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
+                .where(
+                    col(BrowserSession.project_id) == project_id,
+                    col(BrowserProfile.project_id) == project_id,
+                )
             ).all()
         )
         changed: list[str] = []
         now = _utcnow()
-        for row in rows:
+        for row, profile in rows:
             state = states.get(row.session_ref)
             if state is None:
                 continue
-            next_status: str | None = None
+            next_status = row.status
             ended_at: datetime | object | None = row.ended_at
             if state.owned:
                 next_status = state.status
                 ended_at = None
             elif state.status == "stopped":
                 next_status = "stopped"
-                ended_at = now
-            elif row.status == "running":
+                ended_at = row.ended_at or now
+            elif row.status in {"starting", "running", "failed"}:
                 next_status = "stale"
                 ended_at = now
-            if next_status is None:
-                continue
-            if row.status != next_status or row.ended_at != ended_at:
+            if (
+                row.status != next_status
+                or row.ended_at != ended_at
+                or row.provider != BROWSER_PROVIDER
+                or profile.provider != BROWSER_PROVIDER
+            ):
+                profile.provider = row.provider = BROWSER_PROVIDER
                 row.status = next_status
                 row.ended_at = ended_at if isinstance(ended_at, datetime) else None
                 row.updated_at = now
@@ -275,6 +301,7 @@ class BrowserRepository:
             .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
             .where(
                 col(BrowserSession.project_id) == project_id,
+                col(BrowserProfile.project_id) == project_id,
                 col(BrowserSession.session_ref) == session_ref,
             )
         ).first()
@@ -292,7 +319,6 @@ class BrowserRepository:
         *,
         state: NativeSessionState | None = None,
         include_native_cli: bool = False,
-        native_cli: dict[str, Any] | None = None,
     ) -> BrowserSessionOut:
         if profile is None:
             profile = self._s.get(BrowserProfile, session_row.profile_id)
@@ -305,7 +331,6 @@ class BrowserRepository:
             profile,
             state=state,
             include_native_cli=include_native_cli,
-            native_cli=native_cli,
         )
 
     @staticmethod
@@ -315,7 +340,6 @@ class BrowserRepository:
         *,
         state: NativeSessionState | None = None,
         include_native_cli: bool = False,
-        native_cli: dict[str, Any] | None = None,
     ) -> BrowserSessionOut:
         selected_native_cli: dict[str, Any] | None = None
         healthy: bool | None = None
@@ -323,8 +347,8 @@ class BrowserRepository:
         if state is not None:
             healthy = state.healthy if state.owned else None
             repair = state.repair
-        if include_native_cli and native_cli is not None:
-            selected_native_cli = dict(native_cli)
+            if include_native_cli and state.healthy and state.owned and state.instance_id:
+                selected_native_cli = {"instance_id": state.instance_id}
         return BrowserSessionOut(
             id=_required_id(session_row.id),
             project_id=session_row.project_id,

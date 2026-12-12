@@ -130,7 +130,7 @@ def test_run_plan_controller_can_call_browser_step_grant_tool(
     status = out
     while isinstance(status.get("data"), dict) and "provider" not in status:
         status = status["data"]
-    assert status["provider"] == "gstack"
+    assert status["provider"] == "playwright"
     assert "executable_path" not in status
     assert "native_cli" not in status
 

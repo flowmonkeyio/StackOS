@@ -1,4 +1,4 @@
-"""Session lifecycle contracts for the native gstack browser."""
+"""Session lifecycle contracts for persistent Playwright Chromium profiles."""
 
 from __future__ import annotations
 

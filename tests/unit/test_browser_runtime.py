@@ -1,384 +1,247 @@
-"""Focused gstack lifecycle tests at the daemon runtime boundary."""
+"""Profile exclusion, durable owner discovery, and private worker transport."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+import secrets
+import tempfile
+from dataclasses import replace
 from pathlib import Path
-from threading import Thread
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from playwright.async_api import Error
 
-from stackos import install as installer
-from stackos.browser.runtime import (
-    BROWSER_PROFILE_DIRNAME,
-    BROWSER_PROVIDER,
-    BrowserRuntime,
-    NativeProcessResult,
-    ProcessIdentity,
-    _default_health_probe,
-    browser_profile_dir,
-    gstack_state_file,
-    native_process_env,
-)
+from stackos.browser import distribution, ipc, runtime
+from stackos.browser.runtime import BrowserRuntime, browser_profile_dir, owner_file
+from stackos.browser.worker import Worker
 from stackos.repositories.base import ConflictError, ValidationError
 
 
-@pytest.mark.parametrize(
-    ("status", "active_tab", "expected"),
-    [
-        ("healthy", {"id": 1, "responsive": True}, True),
-        ("healthy", {"id": 1, "responsive": False}, True),
-        ("healthy", None, True),
-        ("unhealthy", {"id": 1, "responsive": True}, False),
-    ],
-)
-@pytest.mark.asyncio
-async def test_health_probe_uses_browser_liveness_not_active_tab_responsiveness(
-    status: str, active_tab: dict[str, object] | None, expected: bool
-) -> None:
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            assert self.path == "/health"
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(json.dumps({"status": status, "activeTab": active_tab}).encode())
-
-        def log_message(self, _format: str, *args: object) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        assert await _default_health_probe(server.server_port) is expected
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
-def _runtime_layout(root: Path) -> tuple[Path, Path]:
-    executable = root / "gstack" / "browse" / "dist" / "browse"
-    server = root / "gstack" / "browse" / "src" / "server.ts"
-    bun = root / "bin" / "bun"
-    chromium = (
-        root
-        / "browsers"
-        / "chromium-1234"
-        / "chrome-mac-arm64"
-        / "Google Chrome for Testing.app"
-        / "Contents"
-        / "MacOS"
-        / "Google Chrome for Testing"
-    )
-    browser_marker = root / "browsers" / "chromium-1234" / "INSTALLATION_COMPLETE"
-    vendor_metadata = root / "gstack" / "node_modules" / "playwright-core" / "browsers.json"
-    for path in (executable, server, bun, chromium, browser_marker, vendor_metadata):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("fixture", encoding="utf-8")
-    executable.chmod(0o700)
-    bun.chmod(0o700)
-    chromium.chmod(0o700)
-    (root / "gstack" / "LICENSE").write_text("MIT", encoding="utf-8")
-    (root / "gstack" / "NOTICE.md").write_text("notice", encoding="utf-8")
-    vendor_metadata.write_text(
-        json.dumps(
-            {"browsers": [{"name": "chromium", "revision": "1234", "installByDefault": True}]}
-        ),
-        encoding="utf-8",
-    )
-    (root / "manifest.json").write_text(
-        json.dumps(installer._runtime_manifest()),
-        encoding="utf-8",
-    )
-    return executable, server
-
-
-class _Inspector:
-    def __init__(self, identities: dict[int, ProcessIdentity]) -> None:
-        self.identities = identities
-
-    def inspect(self, pid: int) -> ProcessIdentity | None:
-        return self.identities.get(pid)
-
-
-async def _healthy(_port: int) -> bool:
-    return True
-
-
-def _state(path: Path, *, pid: int, server: Path, started_at: datetime) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "pid": pid,
-                "port": 32123,
-                "token": "must-never-escape",
-                "startedAt": started_at.isoformat().replace("+00:00", "Z"),
-                "serverPath": str(server),
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def _session_args(data_dir: Path, session_key: str = "primary") -> dict[str, object]:
+def _selection(root: Path, key: str = "main"):
     return {
-        "session_ref": f"browser-session:project-7:persisted:{session_key}",
-        "profile_ref": "browser-profile:project-7:persisted",
-        "profile_dir": browser_profile_dir(data_dir, project_id=7, profile_key="persisted"),
-        "state_file": gstack_state_file(
-            data_dir,
-            project_id=7,
-            profile_key="persisted",
-            session_key=session_key,
-        ),
-        "data_dir": data_dir,
+        "data_dir": root,
+        "profile_dir": browser_profile_dir(root, project_id=4, profile_key="saved"),
+        "state_file": owner_file(root, project_id=4, profile_key="saved"),
+        "profile_ref": "browser-profile:project-4:saved",
+        "session_ref": f"browser-session:project-4:saved:{key}",
     }
 
 
-@pytest.mark.asyncio
-async def test_selected_context_is_separate_from_healthy_state(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    executable, server = _runtime_layout(data_dir / "browser-runtime")
-    started_at = datetime.now(tz=UTC) - timedelta(seconds=2)
-    args = _session_args(data_dir)
-    _state(args["state_file"], pid=9123, server=server, started_at=started_at)  # type: ignore[arg-type]
-    runtime = BrowserRuntime(
-        data_dir=data_dir,
-        process_inspector=_Inspector(
-            {9123: ProcessIdentity(pid=9123, started_at=started_at, command=f"bun run {server}")}
-        ),
-        health_probe=_healthy,
+def _owner(directory: str = "stackos-browser-test") -> ipc.WorkerState:
+    return ipc.WorkerState(
+        "browser-session:project-4:saved:main", os.getpid(), directory, secrets.token_hex(32)
     )
 
-    observed = await runtime.inspect_session(**args)  # type: ignore[arg-type]
-    context = await runtime.session_context(**args, observed=observed)  # type: ignore[arg-type]
 
-    assert BROWSER_PROVIDER == "gstack"
-    assert BROWSER_PROFILE_DIRNAME == "playwright-chromium"
-    assert observed.status == "running"
-    assert observed.owned is True
-    assert observed.healthy is True
-    assert Path(context.executable) == executable
-    assert context.env["BROWSE_STATE_FILE"] == str(args["state_file"])
-    assert "BROWSE_NO_AUTOSTART" not in context.env
-    assert "must-never-escape" not in json.dumps(context.to_dict())
+@pytest.fixture
+def prepared(monkeypatch):
+    monkeypatch.setattr(distribution, "driver_ready", lambda: True)
+    monkeypatch.setattr(distribution, "verify_browser_runtime", lambda **kw: (True, "ok"))
 
 
-@pytest.mark.asyncio
-async def test_unhealthy_owner_and_stopped_session_receive_native_context(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    _executable, server = _runtime_layout(data_dir / "browser-runtime")
-    started_at = datetime.now(tz=UTC) - timedelta(seconds=2)
-    owner_args = _session_args(data_dir, "owner")
-    _state(owner_args["state_file"], pid=9124, server=server, started_at=started_at)  # type: ignore[arg-type]
-
-    async def unhealthy(_port: int) -> bool:
-        return False
-
-    runtime = BrowserRuntime(
-        data_dir=data_dir,
-        process_inspector=_Inspector(
-            {9124: ProcessIdentity(pid=9124, started_at=started_at, command=f"bun run {server}")}
-        ),
-        health_probe=unhealthy,
-    )
-    failed = await runtime.inspect_session(**owner_args)  # type: ignore[arg-type]
-    failed_context = await runtime.session_context(**owner_args, observed=failed)  # type: ignore[arg-type]
-    stopped_args = _session_args(data_dir, "stopped")
-    stopped = await runtime.inspect_session(**stopped_args)  # type: ignore[arg-type]
-
-    assert failed.status == "failed"
-    assert failed.owned is True
-    assert failed.healthy is False
-    assert "BROWSE_NO_AUTOSTART" not in failed_context.env
-    assert stopped.status == "stale"
-    with pytest.raises(ConflictError) as raised:
-        await runtime.session_context(**stopped_args, observed=stopped)  # type: ignore[arg-type]
-    assert raised.value.data["owner_session_ref"] == "browser-session:project-7:persisted:owner"
+async def test_runtime_status_and_start_reject_incomplete_browser_payload(tmp_path, monkeypatch):
+    monkeypatch.setattr(distribution, "driver_ready", lambda: True)
+    monkeypatch.setattr(distribution, "verify_browser_runtime", lambda **kw: (False, "Incomplete"))
+    target = _selection(tmp_path)
+    check = BrowserRuntime().status(data_dir=tmp_path)
+    assert check.package_installed and not check.browser_downloaded
+    assert check.provider == "playwright"
+    assert check.package_version == distribution.PLAYWRIGHT_VERSION
+    assert "Incomplete" in check.repair and "install-browser" in check.repair
+    with pytest.raises(ValidationError) as exc:
+        await BrowserRuntime().start_session(**target)
+    assert exc.value.data["repair"] == check.repair
+    assert not target["profile_dir"].exists()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["session_context", "start_session"])
-async def test_profile_conflict_offers_reuse_without_stopping_healthy_owner(
-    tmp_path: Path, operation: str
-) -> None:
-    data_dir = tmp_path / "data"
-    _executable, server = _runtime_layout(data_dir / "browser-runtime")
-    started_at = datetime.now(tz=UTC) - timedelta(seconds=2)
-    owner_args = _session_args(data_dir, "owner")
-    _state(owner_args["state_file"], pid=9124, server=server, started_at=started_at)  # type: ignore[arg-type]
-    before = Path(owner_args["state_file"]).read_bytes()  # type: ignore[arg-type]
-    runtime = BrowserRuntime(
-        data_dir=data_dir,
-        process_inspector=_Inspector(
-            {9124: ProcessIdentity(pid=9124, started_at=started_at, command=f"bun run {server}")}
-        ),
-        health_probe=_healthy,
-    )
-
-    with pytest.raises(ConflictError) as raised:
-        await getattr(runtime, operation)(**_session_args(data_dir, "next-ticket"))
-
-    assert raised.value.data["owner_session_ref"] == owner_args["session_ref"]
-    assert raised.value.data["owner_healthy"] is True
-    repair = raised.value.data["repair"]
-    assert "task-owned tab" in repair and "--tab-id" in repair
-    assert "separate profile" in repair and "authority" in repair
-    assert Path(owner_args["state_file"]).read_bytes() == before  # type: ignore[arg-type]
-    assert (await runtime.inspect_session(**owner_args)).healthy is True  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_stopped_session_context_is_available_without_another_owner(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    executable, _server = _runtime_layout(data_dir / "browser-runtime")
-    args = _session_args(data_dir, "stopped")
-    runtime = BrowserRuntime(
-        data_dir=data_dir, process_inspector=_Inspector({}), health_probe=_healthy
-    )
-
-    observed = await runtime.inspect_session(**args)  # type: ignore[arg-type]
-    context = await runtime.session_context(**args, observed=observed)  # type: ignore[arg-type]
-
-    assert observed.status == "stale"
-    assert observed.owned is False
-    assert Path(context.executable) == executable
-    assert "BROWSE_NO_AUTOSTART" not in context.env
+async def test_busy_owner_survives_health_failure_and_fences_takeover(tmp_path, monkeypatch):
+    args = _selection(tmp_path)
+    path = args["state_file"]
+    path.parent.mkdir(parents=True)
+    owner = _owner()
+    owner.publish(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert owner.token not in repr(owner)
+    probe = AsyncMock(side_effect=ValueError("busy"))
+    monkeypatch.setattr(ipc, "request", probe)
+    with runtime._lease(path):
+        fresh = BrowserRuntime()
+        state = (await fresh.discover_sessions(project_id=4, data_dir=tmp_path))[owner.session_ref]
+        assert state.owned and not state.healthy and state.status == "failed"
+        for key in ("main", "other"):
+            with pytest.raises(ConflictError) as exc:
+                await fresh.start_session(**_selection(tmp_path, key))
+            assert exc.value.data["owner_session_ref"] == owner.session_ref
+            assert not exc.value.data["owner_healthy"]
+        with pytest.raises(ConflictError):
+            await fresh.stop_session(**args)
+        assert fresh.project_busy(project_id=4, data_dir=tmp_path)
+        assert not fresh.project_busy(project_id=5, data_dir=tmp_path)
+        assert ipc.read_owner(path) == owner
+    probe.reset_mock()
+    # An abandoned record and a reused PID without the profile lock never confer ownership.
+    assert not (await fresh.inspect_session(**args)).owned
+    assert (await fresh.stop_session(**args)).status == "stale"
+    probe.assert_not_called()
 
 
-def test_native_process_env_strips_ambient_browser_controls(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("HOME", "/ordinary/home")
-    monkeypatch.setenv("BROWSE_SERVER_SCRIPT", "/ambient/server.ts")
-    monkeypatch.setenv("BROWSE_TUNNEL", "ambient-tunnel")
-    monkeypatch.setenv("GSTACK_PROXY_MODE", "ambient-proxy-mode")
-    monkeypatch.setenv("CHROMIUM_PROFILE", "/ambient/chromium-profile")
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/ambient/browsers")
-
-    environment = native_process_env(
-        {
-            "BROWSE_STATE_FILE": "/owned/state.json",
-            "CHROMIUM_PROFILE": "/owned/profile",
-            "PLAYWRIGHT_BROWSERS_PATH": "/owned/browsers",
-        }
-    )
-
-    assert environment["HOME"] == "/ordinary/home"
-    assert environment["BROWSE_STATE_FILE"] == "/owned/state.json"
-    assert environment["CHROMIUM_PROFILE"] == "/owned/profile"
-    assert environment["PLAYWRIGHT_BROWSERS_PATH"] == "/owned/browsers"
-    for key in ("BROWSE_SERVER_SCRIPT", "BROWSE_TUNNEL", "GSTACK_PROXY_MODE"):
-        assert key not in environment
+async def test_shutdown_acknowledgement_is_not_retirement(tmp_path, monkeypatch):
+    args = _selection(tmp_path)
+    path = args["state_file"]
+    path.parent.mkdir(parents=True)
+    owner = _owner()
+    owner.publish(path)
+    reply = AsyncMock(return_value="closing")
+    monkeypatch.setattr(ipc, "request", reply)
+    monkeypatch.setattr(runtime, "_STOP_TIMEOUT_SECONDS", 0)
+    with runtime._lease(path):
+        with pytest.raises(ConflictError, match="shutdown incomplete"):
+            await BrowserRuntime().stop_session(**args)
+        assert ipc.read_owner(path) == owner
+        assert BrowserRuntime().project_busy(project_id=4, data_dir=tmp_path)
+        reply.assert_awaited_once_with(owner, "stop", timeout=8)
 
 
-@pytest.mark.asyncio
-async def test_runtime_status_and_start_reject_incomplete_browser_payload(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    _executable, _server = _runtime_layout(data_dir / "browser-runtime")
-    (data_dir / "browser-runtime" / "browsers" / "chromium-1234" / "INSTALLATION_COMPLETE").unlink()
-    invocations: list[list[str]] = []
-
-    async def runner(
-        _executable: Path,
-        argv: list[str],
-        _cwd: Path,
-        _env: dict[str, str],
-        _stdin: bytes,
-    ) -> NativeProcessResult:
-        invocations.append(argv)
-        return NativeProcessResult(stdout=b"", stderr=b"", exit_code=0)
-
-    runtime = BrowserRuntime(data_dir=data_dir, health_probe=_healthy, command_runner=runner)
-    args = _session_args(data_dir)
-
-    assert runtime.status(data_dir=data_dir).package_installed is False
-    with pytest.raises(ValidationError, match="gstack runtime is not installed"):
-        await runtime.session_context(**args)  # type: ignore[arg-type]
-    with pytest.raises(ValidationError, match="gstack runtime is not installed"):
-        await runtime.start_session(**args)  # type: ignore[arg-type]
-    assert invocations == []
+async def test_legacy_browser_blocks_launch_stop_and_cleanup_without_mutation(tmp_path):
+    args = _selection(tmp_path)
+    directory = args["profile_dir"]
+    assert directory == tmp_path / "browser-profiles/playwright-chromium/project-4/saved"
+    directory.mkdir(parents=True)
+    sentinel = directory / "sentinel"
+    sentinel.write_text("retain")
+    old = tmp_path / "browser-state/gstack/project-4/saved/prior/.gstack/browse.json"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"pid": os.getpid(), "token": "fixture-only"}))
+    original = old.read_bytes()
+    current = BrowserRuntime()
+    assert current.project_busy(project_id=4, data_dir=tmp_path)
+    for action in (current.start_session, current.stop_session):
+        with pytest.raises(ConflictError, match="Close the old browser normally") as exc:
+            await action(**args)
+        assert "fixture-only" not in repr(exc.value.data)
+    assert sentinel.read_text() == "retain" and old.read_bytes() == original
+    old.unlink()
+    (directory / "SingletonLock").symlink_to(f"fixture-{os.getpid()}")
+    assert current.project_busy(project_id=4, data_dir=tmp_path)
+    with pytest.raises(ConflictError):
+        await current.start_session(**args)
 
 
-@pytest.mark.asyncio
-async def test_same_profile_start_race_launches_once_and_uses_plain_status(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    _executable, server = _runtime_layout(data_dir / "browser-runtime")
-    started_at = datetime.now(tz=UTC) - timedelta(seconds=1)
-    args = _session_args(data_dir)
-    state_file = args["state_file"]
-    inspector = _Inspector({})
-    invocations: list[tuple[list[str], dict[str, str]]] = []
+async def test_untrusted_profile_path_cannot_redirect_storage(tmp_path, prepared):
+    args = _selection(tmp_path)
+    directory = args["profile_dir"]
+    target = tmp_path / "unrelated"
+    target.mkdir()
+    directory.parent.mkdir(parents=True)
+    directory.symlink_to(target)
+    with pytest.raises(ValidationError, match="managed storage"):
+        await BrowserRuntime().start_session(**args)
+    assert not list(target.iterdir())
 
-    async def runner(
-        _executable: Path,
-        argv: list[str],
-        _cwd: Path,
-        env: dict[str, str],
-        _stdin: bytes,
-    ) -> NativeProcessResult:
-        invocations.append((argv, env))
-        await asyncio.sleep(0)
-        inspector.identities[9127] = ProcessIdentity(
-            pid=9127, started_at=started_at, command=f"bun run {server}"
+
+async def test_same_profile_start_race_launches_once_and_reuses_after_restart(
+    tmp_path, monkeypatch, prepared
+):
+    args = _selection(tmp_path)
+    owner = _owner()
+    path = args["state_file"]
+    worker_fds = []
+
+    def launch(root, ref, lease):
+        assert root == tmp_path and ref == owner.session_ref
+        worker_fds.append(os.dup(lease.fileno()))
+        # Simulate publication on the next event loop turn, after the parent closes its fd.
+        asyncio.get_running_loop().call_soon(owner.publish, path)
+        return SimpleNamespace(pid=owner.pid, poll=lambda: None)
+
+    monkeypatch.setattr(runtime, "_launch", launch)
+    health = AsyncMock(return_value="ready")
+    monkeypatch.setattr(ipc, "request", health)
+    admit = Mock()
+    try:
+        first, second = await asyncio.gather(
+            *(BrowserRuntime().start_session(**args, admit=admit) for _ in range(2))
         )
-        _state(state_file, pid=9127, server=server, started_at=started_at)  # type: ignore[arg-type]
-        return NativeProcessResult(stdout=b"started\n", stderr=b"", exit_code=0)
+        assert first == second and first.healthy and first.instance_id == owner.instance_id
+        assert len(worker_fds) == 1
+        admit.assert_called_once_with()
+        with pytest.raises(ConflictError) as exc:
+            await BrowserRuntime().start_session(**_selection(tmp_path, "other"))
+        assert exc.value.data["owner_healthy"]
+        assert "--tab-id" in exc.value.data["repair"]
+        assert exc.value.data["owner_session_ref"] == owner.session_ref
+        health.reset_mock()
+        wrong = await BrowserRuntime().stop_session(**_selection(tmp_path, "other"))
+        assert not wrong.owned
+        health.assert_not_called()
+        assert ipc.read_owner(path) == owner
+    finally:
+        for fd in worker_fds:
+            os.close(fd)
 
-    runtime = BrowserRuntime(
-        data_dir=data_dir,
-        process_inspector=inspector,
-        health_probe=_healthy,
-        command_runner=runner,
-    )
-    first, second = await asyncio.gather(
-        runtime.start_session(**args),
-        runtime.start_session(**args),  # type: ignore[arg-type]
-    )
 
-    assert first.owned is True and second.owned is True
-    assert [argv for argv, _env in invocations] == [["status"]]
-    assert "BROWSE_NO_AUTOSTART" not in invocations[0][1]
+def test_worker_is_detached_and_does_not_inherit_browser_controls_or_secrets(tmp_path, monkeypatch):
+    popen = Mock()
+    monkeypatch.setattr(runtime.subprocess, "Popen", popen)
+    for key in ("STACKOS_TOKEN", "BROWSE_STATE_FILE", "PLAYWRIGHT_NODEJS_PATH", "NODE_OPTIONS"):
+        monkeypatch.setenv(key, "ambient-sentinel")
+    with runtime._lease(tmp_path / "owner.json") as lease:
+        runtime._launch(tmp_path, _owner().session_ref, lease)
+        kwargs = popen.call_args.kwargs
+        assert kwargs["start_new_session"]
+        assert kwargs["pass_fds"] == (lease.fileno(),)
+        assert "ambient-sentinel" not in str(popen.call_args)
+        assert "stackos.browser.worker" in popen.call_args.args[0]
 
 
-@pytest.mark.asyncio
-async def test_stop_ack_without_retirement_keeps_profile_fenced(tmp_path: Path) -> None:
-    data_dir = tmp_path / "data"
-    _executable, server = _runtime_layout(data_dir / "browser-runtime")
-    started_at = datetime.now(tz=UTC) - timedelta(seconds=2)
-    args = _session_args(data_dir)
-    state_file = args["state_file"]
-    _state(state_file, pid=9128, server=server, started_at=started_at)  # type: ignore[arg-type]
-    inspector = _Inspector(
-        {9128: ProcessIdentity(pid=9128, started_at=started_at, command=f"bun run {server}")}
-    )
-    calls: list[list[str]] = []
+async def test_real_ipc_validates_identity_serializes_commands_and_redacts_errors(tmp_path):
+    with tempfile.TemporaryDirectory(dir=ipc.SOCKET_ROOT, prefix=ipc.SOCKET_PREFIX) as temp:
+        owner = _owner(Path(temp).name)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
 
-    async def runner(
-        _executable: Path,
-        argv: list[str],
-        _cwd: Path,
-        _env: dict[str, str],
-        _stdin: bytes,
-    ) -> NativeProcessResult:
-        calls.append(argv)
-        return NativeProcessResult(stdout=b"ack\n", stderr=b"", exit_code=0)
+        async def execute(argv, *, cwd):
+            calls.append((argv, cwd))
+            if argv == ["fail"]:
+                raise Error("private-browser-fixture")
+            entered.set()
+            await release.wait()
+            return "multiline\noutput"
 
-    runtime = BrowserRuntime(
-        data_dir=data_dir,
-        process_inspector=inspector,
-        health_probe=_healthy,
-        command_runner=runner,
-        stop_timeout_seconds=0.01,
-    )
-    with pytest.raises(ValidationError, match="has not retired"):
-        await runtime.stop_session(**args)  # type: ignore[arg-type]
-
-    assert calls == [["stop"]]
-    assert state_file.is_file()  # type: ignore[union-attr]
-    assert inspector.inspect(9128) is not None
+        context = Mock()
+        context.browser.is_connected.return_value = True
+        worker = Worker(owner, context, SimpleNamespace(execute=execute))
+        server = await asyncio.start_unix_server(worker.client, owner.endpoint)
+        async with server:
+            for wrong in (
+                replace(owner, session_ref="browser-session:project-5:saved:main"),
+                replace(owner, token=secrets.token_hex(32)),
+                replace(owner, pid=owner.pid + 1),
+            ):
+                with pytest.raises(ValueError):
+                    await ipc.request(wrong, "execute", argv=["wrong"], timeout=3, cwd=tmp_path)
+            assert not calls
+            selected = ["snapshot", "--tab-id", "2"]
+            task = asyncio.create_task(
+                ipc.request(owner, "execute", argv=selected, timeout=5, cwd=tmp_path)
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=3)
+                assert await ipc.request(owner, "health", timeout=2) == "ready"
+                for op in ("execute", "stop"):
+                    with pytest.raises(ValueError, match="busy"):
+                        await ipc.request(owner, op, argv=["second"], timeout=2, cwd=tmp_path)
+            finally:
+                release.set()
+                assert await task == "multiline\noutput"
+            with pytest.raises(ValueError, match="Playwright") as exc:
+                await ipc.request(owner, "execute", argv=["fail"], timeout=3, cwd=tmp_path)
+            assert "private-browser-fixture" not in str(exc.value)
+            assert calls == [(selected, tmp_path), (["fail"], tmp_path)]
+            assert await ipc.request(owner, "stop", timeout=2) == "closing"
+            assert worker.stopping.is_set()

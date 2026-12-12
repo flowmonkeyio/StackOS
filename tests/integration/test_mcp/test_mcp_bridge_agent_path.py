@@ -1908,19 +1908,10 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     mcp_client: MCPClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import stackos.operations.browser as browser_ops
-    from stackos.browser.runtime import (
-        BrowserRuntime,
-        NativeCliContext,
-        NativeSessionState,
-    )
+    from stackos.browser.runtime import BrowserRuntime, NativeSessionState
 
     runtime = BrowserRuntime()
     states: dict[str, NativeSessionState] = {}
-    native = NativeCliContext(
-        executable=str(tmp_path / "browse"),
-        cwd=str(tmp_path),
-        env={"BROWSE_STATE_FILE": str(tmp_path / "owned.json")},
-    )
 
     async def start(**kwargs: Any) -> NativeSessionState:
         state = NativeSessionState(
@@ -1931,6 +1922,7 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
             healthy=True,
             pid=123,
             repair=None,
+            instance_id="verified-generation",
         )
         states[state.session_ref] = state
         return state
@@ -1938,13 +1930,8 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     async def inspect(**kwargs: Any) -> NativeSessionState:
         return states[kwargs["session_ref"]]
 
-    async def session_context(**kwargs: Any) -> NativeCliContext:
-        assert kwargs["observed"] is states[kwargs["session_ref"]]
-        return native
-
     monkeypatch.setattr(runtime, "start_session", start)
     monkeypatch.setattr(runtime, "inspect_session", inspect)
-    monkeypatch.setattr(runtime, "session_context", session_context)
     monkeypatch.setattr(browser_ops, "get_browser_runtime", lambda: runtime)
     workspace = tmp_path / "native-workspace"
     workspace.mkdir()
@@ -1976,9 +1963,10 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
             )
         )
     )
-    assert selected["native_cli"] == native.to_dict()
+    assert selected["provider"] == "playwright"
+    assert selected["native_cli"] == {"instance_id": "verified-generation"}
     assert selected["cli_argv"] == ["stackos.browser", "--session", session_ref]
-    assert "BROWSE_NO_AUTOSTART" not in selected["native_cli"]["env"]
+    assert "native_cli" not in listed["items"][0]
     assert "browser.cli.run" not in _AGENT_VISIBLE_TOOL_ORDER
 
 

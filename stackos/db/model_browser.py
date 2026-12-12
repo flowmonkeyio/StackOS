@@ -11,7 +11,7 @@ from sqlmodel import Field, SQLModel
 
 from stackos.db.model_base import _utcnow
 
-BROWSER_PROVIDER = "gstack"
+BROWSER_PROVIDER = "playwright"
 
 
 class BrowserProfile(SQLModel, table=True):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -495,6 +497,20 @@ async def test_storage_and_actual_native_browser_admission_block_without_abort(
     async with _profile_lock(profile):
         blocked = await service.delete(target.id, confirmation=confirmation(target))
         assert "browser_session" in blocked.blockers
+
+    old = (
+        settings.data_dir
+        / f"browser-state/gstack/project-{target.id}/fixture/old/.gstack/browse.json"
+    )
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({"pid": os.getpid()}))
+    profile.mkdir(parents=True)
+    sentinel = profile / "saved-profile"
+    sentinel.write_text("retain")
+    blocked = await service.delete(target.id, confirmation=confirmation(target))
+    assert "browser_session" in blocked.blockers
+    assert old.exists() and sentinel.read_text() == "retain"
+    old.unlink()
 
     async def discover(**kwargs):
         return {"fixture-owned-unhealthy": SimpleNamespace(owned=True, healthy=False)}

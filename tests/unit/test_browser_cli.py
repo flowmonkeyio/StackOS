@@ -1,237 +1,182 @@
-"""A session selector must disappear before native browser command execution."""
+"""One authenticated lifecycle selection per StackOS browser CLI command."""
 
 from __future__ import annotations
 
 import json
 import os
-import pty
-import select
-import signal
-import subprocess
-import sys
+import secrets
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import typer
 
 from stackos import browser_cli
+from stackos.browser import ipc
+from stackos.browser.commands import HELP
+from stackos.browser.runtime import owner_file
 
-SESSION_REF = "browser-session:project-7:persisted:main"
+REF = "browser-session:project-7:_saved:review"
+PREFIX = ["--session", REF]
 
 
-def _selection(executable: str = "/native/browse", cwd: str = "/native/work") -> dict:
-    return {
+@pytest.fixture
+def selection(tmp_path, monkeypatch):
+    owner = ipc.WorkerState(REF, os.getpid(), "stackos-browser-test", secrets.token_hex(32))
+    path = owner_file(tmp_path, project_id=7, profile_key="_saved")
+    path.parent.mkdir(parents=True)
+    owner.publish(path)
+    status = {
+        "session_ref": REF,
+        "profile_ref": "browser-profile:project-7:_saved",
         "project_id": 7,
-        "session_ref": SESSION_REF,
-        "native_cli": {
-            "executable": executable,
-            "cwd": cwd,
-            "env": {
-                "BROWSE_STATE_FILE": "/selected/state.json",
-                "CHROMIUM_PROFILE": "/selected/profile",
-                "TERM": "selected-term",
-            },
-        },
+        "provider": "playwright",
+        "status": "running",
+        "healthy": True,
+        "native_cli": {"instance_id": owner.instance_id},
     }
-
-
-class _ExecCalled(BaseException):
-    pass
-
-
-@pytest.mark.parametrize(
-    "native_argv",
-    [
-        [],
-        ["--help"],
-        ["stop"],
-        ["restart"],
-        ["--force-restart", "url"],
-        ["future-command", "--session", "native-session", "--", "--future"],
-        ["js", "'quoted' \"value\"\n$HOME `literal`", "", "ümlaut"],
-    ],
-)
-def test_selector_only_then_exact_native_exec(monkeypatch, native_argv: list[str]) -> None:
-    request = Mock(return_value=_selection())
-    chdir = Mock()
-    execute = Mock(side_effect=_ExecCalled)
+    request = Mock(return_value=status)
+    execute = AsyncMock(return_value="line 1\nline 2\n")
     monkeypatch.setattr(browser_cli, "_api_request", request)
-    monkeypatch.setattr(browser_cli.os, "chdir", chdir)
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
-    monkeypatch.setenv("TERM", "ordinary-term")
-    monkeypatch.setenv("BROWSE_NO_AUTOSTART", "1")
-    monkeypatch.setenv("BROWSE_STATE_FILE", "/wrong/state.json")
-    monkeypatch.setenv("GSTACK_HOME", "/wrong/home")
-    monkeypatch.setenv("CHROMIUM_PROFILE", "/wrong/profile")
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "/wrong/browser")
-    with pytest.raises(_ExecCalled):
-        browser_cli.main(["--session", SESSION_REF, *native_argv])
-    request.assert_called_once_with(
-        "POST",
-        "/api/v1/operations/browser.session.status/call",
-        body={"arguments": {"project_id": 7, "session_ref": SESSION_REF, "response_mode": "raw"}},
-    )
-    chdir.assert_called_once_with("/native/work")
-    executable, argv, env = execute.call_args.args
-    assert executable == "/native/browse"
-    assert argv == [executable, *native_argv]
-    assert env["BROWSE_STATE_FILE"] == "/selected/state.json"
-    assert env["CHROMIUM_PROFILE"] == "/selected/profile"
-    assert env["TERM"] == "selected-term"
-    assert env["HOME"] == os.environ["HOME"]
-    assert not {"BROWSE_NO_AUTOSTART", "GSTACK_HOME", "PLAYWRIGHT_BROWSERS_PATH"} & env.keys()
+    monkeypatch.setattr(browser_cli, "get_settings", lambda: SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(ipc, "request", execute)
+    return request, execute, owner
 
 
 @pytest.mark.parametrize(
     "argv",
     [
         [],
-        ["--help"],
-        ["url"],
         ["--session"],
-        ["--ref", SESSION_REF],
-        ["--session", "bad-ref"],
-        ["--session", "browser-session:project-07:persisted:main"],
-        ["--session", "browser-session:project-7:../wrong:main"],
+        ["tabs", *PREFIX],
+        ["--session", "review"],
+        ["--session", REF.replace("7", "07")],
+        ["--session", REF.replace("_saved", "..")],
+        ["--session", REF + ":another"],
+        ["--session", REF + "\n"],
     ],
 )
-def test_invalid_selector_has_no_request_or_exec(monkeypatch, capsys, argv) -> None:
-    request, execute = Mock(), Mock()
-    monkeypatch.setattr(browser_cli, "_api_request", request)
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
+def test_requires_full_canonical_selector_before_any_request(selection, capsys, argv):
+    request, execute, _ = selection
     assert browser_cli.main(argv) == 2
+    assert "Usage: stackos.browser --session" in capsys.readouterr().err
     request.assert_not_called()
     execute.assert_not_called()
-    assert "stackos.browser --session" in capsys.readouterr().err
+
+
+def test_help_is_local(selection, capsys):
+    request, execute, _ = selection
+    assert browser_cli.main([*PREFIX, "--help"]) == 0
+    assert capsys.readouterr().out.strip() == HELP.strip()
+    request.assert_not_called()
+    execute.assert_not_called()
+
+
+def test_command_pins_one_authorized_instance_and_preserves_argv_cwd(selection, capsys):
+    request, execute, owner = selection
+    argv = ["fill", "@e1", "a b ✓\n--session", "--tab-id", "8"]
+    assert browser_cli.main([*PREFIX, *argv]) == 0
+    assert capsys.readouterr().out == "line 1\nline 2\n"
+    request.assert_called_once_with(
+        "POST",
+        "/api/v1/operations/browser.session.status/call",
+        body={"arguments": {"project_id": 7, "session_ref": REF, "response_mode": "raw"}},
+    )
+    execute.assert_awaited_once_with(owner, "execute", timeout=120, argv=argv, cwd=Path.cwd())
 
 
 @pytest.mark.parametrize(
-    "payload",
+    "bad",
     [
-        None,
-        {},
-        {"data": _selection()},
-        {**_selection(), "project_id": 8},
-        {**_selection(), "native_cli": None},
-        {**_selection(), "native_cli": {"executable": [], "cwd": "/work", "env": {}}},
+        {"session_ref": REF + "-other"},
+        {"project_id": 8},
+        {"profile_ref": "other"},
+        {"provider": "gstack"},
+        {"native_cli": {}},
+        {"native_cli": {"instance_id": "prior"}},
+        {"healthy": False},
+        {"status": "stopped"},
     ],
 )
-def test_invalid_metadata_never_executes(monkeypatch, capsys, payload) -> None:
-    execute = Mock()
-    monkeypatch.setattr(browser_cli, "_api_request", Mock(return_value=payload))
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
-    assert browser_cli.main(["--session", SESSION_REF, "url"]) == 1
-    execute.assert_not_called()
-    assert "session" in capsys.readouterr().err
-
-
-def test_metadata_failure_retains_api_client_exit_without_retry(monkeypatch) -> None:
-    request = Mock(side_effect=typer.Exit(code=7))
-    execute = Mock()
-    monkeypatch.setattr(browser_cli, "_api_request", request)
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
-    assert browser_cli.main(["--session", SESSION_REF, "url"]) == 7
+def test_invalid_or_stale_binding_never_starts_or_follows_another_owner(selection, capsys, bad):
+    request, execute, owner = selection
+    request.return_value.update(bad)
+    assert browser_cli.main([*PREFIX, "tabs"]) == 1
+    result = capsys.readouterr()
+    assert not result.out and owner.token not in result.err and owner.instance_id not in result.err
     request.assert_called_once()
     execute.assert_not_called()
 
 
+def test_lost_response_is_not_replayed_and_daemon_exit_propagates(selection, capsys):
+    request, execute, _ = selection
+    execute.side_effect = ValueError(ipc.UNAVAILABLE)
+    assert browser_cli.main([*PREFIX, "click", "@e1"]) == 1
+    assert ipc.UNAVAILABLE in capsys.readouterr().err
+    request.assert_called_once()
+    execute.assert_awaited_once()
+    request.side_effect = typer.Exit(9)
+    assert browser_cli.main([*PREFIX, "tabs"]) == 9
+    execute.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
-    "env",
+    ("verb", "operations"),
     [
-        {},
-        {"BROWSE_STATE_FILE": "/state"},
-        {"CHROMIUM_PROFILE": "/profile"},
-        {"BROWSE_STATE_FILE": "relative", "CHROMIUM_PROFILE": "/profile"},
-        {"BROWSE_STATE_FILE": "/state", "CHROMIUM_PROFILE": "relative"},
-        {"BROWSE_STATE_FILE": "/state", "CHROMIUM_PROFILE": "/profile", "BROWSE_NO_AUTOSTART": "1"},
+        ("status", ["status"]),
+        ("stop", ["status", "stop"]),
+        ("start", ["status", "start"]),
+        ("restart", ["status", "stop", "start"]),
     ],
 )
-def test_context_cannot_fall_back_to_another_session_or_gate_recovery(monkeypatch, env) -> None:
-    selection = _selection()
-    selection["native_cli"]["env"] = env
-    monkeypatch.setattr(browser_cli, "_api_request", Mock(return_value=selection))
-    monkeypatch.setattr(browser_cli.os, "chdir", Mock())
-    execute = Mock()
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
-    assert browser_cli.main(["--session", SESSION_REF, "restart"]) == 1
+def test_explicit_lifecycle_uses_authenticated_operations_and_preserves_exact_identity(
+    selection, capsys, verb, operations
+):
+    request, execute, owner = selection
+    status = request.return_value
+    stopped = dict(status, status="stopped", healthy=False)
+    request.side_effect = [
+        status if op == "status" else {"data": stopped if op == "stop" else status}
+        for op in operations
+    ]
+    assert browser_cli.main([*PREFIX, verb]) == 0
+    result = capsys.readouterr()
+    assert owner.instance_id not in result.out and owner.token not in result.out
+    assert json.loads(result.out) == {
+        "session_ref": REF,
+        "status": "stopped" if verb == "stop" else "running",
+        "healthy": verb != "stop",
+        "repair": None,
+    }
+    assert request.call_count == len(operations)
+    for call, op in zip(request.call_args_list, operations, strict=True):
+        assert call.args == ("POST", f"/api/v1/operations/browser.session.{op}/call")
+        selector = (
+            {"profile_ref": status["profile_ref"], "session_key": "review"}
+            if op == "start"
+            else {"session_ref": REF}
+        )
+        assert call.kwargs["body"]["arguments"] == {
+            "project_id": 7,
+            "response_mode": "raw",
+            **selector,
+        }
     execute.assert_not_called()
 
 
-def test_exec_failure_is_a_binding_error(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(browser_cli, "_api_request", Mock(return_value=_selection()))
-    monkeypatch.setattr(browser_cli.os, "chdir", Mock(side_effect=FileNotFoundError("missing cwd")))
-    execute = Mock()
-    monkeypatch.setattr(browser_cli.os, "execve", execute)
-    assert browser_cli.main(["--session", SESSION_REF, "url"]) == 1
+def test_restart_requires_confirmed_retirement_and_reports_stale_owners(selection, capsys):
+    request, execute, _ = selection
+    status = request.return_value
+    request.side_effect = [
+        status,
+        {"data": status},
+        dict(status, status="stale", healthy=False, repair="Close normally."),
+    ]
+    assert browser_cli.main([*PREFIX, "restart"]) == 1
+    assert "retirement" in capsys.readouterr().err
+    assert request.call_count == 2
+    assert browser_cli.main([*PREFIX, "stop"]) == 1
+    assert "Close normally." in capsys.readouterr().err
+    assert request.call_count == 3
     execute.assert_not_called()
-    assert "missing cwd" in capsys.readouterr().err
-
-
-def _process_command(tmp_path: Path, native_code: str, native_argv: list[str]) -> list[str]:
-    native = tmp_path / "native browse"
-    native.write_text(f"#!{sys.executable}\n" + native_code, encoding="utf-8")
-    native.chmod(0o755)
-    selection = _selection(str(native), str(tmp_path))
-    # Only metadata is replaced; the real launcher executes the real native process.
-    bootstrap = (
-        "from stackos import browser_cli; "
-        f"browser_cli._api_request = lambda *a, **kw: {selection!r}; "
-        f"raise SystemExit(browser_cli.main({['--session', SESSION_REF, *native_argv]!r}))"
-    )
-    return [sys.executable, "-c", bootstrap]
-
-
-def test_native_binary_streams_argv_cwd_and_nonzero_exit(tmp_path: Path) -> None:
-    argv = ["future-command", "", "--session", "native", "--", "a\nb"]
-    code = (
-        "import os, sys, json\n"
-        "os.write(1, json.dumps([sys.argv[1:], os.getcwd()]).encode() + b'\\n')\n"
-        "os.write(1, sys.stdin.buffer.read())\n"
-        "os.write(2, b'\\xffstderr\\x00\\r\\n')\n"
-        "sys.exit(37)\n"
-    )
-    result = subprocess.run(
-        _process_command(tmp_path, code, argv),
-        input=b"\x00\xffstdin\r\n",
-        capture_output=True,
-        timeout=15,
-    )
-    header, binary = result.stdout.split(b"\n", 1)
-    assert json.loads(header) == [argv, str(tmp_path)]
-    assert binary == b"\x00\xffstdin\r\n"
-    assert result.stderr == b"\xffstderr\x00\r\n"
-    assert result.returncode == 37
-
-
-def test_native_streams_before_exit_and_receives_signal(tmp_path: Path) -> None:
-    code = "import os, signal\nos.write(1, b'ready\\n')\nsignal.pause()\n"
-    with subprocess.Popen(
-        _process_command(tmp_path, code, []), stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    ) as process:
-        try:
-            assert process.stdout is not None
-            assert select.select([process.stdout], [], [], 15)[0], "native stdout was buffered"
-            assert process.stdout.readline() == b"ready\n"
-            process.send_signal(signal.SIGTERM)
-            assert process.wait(timeout=5) == -signal.SIGTERM
-            assert process.stderr is not None
-            assert process.stderr.read() == b""
-        finally:
-            if process.poll() is None:
-                process.kill()
-
-
-def test_native_inherits_terminal_fds(tmp_path: Path) -> None:
-    code = "import os\nos.write(1, repr([os.isatty(i) for i in range(3)]).encode())\n"
-    master, slave = pty.openpty()
-    try:
-        with subprocess.Popen(
-            _process_command(tmp_path, code, []), stdin=slave, stdout=slave, stderr=slave
-        ) as process:
-            assert select.select([master], [], [], 15)[0]
-            assert os.read(master, 4096) == b"[True, True, True]"
-            assert process.wait(timeout=5) == 0
-    finally:
-        os.close(master)
-        os.close(slave)

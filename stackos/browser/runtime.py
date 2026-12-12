@@ -1,46 +1,38 @@
-"""Daemon-owned lifecycle for upstream gstack browser sessions.
-
-StackOS intentionally owns only profile/session custody and the gstack process
-lifecycle. The upstream ``browse`` executable owns every browser command and
-its browser semantics.
-"""
+"""Project-scoped lifecycle of detached, persistent Playwright Chromium sessions."""
 
 from __future__ import annotations
 
 import asyncio
-import inspect
+import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, Protocol
-from urllib.error import URLError
-from urllib.request import urlopen
+from typing import Any, BinaryIO, Literal
 
+from stackos.browser import distribution, ipc
+from stackos.db.model_browser import BROWSER_PROVIDER
 from stackos.repositories.base import ConflictError, ValidationError
 
 _SAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _PROFILE_LOCKS: dict[str, asyncio.Lock] = {}
-_IDENTITY_START_TOLERANCE = timedelta(minutes=2)
-_STOP_POLL_SECONDS = 0.05
-_STOP_TIMEOUT_SECONDS = 5.0
-
-BROWSER_PROVIDER = "gstack"
-# Kept literally so existing persistent profiles are reused in place.
+_STOP_TIMEOUT_SECONDS = 12.0
 BROWSER_PROFILE_DIRNAME = "playwright-chromium"
-GSTACK_RUNTIME_DIRNAME = "browser-runtime"
-GSTACK_RUNTIME_REPAIR = "Run `stackos install` to install the StackOS gstack runtime."
-_PROFILE_OWNER_REPAIR = (
-    "Inspect owner_session_ref. Reuse a healthy, authorized owner in a task-owned tab "
-    "with --tab-id, preserving other tabs, or use a separate profile for a separate session. "
-    "Stop the owner only with authority for that handoff and after its work is quiescent; "
-    "then wait for retirement. A different session key does not isolate the same profile."
+_LEGACY_REPAIR = (
+    "The previous browser is still using this profile. Close the old browser normally "
+    "and let its session finish before retrying. Do not delete profile or lock files."
 )
+_PROFILE_OWNER_REPAIR = (
+    "Reuse the authorized owner with --tab-id, or use a different profile. "
+    "Stop the owner only after an agreed handoff."
+)
+_BUSY_REPAIR = "The profile is busy. Wait for its current session to become available or close."
 
 
 def safe_browser_key(value: str) -> str:
@@ -48,7 +40,7 @@ def safe_browser_key(value: str) -> str:
     clean = _SAFE_KEY_RE.sub("-", value.strip()).strip(".-").lower()
     if not clean:
         raise ValidationError("browser key must contain at least one safe character")
-    return clean[:160]
+    return clean[:160].rstrip(".-")
 
 
 def browser_profile_dir(root: Path, *, project_id: int, profile_key: str) -> Path:
@@ -86,129 +78,15 @@ def _data_dir(data_dir: Path | None) -> Path:
     return Path(get_settings().data_dir)
 
 
-def gstack_runtime_root(data_dir: Path | None = None) -> Path:
-    """Return the packaged or data-dir gstack runtime root, without installing it."""
-    packaged_root = packaged_stackos_root()
-    if packaged_root is not None:
-        return packaged_root / GSTACK_RUNTIME_DIRNAME
-    return _data_dir(data_dir) / GSTACK_RUNTIME_DIRNAME
-
-
-def gstack_executable_path(data_dir: Path | None = None) -> Path | None:
-    path = gstack_runtime_root(data_dir) / "gstack" / "browse" / "dist" / "browse"
-    return path if path.is_file() and os.access(path, os.X_OK) else None
-
-
-def gstack_bun_path(data_dir: Path | None = None) -> Path | None:
-    path = gstack_runtime_root(data_dir) / "bin" / "bun"
-    return path if path.is_file() and os.access(path, os.X_OK) else None
-
-
-def gstack_server_path(data_dir: Path | None = None) -> Path | None:
-    path = gstack_runtime_root(data_dir) / "gstack" / "browse" / "src" / "server.ts"
-    return path if path.is_file() else None
-
-
-def gstack_browser_assets_path(data_dir: Path | None = None) -> Path | None:
-    path = gstack_runtime_root(data_dir) / "browsers"
-    return path if path.is_dir() else None
-
-
-def gstack_manifest_path(data_dir: Path | None = None) -> Path:
-    return gstack_runtime_root(data_dir) / "manifest.json"
-
-
-def gstack_state_file(
-    data_dir: Path,
-    *,
-    project_id: int,
-    profile_key: str,
-    session_key: str,
-) -> Path:
-    """Return deterministic upstream state under daemon-owned storage."""
+def owner_file(data_dir: Path, *, project_id: int, profile_key: str) -> Path:
     return (
         Path(data_dir)
         / "browser-state"
-        / "gstack"
+        / BROWSER_PROVIDER
         / f"project-{project_id}"
         / safe_browser_key(profile_key)
-        / safe_browser_key(session_key)
-        / ".gstack"
-        / "browse.json"
+        / "owner.json"
     )
-
-
-def gstack_session_cwd(state_file: Path) -> Path:
-    """Return gstack's project directory derived from ``BROWSE_STATE_FILE``."""
-    return Path(state_file).parent.parent
-
-
-@dataclass(frozen=True)
-class ProcessIdentity:
-    """Safe process identity used to reject a reused PID."""
-
-    pid: int
-    started_at: datetime
-    command: str
-
-
-class ProcessInspector(Protocol):
-    def inspect(self, pid: int) -> ProcessIdentity | None: ...
-
-
-class SystemProcessInspector:
-    """Read a narrow process identity without shell invocation."""
-
-    def inspect(self, pid: int) -> ProcessIdentity | None:
-        if pid <= 0:
-            return None
-        try:
-            started = subprocess.run(
-                ["ps", "-p", str(pid), "-o", "lstart="],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            command = subprocess.run(
-                ["ps", "-p", str(pid), "-o", "command="],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        except OSError:
-            return None
-        if started.returncode != 0 or command.returncode != 0:
-            return None
-        try:
-            started_at = datetime.strptime(started.stdout.strip(), "%a %b %d %H:%M:%S %Y")
-        except ValueError:
-            return None
-        raw_command = command.stdout.strip()
-        if not raw_command:
-            return None
-        local_zone = datetime.now().astimezone().tzinfo
-        return ProcessIdentity(
-            pid=pid,
-            started_at=started_at.replace(tzinfo=local_zone).astimezone(UTC),
-            command=raw_command,
-        )
-
-
-@dataclass(frozen=True)
-class NativeProcessResult:
-    stdout: bytes
-    stderr: bytes
-    exit_code: int
-
-
-@dataclass(frozen=True)
-class NativeCliContext:
-    executable: str
-    cwd: str
-    env: dict[str, str]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"executable": self.executable, "cwd": self.cwd, "env": dict(self.env)}
 
 
 @dataclass(frozen=True)
@@ -220,6 +98,7 @@ class NativeSessionState:
     healthy: bool
     pid: int | None
     repair: str | None = None
+    instance_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,162 +128,116 @@ class RuntimeStatus:
         }
 
 
-@dataclass(frozen=True)
-class _GstackStateFile:
-    pid: int
-    port: int
-    started_at: datetime
-    server_path: Path
+def _profile_lock(profile_dir: Path) -> asyncio.Lock:
+    return _PROFILE_LOCKS.setdefault(str(profile_dir.resolve()), asyncio.Lock())
 
 
-def _parse_started_at(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
+def _lease(state_file: Path) -> BinaryIO:
+    """The daemon passes this locked descriptor through exec to the detached worker."""
+    path = state_file.with_name("profile.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("invalid browser lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return os.fdopen(fd, "r+b")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
-def _read_state_file(path: Path) -> _GstackStateFile | None:
+def _locked(state_file: Path) -> bool:
+    if not state_file.with_name("profile.lock").exists():
+        return False
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(raw, dict):
-        return None
-    pid, port = raw.get("pid"), raw.get("port")
-    server_path, started_at = raw.get("serverPath"), _parse_started_at(raw.get("startedAt"))
-    if (
-        isinstance(pid, bool)
-        or not isinstance(pid, int)
-        or pid <= 0
-        or isinstance(port, bool)
-        or not isinstance(port, int)
-        or not 1 <= port <= 65535
-        or not isinstance(server_path, str)
-        or not server_path
-        or started_at is None
-    ):
-        return None
-    return _GstackStateFile(
-        pid=pid, port=port, started_at=started_at, server_path=Path(server_path).resolve()
-    )
+        with _lease(state_file):
+            return False
+    except OSError:
+        return True
 
 
-def _manifest_version(data_dir: Path) -> str | None:
+def _alive(pid: object) -> bool:
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
+        return False
     try:
-        raw = json.loads(gstack_manifest_path(data_dir).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(raw, dict):
-        return None
-    for key in ("gstack_version", "version"):
-        value = raw.get(key)
-        if isinstance(value, str) and value:
-            return value
+        # Probe only. Never signal a process on the basis of a saved PID.
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _legacy_owner(root: Path, project: str, key: str) -> str | None:
+    """Old sessions can outlive an upgrade, including a move of the old app."""
+    folder = root / "browser-state" / "gstack" / project / key
+    for marker in folder.glob("*/.gstack/browse.json"):
+        try:
+            data = json.loads(marker.read_bytes())
+        except (ValueError, OSError):
+            continue
+        if isinstance(data, dict) and _alive(data.get("pid")):
+            return f"browser-session:{project}:{key}:{marker.parents[1].name}"
     return None
 
 
-def _runtime_paths_ready(data_dir: Path) -> bool:
-    # install owns the immutable distribution contract, including the pinned
-    # manifest and upstream-selected Chromium marker/executable. Import lazily:
-    # install imports this module for path helpers during its own initialization.
-    from stackos.install import verify_gstack_runtime
-
-    verified, _reason = verify_gstack_runtime(data_dir=data_dir)
-    return verified
-
-
-def _profile_lock(profile_dir: Path) -> asyncio.Lock:
-    key = str(profile_dir.resolve())
-    lock = _PROFILE_LOCKS.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        _PROFILE_LOCKS[key] = lock
-    return lock
+def _chromium_busy(profile_dir: Path) -> bool:
+    # Chromium itself may outlive a crashed worker, including a legacy owner.
+    lock = profile_dir / "SingletonLock"
+    try:
+        return _alive(int(os.readlink(lock).rsplit("-", 1)[-1]))
+    except (OSError, ValueError):
+        return os.path.lexists(lock)
 
 
-async def _default_health_probe(port: int) -> bool:
-    def _probe() -> bool:
-        try:
-            with urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
-                if response.status != 200:
-                    return False
-                body = json.loads(response.read().decode("utf-8"))
-        except (OSError, URLError, UnicodeDecodeError, json.JSONDecodeError):
-            return False
-        return isinstance(body, dict) and body.get("status") == "healthy"
-
-    return await asyncio.to_thread(_probe)
-
-
-def native_process_env(context_env: Mapping[str, str]) -> dict[str, str]:
-    """Bind a native child to one selected StackOS browser context.
-
-    Ordinary process context such as ``HOME`` and ``TMPDIR`` remains available,
-    but upstream controls cannot select another server, profile, proxy, or
-    browser installation ahead of the deterministic selected context.
-    """
-    child_env = os.environ.copy()
-    for key in tuple(child_env):
-        if key.startswith(("BROWSE_", "GSTACK_", "CHROMIUM_", "PLAYWRIGHT_")):
-            child_env.pop(key)
-    child_env.update(context_env)
-    return child_env
-
-
-async def _default_command_runner(
-    executable: Path, argv: list[str], cwd: Path, env: dict[str, str], stdin: bytes
-) -> NativeProcessResult:
-    process = await asyncio.create_subprocess_exec(
-        str(executable),
-        *argv,
-        cwd=str(cwd),
-        env=native_process_env(env),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+def _launch(data_dir: Path, session_ref: str, lease: BinaryIO) -> subprocess.Popen[bytes]:
+    # Keep native browser controls, daemon credentials and inherited Node overrides out.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in {"HOME", "TMPDIR", "PATH", "LANG", "USER", "LOGNAME", "DISPLAY", "XDG_RUNTIME_DIR"}
+        or k.startswith("LC_")
+    }
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "stackos.browser.worker",
+            str(data_dir.resolve()),
+            session_ref,
+            str(lease.fileno()),
+        ],
+        pass_fds=(lease.fileno(),),
+        start_new_session=True,
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
-    stdout, stderr = await process.communicate(stdin)
-    return NativeProcessResult(stdout=stdout, stderr=stderr, exit_code=int(process.returncode or 0))
-
-
-HealthProbe = Callable[[int], bool | Awaitable[bool]]
-CommandRunner = Callable[
-    [Path, list[str], Path, dict[str, str], bytes], Awaitable[NativeProcessResult]
-]
+    # A daemon restart must never terminate the worker. Reap it while still its parent.
+    threading.Thread(target=process.wait, daemon=True).start()
+    return process
 
 
 class BrowserRuntime:
-    """Inspect and manage gstack state without interpreting browser commands."""
-
-    def __init__(
-        self,
-        *,
-        data_dir: Path | None = None,
-        process_inspector: ProcessInspector | None = None,
-        health_probe: HealthProbe | None = None,
-        command_runner: CommandRunner | None = None,
-        stop_timeout_seconds: float = _STOP_TIMEOUT_SECONDS,
-    ) -> None:
-        self._data_dir = Path(data_dir) if data_dir is not None else None
-        self._process_inspector = process_inspector or SystemProcessInspector()
-        self._health_probe = health_probe or _default_health_probe
-        self._command_runner = command_runner or _default_command_runner
-        self._stop_timeout_seconds = stop_timeout_seconds
+    def __init__(self, *, data_dir: Path | None = None) -> None:
+        self._data_dir = data_dir
 
     def status(self, *, data_dir: Path | None = None) -> RuntimeStatus:
-        root = self._resolve_data_dir(data_dir)
-        ready = _runtime_paths_ready(root)
+        installed = distribution.driver_ready()
+        ready, reason = distribution.verify_browser_runtime(
+            data_dir=_data_dir(data_dir or self._data_dir)
+        )
         return RuntimeStatus(
             provider=BROWSER_PROVIDER,
-            package_installed=ready,
-            package_version=_manifest_version(root),
-            browser_downloaded=gstack_browser_assets_path(root) is not None,
+            package_installed=installed,
+            package_version=distribution.PLAYWRIGHT_VERSION if installed else None,
+            browser_downloaded=ready,
             live_session_refs=[],
-            repair=None if ready else GSTACK_RUNTIME_REPAIR,
+            repair=None if ready else f"{reason} {distribution.BROWSER_RUNTIME_REPAIR}",
         )
 
     async def inspect_session(
@@ -414,82 +247,34 @@ class BrowserRuntime:
         profile_ref: str,
         profile_dir: Path,
         state_file: Path,
-        data_dir: Path | None = None,
+        data_dir: Path,
     ) -> NativeSessionState:
-        root = self._resolve_data_dir(data_dir)
-        state = _read_state_file(state_file)
-        if state is None:
-            return self._stale(session_ref, profile_ref, "gstack state is missing or invalid")
-        identity = self._process_inspector.inspect(state.pid)
-        if not self._matches_owned_identity(identity, state, root):
-            return self._stale(
-                session_ref, profile_ref, "gstack state no longer owns a matching process"
-            )
-        healthy = await self._is_healthy(state.port)
-        return NativeSessionState(
-            session_ref=session_ref,
-            profile_ref=profile_ref,
-            status="running" if healthy else "failed",
-            owned=True,
-            healthy=healthy,
-            pid=state.pid,
-            repair=None
-            if healthy
-            else (
-                "The owned gstack server is busy or unavailable; do not start another "
-                "session for this profile."
-            ),
-        )
-
-    async def session_context(
-        self,
-        *,
-        session_ref: str,
-        profile_ref: str,
-        profile_dir: Path,
-        state_file: Path,
-        data_dir: Path | None = None,
-        observed: NativeSessionState | None = None,
-    ) -> NativeCliContext:
-        """Return the selected native context without interpreting upstream argv.
-
-        A stored stopped or unhealthy session still needs a native handoff for
-        upstream control commands. StackOS only fences a distinct alive owner
-        of the same persistent profile; upstream decides every command's
-        semantics after the handoff.
-        """
-        root = self._resolve_data_dir(data_dir)
-        async with _profile_lock(profile_dir):
-            current = observed or await self.inspect_session(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
-            )
-            if not current.owned:
-                owner = await self._other_profile_owner(
-                    session_ref=session_ref,
-                    profile_ref=profile_ref,
-                    profile_dir=profile_dir,
-                    state_file=state_file,
-                    data_dir=root,
-                )
-                if owner is not None:
-                    raise ConflictError(
-                        "another gstack session owns this persistent profile",
-                        data={
-                            "owner_session_ref": owner.session_ref,
-                            "owner_healthy": owner.healthy,
-                            "repair": _PROFILE_OWNER_REPAIR,
-                        },
+        owner = ipc.read_owner(state_file)
+        if _locked(state_file):
+            if owner and owner.session_ref == session_ref and _alive(owner.pid):
+                try:
+                    await ipc.request(owner, "health", timeout=1.5)
+                except ValueError:
+                    return NativeSessionState(
+                        session_ref, profile_ref, "failed", True, False, owner.pid, _BUSY_REPAIR
                     )
-            self._require_runtime(root)
-            return self._native_context(
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
-            )
+                return NativeSessionState(
+                    session_ref,
+                    profile_ref,
+                    "running",
+                    True,
+                    True,
+                    owner.pid,
+                    instance_id=owner.instance_id,
+                )
+            repair = _PROFILE_OWNER_REPAIR
+        elif _legacy_owner(data_dir, profile_dir.parent.name, profile_dir.name) or _chromium_busy(
+            profile_dir
+        ):
+            repair = _LEGACY_REPAIR
+        else:
+            repair = "Use browser.session.start to reopen this saved profile."
+        return NativeSessionState(session_ref, profile_ref, "stale", False, False, None, repair)
 
     async def start_session(
         self,
@@ -498,79 +283,78 @@ class BrowserRuntime:
         profile_ref: str,
         profile_dir: Path,
         state_file: Path,
-        data_dir: Path | None = None,
+        data_dir: Path,
         admit: Callable[[], None] | None = None,
     ) -> NativeSessionState:
-        root = self._resolve_data_dir(data_dir)
         async with _profile_lock(profile_dir):
-            current = await self.inspect_session(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
-            )
-            if current.owned:
-                if current.healthy:
-                    return current
+            if _locked(state_file):
+                owner = ipc.read_owner(state_file)
+                if owner and owner.session_ref.rpartition(":")[0] == session_ref.rpartition(":")[0]:
+                    observed = await self.inspect_session(
+                        session_ref=owner.session_ref,
+                        profile_ref=profile_ref,
+                        profile_dir=profile_dir,
+                        state_file=state_file,
+                        data_dir=data_dir,
+                    )
+                    if owner.session_ref == session_ref and observed.healthy:
+                        return observed
+                    raise ConflictError(
+                        "A browser session already owns this profile",
+                        data={
+                            "owner_session_ref": owner.session_ref,
+                            "owner_healthy": observed.healthy,
+                            "repair": _PROFILE_OWNER_REPAIR if observed.healthy else _BUSY_REPAIR,
+                        },
+                    )
+                raise ConflictError(_BUSY_REPAIR)
+            legacy = _legacy_owner(data_dir, profile_dir.parent.name, profile_dir.name)
+            if legacy or _chromium_busy(profile_dir):
                 raise ConflictError(
-                    "the selected gstack session still owns this profile but is unavailable",
-                    data={"session_ref": session_ref, "repair": current.repair},
+                    _LEGACY_REPAIR, data={"owner_session_ref": legacy, "repair": _LEGACY_REPAIR}
                 )
-            owner = await self._other_profile_owner(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
-            )
-            if owner is not None:
-                raise ConflictError(
-                    "another gstack session owns this persistent profile",
-                    data={
-                        "owner_session_ref": owner.session_ref,
-                        "owner_healthy": owner.healthy,
-                        "repair": _PROFILE_OWNER_REPAIR,
-                    },
-                )
-            if admit is not None:
-                admit()
-            self._require_runtime(root)
-            self._prepare_owned_paths(profile_dir=profile_dir, state_file=state_file)
-            process = await self._command_runner(
-                self._require_executable(root),
-                ["status"],
-                gstack_session_cwd(state_file),
-                self._native_env(
-                    profile_dir=profile_dir,
-                    state_file=state_file,
-                    data_dir=root,
-                    include_no_autostart=False,
-                ),
-                b"",
-            )
-            if process.exit_code != 0:
+            ready = self.status(data_dir=data_dir)
+            if not ready.browser_downloaded:
                 raise ValidationError(
-                    "gstack did not start a usable browser session",
-                    data={
-                        "provider": BROWSER_PROVIDER,
-                        "exit_code": process.exit_code,
-                        "repair": GSTACK_RUNTIME_REPAIR,
-                    },
+                    "Chromium is unavailable",
+                    data={"provider": BROWSER_PROVIDER, "repair": ready.repair},
                 )
-            started = await self.inspect_session(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
+            try:
+                for path in (profile_dir, state_file.parent):
+                    if path.resolve() != data_dir.resolve() / path.relative_to(data_dir):
+                        raise ValidationError("Browser profile paths must stay in managed storage")
+                    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    path.chmod(0o700)
+                with _lease(state_file) as lease:
+                    if admit:
+                        admit()
+                    process = _launch(data_dir, session_ref, lease)
+            except BlockingIOError as exc:
+                raise ConflictError(_BUSY_REPAIR) from exc
+            except OSError as exc:
+                raise ValidationError("Cannot launch the local Playwright worker") from exc
+            deadline = asyncio.get_running_loop().time() + 24
+            while process.poll() is None and asyncio.get_running_loop().time() < deadline:
+                owner = ipc.read_owner(state_file)
+                if owner and owner.pid == process.pid and owner.session_ref == session_ref:
+                    observed = await self.inspect_session(
+                        session_ref=session_ref,
+                        profile_ref=profile_ref,
+                        profile_dir=profile_dir,
+                        state_file=state_file,
+                        data_dir=data_dir,
+                    )
+                    if observed.healthy:
+                        return observed
+                    break
+                await asyncio.sleep(0.05)
+            raise ValidationError(
+                "Playwright did not open a healthy visible Chromium session",
+                data={
+                    "repair": "Check browser.session.status and browser.runtime.status. "
+                    "Close any prior browser using this profile normally."
+                },
             )
-            if not started.owned or not started.healthy:
-                raise ValidationError(
-                    "gstack start completed without a healthy owned session",
-                    data={"session_ref": session_ref, "repair": started.repair},
-                )
-            return started
 
     async def stop_session(
         self,
@@ -579,232 +363,61 @@ class BrowserRuntime:
         profile_ref: str,
         profile_dir: Path,
         state_file: Path,
-        data_dir: Path | None = None,
+        data_dir: Path,
     ) -> NativeSessionState:
-        root = self._resolve_data_dir(data_dir)
         async with _profile_lock(profile_dir):
-            before = _read_state_file(state_file)
-            current = await self.inspect_session(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=root,
-            )
-            if not current.owned or before is None:
-                return NativeSessionState(
-                    session_ref=session_ref,
-                    profile_ref=profile_ref,
-                    status="stale",
-                    owned=False,
-                    healthy=False,
-                    pid=None,
-                    repair="gstack session was already retired or could not be verified",
-                )
-            self._require_runtime(root)
-            result = await self._command_runner(
-                self._require_executable(root),
-                ["stop"],
-                gstack_session_cwd(state_file),
-                self._native_env(
-                    profile_dir=profile_dir,
-                    state_file=state_file,
-                    data_dir=root,
-                    include_no_autostart=False,
-                ),
-                b"",
-            )
-            if result.exit_code != 0:
-                raise ValidationError(
-                    "gstack stop command failed",
-                    data={"session_ref": session_ref, "exit_code": result.exit_code},
-                )
-            deadline = asyncio.get_running_loop().time() + self._stop_timeout_seconds
-            while True:
-                if self._state_retired(state_file, before) and not self._identity_is_alive(
-                    before, root
-                ):
+            owner = ipc.read_owner(state_file)
+            if not _locked(state_file) or not owner or owner.session_ref != session_ref:
+                if _legacy_owner(data_dir, profile_dir.parent.name, profile_dir.name):
+                    raise ConflictError(_LEGACY_REPAIR)
+                return NativeSessionState(session_ref, profile_ref, "stale", False, False, None)
+            try:
+                await ipc.request(owner, "stop", timeout=8)
+            except ValueError as exc:
+                raise ConflictError(_BUSY_REPAIR) from exc
+            deadline = asyncio.get_running_loop().time() + _STOP_TIMEOUT_SECONDS
+            while asyncio.get_running_loop().time() < deadline:
+                if not _alive(owner.pid) and ipc.read_owner(state_file) != owner:
                     return NativeSessionState(
-                        session_ref=session_ref,
-                        profile_ref=profile_ref,
-                        status="stopped",
-                        owned=False,
-                        healthy=False,
-                        pid=None,
+                        session_ref, profile_ref, "stopped", False, False, None
                     )
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise ValidationError(
-                        "gstack acknowledged stop but the owned process has not retired",
-                        data={
-                            "session_ref": session_ref,
-                            "pid": before.pid,
-                            "repair": (
-                                "Wait for the owned gstack process and state to retire; StackOS "
-                                "will not kill it or clear profile locks."
-                            ),
-                        },
-                    )
-                await asyncio.sleep(_STOP_POLL_SECONDS)
+                await asyncio.sleep(0.05)
+            raise ConflictError("Browser shutdown incomplete. Wait for the owner to retire.")
 
     def project_busy(self, *, project_id: int, data_dir: Path) -> bool:
-        """Include launches/stops awaiting native I/O, before state-file publication."""
-        root = (
-            data_dir / "browser-profiles" / BROWSER_PROFILE_DIRNAME / f"project-{project_id}"
-        ).resolve()
-        return any(
-            lock.locked() and Path(key).is_relative_to(root) for key, lock in _PROFILE_LOCKS.items()
+        project = f"project-{project_id}"
+        profiles = data_dir / "browser-profiles" / BROWSER_PROFILE_DIRNAME / project
+        if any(
+            lock.locked() and Path(key).parent == profiles.resolve()
+            for key, lock in _PROFILE_LOCKS.items()
+        ):
+            return True
+        current = data_dir / "browser-state" / BROWSER_PROVIDER / project
+        legacy = data_dir / "browser-state" / "gstack" / project
+        return (
+            any(_locked(path / "owner.json") for path in current.glob("*"))
+            or any(_legacy_owner(data_dir, project, path.name) for path in legacy.glob("*"))
+            or any(_chromium_busy(path) for path in profiles.glob("*"))
         )
 
     async def discover_sessions(
         self, *, project_id: int, data_dir: Path | None = None
     ) -> dict[str, NativeSessionState]:
-        """Inspect deterministic StackOS state only; ambient gstack is never adopted."""
-        root = self._resolve_data_dir(data_dir)
-        project_root = root / "browser-state" / "gstack" / f"project-{project_id}"
-        if not project_root.is_dir():
-            return {}
+        root = _data_dir(data_dir or self._data_dir)
+        project = f"project-{project_id}"
         found: dict[str, NativeSessionState] = {}
-        for state_file in project_root.glob("*/*/.gstack/browse.json"):
-            profile_key = safe_browser_key(state_file.parents[2].name)
-            session_key = safe_browser_key(state_file.parents[1].name)
-            profile_ref = f"browser-profile:project-{project_id}:{profile_key}"
-            session_ref = f"browser-session:project-{project_id}:{profile_key}:{session_key}"
-            found[session_ref] = await self.inspect_session(
-                session_ref=session_ref,
-                profile_ref=profile_ref,
-                profile_dir=browser_profile_dir(
-                    root, project_id=project_id, profile_key=profile_key
-                ),
-                state_file=state_file,
-                data_dir=root,
-            )
+        for path in (root / "browser-state" / BROWSER_PROVIDER / project).glob("*/owner.json"):
+            owner = ipc.read_owner(path)
+            key = path.parent.name
+            if owner and owner.session_ref.startswith(f"browser-session:{project}:{key}:"):
+                found[owner.session_ref] = await self.inspect_session(
+                    session_ref=owner.session_ref,
+                    profile_ref=f"browser-profile:{project}:{key}",
+                    state_file=path,
+                    data_dir=root,
+                    profile_dir=browser_profile_dir(root, project_id=project_id, profile_key=key),
+                )
         return found
-
-    def _resolve_data_dir(self, data_dir: Path | None) -> Path:
-        return Path(data_dir) if data_dir is not None else _data_dir(self._data_dir)
-
-    def _require_runtime(self, data_dir: Path) -> None:
-        if not _runtime_paths_ready(data_dir):
-            raise ValidationError(
-                "StackOS gstack runtime is not installed",
-                data={"provider": BROWSER_PROVIDER, "repair": GSTACK_RUNTIME_REPAIR},
-            )
-
-    def _require_executable(self, data_dir: Path) -> Path:
-        executable = gstack_executable_path(data_dir)
-        if executable is None:
-            self._require_runtime(data_dir)
-            raise AssertionError("gstack runtime readiness did not provide an executable")
-        return executable
-
-    async def _is_healthy(self, port: int) -> bool:
-        result = self._health_probe(port)
-        return bool(await result) if inspect.isawaitable(result) else bool(result)
-
-    def _matches_owned_identity(
-        self, identity: ProcessIdentity | None, state: _GstackStateFile, data_dir: Path
-    ) -> bool:
-        expected_server = gstack_server_path(data_dir)
-        if identity is None or expected_server is None:
-            return False
-        if (
-            state.server_path != expected_server.resolve()
-            or str(expected_server.resolve()) not in identity.command
-        ):
-            return False
-        offset = state.started_at - identity.started_at.astimezone(UTC)
-        return timedelta(seconds=-5) <= offset <= _IDENTITY_START_TOLERANCE
-
-    def _identity_is_alive(self, state: _GstackStateFile, data_dir: Path) -> bool:
-        return self._matches_owned_identity(
-            self._process_inspector.inspect(state.pid), state, data_dir
-        )
-
-    async def _other_profile_owner(
-        self,
-        *,
-        session_ref: str,
-        profile_ref: str,
-        profile_dir: Path,
-        state_file: Path,
-        data_dir: Path,
-    ) -> NativeSessionState | None:
-        profile_state_root = state_file.parents[2]
-        if not profile_state_root.is_dir():
-            return None
-        prefix, _separator, _session_key = session_ref.rpartition(":")
-        for candidate in profile_state_root.glob("*/.gstack/browse.json"):
-            if candidate == state_file:
-                continue
-            owner = await self.inspect_session(
-                session_ref=f"{prefix}:{safe_browser_key(candidate.parents[1].name)}",
-                profile_ref=profile_ref,
-                profile_dir=profile_dir,
-                state_file=candidate,
-                data_dir=data_dir,
-            )
-            if owner.owned:
-                return owner
-        return None
-
-    def _native_context(
-        self, *, profile_dir: Path, state_file: Path, data_dir: Path
-    ) -> NativeCliContext:
-        return NativeCliContext(
-            executable=str(self._require_executable(data_dir)),
-            cwd=str(gstack_session_cwd(state_file)),
-            env=self._native_env(
-                profile_dir=profile_dir,
-                state_file=state_file,
-                data_dir=data_dir,
-                include_no_autostart=False,
-            ),
-        )
-
-    def _native_env(
-        self, *, profile_dir: Path, state_file: Path, data_dir: Path, include_no_autostart: bool
-    ) -> dict[str, str]:
-        root = gstack_runtime_root(data_dir)
-        env = {
-            "BROWSE_STATE_FILE": str(state_file),
-            "CHROMIUM_PROFILE": str(profile_dir),
-            "BROWSE_HEADED": "1",
-            "BROWSE_PARENT_PID": "0",
-            "GSTACK_HOME": str(gstack_session_cwd(state_file) / "gstack-home"),
-            "PLAYWRIGHT_BROWSERS_PATH": str(root / "browsers"),
-            "PATH": os.pathsep.join([str(root / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
-        }
-        if include_no_autostart:
-            env["BROWSE_NO_AUTOSTART"] = "1"
-        return env
-
-    @staticmethod
-    def _prepare_owned_paths(*, profile_dir: Path, state_file: Path) -> None:
-        for path in (profile_dir, gstack_session_cwd(state_file), state_file.parent):
-            path.mkdir(parents=True, exist_ok=True)
-            os.chmod(path, 0o700)
-
-    def _state_retired(self, state_file: Path, before: _GstackStateFile) -> bool:
-        current = _read_state_file(state_file)
-        if current is None:
-            return True
-        return not (
-            current.pid == before.pid
-            and current.started_at == before.started_at
-            and current.server_path == before.server_path
-        )
-
-    @staticmethod
-    def _stale(session_ref: str, profile_ref: str, repair: str) -> NativeSessionState:
-        return NativeSessionState(
-            session_ref=session_ref,
-            profile_ref=profile_ref,
-            status="stale",
-            owned=False,
-            healthy=False,
-            pid=None,
-            repair=repair,
-        )
 
 
 _RUNTIME = BrowserRuntime()
@@ -812,30 +425,3 @@ _RUNTIME = BrowserRuntime()
 
 def get_browser_runtime() -> BrowserRuntime:
     return _RUNTIME
-
-
-__all__ = [
-    "BROWSER_PROFILE_DIRNAME",
-    "BROWSER_PROVIDER",
-    "GSTACK_RUNTIME_DIRNAME",
-    "GSTACK_RUNTIME_REPAIR",
-    "BrowserRuntime",
-    "NativeCliContext",
-    "NativeProcessResult",
-    "NativeSessionState",
-    "ProcessIdentity",
-    "RuntimeStatus",
-    "browser_profile_dir",
-    "get_browser_runtime",
-    "gstack_browser_assets_path",
-    "gstack_bun_path",
-    "gstack_executable_path",
-    "gstack_manifest_path",
-    "gstack_runtime_root",
-    "gstack_server_path",
-    "gstack_session_cwd",
-    "gstack_state_file",
-    "native_process_env",
-    "packaged_stackos_root",
-    "safe_browser_key",
-]
