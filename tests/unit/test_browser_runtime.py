@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
+import sys
 import tempfile
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -43,6 +45,25 @@ def _owner(directory: str = "stackos-browser-test") -> ipc.WorkerState:
 def prepared(monkeypatch):
     monkeypatch.setattr(distribution, "driver_ready", lambda: True)
     monkeypatch.setattr(distribution, "verify_browser_runtime", lambda **kw: (True, "ok"))
+
+
+def test_worker_bootstrap_never_imports_the_daemon_database():
+    # A fresh interpreter exercises the detached process's actual imports. An
+    # invalid lease stops it before it can launch a browser or touch a profile.
+    probe = """
+import asyncio, errno, sys
+from pathlib import Path
+from stackos.browser.worker import run
+try:
+    asyncio.run(run(Path.cwd(), "browser-session:project-4:saved:main", -1))
+except OSError as exc:
+    assert exc.errno == errno.EBADF, exc
+else:
+    raise AssertionError("invalid lease accepted")
+for module in ("sqlmodel", "sqlalchemy", "stackos.db", "stackos.repositories", "stackos.cli"):
+    assert module not in sys.modules, module
+"""
+    subprocess.run([sys.executable, "-B", "-c", probe], check=True, timeout=30)
 
 
 async def test_runtime_status_and_start_reject_incomplete_browser_payload(tmp_path, monkeypatch):

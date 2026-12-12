@@ -6,14 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from stackos.browser.runtime import (
-    NativeSessionState,
     browser_profile_dir,
     get_browser_runtime,
     owner_file,
     safe_browser_key,
 )
 from stackos.config import get_settings
-from stackos.db.models import BrowserProfile, BrowserSession
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
@@ -60,13 +58,12 @@ def _native_session_args(
 
 async def _inspect_project_sessions(
     repo: BrowserRepository, ctx: MCPContext, project_id: int
-) -> list[tuple[BrowserSession, BrowserProfile, NativeSessionState]]:
+) -> tuple[list[BrowserSessionOut], list[str]]:
     # Keep the rows from this inventory. Reconciliation updates them in the same
     # session. Sessions created during native inspection belong to the next list.
     observed = []
     runtime = get_browser_runtime()
-    for item in repo.list_sessions(project_id=project_id).items:
-        row, profile = repo.get_session(project_id=project_id, session_ref=item.session_ref)
+    for row, profile in repo.session_rows(project_id=project_id):
         state = await runtime.inspect_session(
             **_native_session_args(
                 ctx=ctx,
@@ -77,18 +74,16 @@ async def _inspect_project_sessions(
             )
         )
         observed.append((row, profile, state))
-    repo.reconcile_sessions(
-        project_id=project_id, states={row.session_ref: state for row, _, state in observed}
-    )
-    return observed
+    items = repo.reconcile_sessions(project_id=project_id, observed=observed)
+    return items, [state.session_ref for _, _, state in observed if state.owned]
 
 
 async def _browser_runtime_status(
     inp: BrowserRuntimeStatusInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> BrowserRuntimeStatusOut:
-    observed = []
+    live_refs: list[str] = []
     if inp.project_id is not None:
-        observed = await _inspect_project_sessions(
+        _, live_refs = await _inspect_project_sessions(
             BrowserRepository(ctx.session), ctx, inp.project_id
         )
     status = (
@@ -96,7 +91,7 @@ async def _browser_runtime_status(
         .status(data_dir=Path(_settings(ctx).data_dir))
         .to_dict(project_id=inp.project_id)
     )
-    status["live_session_refs"] = [state.session_ref for _, _, state in observed if state.owned]
+    status["live_session_refs"] = live_refs
     return BrowserRuntimeStatusOut.model_validate(status)
 
 
@@ -192,9 +187,9 @@ async def _browser_session_stop(
             profile_key=profile.profile_key,
         )
     )
-    repo.reconcile_sessions(project_id=inp.project_id, states={row.session_ref: state})
+    (result,) = repo.reconcile_sessions(project_id=inp.project_id, observed=[(row, profile, state)])
     return WriteEnvelope(
-        data=repo.session_out(row, profile, state=state),
+        data=result,
         run_id=ctx.run_id,
         project_id=inp.project_id,
     )
@@ -204,11 +199,8 @@ async def _browser_session_list(
     inp: BrowserSessionListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[BrowserSessionOut]:
     repo = BrowserRepository(ctx.session)
-    observed = await _inspect_project_sessions(repo, ctx, inp.project_id)
-    return Page(
-        items=[repo.session_out(row, profile, state=state) for row, profile, state in observed],
-        total_estimate=len(observed),
-    )
+    items, _ = await _inspect_project_sessions(repo, ctx, inp.project_id)
+    return Page(items=items, total_estimate=len(items))
 
 
 async def _browser_session_status(
@@ -225,13 +217,10 @@ async def _browser_session_status(
         profile_key=profile.profile_key,
     )
     state = await runtime.inspect_session(**native_args)
-    repo.reconcile_sessions(project_id=inp.project_id, states={row.session_ref: state})
-    return repo.session_out(
-        row,
-        profile,
-        state=state,
-        include_native_cli=True,
+    (result,) = repo.reconcile_sessions(
+        project_id=inp.project_id, observed=[(row, profile, state)], include_native_cli=True
     )
+    return result
 
 
 def operation_specs():

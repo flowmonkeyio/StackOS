@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, col, select
 
-from stackos.browser.runtime import BROWSER_PROVIDER, NativeSessionState
+from stackos.browser.identity import BROWSER_PROVIDER, project_id_from_session_ref
+from stackos.browser.runtime import NativeSessionState
 from stackos.db.models import BrowserProfile, BrowserSession
 from stackos.repositories.base import Envelope, NotFoundError, Page, ValidationError
 
@@ -23,12 +22,6 @@ def _required_id(value: int | None) -> int:
     if value is None:
         raise RuntimeError("expected persisted row id")
     return int(value)
-
-
-_CANONICAL_BROWSER_KEY = r"[a-z0-9_](?:[a-z0-9_.-]{0,158}[a-z0-9_])?"
-_SESSION_REF_RE = re.compile(
-    rf"^browser-session:project-([1-9][0-9]*):({_CANONICAL_BROWSER_KEY}):({_CANONICAL_BROWSER_KEY})$"
-)
 
 
 class BrowserRuntimeStatusOut(BaseModel):
@@ -102,11 +95,10 @@ class BrowserRepository:
 
     @staticmethod
     def project_id_from_session_ref(session_ref: str) -> int:
-        """Read project scope from one exact, canonical session reference."""
-        match = _SESSION_REF_RE.fullmatch(session_ref)
-        if match is None:
-            raise ValidationError("browser session_ref must be a canonical full session reference")
-        return int(match.group(1))
+        try:
+            return project_id_from_session_ref(session_ref)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
 
     def create_profile(
         self,
@@ -227,9 +219,10 @@ class BrowserRepository:
         self._s.refresh(row)
         return Envelope(data=self._session_out(row, profile), project_id=project_id)
 
-    def list_sessions(self, *, project_id: int) -> Page[BrowserSessionOut]:
+    def session_rows(self, *, project_id: int) -> list[tuple[BrowserSession, BrowserProfile]]:
+        """Take one ordered inventory for native inspection and reconciliation."""
         self.require_project(project_id)
-        rows = list(
+        return list(
             self._s.exec(
                 select(BrowserSession, BrowserProfile)
                 .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
@@ -240,32 +233,30 @@ class BrowserRepository:
                 .order_by(col(BrowserSession.id).asc())
             ).all()
         )
-        return Page(
-            items=[self._session_out(session, profile) for session, profile in rows],
-            total_estimate=len(rows),
-        )
 
     def reconcile_sessions(
-        self, *, project_id: int, states: Mapping[str, NativeSessionState]
-    ) -> list[str]:
-        """Persist observed lifecycle state without treating health failure as retirement."""
+        self,
+        *,
+        project_id: int,
+        observed: list[tuple[BrowserSession, BrowserProfile, NativeSessionState]],
+        include_native_cli: bool = False,
+    ) -> list[BrowserSessionOut]:
+        """Reconcile only the rows inspected, then commit once for the batch."""
+        # Native probes may yield to cleanup. Recheck the project after the await.
         self.require_project(project_id)
-        rows = list(
-            self._s.exec(
-                select(BrowserSession, BrowserProfile)
-                .join(BrowserProfile, col(BrowserSession.profile_id) == col(BrowserProfile.id))
-                .where(
-                    col(BrowserSession.project_id) == project_id,
-                    col(BrowserProfile.project_id) == project_id,
-                )
-            ).all()
-        )
-        changed: list[str] = []
+        for row, profile, state in observed:
+            if (
+                row.project_id != project_id
+                or profile.project_id != project_id
+                or row.profile_id != profile.id
+                or state.session_ref != row.session_ref
+                or state.profile_ref != profile.profile_ref
+            ):
+                raise ValidationError("Browser observation does not match the selected session")
+
+        changed = False
         now = _utcnow()
-        for row, profile in rows:
-            state = states.get(row.session_ref)
-            if state is None:
-                continue
+        for row, profile, state in observed:
             next_status = row.status
             ended_at: datetime | object | None = row.ended_at
             if state.owned:
@@ -288,10 +279,16 @@ class BrowserRepository:
                 row.ended_at = ended_at if isinstance(ended_at, datetime) else None
                 row.updated_at = now
                 self._s.add(row)
-                changed.append(row.session_ref)
+                changed = True
+        # Commit expires ORM rows. Build the response first to avoid reloading
+        # every session and profile when even one worker has changed state.
+        results = [
+            self._session_out(row, profile, state=state, include_native_cli=include_native_cli)
+            for row, profile, state in observed
+        ]
         if changed:
             self._s.commit()
-        return changed
+        return results
 
     def get_session(
         self, *, project_id: int, session_ref: str

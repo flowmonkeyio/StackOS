@@ -6,7 +6,6 @@ import asyncio
 import fcntl
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -17,14 +16,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
-from stackos.browser import distribution, ipc
-from stackos.db.model_browser import BROWSER_PROVIDER
+from stackos.browser import distribution, identity, ipc
+from stackos.browser.identity import (
+    BROWSER_PROFILE_DIRNAME,
+    BROWSER_PROVIDER,
+    browser_profile_dir,
+)
+from stackos.browser.identity import owner_file as owner_file
 from stackos.repositories.base import ConflictError, ValidationError
 
-_SAFE_KEY_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 _PROFILE_LOCKS: dict[str, asyncio.Lock] = {}
 _STOP_TIMEOUT_SECONDS = 12.0
-BROWSER_PROFILE_DIRNAME = "playwright-chromium"
 _LEGACY_REPAIR = (
     "The previous browser is still using this profile. Close the old browser normally "
     "and let its session finish before retrying. Do not delete profile or lock files."
@@ -37,22 +39,10 @@ _BUSY_REPAIR = "The profile is busy. Wait for its current session to become avai
 
 
 def safe_browser_key(value: str) -> str:
-    """Normalize a profile/session key for refs and daemon-owned paths."""
-    clean = _SAFE_KEY_RE.sub("-", value.strip()).strip(".-").lower()
-    if not clean:
-        raise ValidationError("browser key must contain at least one safe character")
-    return clean[:160].rstrip(".-")
-
-
-def browser_profile_dir(root: Path, *, project_id: int, profile_key: str) -> Path:
-    """Return the stable daemon-private profile directory for one profile."""
-    return (
-        Path(root)
-        / "browser-profiles"
-        / BROWSER_PROFILE_DIRNAME
-        / f"project-{project_id}"
-        / safe_browser_key(profile_key)
-    )
+    try:
+        return identity.safe_browser_key(value)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
 def packaged_stackos_root() -> Path | None:
@@ -77,17 +67,6 @@ def _data_dir(data_dir: Path | None) -> Path:
     from stackos.config import get_settings
 
     return Path(get_settings().data_dir)
-
-
-def owner_file(data_dir: Path, *, project_id: int, profile_key: str) -> Path:
-    return (
-        Path(data_dir)
-        / "browser-state"
-        / BROWSER_PROVIDER
-        / f"project-{project_id}"
-        / safe_browser_key(profile_key)
-        / "owner.json"
-    )
 
 
 @dataclass(frozen=True)

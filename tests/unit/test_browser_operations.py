@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel
 
 import stackos.operations.browser as browser_ops
@@ -276,6 +277,77 @@ async def test_selected_status_returns_only_a_healthy_worker_generation(
     assert result.cli_argv == ["stackos.browser", "--session", session_ref]
 
 
+async def test_selected_status_and_inventory_queries_do_not_scale_with_session_history(
+    browser_operation_context,
+):
+    project_id, initial_ref, ctx, session = browser_operation_context
+    repo = BrowserRepository(session)
+    _, profile = repo.get_session(project_id=project_id, session_ref=initial_ref)
+    for key in range(15):
+        session.add(
+            BrowserSession(
+                project_id=project_id,
+                profile_id=profile.id,
+                session_ref=initial_ref.rsplit(":", 1)[0] + f":saved-{key}",
+                status="running",
+            )
+        )
+    session.commit()
+    registry = build_operation_registry()
+    selected = registry.get("browser.session.status")
+    listing = registry.get("browser.session.list")
+    queries: list[str] = []
+
+    @event.listens_for(session.get_bind(), "before_cursor_execute")
+    def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith("SELECT") and "FROM browser_" in statement:
+            queries.append(" ".join(statement.split()))
+
+    result = await selected.handler(
+        selected.input_model(project_id=project_id, session_ref=initial_ref), ctx, None
+    )
+    assert result.status == "stale"
+    assert len(queries) == 1, queries
+    assert "browser_sessions.session_ref" in queries[0].partition(" WHERE ")[2]
+
+    queries.clear()
+    page = await listing.handler(listing.input_model(project_id=project_id), ctx, None)
+    assert len(page.items) == 16
+    assert all(item.status == "stale" for item in page.items)
+    # Include state changes and a real commit, which expires ORM rows by default.
+    assert len(queries) == 1, queries
+
+
+async def test_reconciliation_rejects_mismatched_observations_before_writing(
+    browser_operation_context, monkeypatch
+):
+    project_id, ref, ctx, session = browser_operation_context
+    runtime = BrowserRuntime()
+
+    async def inspect_session(**kwargs):
+        return NativeSessionState(
+            session_ref=kwargs["session_ref"] + "-other",
+            profile_ref=kwargs["profile_ref"],
+            status="running",
+            owned=True,
+            healthy=True,
+            pid=123,
+            instance_id="other-generation",
+        )
+
+    monkeypatch.setattr(runtime, "inspect_session", inspect_session)
+    monkeypatch.setattr(browser_ops, "get_browser_runtime", lambda: runtime)
+    selected = build_operation_registry().get("browser.session.status")
+    with pytest.raises(ValidationError, match="does not match"):
+        await selected.handler(
+            selected.input_model(project_id=project_id, session_ref=ref), ctx, None
+        )
+    assert not session.dirty
+    session.expire_all()
+    row, profile = BrowserRepository(session).get_session(project_id=project_id, session_ref=ref)
+    assert row.provider == profile.provider == "gstack"
+
+
 @pytest.mark.asyncio
 async def test_session_list_reports_only_the_inventory_it_inspected(
     browser_operation_context,
@@ -291,12 +363,12 @@ async def test_session_list_reports_only_the_inventory_it_inspected(
     inspected: list[str] = []
     inventories: list[int] = []
     fetched: list[str] = []
-    list_sessions = BrowserRepository.list_sessions
+    session_rows = BrowserRepository.session_rows
     get_session = BrowserRepository.get_session
 
     def inventory(self: BrowserRepository, *, project_id: int):
         inventories.append(project_id)
-        return list_sessions(self, project_id=project_id)
+        return session_rows(self, project_id=project_id)
 
     def fetch(self: BrowserRepository, *, project_id: int, session_ref: str):
         fetched.append(session_ref)
@@ -324,7 +396,7 @@ async def test_session_list_reports_only_the_inventory_it_inspected(
             repair="busy" if session_ref == initial_ref else None,
         )
 
-    monkeypatch.setattr(BrowserRepository, "list_sessions", inventory)
+    monkeypatch.setattr(BrowserRepository, "session_rows", inventory)
     monkeypatch.setattr(BrowserRepository, "get_session", fetch)
     monkeypatch.setattr(runtime, "inspect_session", inspect)
     monkeypatch.setattr(browser_ops, "get_browser_runtime", lambda: runtime)
@@ -336,11 +408,13 @@ async def test_session_list_reports_only_the_inventory_it_inspected(
     assert [item.session_ref for item in first.items] == [initial_ref]
     assert (first.items[0].status, first.items[0].repair) == ("failed", "busy")
     assert inventories == [project_id]
-    assert fetched == inspected == [initial_ref]
+    assert fetched == []
+    assert inspected == [initial_ref]
 
     second = await listing.handler(request, ctx, None)
     assert second.total_estimate == 2
     assert [item.session_ref for item in second.items] == [initial_ref, late_ref]
     assert [item.status for item in second.items] == ["failed", "running"]
     assert inventories == [project_id, project_id]
-    assert fetched == inspected == [initial_ref, initial_ref, late_ref]
+    assert fetched == []
+    assert inspected == [initial_ref, initial_ref, late_ref]

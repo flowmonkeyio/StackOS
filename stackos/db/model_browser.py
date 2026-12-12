@@ -9,9 +9,8 @@ from sqlalchemy import Column, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
+from stackos.browser.identity import BROWSER_PROVIDER
 from stackos.db.model_base import _utcnow
-
-BROWSER_PROVIDER = "playwright"
 
 
 class BrowserProfile(SQLModel, table=True):

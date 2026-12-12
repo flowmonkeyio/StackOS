@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from stackos.browser import distribution, ipc
-from stackos.browser.runtime import browser_profile_dir, owner_file
+from stackos.browser.identity import browser_profile_dir, owner_file, project_id_from_session_ref
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext
@@ -131,9 +131,8 @@ async def run(data_dir: Path, session_ref: str, lease_fd: int) -> None:
     from playwright.async_api import async_playwright
 
     from stackos.browser.commands import BrowserCommands
-    from stackos.repositories.browser import BrowserRepository
 
-    project_id = BrowserRepository.project_id_from_session_ref(session_ref)
+    project_id = project_id_from_session_ref(session_ref)
     key = session_ref.split(":")[2]
     path = owner_file(data_dir, project_id=project_id, profile_key=key)
     profile_dir = browser_profile_dir(data_dir, project_id=project_id, profile_key=key)
