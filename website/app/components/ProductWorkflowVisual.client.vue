@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Background, VueFlow, type Edge, type Node } from '@xyflow/vue'
+import { Background, VueFlow, type Edge, type Node, type VueFlowInstance } from '@xyflow/vue'
 import '@xyflow/vue/dist/style.css'
 
 import { productWorkflows, type FlowStatus, type ProductFlowStep } from '~/data/workflows'
@@ -24,6 +24,12 @@ const activeKey = ref(productWorkflows[0]?.key ?? '')
 const isNarrow = ref(false)
 const prefersReducedMotion = ref(false)
 const progress = ref(-2)
+const shell = useTemplateRef<HTMLElement>('shell')
+const graph = useTemplateRef<VueFlowInstance>('graph')
+// Vue Flow 2 uses pixels for numeric values. Preserve the former 1 / 1.08 scale.
+const fitOptions = { padding: '3.7%' } as const
+let resizeObserver: ResizeObserver | undefined
+let fitFrame = 0
 let mediaQuery: MediaQueryList | undefined
 let motionQuery: MediaQueryList | undefined
 let cycleTimer: ReturnType<typeof setInterval> | undefined
@@ -145,9 +151,20 @@ onMounted(() => {
   syncMotion()
   mediaQuery.addEventListener('change', syncViewport)
   motionQuery.addEventListener('change', syncMotion)
+  // The graph remounts on tab and breakpoint changes. Its shell stays mounted.
+  if (shell.value) {
+    resizeObserver = new ResizeObserver(() => {
+      // Vue Flow updates its own viewport dimensions in a separate resize observer.
+      cancelAnimationFrame(fitFrame)
+      fitFrame = requestAnimationFrame(() => graph.value?.fitView(fitOptions))
+    })
+    resizeObserver.observe(shell.value)
+  }
 })
 
 onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  cancelAnimationFrame(fitFrame)
   mediaQuery?.removeEventListener('change', syncViewport)
   motionQuery?.removeEventListener('change', syncMotion)
   if (cycleTimer) clearInterval(cycleTimer)
@@ -156,7 +173,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section id="workflow" class="workflow-section section section--ink" aria-labelledby="workflow-title">
-    <div class="shell">
+    <div ref="shell" class="shell">
       <div v-reveal class="section-heading section-heading--wide">
         <div>
           <p class="eyebrow eyebrow--dark">Keep your AI tool. Add a complete way of working.</p>
@@ -216,10 +233,11 @@ onBeforeUnmount(() => {
         <div class="workflow-stage__graph" aria-label="Animated StackOS workflow plan">
           <VueFlow
             :key="`${activeWorkflow.key}-${isNarrow}`"
+            ref="graph"
             :nodes="nodes"
             :edges="edges"
             fit-view
-            :fit-view-options="{ padding: 0.08 }"
+            :fit-view-options="fitOptions"
             :min-zoom="0.3"
             :max-zoom="1.1"
             :nodes-draggable="false"
@@ -449,6 +467,11 @@ onBeforeUnmount(() => {
 
 .product-flow {
   height: 100%;
+}
+
+/* The absolute edge layer has no intrinsic width. The site's 100% SVG cap collapses its paths. */
+.product-flow :deep(.vue-flow__edges svg) {
+  max-width: none;
 }
 
 .workflow-stage__status,

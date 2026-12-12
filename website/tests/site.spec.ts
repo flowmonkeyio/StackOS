@@ -42,6 +42,42 @@ test('communicates the product and completes the core evaluation flow', async ({
   expect(overflow).toBeLessThanOrEqual(1)
 })
 
+test('workflow steps stay inside the graph on load and resize', async ({ page, isMobile }) => {
+  const widths = isMobile ? [320, 760, 390, 320] : [1440, 1000, 762, 760, 390, 320, 760, 762, 1440]
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: widths[0]!, height: 900 })
+  await page.goto('/')
+  await page.locator('#workflow').scrollIntoViewIfNeeded()
+  const graph = page.locator('#workflow .product-flow')
+  await graph.scrollIntoViewIfNeeded()
+
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 900 })
+    // Let the resize observers deliver the new dimensions before checking the fit.
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    }))
+    await expect(graph.locator('.flow-node')).toHaveCount(7)
+    await expect(async () => {
+      const { left, right, top, bottom, drawableEdges } = await graph.evaluate((canvas) => {
+        const frame = canvas.getBoundingClientRect()
+        const nodes = Array.from(canvas.querySelectorAll('.flow-node'), (node) => node.getBoundingClientRect())
+        const paths = Array.from(canvas.querySelectorAll<SVGPathElement>('.vue-flow__edge-path'))
+        return {
+          drawableEdges: paths.filter((path) => path.ownerSVGElement?.clientWidth).length,
+          left: Math.min(...nodes.map((node) => node.left)) - frame.left,
+          right: frame.right - Math.max(...nodes.map((node) => node.right)),
+          top: Math.min(...nodes.map((node) => node.top)) - frame.top,
+          bottom: frame.bottom - Math.max(...nodes.map((node) => node.bottom)),
+        }
+      })
+      expect(drawableEdges, `${width}px connectors with nonzero SVG width`).toBe(6)
+      expect(Math.min(left, right, top, bottom), `${width}px graph inset`).toBeGreaterThan(1)
+      expect(Math.abs(left - right), `${width}px graph centering`).toBeLessThan(3)
+    }).toPass({ timeout: 5000 })
+  }
+})
+
 test('has no serious accessibility violations', async ({ page }) => {
   await page.goto('/')
   await page.waitForLoadState('networkidle')

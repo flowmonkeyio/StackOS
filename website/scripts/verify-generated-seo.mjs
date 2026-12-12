@@ -616,7 +616,7 @@ if (/vue-flow/i.test(providerHtml)) addViolation('SEO_SSR_DIAGRAMS', 'Provider d
 
 const nuxtConfig = await readFile(join(websiteRoot, 'nuxt.config.ts'), 'utf8')
 if (!/inlineStyles:\s*false/.test(nuxtConfig)) addViolation('SEO_EXTERNAL_STYLES', 'nuxt.config.ts does not set inlineStyles: false')
-if (/['"]@vue-flow\/core\/dist\/(?:style|theme-default)\.css['"]/.test(nuxtConfig)) {
+if (/['"`]@xyflow\/vue\/(?:dist\/)?(?:style|base|xy-theme)\.css['"`]/.test(nuxtConfig)) {
   addViolation('SEO_VUE_FLOW_CSS_SCOPE', 'Vue Flow CSS is still global in nuxt.config.ts')
 }
 
