@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict
@@ -65,6 +65,7 @@ from stackos.repositories.tracker.schema import (
     TrackerCorrectionIntent,
     TrackerDeliveryScopeExclusion,
     TrackerTicketOut,
+    TrackerTicketSummaryOut,
 )
 from stackos.repositories.tracker.setup import _delivery_host, _delivery_role_defaults
 from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES
@@ -1622,18 +1623,19 @@ def _workflow_step(plans, state, ticket):
 
 
 def _rewind_progress(
-    before: dict[str, TrackerTicketOut],
-    after: list[TrackerTicketOut],
+    before: Mapping[str, TrackerTicketOut | TrackerTicketSummaryOut],
+    after: Sequence[TrackerTicketOut | TrackerTicketSummaryOut],
     evidence: dict[str, Any],
     phase: str,
 ) -> bool:
     """Allow a mirror-only rewind once per distinct accepted work and reset scope."""
     # Keep all completed work here, including children omitted from the agent prompt.
-    completed = {
-        key: t
-        for key, t in before.items()
-        if t.status == TrackerItemStatus.COMPLETE and t.kind != TrackerTicketKind.GROUP
-    }
+    completed = {}
+    for key, t in before.items():
+        if t.status == TrackerItemStatus.COMPLETE and t.kind != TrackerTicketKind.GROUP:
+            if not isinstance(t, TrackerTicketOut):
+                return False  # A summary cannot establish the accepted revision and candidate.
+            completed[key] = t
     reset = completed.keys() & {t.key for t in after if t.status == TrackerItemStatus.NOT_STARTED}
     if not reset:
         return False
