@@ -21,10 +21,10 @@ Every supported setup path should land at the same state:
 1. Create local data and state directories.
 2. Create `seed.bin` and `auth.token` with mode `0600`.
 3. Run database migrations.
-4. Install the pinned native gstack runtime for daemon-owned browser
-   automation and the managed `~/.local/bin/stackos.browser` command. Agent
-   terminals need `~/.local/bin` on `PATH`; use the returned session `cli_argv`
-   prefix followed by native browser arguments.
+4. Install the managed `~/.local/bin/stackos.browser` launcher and include
+   that directory on the agent terminal's `PATH`. The desktop starts the
+   [Chromium download](browser-automation.md) after service readiness.
+   Package and source installs prepare the browser during `stackos install`.
 5. Hydrate the `stackos` skill mirrors for Codex and Claude from the canonical
    package-managed skill.
 6. Hydrate the `stackos` Codex plugin from bundled assets and refresh any
@@ -49,10 +49,8 @@ provided separately by the host agent runtime.
 
 Use this path when working from this repository:
 
-The pinned dependency `stackos-connectors==0.2.9` is installed by uv from accepted
-Git commit `32416f21d53771e25ec52e357260b081db1e9887` using `tool.uv.sources` and
-`uv.lock` while that version awaits separate PyPI publication. Keep both files
-together; a separate connectors checkout is not required. See
+Install `stackos-connectors==0.2.10` from the locked PyPI distribution.
+Keep `pyproject.toml` and `uv.lock` together. See
 [packaging dependencies](desktop-distribution.md#packaging-dependencies) for
 the frozen export and artifact identity requirements.
 
@@ -62,7 +60,7 @@ make serve
 ```
 
 `make install` syncs Python dependencies, initializes state, runs migrations,
-installs the native gstack browser runtime, checks the committed UI bundle, installs
+installs the Playwright-managed Chromium browser, checks the committed UI bundle, installs
 Codex and Claude skill mirrors, installs plugin assets, refreshes any existing
 Codex plugin cache copy, registers MCP bridge entries, and runs `doctor`. It is
 normal for the final doctor check to report `daemon_up: False` before
@@ -103,11 +101,8 @@ not require a source checkout. `stackos install` configures application state
 and assets after Python dependencies are installed; it does not install missing
 Python packages.
 
-The 2.1.45 host wheel declares `stackos-connectors==0.2.9` without embedding the
-uv source override. Until connector 0.2.9 is published, package-index-only
-installation of that wheel is unavailable. The desktop payload bundles the
-accepted connector through its frozen dependency export and does not have this
-runtime prerequisite. No publication is implied by building either artifact.
+The host wheel resolves its connector from PyPI. The desktop build
+uses the same release from the frozen export.
 
 Use this path when StackOS is installed as a Python package or pipx app:
 
@@ -118,7 +113,7 @@ stackos start
 
 `stackos install` initializes local state, runs database migrations, hydrates
 Codex and Claude skill mirrors from the package-managed `stackos:stackos`
-skill, installs the native gstack browser runtime, hydrates plugin assets, refreshes
+skill, installs the Playwright-managed Chromium browser, hydrates plugin assets, refreshes
 any existing Codex plugin cache copy, registers MCP bridge entries, and runs
 `doctor`. Operators and customers should
 not edit the managed StackOS skill by hand. Project-specific agent guidance

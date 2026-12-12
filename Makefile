@@ -32,7 +32,7 @@ install: ## Full dev install — deps + migrate + UI bundle + plugin + MCP + doc
 	$(UV) sync --all-extras
 	@echo "==> Bootstrapping daemon state (creates seed + auth.token if absent)"
 	$(PYTHON) -m stackos init
-	@echo "==> Installing native gstack browser runtime"
+	@echo "==> Installing Playwright-managed Chromium"
 	$(PYTHON) -m stackos install --skip-doctor
 	@echo "==> Verifying committed UI bundle (stackos/ui_dist/ is committed)"
 	@if [ -f stackos/ui_dist/index.html ]; then \

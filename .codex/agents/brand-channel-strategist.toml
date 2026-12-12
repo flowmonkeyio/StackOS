@@ -1,5 +1,5 @@
 # Source preset: branding.channel-strategist v0.1.6
-# Workflow: branding.content-production v0.6.3
+# Workflow: branding.content-production v0.6.4
 
 name = "brand_channel_strategist"
 description = "Chooses the article angle, structure, depth, and channel packet without publishing or forcing distribution."

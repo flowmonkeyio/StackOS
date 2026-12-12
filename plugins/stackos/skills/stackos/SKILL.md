@@ -329,33 +329,25 @@ browser name and outer `run_id` so StackOS verifies the grant. A denied
 workflow request must stay denied.
 
 Reuse the selected healthy `session_ref` and its `cli_argv`. For one known
-ref, `browser.session.status` checks health and retrieves native context.
+ref, `browser.session.status` checks the selected worker generation and health.
 When no ref is known, use `browser.session.list` to find a suitable session.
 Reserve `browser.runtime.status` for installation or launch diagnostics.
 Session discovery survives a daemon restart.
 
 Use `browser.profile.list` only to locate a saved profile. Use
-`browser.session.start` to create or reuse visible gstack with stable
+`browser.session.start` to create or reuse visible Chromium with stable
 `profile_key` and `session_key`. Reuse the profile to retain cookies and
 storage. Let the operator log in there. A busy live owner retains the profile.
 Follow repair guidance instead of starting another owner. Use
 `browser.session.stop` for managed shutdown when reuse is finished.
 
-For page work read the [native browser cookbook](references/browser.md).
-Run the returned `cli_argv` prefix `["stackos.browser","--session",session_ref]`
-in the host terminal and append native arguments. Use the full ref every
-time, including `stackos.browser --session <full-ref> --help`. The launcher
-consumes the selector, resolves metadata once and replaces itself with gstack.
-Remaining arguments, including native stop/restart, streams, exit status and
-signals pass through directly. There is no MCP command relay. Start/status
-also return `native_cli` for launch context. Keep state-file contents and
-tokens private.
-
-Check native `tabs`, verify the existing tab ID and use `--tab-id <id>`
-on each command. A missing ID can fall back to the active tab, so verify
-the captured page identity. Avoid `tab <id>` before capture. It brings the
-page forward, and `focus`, `connect` or opening a browser/tab can also raise
-a window. Wait for page-specific content and inspect saved screenshots.
+Read the [browser cookbook](references/browser.md) for page work. Use the
+returned `cli_argv` prefix in the host terminal. Append `--help` to
+`stackos.browser --session <full-ref>` for the installed Playwright commands.
+Run `tabs`, verify the page and append `--tab-id <id>` to page commands.
+A closed ID fails. Recheck tabs, then take a fresh snapshot before acting.
+Keep one live session per profile and preserve other users' tabs. Stop only
+within the agreed ownership and handoff. Never copy cookies or session files.
 Capture helpers own deadlines and retain elapsed time, exit status, stdout,
 stderr and host-tool errors on failure. Preserve useful captures through
 generic artifact operations only when authorized.

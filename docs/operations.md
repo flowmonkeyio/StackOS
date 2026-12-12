@@ -1270,26 +1270,17 @@ above, while external terminals require a manual restart.
 ## Browser Operations
 
 The browser operation surface owns runtime status, profile create/list, and
-session start/list/status/stop. Session discovery reconciles owned gstack state
-and OS process identity after daemon restart. Every session row includes a ready
-`cli_argv` prefix: `["stackos.browser","--session",session_ref]`.
+session start/list/status/stop. The same registry supplies MCP, generic REST,
+CLI and Operations UI discovery. A usable row provides `cli_argv` with
+`stackos.browser --session <full-ref>`. Append a command from `--help` in
+the agent terminal. Selected healthy start/status responses identify the
+worker generation in `native_cli.instance_id`. This is an opaque identifier,
+never an executable, filesystem path or credential. Lists omit that context.
 
-Agents append upstream gstack arguments and run that command in their terminal.
-The standalone launcher resolves the exact session once through the existing
-authenticated status operation, then replaces itself with the native process.
-Native commands, output, terminal streams and exit status do not pass through
-StackOS operation dispatch. There is no browser command relay or browser-method
-allowlist. Upstream owns parsing and browser behavior.
-
-Selected start/status returns `native_cli={executable,cwd,env}` independently of
-observed health when its runtime and profile binding are valid. Bulk lists omit
-that context. A live sibling profile owner prevents a competing handoff.
-
-The same OperationSpec supplies lifecycle MCP, generic REST, generic CLI, and
-Operations UI discovery. Selected paths are local capabilities; state contents
-and tokens are not exposed. Native output may contain requested page data.
-Agents preserve useful captures explicitly through generic artifacts. See
-[browser sessions](browser-automation.md) for usage and profile continuity.
+The CLI confirms the selected binding through authenticated session status
+and sends page commands to the local Playwright worker. Page actions are
+outside the operation dispatch and audit surface. Save authorized evidence
+through generic artifact operations. See [browser sessions](browser-automation.md).
 
 ## Canonical ownership operations
 

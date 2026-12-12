@@ -546,34 +546,21 @@ availability gaps; unsafe links or altered retained evidence require repair.
 
 ## Daemon-Owned Browser Sessions
 
-StackOS owns project-scoped profile/session lifecycle for the native gstack
-browser. A selected usable session returns its real executable, working
-directory, and environment through `native_cli`. This includes local profile
-and state-file paths needed for direct CLI access; the state-file contents,
-root token, cookies, and stored credentials are never serialized by lifecycle
-or discovery operations. Bulk session discovery omits the native context.
+StackOS owns one visible Playwright worker per active project profile.
+A local CLI request must match the selected session, project and worker
+generation. The worker accepts commands on a private local Unix socket.
+Profile contents, worker authentication material and filesystem paths
+stay out of browser lifecycle responses. The desktop ships the Playwright
+driver. The installer verifies the external Chromium and FFmpeg trees before
+activation. Repair leaves the separate profile directory intact.
 
-The native context is a local capability. `stackos.browser --session <full-ref>`
-resolves it once through the authenticated project-scoped status operation, then
-executes the native CLI in the agent terminal. Only the leading selection is
-consumed; browser arguments never enter StackOS dispatch, grants, or audit.
-Ambient browser-control environment variables are removed before the selected
-context is applied. Ordinary terminal environment and streams are inherited.
-
-Native output may include sensitive page data when the client explicitly
-requests it. Output remains native terminal bytes. Agents choose what evidence to preserve
-through generic artifact operations under their normal authority. Historical
-browser receipt rows remain stored.
-
-A live native process owns its profile even when unhealthy or busy. Startup
-cannot replace that process based on health alone, and stop waits for exact
-process/state retirement. Discovery after daemon restart validates the owned
-state and OS process identity. Runtime repair preserves profile directories.
-The native upstream extension may write `~/.gstack/.auth.json`; StackOS does not
-read it or use it as its session registry.
-
-See [native browser sessions](browser-automation.md) for the full transport and
-lifecycle contract.
+Browser interaction requires authorized local terminal access. A local
+process running as the same OS user is inside the trust boundary. Browser
+commands do not create workflow grants or pass through command audit. Page
+content, screenshots, console messages, URLs and script results can include
+private information. Treat them as untrusted, preserve only approved evidence
+and never transfer authentication material between profiles. A busy worker
+retains its profile even if a page is slow. See [browser sessions](browser-automation.md).
 
 ## UI Token Bootstrap Trade-Off
 

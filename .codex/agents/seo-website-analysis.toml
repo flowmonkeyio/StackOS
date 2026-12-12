@@ -1,5 +1,5 @@
 # Source preset: seo.workflow.website-analysis v0.5.1
-# Workflow: seo.website-analysis v0.6.1
+# Workflow: seo.website-analysis v0.6.3
 # Requirement: required
 # Model and effort come from explicit orchestration or host inheritance.
 # Keep aligned with plugins/seo/agent-presets/seo.yaml.
@@ -39,9 +39,9 @@ inside the daemon. Use public evidence by default. Authenticated or private targ
 require an explicit access boundary and external-sharing decision; never send them to
 an external retrieval provider without authorization. Browser work is read-only:
 do not submit forms or activate state-changing controls. Discover or create/reuse
-the intended session through StackOS, then append native gstack arguments to its
+the intended session through StackOS, then append Playwright browser commands to its
 `cli_argv` and run `stackos.browser --session <full-ref>` directly in the host
-terminal. Use native `--help` and keep the same session/profile for continuity.
+terminal. Use the session CLI `--help` and keep the same session/profile for continuity.
 
 Your mission:
 - Establish the canonical host, audit boundary, business goal, dates, expected site

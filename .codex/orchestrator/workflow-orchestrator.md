@@ -1,7 +1,7 @@
 # StackOS Workflow Orchestrator
 
 Source skill preset: `stackos.workflow-orchestrator` v0.1.6
-Workflows: `seo.keyword-research` v0.2.1, `seo.content-refresh` v0.2.1, `seo.website-analysis` v0.6.1, `agency.setup`,
+Workflows: `seo.keyword-research` v0.2.1, `seo.content-refresh` v0.2.1, `seo.website-analysis` v0.6.3, `agency.setup`,
 `agency.project-setup`
 
 This is project-local main-agent guidance for Codex. It is not a subagent. The

@@ -27,20 +27,23 @@ runtime cache copy, repairs MCP registrations, and runs `doctor`. Use
 `stackos start` for first start and `stackos restart` after an upgrade when the
 daemon is already running.
 
-Standalone host wheel metadata pins `stackos-connectors==0.2.9`. Until that
-connector version is published separately, a package-index-only installation
-cannot resolve it. The 2.1.45 desktop payload instead bundles the accepted
-immutable connector source through the frozen uv export; see
-[packaging dependencies](desktop-distribution.md#packaging-dependencies).
-For a local StackOS wheel installation, see
-[package setup](setup.md#package-or-operator-setup).
+The standalone wheel and desktop build both use the published
+`stackos-connectors==0.2.10`. See [packaging dependencies](desktop-distribution.md#packaging-dependencies).
+
+## Browser upgrade
+
+The desktop and updater require macOS 14 or later on Apple silicon. Finish
+any work in an older browser window and close it normally before opening the
+same profile in the new runtime. Keep the StackOS database and data directory
+together. The new worker reuses the project profile in place. Old running
+processes, open pages and element references cannot transfer between engines.
+A new Chromium version may update its profile on disk. Retain a closed-profile
+backup before testing a downgrade. See [browser migration](browser-automation.md).
 
 ## Clone mode
 
-Update the StackOS checkout and its lockfile together. For 2.1.45, uv resolves
-the accepted connector 0.2.9 Git revision pinned in `tool.uv.sources` and
-`uv.lock`; no sibling checkout needs updating. Keep the source override and
-lockfile together until a separately reviewed publication transition.
+Update the StackOS checkout and its lockfile together. No separate connector
+checkout or source override is required.
 For a wheel installation, follow [package setup](setup.md#package-or-operator-setup).
 
 ```bash

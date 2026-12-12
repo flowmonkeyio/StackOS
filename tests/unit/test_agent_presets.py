@@ -635,7 +635,7 @@ def test_agent_preset_loader_lists_bundled_roles() -> None:
     assert by_key["stackos.workflow.workflow-author"].plugin_slug == "core"
     assert by_key["branding.claim-auditor"].plugin_slug == "branding"
     assert by_key["seo.workflow.website-analysis"].plugin_slug == "seo"
-    assert by_key["seo.workflow.website-analysis"].version == "0.5.2"
+    assert by_key["seo.workflow.website-analysis"].version == "0.5.3"
     assert by_key["stackos.finance.receipt-operator"].plugin_slug == "finance"
     assert by_key["stackos.finance.receipt-operator"].agent_type == "mcp-tool-consumer"
     assert by_key["stackos.finance.control-reviewer"].role_class == "review"

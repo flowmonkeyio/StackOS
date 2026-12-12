@@ -10,7 +10,7 @@ PENDING_PRESET_ADOPTIONS = {
     "branding.profile-architect": ("0.1.1", "0.1.2"),
     "seo.workflow.keyword-research": ("0.2.1", "0.2.2"),
     "seo.workflow.content-refresh": ("0.2.1", "0.2.2"),
-    "seo.workflow.website-analysis": ("0.5.1", "0.5.2"),
+    "seo.workflow.website-analysis": ("0.5.1", "0.5.3"),
     "stackos.finance.receipt-operator": ("0.4.5", "0.4.7"),
     "stackos.finance.bookkeeping-preparer": ("0.5.6", "0.5.8"),
     "stackos.finance.billing-collections-operator": ("0.6.7", "0.6.9"),
@@ -18,7 +18,7 @@ PENDING_PRESET_ADOPTIONS = {
     "stackos.finance.tax-preparer": ("0.4.5", "0.4.7"),
     "stackos.finance.control-reviewer": ("0.6.7", "0.6.9"),
     "stackos.workflow-orchestrator": ("0.1.6", "0.1.8"),
-    "branding.brand-orchestrator": ("0.6.3", "0.6.4"),
+    "branding.brand-orchestrator": ("0.6.3", "0.6.5"),
     "stackos.finance.department-orchestrator": ("0.8.1", "0.8.3"),
 }
 

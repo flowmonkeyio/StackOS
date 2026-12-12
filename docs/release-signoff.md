@@ -211,7 +211,7 @@ include their own overhead. The complete gate includes dependency preparation,
 static checks and the production build. Reproduce serial verification with:
 
 ```bash
-PYTEST_ADDOPTS='-n0 --junitxml=/tmp/stackos-serial.xml' make -j1 signoff UI_TEST_ARGS='--maxWorkers=1 --minWorkers=1 --no-file-parallelism'
+PYTEST_ADDOPTS='-n0 --junitxml=/tmp/stackos-serial.xml' make -j1 signoff UI_TEST_ARGS='--maxWorkers=1 --no-file-parallelism'
 ```
 
 Detailed measurements, case/file timings, profiles, logs and the history-rewrite
@@ -305,7 +305,7 @@ touches committed UI assets.
 | AI-tool host lifecycle | Shared canonical states, fail-closed ownership, ChatGPT/Codex capability fallback, explicit Hermes profiles, desktop pre-ready reconciliation, and backend-owned UI labels stay aligned. | `uv run pytest tests/unit/test_host_mcp.py tests/unit/test_claude_mcp.py tests/unit/test_cli_install.py -q`<br>`pnpm --dir ui exec vitest run src/views/home/agentHostPresentation.spec.ts`<br>`node desktop/scripts/test-service-upgrade.cjs` |
 | Local daemon lifecycle | Restart ignores stale pid files and zombie/defunct children, refuses non-StackOS port blockers, and does not leave launchd booted out. | `uv run pytest tests/unit/test_cli_daemon.py -q` |
 | macOS desktop app | Electron metadata, service bridge, update endpoint config, frozen payload dependencies, executable packaged CLI, install/repair, and desktop docs stay aligned with the installer contract. | `make desktop-doctor` plus `make desktop-payload` for payload or dependency changes |
-| Native gstack browser | The app ships pinned upstream gstack, Bun, browser assets, and a managed global `stackos.browser` launcher. The leading session selector resolves once; all native argv, stdin/stdout/stderr, exit codes, PTY and signals pass through exec. Discovery survives daemon restart; native stop/restart preserves profile cookies/storage. Launcher repair covers app moves, non-default daemon context and foreign entries. | Browser launcher/operation/runtime and install tests, `pnpm --dir desktop check`, and installed-app install/repair/restart proof |
+| Playwright browser | Verify the signed driver, launcher and absence of browser payloads in the app. Exercise offline first launch, background Chromium setup, concurrent retry, saved profile upgrade, exclusive use, two tabs across daemon restart, stale tab refusal and stop/reopen. Preserve foreign launchers and operator data. | Browser tests, `make desktop-doctor`, isolated payload smoke and installed-app proof for release |
 
 ## Finance Production Activation Gate
 

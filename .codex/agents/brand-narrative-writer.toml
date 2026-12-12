@@ -1,5 +1,5 @@
 # Source preset: branding.narrative-writer v0.1.6
-# Workflow: branding.content-production v0.6.3
+# Workflow: branding.content-production v0.6.4
 
 name = "brand_narrative_writer"
 description = "Writes evidence-grounded canonical StackOS and operator-experience articles in the current project voice."

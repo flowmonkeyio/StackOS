@@ -153,10 +153,9 @@ webhook/polling rather than fetching prior chat history.
 
 For repository development:
 
-`uv` installs the accepted `stackos-connectors` 0.2.9 Git revision pinned in
-`pyproject.toml` and `uv.lock` along with the other Python dependencies. A separate
-connectors checkout is not required. See [setup](docs/setup.md#dev-clone-setup)
-for the source pin and separate package-publication boundary.
+Use the committed `uv.lock` and the published `stackos-connectors==0.2.10`
+wheel. No sibling checkout is required. See [setup](docs/setup.md#dev-clone-setup)
+and the [dependency map](docs/dependencies.md).
 
 ```bash
 make install
