@@ -1,8 +1,14 @@
 # Workflow creation audit · 11 December 2026
 
-**A valid template update can silently drop a project's instructions.** Fix that first. Setup agents also need a way to retrieve prior evidence and check their reports before submitting them.
+**Historical baseline.** At the audited revision, a valid template update could silently drop a project's instructions. Large setup receipts were inaccessible through the bridge and managed workers lacked the report contract.
 
 Plan 1030, ticket `audit-1030-a`, revision 1, source `02f47991`. Findings and proposed checks use isolated installs, a test daemon, simulated host processes and source inspection. No live hosts, customer changes or external actions.
+
+## Follow-up in plan 1034
+
+Use the current [template and extension rules](../../docs/workflow-templates.md#built-in-and-project-templates) for updates and forks. The loader checks the resulting active steps, including a plugin fallback exposed by disabling the project template. Failed compatibility checks preserve the working selection.
+
+The [setup guide](../../docs/workflow-templates.md#agent-workflow-setup-lifecycle) covers mode selection, strict validation, the report schema and activation checks. [Scoped evidence reads](../../docs/operations.md#reading-setup-evidence-on-a-bounded-connection) recover prior and current sources. [Complete role resolution](../../docs/operations.md#reading-a-workflows-role-contracts) fit all eight engineering contracts in 387,437 bytes on the same bridge fixture. The measurements and reproduction steps below describe the earlier revision. Installed activation is tracked separately in the release record.
 
 ## What worked
 

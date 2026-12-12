@@ -547,8 +547,10 @@ project overrides are applied. Template detail responses include
 Validate drafts in the intended project. `workflowTemplate.validate` checks
 enabled overrides and returns the base draft for saving. Validation by key
 returns the effective template. An incompatible enabled extension blocks
-activation of a saved version and creation of new plans. Existing plans keep
-their snapshots. Preserve referenced step IDs when possible. If a plugin
+activation of a saved version and creation of new plans. Disabling the active
+project template also checks any plugin template that would take its place.
+An incompatible fallback leaves the current selection intact. Existing plans
+keep their snapshots. Preserve referenced step IDs when possible. If a plugin
 update has already changed the steps, validate and upsert a complete remap
 against the installed version.
 
