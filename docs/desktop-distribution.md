@@ -123,14 +123,13 @@ make desktop-dev
 ### Obtain the pinned TDLib build input
 
 Normal builds now fetch a versioned, checksum-pinned npm distribution automatically:
-[`@prebuilt-tdlib/darwin-arm64@0.1008067.0`](https://www.npmjs.com/package/@prebuilt-tdlib/darwin-arm64/v/0.1008067.0),
+[`@prebuilt-tdlib/darwin-arm64@0.1008071.0`](https://www.npmjs.com/package/@prebuilt-tdlib/darwin-arm64/v/0.1008071.0),
 published by the [tdl project](https://github.com/eilvelia/tdl), not Telegram itself.
-Its package metadata identifies TDLib **1.8.67** and upstream commit
-`d1085f9cebc5a62379991ae1652673954f229c1f`. This is a separately reviewed
+Its package metadata identifies TDLib **1.8.71** and upstream commit
+`1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d`. This is a separately reviewed
 distribution, **not** the previously retained local proof artifact below.
 During input review, `npm audit signatures` cryptographically verified its npm
-registry signature and provenance attestation. The attested tdl workflow revision
-is `34f1b868f64eb5c4952b357db8094da218ab8ba9`. Future builds verify the exact
+registry signature and provenance attestation. Builds verify the exact
 reviewed bytes against committed pins rather than resolving a mutable latest
 version or claiming that npm provenance independently proves Telegram source
 reproducibility.
@@ -142,11 +141,11 @@ pnpm --dir desktop run dist:mac:dev
 ```
 
 The fixed input URL is
-`https://registry.npmjs.org/@prebuilt-tdlib/darwin-arm64/-/darwin-arm64-0.1008067.0.tgz`.
+`https://registry.npmjs.org/@prebuilt-tdlib/darwin-arm64/-/darwin-arm64-0.1008071.0.tgz`.
 The downloader pins both the registry SHA-512 integrity and archive SHA-256
-`84aac79ec7b8892798744963aad4590750f3f4c21c5976503d5b47202882f89a`,
+`12655d4ae7f1ddbd913584e79259de62ebd2f773caca559535f9e4c7d37cbc63`,
 then verifies the extracted library SHA-256
-`67ea9d6f0494ca88c57b97f4d779977b764465773ef137d10099c8c75f555303`.
+`316aa515d2d271796bec1ae5e2b0106fa771217d23f4a9359218c23f80e556ab`.
 It reads only the exact expected regular-file archive entries, checks package
 identity/platform/source metadata, and never executes npm install scripts.
 The builder additionally verifies ARM64, system-only dependencies and native
@@ -154,7 +153,7 @@ JSON ABI/version before activation. App signing subsequently changes the staged
 library digest; the manifest retains the original input digest separately.
 
 Verified input is cached in
-`${XDG_CACHE_HOME:-$HOME/.cache}/stackos/build-inputs/tdlib-npm-0.1008067.0/`,
+`${XDG_CACHE_HOME:-$HOME/.cache}/stackos/build-inputs/tdlib-npm-0.1008071.0/`,
 outside payload directories deleted by rebuilds. Every reuse revalidates the
 archive. Corrupt archives are downloaded again and only replaced atomically
 after verification; missing/corrupt extracted libraries are repaired from the
@@ -163,13 +162,13 @@ unavailable and the cache is invalid, the build fails rather than substituting
 an arbitrary library. To preseed another machine, copy the verified `package.tgz`
 to the same cache directory and run the prefetch command, which rechecks it.
 
-The npm manifest uses `input_variant=npm-prebuilt-0.1008067.0` and
+The npm manifest uses `input_variant=npm-prebuilt-0.1008071.0` and
 `source_verification=registry-integrity-pinned`, retaining package URL, version,
 integrity and input digest. It does not claim a locally reconstructed source
 archive. For this distribution there is no need to install OpenSSL or compile
 TDLib. Explicit `TDLIB_LIBRARY_PATH` without a variant retains the legacy
 `original` contract; to supply this exact registry library explicitly, also set
-`TDLIB_INPUT_VARIANT=npm-prebuilt-0.1008067.0`. No checksum override is supported.
+`TDLIB_INPUT_VARIANT=npm-prebuilt-0.1008071.0`. No checksum override is supported.
 
 #### Legacy retained proof inputs (not the default build path)
 

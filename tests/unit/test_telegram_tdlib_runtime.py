@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from stackos.integrations.telegram_tdlib.runtime import (
+    LEGACY_SOURCE_COMMIT,
     TDLIB_REGISTRY_INPUT,
     TDLIB_SOURCE_COMMIT,
     TelegramTdlibRuntimeError,
@@ -25,7 +26,7 @@ def _runtime_layout(root: Path, *, library: bytes = b"tdjson fixture") -> Path:
                 "runtime": "telegram-tdlib",
                 "source": {
                     "repository": "https://github.com/tdlib/td.git",
-                    "commit": TDLIB_SOURCE_COMMIT,
+                    "commit": LEGACY_SOURCE_COMMIT,
                     "archive_sha256": (
                         "5f5ebdb7f658b1a71ba6cb4f823017ad6649352427ce2a274cebc4b0dd2216e9"
                     ),
@@ -34,6 +35,7 @@ def _runtime_layout(root: Path, *, library: bytes = b"tdjson fixture") -> Path:
                 "platform": {"os": "darwin", "arch": "arm64"},
                 "build": {
                     "manifest_version": 1,
+                    "input_variant": "original",
                     "dependency_policy": "system-only",
                     "source_archive_sha256": (
                         "5f5ebdb7f658b1a71ba6cb4f823017ad6649352427ce2a274cebc4b0dd2216e9"
@@ -58,7 +60,7 @@ def test_runtime_verification_uses_only_the_managed_root(tmp_path: Path) -> None
 
     assert verified.library_path == library
     assert tdlib_library_path(runtime_root=runtime_root) == library
-    assert verified.source_commit == TDLIB_SOURCE_COMMIT
+    assert verified.source_commit == LEGACY_SOURCE_COMMIT
 
 
 def test_runtime_verification_rejects_a_modified_library(tmp_path: Path) -> None:
@@ -100,6 +102,8 @@ def _registry_layout(root: Path) -> dict:
     manifest = json.loads(manifest_path.read_text())
     del manifest["source"]["archive_sha256"]
     del manifest["build"]["source_archive_sha256"]
+    manifest["source"]["commit"] = TDLIB_SOURCE_COMMIT
+    manifest["tdlib_version"] = "1.8.71"
     manifest["build"].update(TDLIB_REGISTRY_INPUT)
     manifest_path.write_text(json.dumps(manifest))
     return manifest
@@ -123,4 +127,20 @@ def test_registry_runtime_still_rejects_modified_library(tmp_path: Path) -> None
     _registry_layout(tmp_path)
     (tmp_path / "lib" / "libtdjson.dylib").write_bytes(b"modified")
     with pytest.raises(TelegramTdlibRuntimeError, match="integrity"):
+        verify_tdlib_runtime(runtime_root=tmp_path)
+
+
+@pytest.mark.parametrize("field", ["commit", "version", "variant"])
+def test_legacy_and_registry_source_identities_are_distinct(tmp_path: Path, field: str) -> None:
+    _runtime_layout(tmp_path)
+    path = tmp_path / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if field == "commit":
+        manifest["source"]["commit"] = TDLIB_SOURCE_COMMIT
+    elif field == "version":
+        manifest["tdlib_version"] = "1.8.71"
+    else:
+        manifest["build"]["input_variant"] = "unknown"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(TelegramTdlibRuntimeError):
         verify_tdlib_runtime(runtime_root=tmp_path)

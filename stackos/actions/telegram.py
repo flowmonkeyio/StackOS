@@ -1,7 +1,7 @@
 """Telegram bot/user messaging through the daemon's managed TDLib session.
 
 Typed methods follow the pinned native API; no Bot API or generic raw-method tool.
-https://github.com/tdlib/td/blob/d1085f9cebc5a62379991ae1652673954f229c1f/td/generate/scheme/td_api.tl
+https://github.com/tdlib/td/blob/1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d/td/generate/scheme/td_api.tl
 """
 
 from __future__ import annotations
@@ -1314,7 +1314,7 @@ class TelegramActionConnector:
     ) -> dict[str, Any]:
         # TDLib getChats has no offset: it returns a beginning-of-list snapshot.
         # loadChats extends TDLib's loaded list; the cursor slices that snapshot.
-        # https://github.com/tdlib/td/blob/d1085f9cebc5a62379991ae1652673954f229c1f/td/generate/scheme/td_api.tl
+        # https://github.com/tdlib/td/blob/1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d/td/generate/scheme/td_api.tl
         offset = int(payload.cursor.split(":", 1)[1]) if payload.cursor else 0
         requested = offset + payload.limit + 1
         if requested > 5000:
@@ -1382,7 +1382,7 @@ class TelegramActionConnector:
     ) -> dict[str, Any]:
         # getChatHistory anchors inclusively and may return a short page before
         # the end. Re-request the anchor, then drop it for an exclusive cursor.
-        # https://github.com/tdlib/td/blob/d1085f9cebc5a62379991ae1652673954f229c1f/td/generate/scheme/td_api.tl
+        # https://github.com/tdlib/td/blob/1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d/td/generate/scheme/td_api.tl
         anchor = payload.before_message_id
         result = await client._request(
             {

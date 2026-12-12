@@ -1,7 +1,7 @@
 """Explicit Telegram messaging contracts for both kinds of TDLib Account.
 
 Protocol source: the td_api.tl shipped with the pinned managed TDLib runtime.
-https://github.com/tdlib/td/blob/d1085f9cebc5a62379991ae1652673954f229c1f/td/generate/scheme/td_api.tl
+https://github.com/tdlib/td/blob/1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d/td/generate/scheme/td_api.tl
 """
 
 from __future__ import annotations

@@ -5,19 +5,22 @@ import hashlib
 import io
 import json
 import os
+import runpy
+import sys
 import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
 
-URL = "https://registry.npmjs.org/@prebuilt-tdlib/darwin-arm64/-/darwin-arm64-0.1008067.0.tgz"
-INTEGRITY = (
-    "sha512-dFefumR1NX2SSYf9p6fXyeLxw1+EL00Qe86ECqbtllWdP476gseScqU34hSzaR4RY"
-    "sIuQZJDjaYGt1v2YiI7HA=="
+# Standalone build runs before the package is installed. Load only static pins.
+pins = runpy.run_path(
+    str(Path(__file__).resolve().parents[2] / "stackos/integrations/telegram_tdlib/distribution.py")
 )
-ARCHIVE_SHA256 = "84aac79ec7b8892798744963aad4590750f3f4c21c5976503d5b47202882f89a"
-LIBRARY_SHA256 = "67ea9d6f0494ca88c57b97f4d779977b764465773ef137d10099c8c75f555303"
-COMMIT = "d1085f9cebc5a62379991ae1652673954f229c1f"
+REGISTRY = pins["TDLIB_REGISTRY_INPUT"]
+URL = REGISTRY["package_url"]
+INTEGRITY = REGISTRY["package_integrity"]
+ARCHIVE_SHA256 = REGISTRY["package_sha256"]
+LIBRARY_SHA256 = REGISTRY["input_sha256"]
 
 
 def verify_archive(data):
@@ -47,9 +50,9 @@ def verify_archive(data):
             metadata.get("os"),
             metadata.get("cpu"),
         ) != (
-            "@prebuilt-tdlib/darwin-arm64",
-            "0.1008067.0",
-            {"commit": COMMIT, "version": "1.8.67"},
+            REGISTRY["package"],
+            REGISTRY["package_version"],
+            {"commit": pins["TDLIB_SOURCE_COMMIT"], "version": pins["TDLIB_VERSION"]},
             ["darwin"],
             ["arm64"],
         ):
@@ -77,7 +80,7 @@ def fetch(cache=None):
     root = (
         cache
         or Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-        / "stackos/build-inputs/tdlib-npm-0.1008067.0"
+        / f"stackos/build-inputs/tdlib-npm-{REGISTRY['package_version']}"
     )
     root.mkdir(parents=True, exist_ok=True)
     archive_path = root / "package.tgz"
@@ -107,4 +110,12 @@ def fetch(cache=None):
 
 
 if __name__ == "__main__":
-    print(fetch())
+    if sys.argv[1:] == ["--pins"]:
+        print(
+            REGISTRY["input_variant"],
+            pins["TDLIB_SOURCE_COMMIT"],
+            pins["TDLIB_VERSION"],
+            LIBRARY_SHA256,
+        )
+    else:
+        print(fetch())

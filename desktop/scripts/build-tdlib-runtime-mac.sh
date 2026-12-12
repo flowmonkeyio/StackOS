@@ -13,7 +13,6 @@ RUNTIME_ROOT="${TDLIB_RUNTIME_ROOT:-${PAYLOAD_DIR}/telegram-tdlib-runtime}"
 BUILD_PARENT="${TDLIB_BUILD_PARENT:-${DESKTOP_DIR}/payload-build/telegram-tdlib}"
 TDLIB_LIBRARY_PATH="${TDLIB_LIBRARY_PATH:-}"
 TDLIB_INPUT_VARIANT="${TDLIB_INPUT_VARIANT:-${TDLIB_LIBRARY_PATH:+original}}"
-TDLIB_INPUT_VARIANT="${TDLIB_INPUT_VARIANT:-npm-prebuilt-0.1008067.0}"
 CMAKE_BIN="${CMAKE:-cmake}"
 PYTHON_BIN="${TDLIB_PYTHON:-python3}"
 OPENSSL_ROOT="${TDLIB_OPENSSL_ROOT:-}"
@@ -25,10 +24,20 @@ TDLIB_EXPECTED_LIBRARY_SHA256="c397db26e7596eaf4a37ffb6d9400f2a34d764a26f388e4f4
 TDLIB_BUILD_MANIFEST_VERSION="1"
 SOURCE_VERIFICATION="inherited-proof-artifact"
 
+if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
+  echo "Set TDLIB_PYTHON to the Python used for the native smoke." >&2
+  exit 1
+fi
+read -r REGISTRY_VARIANT REGISTRY_COMMIT REGISTRY_VERSION REGISTRY_DIGEST < <(
+  "${PYTHON_BIN}" "${SCRIPT_DIR}/fetch-tdlib-input.py" --pins
+)
+TDLIB_INPUT_VARIANT="${TDLIB_INPUT_VARIANT:-${REGISTRY_VARIANT}}"
 case "${TDLIB_INPUT_VARIANT}" in
   original) ;;
-  npm-prebuilt-0.1008067.0)
-    TDLIB_EXPECTED_LIBRARY_SHA256="67ea9d6f0494ca88c57b97f4d779977b764465773ef137d10099c8c75f555303"
+  "${REGISTRY_VARIANT}")
+    TDLIB_SOURCE_COMMIT="${REGISTRY_COMMIT}"
+    TDLIB_VERSION="${REGISTRY_VERSION}"
+    TDLIB_EXPECTED_LIBRARY_SHA256="${REGISTRY_DIGEST}"
     SOURCE_VERIFICATION="registry-integrity-pinned"
     ;;
   stackos-2.1.38-packaged-local)
@@ -52,10 +61,6 @@ if [[ -z "${RUNTIME_ROOT}" || "${RUNTIME_ROOT}" == "/" ]]; then
   echo "TDLIB_RUNTIME_ROOT must name one managed runtime directory." >&2
   exit 1
 fi
-if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
-  echo "Set TDLIB_PYTHON to the Python used for the native smoke." >&2
-  exit 1
-fi
 for command in lipo otool shasum; do
   if ! command -v "${command}" >/dev/null 2>&1; then
     echo "${command} is required to stage the managed TDLib runtime." >&2
@@ -63,7 +68,7 @@ for command in lipo otool shasum; do
   fi
 done
 
-if [[ "${TDLIB_INPUT_VARIANT}" == "npm-prebuilt-0.1008067.0" && -z "${TDLIB_LIBRARY_PATH}" ]]; then
+if [[ "${TDLIB_INPUT_VARIANT}" == "${REGISTRY_VARIANT}" && -z "${TDLIB_LIBRARY_PATH}" ]]; then
   TDLIB_LIBRARY_PATH="$("${PYTHON_BIN}" "${SCRIPT_DIR}/fetch-tdlib-input.py")"
 fi
 
@@ -88,7 +93,7 @@ if [[ -n "${TDLIB_LIBRARY_PATH}" ]]; then
   if [[ "${TDLIB_INPUT_VARIANT}" != "original" ]]; then
     BUILD_MODE="verified-packaged-local"
   fi
-  if [[ "${TDLIB_INPUT_VARIANT}" == "npm-prebuilt-0.1008067.0" ]]; then
+  if [[ "${TDLIB_INPUT_VARIANT}" == "${REGISTRY_VARIANT}" ]]; then
     BUILD_MODE="verified-registry-prebuilt"
   fi
 else
@@ -154,7 +159,7 @@ while IFS= read -r dependency; do
   if [[ "${dependency}" == "@rpath/libtdjson.${TDLIB_VERSION}.dylib" ]]; then
     continue
   fi
-  if [[ "${TDLIB_INPUT_VARIANT}" == "npm-prebuilt-0.1008067.0" && "${dependency}" == "@rpath/libtdjson.dylib" ]]; then
+  if [[ "${TDLIB_INPUT_VARIANT}" == "${REGISTRY_VARIANT}" && "${dependency}" == "@rpath/libtdjson.dylib" ]]; then
     continue
   fi
   if [[ "${dependency}" != /usr/lib/* && "${dependency}" != /System/Library/* ]]; then
@@ -198,27 +203,18 @@ cat > "${STAGE_ROOT}/manifest.json" <<JSON
 }
 JSON
 
-if [[ "${TDLIB_INPUT_VARIANT}" == "npm-prebuilt-0.1008067.0" ]]; then
+if [[ "${TDLIB_INPUT_VARIANT}" == "${REGISTRY_VARIANT}" ]]; then
   "${PYTHON_BIN}" - "${STAGE_ROOT}/manifest.json" "${SCRIPT_DIR}" <<'PY'
 import json
 from pathlib import Path
 import sys
-sys.path.insert(0, sys.argv[2])
-import importlib.util
-spec = importlib.util.spec_from_file_location("tdlib_input", Path(sys.argv[2]) / "fetch-tdlib-input.py")
-inputs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(inputs)
+import runpy
+inputs = runpy.run_path(str(Path(sys.argv[2]) / "fetch-tdlib-input.py"))["REGISTRY"]
 path = Path(sys.argv[1])
 manifest = json.loads(path.read_text())
 del manifest["source"]["archive_sha256"]
 del manifest["build"]["source_archive_sha256"]
-manifest["build"].update({
-    "package": "@prebuilt-tdlib/darwin-arm64",
-    "package_version": "0.1008067.0",
-    "package_url": inputs.URL,
-    "package_integrity": inputs.INTEGRITY,
-    "package_sha256": inputs.ARCHIVE_SHA256,
-})
+manifest["build"].update(inputs)
 path.write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 fi

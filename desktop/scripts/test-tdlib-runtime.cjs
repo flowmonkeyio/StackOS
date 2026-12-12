@@ -77,7 +77,7 @@ try {
     assert.notEqual(result.status, 0, JSON.stringify(overrides));
     assert.match(result.stderr, /Packaged TDLib reuse|Unknown TDLIB_INPUT_VARIANT/);
   }
-  for (const variant of ["original", "stackos-2.1.38-packaged-local", "npm-prebuilt-0.1008067.0"]) {
+  for (const variant of ["original", "stackos-2.1.38-packaged-local", "npm-prebuilt-0.1008071.0"]) {
     const result = runGuard({ TDLIB_INPUT_VARIANT: variant });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /did not match the pinned input artifact digest/);

@@ -20,27 +20,16 @@ from stackos_connectors.connectors.telegram.tdlib.native import (
 
 from stackos.browser.runtime import packaged_stackos_root
 
+from .distribution import TDLIB_REGISTRY_INPUT, TDLIB_SOURCE_COMMIT, TDLIB_VERSION
+
 TDLIB_RUNTIME_DIRNAME = "telegram-tdlib-runtime"
 TDLIB_MANIFEST_FILENAME = "manifest.json"
 TDLIB_LIBRARY_RELATIVE_PATH = Path("lib/libtdjson.dylib")
 TDLIB_SOURCE_REPOSITORY = "https://github.com/tdlib/td.git"
-TDLIB_SOURCE_COMMIT = "d1085f9cebc5a62379991ae1652673954f229c1f"
+LEGACY_SOURCE_COMMIT = "d1085f9cebc5a62379991ae1652673954f229c1f"
 TDLIB_SOURCE_ARCHIVE_SHA256 = "5f5ebdb7f658b1a71ba6cb4f823017ad6649352427ce2a274cebc4b0dd2216e9"
 TDLIB_BUILD_MANIFEST_VERSION = 1
-TDLIB_REGISTRY_INPUT = {
-    "input_variant": "npm-prebuilt-0.1008067.0",
-    "mode": "verified-registry-prebuilt",
-    "source_verification": "registry-integrity-pinned",
-    "package": "@prebuilt-tdlib/darwin-arm64",
-    "package_version": "0.1008067.0",
-    "package_url": "https://registry.npmjs.org/@prebuilt-tdlib/darwin-arm64/-/darwin-arm64-0.1008067.0.tgz",
-    "package_integrity": (
-        "sha512-dFefumR1NX2SSYf9p6fXyeLxw1+EL00Qe86ECqbtllWdP476gseScqU34hSzaR4RYsIuQZJDjaYGt1v2YiI7HA=="
-    ),
-    "package_sha256": "84aac79ec7b8892798744963aad4590750f3f4c21c5976503d5b47202882f89a",
-    "input_sha256": "67ea9d6f0494ca88c57b97f4d779977b764465773ef137d10099c8c75f555303",
-}
-TDLIB_VERSION = "1.8.67"
+LEGACY_VERSION = "1.8.67"
 TDLIB_RUNTIME_REPAIR = (
     "Telegram delivery is unavailable because the managed TDLib runtime is missing or invalid. "
     "Repair the packaged StackOS app, or in a source checkout stage the pinned runtime "
@@ -151,13 +140,16 @@ def verify_tdlib_runtime(*, runtime_root: Path) -> TelegramTdlibRuntime:
             "Telegram runtime manifest has an unexpected source repository."
         )
     source_commit = _require_string(manifest, "source", "commit")
-    if source_commit != TDLIB_SOURCE_COMMIT:
+    variant = _require_string(manifest, "build", "input_variant")
+    registry_input = variant == TDLIB_REGISTRY_INPUT["input_variant"]
+    if not registry_input and variant not in {"original", "stackos-2.1.38-packaged-local"}:
+        raise TelegramTdlibRuntimeError("Telegram runtime manifest has an unknown input variant.")
+    expected_commit = TDLIB_SOURCE_COMMIT if registry_input else LEGACY_SOURCE_COMMIT
+    expected_version = TDLIB_VERSION if registry_input else LEGACY_VERSION
+    if source_commit != expected_commit:
         raise TelegramTdlibRuntimeError(
             "Telegram runtime manifest has an unexpected source commit."
         )
-    registry_input = (
-        _manifest_value(manifest, "build", "input_variant") == TDLIB_REGISTRY_INPUT["input_variant"]
-    )
     if registry_input:
         # Registry artifacts have their own pinned provenance. Do not claim that
         # a third-party published binary was rebuilt from our legacy git archive.
@@ -185,7 +177,7 @@ def verify_tdlib_runtime(*, runtime_root: Path) -> TelegramTdlibRuntime:
         raise TelegramTdlibRuntimeError(
             "Telegram runtime manifest has an unexpected build source archive digest."
         )
-    if _require_string(manifest, "tdlib_version") != TDLIB_VERSION:
+    if _require_string(manifest, "tdlib_version") != expected_version:
         raise TelegramTdlibRuntimeError(
             "Telegram runtime manifest has an unexpected TDLib version."
         )
@@ -223,7 +215,7 @@ def verify_tdlib_runtime(*, runtime_root: Path) -> TelegramTdlibRuntime:
         runtime_root=root,
         library_path=library_path,
         source_commit=source_commit,
-        tdlib_version=TDLIB_VERSION,
+        tdlib_version=expected_version,
         library_sha256=observed_digest,
     )
 
