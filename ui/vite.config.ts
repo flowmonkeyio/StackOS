@@ -1,4 +1,5 @@
 import { defineConfig, type Plugin } from 'vite'
+import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
 
@@ -26,13 +27,13 @@ function trimGeneratedTrailingWhitespace(): Plugin {
 // is COMMITTED to the repo (no pnpm at user install time). The FastAPI
 // daemon mounts that directory as static assets at "/".
 export default defineConfig({
-  plugins: [vue(), trimGeneratedTrailingWhitespace()],
+  plugins: [vue(), tailwindcss(), trimGeneratedTrailingWhitespace()],
   resolve: {
-    alias: { '@': path.resolve(__dirname, 'src') },
+    alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },
   base: '/',
   build: {
-    outDir: path.resolve(__dirname, '../stackos/ui_dist'),
+    outDir: path.resolve(import.meta.dirname, '../stackos/ui_dist'),
     emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,

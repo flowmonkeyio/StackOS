@@ -10,8 +10,10 @@ const flowMocks = vi.hoisted(() => ({
   setViewport: vi.fn(async () => undefined),
 }))
 
-vi.mock('@vue-flow/core', () => ({
-  useVueFlow: () => flowMocks,
+vi.mock('@xyflow/vue', () => ({
+  Background: defineComponent({ template: '<i />' }),
+  Controls: defineComponent({ template: '<i />' }),
+  MiniMap: defineComponent({ template: '<i />' }),
   VueFlow: defineComponent({
     name: 'VueFlow',
     inheritAttrs: false,
@@ -22,12 +24,10 @@ vi.mock('@vue-flow/core', () => ({
       zoomOnPinch: { type: Boolean, default: true },
       preventScrolling: { type: Boolean, default: true },
     },
+    methods: flowMocks,
     template: '<div data-test="vue-flow"><div v-for="node in nodes" :key="node.id" class="vue-flow__node" tabindex="0" data-test="keyboard-node" @click="$emit(\'nodeClick\', { event: $event, node })">{{ node.id }}</div><slot /></div>',
   }),
 }))
-vi.mock('@vue-flow/background', () => ({ Background: defineComponent({ template: '<i />' }) }))
-vi.mock('@vue-flow/controls', () => ({ Controls: defineComponent({ template: '<i />' }) }))
-vi.mock('@vue-flow/minimap', () => ({ MiniMap: defineComponent({ template: '<i />' }) }))
 
 import TrackerGraphPanel from './TrackerGraphPanel.vue'
 
@@ -92,7 +92,7 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     expect(flowMocks.fitView).not.toHaveBeenCalled()
     flow.vm.$emit('nodes-initialized')
     await flushPromises()
-    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: 0.08 }))
+    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: '3.7%' }))
     expect(flowMocks.setCenter).not.toHaveBeenCalled()
 
     flowMocks.fitView.mockClear()
@@ -109,7 +109,7 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     expect(flowMocks.fitView).not.toHaveBeenCalled()
     wrapper.getComponent({ name: 'VueFlow' }).vm.$emit('nodes-initialized')
     await flushPromises()
-    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: 0.08 }))
+    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: '3.7%' }))
     flowMocks.fitView.mockClear()
 
     await wrapper.setProps({

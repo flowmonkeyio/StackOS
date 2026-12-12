@@ -12,7 +12,9 @@ afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers() })
 
 describe('continuous Home task rows', () => {
   it.each([false, true])('keeps canonical Work time and coverage through live, stopped and final observations (global=%s)', async global => {
-    vi.useFakeTimers().setSystemTime(new Date('2026-11-11T19:22:00Z'))
+    // Start the frame clock at the fixture time. Moving it backwards after
+    // creation can put Vitest's first animation frame beyond the 20ms window.
+    vi.useFakeTimers({ now: new Date('2026-11-11T19:22:00Z') })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/')
     const execution = { invocation_id: 'owned', ticket_key: 'child', agent: 'sdlc_delivery', host_key: 'codex', model: 'exact-model', started_at: '2026-11-11T19:00:00Z', live_usage: null }

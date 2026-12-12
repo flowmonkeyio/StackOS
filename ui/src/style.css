@@ -1,9 +1,23 @@
+/* Establish the layer order before any component imports Vue Flow's theme. */
+@layer theme, base, xyflow, components, utilities;
+
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss' source(none);
+@config '../tailwind.config.js';
+
+/* Preserve the console's themed borders and interactive cursors through
+ * Tailwind 4's changes to preflight defaults. */
+@layer base {
+  *, ::before, ::after, ::backdrop, ::file-selector-button {
+    border-color: var(--color-border-default);
+  }
+
+  button:not(:disabled), [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
 
 /* App-wide base styles. Keep minimal; per-component styles live in SFC <style> blocks. */
 html,

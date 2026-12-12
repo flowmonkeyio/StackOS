@@ -8,12 +8,8 @@
 
   For yes/no confirmations, use UiConfirmDialog.
 -->
-<script lang="ts">
-let dialogIdSeed = 0;
-</script>
-
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
 import { closeOverlay, isTopOverlay, openOverlay, type OverlayEntry } from './overlayStack';
@@ -53,7 +49,7 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
-const dialogId = ++dialogIdSeed;
+const dialogId = useId();
 const dialogRef = ref<HTMLDivElement | null>(null);
 const overlayRef = ref<HTMLDivElement | null>(null);
 const bodyRef = ref<HTMLDivElement | null>(null);

@@ -1,6 +1,7 @@
 // Flat ESLint config for StackOS UI.
 // Uses Vue 3 recommended rules + TypeScript strict + Prettier-friendly settings.
 import js from '@eslint/js'
+import globals from 'globals'
 import vue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
 import vueParser from 'vue-eslint-parser'
@@ -29,15 +30,7 @@ export default [
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
-      globals: {
-        window: 'readonly',
-        document: 'readonly',
-        console: 'readonly',
-        fetch: 'readonly',
-        AbortController: 'readonly',
-        setTimeout: 'readonly',
-        clearTimeout: 'readonly',
-      },
+      globals: globals.browser,
     },
     rules: {
       'vue/multi-word-component-names': 'off',

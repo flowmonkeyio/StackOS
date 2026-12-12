@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Handle, Position } from '@vue-flow/core'
+import { Handle, Position } from '@xyflow/vue'
 import { UiBadge } from '@/components/ui'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import ActiveExecutionLine from '@/components/domain/ActiveExecutionLine.vue'
@@ -28,14 +28,14 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
       id="in"
       type="target"
       :position="Position.Left"
-      :connectable="false"
+      :is-connectable="false"
       class="ticket-graph-node__handle"
     />
     <Handle
       id="out"
       type="source"
       :position="Position.Right"
-      :connectable="false"
+      :is-connectable="false"
       class="ticket-graph-node__handle"
     />
     <div class="ticket-graph-node__top">

@@ -39,11 +39,10 @@ function copyTextWithTextarea(text: string): boolean {
   textarea.select();
   textarea.setSelectionRange(0, text.length);
 
-  let copied = false;
   try {
-    copied = document.execCommand?.('copy') ?? false;
+    return document.execCommand?.('copy') ?? false;
   } catch {
-    copied = false;
+    return false;
   } finally {
     textarea.remove();
     if (selection) {
@@ -51,6 +50,4 @@ function copyTextWithTextarea(text: string): boolean {
       for (const range of ranges) selection.addRange(range);
     }
   }
-
-  return copied;
 }

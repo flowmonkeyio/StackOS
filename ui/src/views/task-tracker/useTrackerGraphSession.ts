@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, type ComputedRef, type Ref } from 'vue'
-import type { Edge, EdgeMouseEvent, NodeMouseEvent } from '@vue-flow/core'
+import type { Edge, EdgeMouseEvent, NodeMouseEvent } from '@xyflow/vue'
 
 import { trackerStatus } from '@/design/status'
 import { callOperation } from '@/lib/operations'

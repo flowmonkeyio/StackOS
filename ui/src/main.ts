@@ -8,11 +8,11 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
+import './design/colors_and_type.css'
+import './style.css'
 import App from './App.vue'
 import router from './router'
 
-import './design/colors_and_type.css'
-import './style.css'
 import { ApiError, clearAuthStore } from '@/lib/client'
 import { registerAuthStoreWithClient, useAuthStore } from '@/stores/auth'
 import { useToastsStore } from '@/stores/toasts'
@@ -30,10 +30,8 @@ async function start(): Promise<void> {
 
   const shouldResolveProjectRoute =
     router.currentRoute.value.path === '/' || router.currentRoute.value.path === '/projects'
-  let projects: ReturnType<typeof useProjectsStore> | null = null
   if (auth.ready) {
-    projects = useProjectsStore()
-    const refresh = projects.refresh()
+    const refresh = useProjectsStore().refresh()
     if (shouldResolveProjectRoute) await refresh
     else void refresh
   }

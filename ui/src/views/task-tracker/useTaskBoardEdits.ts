@@ -90,7 +90,7 @@ export function useTaskBoardEdits(options: {
     const current = () => generation === scopeGeneration && options.currentScope() && options.projectId.value === projectId
     states.value.set(column, state)
     error.value = null
-    let outcome: 'saved' | 'rejected' | 'uncertain' = 'uncertain'
+    let outcome: 'saved' | 'rejected' | 'uncertain'
     let revision: number | undefined
     const timeout = setTimeout(() => state.controller.abort(new DOMException('Save timed out', 'TimeoutError')), 15000)
     try {

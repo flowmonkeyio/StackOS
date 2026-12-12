@@ -109,7 +109,7 @@ describe('ProjectSwitcher', () => {
     expect(menu.classes()).toContain('w-[360px]')
     expect(menu.classes()).toContain('left-0')
     expect(trigger.attributes('aria-controls')).toBe(menu.attributes('id'))
-    expect(menu.attributes('style')).toContain('max-width:')
+    expect((menu.element as HTMLElement).style.maxWidth).toBe(`${window.innerWidth - 24}px`)
     expect(wrapper.getComponent(UiReorderList).classes()).toContain('overflow-y-auto')
     expect(wrapper.emitted('opened')).toEqual([[]])
   })

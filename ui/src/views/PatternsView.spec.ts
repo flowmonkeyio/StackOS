@@ -92,11 +92,11 @@ function deferred<T>() {
 }
 
 describe('Patterns', () => {
-  beforeEach(() =>
+  beforeEach(() => {
     operation
       .mockReset()
-      .mockImplementation(async (name) => name === 'pattern.list' ? page() : name === 'pattern.get' ? entry() : receipt()),
-  )
+      .mockImplementation(async (name) => name === 'pattern.list' ? page() : name === 'pattern.get' ? entry() : receipt())
+  })
   afterEach(() => {
     wrappers.forEach((w) => w.unmount())
     wrappers.length = 0

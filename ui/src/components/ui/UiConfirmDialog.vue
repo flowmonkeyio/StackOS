@@ -10,11 +10,8 @@
     @confirm="onConfirm"
   />
 -->
-<script lang="ts">
-let confirmIdSeed = 0;
-</script>
-
 <script setup lang="ts">
+import { useId } from 'vue';
 import UiDialog from './UiDialog.vue';
 import UiButton from './UiButton.vue';
 
@@ -34,7 +31,7 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-const descriptionId = `ui-confirm-desc-${++confirmIdSeed}`;
+const descriptionId = `ui-confirm-desc-${useId()}`;
 
 function close() { emit('update:modelValue', false); }
 function cancel() { emit('cancel'); close(); }

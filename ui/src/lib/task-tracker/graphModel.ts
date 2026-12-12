@@ -1,5 +1,5 @@
 import dagre, { Graph } from '@dagrejs/dagre'
-import { MarkerType, Position, type Edge, type Node } from '@vue-flow/core'
+import { MarkerType, Position, type Edge, type Node } from '@xyflow/vue'
 import type { AgentStatsMetrics } from '@/lib/agentActivity'
 
 import type {
@@ -14,7 +14,7 @@ import type {
 import { trackerStatusSortOrder } from './status'
 import { taskDeliveryState } from './delivery'
 
-export interface TrackerVueNodeData {
+export type TrackerVueNodeData = {
   label: string
   status: string
   laneKey: string
@@ -184,7 +184,7 @@ function buildTrackerFlowLayout(
         id: graphNode.id,
         type: 'tracker-ticket',
         position,
-        parentNode: isContained ? (graphNode.parent_id ?? undefined) : undefined,
+        parentId: isContained ? (graphNode.parent_id ?? undefined) : undefined,
         extent: isContained ? 'parent' : undefined,
         draggable: false,
         selectable: !graphNode.id.startsWith('link:'),
@@ -248,7 +248,6 @@ function buildDependencyTreeFlow(
         type: 'tracker-ticket',
         position,
         draggable: false,
-        selectable: true,
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
         data: vueNodeData(graphNode, options, index),
@@ -276,7 +275,6 @@ function buildDependencyTreeFlow(
       type: 'tracker-ticket',
       position,
       draggable: false,
-      selectable: true,
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
       data: vueNodeData(graphNode, options, index),
@@ -300,6 +298,7 @@ function buildDependencyTreeFlow(
       position,
       draggable: false,
       selectable: false,
+      focusable: false,
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
       data: vueNodeData(graphNode, options, index),
@@ -717,6 +716,9 @@ function vueEdge(edge: TrackerGraphEdge, options: BuildTrackerFlowOptions): Edge
       height: EDGE_MARKER_SIZE,
     },
     class: edgeClass(edge, options),
+    // SVG attributes are case-sensitive. Vue Flow sets tabIndex on <g>,
+    // which Chromium ignores for keyboard focus without a lowercase tabindex.
+    domAttributes: { tabindex: 0 },
     style: edgeStyle(edgeTone),
     interactionWidth: edgeTone === 'muted' ? 8 : 18,
     zIndex: edgeZIndex(edgeTone),

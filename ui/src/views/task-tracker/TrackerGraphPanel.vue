@@ -1,10 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUpdated, ref } from 'vue'
-import { Background } from '@vue-flow/background'
-import { Controls } from '@vue-flow/controls'
-import { MiniMap } from '@vue-flow/minimap'
-import { useVueFlow, VueFlow } from '@vue-flow/core'
-import type { EdgeMouseEvent, NodeMouseEvent, ViewportTransform } from '@vue-flow/core'
+import { computed, nextTick, onMounted, onUpdated, ref, useTemplateRef } from 'vue'
+import { Background, Controls, MiniMap, VueFlow } from '@xyflow/vue'
+import type { EdgeMouseEvent, NodeMouseEvent, Viewport, VueFlowInstance } from '@xyflow/vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
 import { UiBadge, UiButton, UiEmptyState, UiLoadingState } from '@/components/ui'
@@ -20,10 +17,7 @@ import TicketGraphNode from './TicketGraphNode.vue'
 import type { GraphBlockFilter, TrackerGraphTicketSelection } from './viewTypes'
 import { useVisibleMetricDemand } from './useVisibleMetricDemand'
 
-import '@vue-flow/core/dist/style.css'
-import '@vue-flow/core/dist/theme-default.css'
-import '@vue-flow/controls/dist/style.css'
-import '@vue-flow/minimap/dist/style.css'
+import '@xyflow/vue/dist/style.css'
 
 const TICKET_NODE_WIDTH = TRACKER_TICKET_NODE_WIDTH
 const TICKET_NODE_HEIGHT = TRACKER_TICKET_NODE_HEIGHT
@@ -38,7 +32,7 @@ const props = defineProps<{
   focusNodeIds: string[]
   primaryFocusNodeId: string | null
   refocusKey: string
-  initialViewport: ViewportTransform | null
+  initialViewport: Viewport | null
   activeTaskTitle: string
   activeTaskAvailable: boolean
   ticketStatLabel: string
@@ -66,7 +60,7 @@ const emit = defineEmits<{
   (e: 'graphCanvasClick', value: MouseEvent): void
   (e: 'openSelectedDetail'): void
   (e: 'clearGraphFocus'): void
-  (e: 'viewportChangeEnd', value: ViewportTransform): void
+  (e: 'viewportChangeEnd', value: Viewport): void
   (e: 'viewportReady', value: string): void
   (e: 'metricDemand', keys: string[]): void
 }>()
@@ -76,18 +70,18 @@ const demand = useVisibleMetricDemand(root, '.vue-flow__node[data-id]', node => 
   return id?.startsWith('ticket:') ? id.slice(7) : undefined
 }, keys => emit('metricDemand', keys))
 const demanded = computed(() => new Set(demand.keys.value))
-function viewportChanged(value: ViewportTransform): void {
+function viewportChanged(value: Viewport): void {
   demand.schedule()
   emit('viewportChangeEnd', value)
 }
 
-const DEFAULT_VIEWPORT: ViewportTransform = { x: 48, y: 72, zoom: 0.68 }
+const DEFAULT_VIEWPORT: Viewport = { x: 48, y: 72, zoom: 0.68 }
 const initialViewportValue = computed(() => props.initialViewport ?? DEFAULT_VIEWPORT)
 const flowCssVariables = {
   '--tracker-ticket-node-width': `${TICKET_NODE_WIDTH}px`,
   '--tracker-ticket-node-height': `${TICKET_NODE_HEIGHT}px`,
 }
-const { fitView, setCenter, setViewport } = useVueFlow({ id: props.flowId })
+const canvas = useTemplateRef<VueFlowInstance>('canvas')
 const appliedRefocusKey = ref<string | null>(null)
 const viewportReady = ref(false)
 const nodesReady = ref(false)
@@ -108,8 +102,10 @@ function statusTone(status: TrackerStatus): Tone {
 
 async function applyViewportIntent(): Promise<void> {
   await nextTick()
-  if (props.loading || (props.flow.nodes.length > 0 && !nodesReady.value)) return
-  await applyInitialViewport()
+  const instance = canvas.value
+  if (!instance || props.loading || (props.flow.nodes.length > 0 && !nodesReady.value)) return
+  await applyInitialViewport(instance)
+  if (instance !== canvas.value) return
   const pendingRefocusKey =
     props.refocusKey && props.refocusKey !== appliedRefocusKey.value ? props.refocusKey : ''
   if (!props.flow.nodes.length) {
@@ -125,8 +121,10 @@ async function applyViewportIntent(): Promise<void> {
       : (activeFlowNodeId ?? focusNodeIds[0] ?? props.flow.nodes[0]?.id ?? null)
   const shouldRefocus = Boolean(props.refocusKey) && props.refocusKey !== appliedRefocusKey.value
   if (props.graphFitOnInit && (shouldRefocus || (!props.initialViewport && !viewportReady.value))) {
-    await fitView({ padding: props.flow.nodes.length <= 12 ? 0.08 : 0.16, minZoom: 0.16, maxZoom: 0.9, duration: 0 })
-    markViewportReady(pendingRefocusKey)
+    // Vue Flow 2 treats numeric padding as pixels. Preserve the former
+    // per-side margins of (1 - 1 / (1 + padding)) / 2.
+    await instance.fitView({ padding: props.flow.nodes.length <= 12 ? '3.7%' : '6.9%', minZoom: 0.16, maxZoom: 0.9, duration: 0 })
+    if (instance === canvas.value) markViewportReady(pendingRefocusKey)
     return
   }
   if (shouldRefocus && primaryFocusNodeId) {
@@ -135,34 +133,21 @@ async function applyViewportIntent(): Promise<void> {
     appliedRefocusKey.value = refocusKey
     if (primaryNode) {
       const center = nodeCenter(primaryNode)
-      await setCenter(center.x, center.y, {
+      await instance.setCenter(center.x, center.y, {
         zoom: READABLE_FOCUS_ZOOM,
         duration: viewportReady.value ? 200 : 0,
       })
-      markViewportReady(refocusKey)
+      if (instance === canvas.value) markViewportReady(refocusKey)
       return
     }
-  }
-  if (
-    props.graphFitOnInit &&
-    !props.initialViewport &&
-    !appliedRefocusKey.value &&
-    !viewportReady.value
-  ) {
-    await fitView({
-      padding: 0.22,
-      minZoom: 0.16,
-      maxZoom: 0.9,
-      duration: viewportReady.value ? 160 : 0,
-    })
   }
   markViewportReady(pendingRefocusKey)
 }
 
-async function applyInitialViewport(): Promise<void> {
+async function applyInitialViewport(instance: VueFlowInstance): Promise<void> {
   if (!props.initialViewport || initialViewportRenderKey === props.flowRenderKey) return
   initialViewportRenderKey = props.flowRenderKey
-  await setViewport(props.initialViewport, { duration: 0 })
+  await instance.setViewport(props.initialViewport, { duration: 0 })
 }
 
 function markViewportReady(refocusKey = ''): void {
@@ -205,16 +190,18 @@ async function onNodesInitialized(): Promise<void> {
 
 function onCanvasMount(): void {
   nodesReady.value = false
+  initialViewportRenderKey = ''
 }
 
-function onNodeKeydown(event: KeyboardEvent): void {
+function onGraphKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
   const target = event.target
-  if (!(target instanceof HTMLElement) || !target.matches('.vue-flow__node')) return
+  if (!(target instanceof Element) || !target.matches('.vue-flow__node, .vue-flow__edge')) return
   event.preventDefault()
   event.stopPropagation()
-  // Vue Flow's keyboard selection does not emit nodeClick. Use its existing click path.
-  target.click()
+  // Selection belongs to the tracker. Vue Flow's keyboard changes do not
+  // emit its click events, and SVG edge groups have no click() method.
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 }
 
 onUpdated(() => {
@@ -300,10 +287,11 @@ onMounted(() => {
       class="tracker-flow-frame"
       :class="{ 'tracker-flow-frame--settled': viewportSettled }"
       @click.capture="$emit('graphCanvasClick', $event)"
-      @keydown.capture="onNodeKeydown"
+      @keydown.capture="onGraphKeydown"
     >
       <VueFlow
         :id="flowId"
+        ref="canvas"
         :key="flowRenderKey"
         class="tracker-flow"
         :class="{ 'tracker-flow--settled': viewportSettled }"
@@ -311,12 +299,15 @@ onMounted(() => {
         :nodes="flow.nodes"
         :edges="flow.edges"
         :default-viewport="initialViewportValue"
-        :fit-view-on-init="false"
+        :fit-view="false"
         :min-zoom="0.12"
         :max-zoom="1.5"
         :nodes-draggable="false"
         :nodes-connectable="false"
-        :edges-updatable="false"
+        :elements-selectable="false"
+        :edges-reconnectable="false"
+        :elevate-edges-on-select="false"
+        :delete-key-code="null"
         pan-on-scroll
         @vue:before-mount="onCanvasMount"
         @nodes-initialized="onNodesInitialized"
@@ -327,11 +318,11 @@ onMounted(() => {
       >
         <template #node-tracker-ticket="nodeProps">
           <TicketGraphNode
-            v-bind="nodeProps"
+            :data="nodeProps.data"
             :metrics-visible="demanded.has(nodeProps.data.itemKey)"
           />
         </template>
-        <Background pattern-color="var(--color-border-subtle)" />
+        <Background color="var(--color-border-subtle)" />
         <MiniMap
           pannable
           zoomable
@@ -451,9 +442,10 @@ onMounted(() => {
 
 .tracker-flow-frame {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   width: 100%;
-  min-height: 520px;
+  /* The parent owns the minimum height. Keep bottom controls inside it. */
+  min-height: 0;
   min-width: 0;
   opacity: 0;
   pointer-events: none;
@@ -476,7 +468,6 @@ onMounted(() => {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 520px;
   background: var(--color-bg-surface-alt);
 }
 
@@ -492,12 +483,26 @@ onMounted(() => {
   border-radius: var(--radius-md);
 }
 
+.tracker-flow :deep(.vue-flow__node[data-id^="ticket:"]),
+.tracker-flow :deep(.vue-flow__edge) {
+  cursor: pointer;
+}
+
+.tracker-flow :deep(.vue-flow__edge:focus-visible .vue-flow__edge-path) {
+  stroke: var(--color-border-focus);
+  stroke-width: 2;
+}
+
 .tracker-flow :deep(.vue-flow__node.selected),
-.tracker-flow :deep(.vue-flow__node:focus),
-.tracker-flow :deep(.vue-flow__node:focus-visible) {
+.tracker-flow :deep(.vue-flow__node:focus) {
   outline: none;
   border-radius: var(--radius-md);
   box-shadow: none;
+}
+
+.tracker-flow :deep(.vue-flow__node:focus-visible) {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
 }
 
 /* Zoom controls — small icon buttons on the surface material. */

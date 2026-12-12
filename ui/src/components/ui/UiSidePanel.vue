@@ -3,12 +3,8 @@
   Use for: detail views (e.g. clicking a row in a list), filters,
   multi-step setup. NOT for navigation menus on desktop.
 -->
-<script lang="ts">
-let sidePanelIdSeed = 0;
-</script>
-
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
 import { closeOverlay, isTopOverlay, openOverlay, type OverlayEntry } from './overlayStack';
@@ -38,7 +34,7 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
-const sidePanelId = ++sidePanelIdSeed;
+const sidePanelId = useId();
 const panelRef = ref<HTMLElement | null>(null);
 const overlayRef = ref<HTMLElement | null>(null);
 let overlayEntry: OverlayEntry | null = null;

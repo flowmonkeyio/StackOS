@@ -348,7 +348,7 @@ describe('buildTrackerFlowModel', () => {
     const model = buildTrackerFlowModel(snapshot)
 
     expect(model.nodes.map((node) => node.id)).toEqual(['ticket:prepare', 'ticket:deliver'])
-    expect(model.nodes.find((node) => node.id === 'ticket:prepare')?.parentNode).toBeUndefined()
+    expect(model.nodes.find((node) => node.id === 'ticket:prepare')?.parentId).toBeUndefined()
     expect(model.nodes.find((node) => node.id === 'ticket:deliver')?.position.x).toBeGreaterThan(
       model.nodes.find((node) => node.id === 'ticket:prepare')?.position.x ?? 0,
     )
@@ -383,7 +383,7 @@ describe('buildTrackerFlowModel', () => {
   it('can compose tickets inside their task box for compact containment views', () => {
     const model = buildTrackerFlowModel(snapshot, { showContainment: true })
 
-    expect(model.nodes.find((node) => node.id === 'ticket:prepare')?.parentNode).toBe(
+    expect(model.nodes.find((node) => node.id === 'ticket:prepare')?.parentId).toBe(
       'task:workflow-1',
     )
     expect(model.edges.map((edge) => edge.id)).toEqual(['dependency:prepare:deliver'])

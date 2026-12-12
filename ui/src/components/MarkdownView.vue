@@ -4,11 +4,8 @@
 // Render pipeline:
 //   raw markdown
 //   → marked() (sync mode, GFM tokenizers on, breaks off)
-//   → DOMPurify.sanitize() (strips <script>, on-event handlers, etc.)
 //   → citation markers like `[^1]` rewritten to <sup><a href="#cite-1">1</a></sup>
-//
-// We never execute inline HTML the author didn't already sanitise. We
-// turn off `breaks: true` to keep paragraph boundaries predictable.
+//   → DOMPurify.sanitize() (strips <script>, on-event handlers, etc.)
 
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -24,11 +21,6 @@ const props = withDefaults(defineProps<Props>(), {
   emptyMessage: 'Nothing to display.',
 })
 
-marked.setOptions({
-  gfm: true,
-  breaks: false,
-})
-
 const CITATION_RE = /\[\^([\w-]+)\]/g
 
 function rewriteCitations(html: string): string {
@@ -41,8 +33,7 @@ function rewriteCitations(html: string): string {
 const rendered = computed<string>(() => {
   const trimmed = props.source.trim()
   if (trimmed.length === 0) return ''
-  // marked v14 returns string in sync mode by default unless `async: true`.
-  const raw = marked.parse(trimmed) as string
+  const raw = marked.parse(trimmed, { async: false, gfm: true, breaks: false })
   const cited = rewriteCitations(raw)
   return DOMPurify.sanitize(cited, {
     USE_PROFILES: { html: true },

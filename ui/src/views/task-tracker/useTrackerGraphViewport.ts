@@ -1,5 +1,5 @@
 import { ref, type ComputedRef } from 'vue'
-import type { ViewportTransform } from '@vue-flow/core'
+import type { Viewport } from '@xyflow/vue'
 
 interface UseTrackerGraphViewportOptions {
   storageKey: ComputedRef<string>
@@ -7,7 +7,7 @@ interface UseTrackerGraphViewportOptions {
 }
 
 export function useTrackerGraphViewport(options: UseTrackerGraphViewportOptions) {
-  const viewport = ref<ViewportTransform | null>(null)
+  const viewport = ref<Viewport | null>(null)
   const refocusKey = ref('')
   let refocusSeq = 0
 
@@ -23,7 +23,7 @@ export function useTrackerGraphViewport(options: UseTrackerGraphViewportOptions)
       return false
     }
     try {
-      const parsed = JSON.parse(raw) as Partial<ViewportTransform>
+      const parsed = JSON.parse(raw) as Partial<Viewport>
       viewport.value = validViewport(parsed)
       return viewport.value !== null
     } catch {
@@ -36,7 +36,7 @@ export function useTrackerGraphViewport(options: UseTrackerGraphViewportOptions)
     if (appliedRefocusKey && refocusKey.value === appliedRefocusKey) refocusKey.value = ''
   }
 
-  function onChange(nextViewport: ViewportTransform): void {
+  function onChange(nextViewport: Viewport): void {
     viewport.value = nextViewport
     if (typeof window === 'undefined') return
     window.sessionStorage.setItem(options.storageKey.value, JSON.stringify(nextViewport))
@@ -45,7 +45,7 @@ export function useTrackerGraphViewport(options: UseTrackerGraphViewportOptions)
   return { viewport, refocusKey, requestRefocus, restore, onReady, onChange }
 }
 
-function validViewport(value: Partial<ViewportTransform>): ViewportTransform | null {
+function validViewport(value: Partial<Viewport>): Viewport | null {
   return typeof value.x === 'number' &&
     typeof value.y === 'number' &&
     typeof value.zoom === 'number'

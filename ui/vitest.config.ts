@@ -9,10 +9,9 @@ import path from 'node:path'
 export default defineConfig({
   plugins: [vue()],
   resolve: {
-    alias: { '@': path.resolve(__dirname, 'src') },
+    alias: { '@': path.resolve(import.meta.dirname, 'src') },
   },
   test: {
-    minWorkers: 1,
     maxWorkers: 6,
     environment: 'jsdom',
     globals: true,
