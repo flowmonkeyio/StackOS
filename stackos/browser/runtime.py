@@ -13,6 +13,7 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -169,6 +170,29 @@ def _alive(pid: object) -> bool:
     return True
 
 
+def _legacy_pid_reused(pid: int, started_at: object) -> bool:
+    """Only a process born after the old server's timestamp proves PID reuse."""
+    if not isinstance(started_at, str):
+        return False
+    try:
+        recorded = datetime.fromisoformat(started_at)
+        if recorded.tzinfo is None:
+            return False
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "lstart="],
+            env={"LC_ALL": "C", "TZ": "UTC"},
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=True,
+        )
+        start = datetime.strptime(result.stdout.strip(), "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+        # Preserve the legacy clock tolerance. App moves make server paths unreliable.
+        return start - recorded > timedelta(seconds=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def _legacy_owner(root: Path, project: str, key: str) -> str | None:
     """Old sessions can outlive an upgrade, including a move of the old app."""
     folder = root / "browser-state" / "gstack" / project / key
@@ -177,7 +201,11 @@ def _legacy_owner(root: Path, project: str, key: str) -> str | None:
             data = json.loads(marker.read_bytes())
         except (ValueError, OSError):
             continue
-        if isinstance(data, dict) and _alive(data.get("pid")):
+        if (
+            isinstance(data, dict)
+            and _alive(data.get("pid"))
+            and not _legacy_pid_reused(data["pid"], data.get("startedAt"))
+        ):
             return f"browser-session:{project}:{key}:{marker.parents[1].name}"
     return None
 
@@ -326,6 +354,7 @@ class BrowserRuntime:
                     path.mkdir(mode=0o700, parents=True, exist_ok=True)
                     path.chmod(0o700)
                 with _lease(state_file) as lease:
+                    previous = ipc.read_owner(state_file)
                     if admit:
                         admit()
                     process = _launch(data_dir, session_ref, lease)
@@ -336,7 +365,12 @@ class BrowserRuntime:
             deadline = asyncio.get_running_loop().time() + 24
             while process.poll() is None and asyncio.get_running_loop().time() < deadline:
                 owner = ipc.read_owner(state_file)
-                if owner and owner.pid == process.pid and owner.session_ref == session_ref:
+                if (
+                    owner
+                    and owner != previous
+                    and owner.pid == process.pid
+                    and owner.session_ref == session_ref
+                ):
                     observed = await self.inspect_session(
                         session_ref=session_ref,
                         profile_ref=profile_ref,

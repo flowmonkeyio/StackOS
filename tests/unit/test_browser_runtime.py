@@ -8,6 +8,7 @@ import os
 import secrets
 import tempfile
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -106,6 +107,23 @@ async def test_shutdown_acknowledgement_is_not_retirement(tmp_path, monkeypatch)
         reply.assert_awaited_once_with(owner, "stop", timeout=8)
 
 
+def _legacy_marker(root: Path, started_at: str) -> Path:
+    marker = root / "browser-state/gstack/project-4/saved/prior/.gstack/browse.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "port": 32123,
+                "startedAt": started_at,
+                "serverPath": str(root / "moved StackOS.app/Contents/Resources/browse"),
+                "token": "fixture-only",
+            }
+        )
+    )
+    return marker
+
+
 async def test_legacy_browser_blocks_launch_stop_and_cleanup_without_mutation(tmp_path):
     args = _selection(tmp_path)
     directory = args["profile_dir"]
@@ -113,9 +131,7 @@ async def test_legacy_browser_blocks_launch_stop_and_cleanup_without_mutation(tm
     directory.mkdir(parents=True)
     sentinel = directory / "sentinel"
     sentinel.write_text("retain")
-    old = tmp_path / "browser-state/gstack/project-4/saved/prior/.gstack/browse.json"
-    old.parent.mkdir(parents=True)
-    old.write_text(json.dumps({"pid": os.getpid(), "token": "fixture-only"}))
+    old = _legacy_marker(tmp_path, datetime.now(UTC).isoformat())
     original = old.read_bytes()
     current = BrowserRuntime()
     assert current.project_busy(project_id=4, data_dir=tmp_path)
@@ -124,11 +140,30 @@ async def test_legacy_browser_blocks_launch_stop_and_cleanup_without_mutation(tm
             await action(**args)
         assert "fixture-only" not in repr(exc.value.data)
     assert sentinel.read_text() == "retain" and old.read_bytes() == original
-    old.unlink()
+    # Even a proven stale browser server does not invalidate Chromium's own lock.
+    _legacy_marker(tmp_path, "2000-01-01T00:00:00.000Z")
     (directory / "SingletonLock").symlink_to(f"fixture-{os.getpid()}")
     assert current.project_busy(project_id=4, data_dir=tmp_path)
     with pytest.raises(ConflictError):
         await current.start_session(**args)
+
+
+async def test_legacy_reused_pid_is_not_an_owner_unless_identity_is_uncertain(
+    tmp_path, monkeypatch
+):
+    args = _selection(tmp_path)
+    old = _legacy_marker(tmp_path, "2000-01-01T00:00:00.000Z")
+    original = old.read_bytes()
+    current = BrowserRuntime()
+    assert not current.project_busy(project_id=4, data_dir=tmp_path)
+    assert "reopen" in (await current.inspect_session(**args)).repair
+    assert (await current.stop_session(**args)).status == "stale"
+    assert old.read_bytes() == original
+    monkeypatch.setattr(runtime.subprocess, "run", Mock(side_effect=PermissionError))
+    assert current.project_busy(project_id=4, data_dir=tmp_path)
+    with pytest.raises(ConflictError, match="Close the old browser normally"):
+        await current.start_session(**args)
+    assert old.read_bytes() == original
 
 
 async def test_untrusted_profile_path_cannot_redirect_storage(tmp_path, prepared):
@@ -149,6 +184,10 @@ async def test_same_profile_start_race_launches_once_and_reuses_after_restart(
     args = _selection(tmp_path)
     owner = _owner()
     path = args["state_file"]
+    # Both legacy and prior Playwright markers can contain the new worker's recycled PID.
+    _legacy_marker(tmp_path, "2000-01-01T00:00:00Z")
+    path.parent.mkdir(parents=True)
+    _owner().publish(path)
     worker_fds = []
 
     def launch(root, ref, lease):

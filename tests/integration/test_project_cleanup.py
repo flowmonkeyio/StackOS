@@ -522,6 +522,31 @@ async def test_storage_and_actual_native_browser_admission_block_without_abort(
 
 
 @pytest.mark.asyncio
+async def test_cleanup_ignores_a_legacy_pid_reused_by_an_unrelated_process(fixture):
+    session, settings, target, other = fixture
+    legacy = settings.data_dir / "browser-state/gstack" / f"project-{target.id}"
+    marker = put(
+        legacy / "fixture/old/.gstack/browse.json",
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "startedAt": "2000-01-01T00:00:00.000Z",
+                "serverPath": "/old-app-location/browse",
+                "port": 32123,
+            }
+        ),
+    )
+    saved = put(
+        browser_profile_dir(settings.data_dir, project_id=other.id, profile_key="fixture") / "keep"
+    )
+    outcome = await ProjectCleanupService(session, settings).delete(
+        target.id, confirmation=confirmation(target)
+    )
+    assert outcome.status == "deleted"
+    assert not marker.exists() and saved.read_text() == "sentinel"
+
+
+@pytest.mark.asyncio
 async def test_pending_state_beats_admission_waiting_on_existing_database_writer(fixture):
     s, settings, target, _ = fixture
     ready = __import__("threading").Event()
