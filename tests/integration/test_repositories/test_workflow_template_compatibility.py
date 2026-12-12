@@ -14,7 +14,7 @@ from stackos.db.models import (
     WorkflowTemplate,
     WorkflowTemplateVersion,
 )
-from stackos.repositories.base import ConflictError, ValidationError
+from stackos.repositories.base import ConflictError, NotFoundError, ValidationError
 from stackos.repositories.run_plans import RunPlanRepository
 from stackos.workflows import template_loader
 from stackos.workflows.template_loader import WorkflowTemplateLoader
@@ -114,6 +114,67 @@ def test_active_save_and_reactivation_preserve_overlay_and_frozen_plan(
     assert historical.steps[0].model_dump(exclude={"workflow_contract"}) == frozen.steps[
         0
     ].model_dump(exclude={"workflow_contract"})
+
+
+@pytest.mark.parametrize(
+    ("fallback", "extension_enabled"),
+    [("assess", True), ("review", True), ("assess", False), (None, True)],
+)
+def test_disabling_active_template_checks_only_newly_selected_fallback(
+    session: Session,
+    project_id: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fallback: str | None,
+    extension_enabled: bool,
+) -> None:
+    if fallback:
+        path = tmp_path / "example" / "workflows" / "review.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text(_spec(fallback, "0.1.0").model_dump_json())
+    monkeypatch.setattr(template_loader, "_clone_plugins_root", lambda: tmp_path)
+    loader = WorkflowTemplateLoader(session)
+    plans = RunPlanRepository(session)
+    original = _spec("review", "0.2.0")
+    loader.save_project_template(project_id=project_id, spec=original)
+    loader.upsert_extension(
+        project_id=project_id,
+        workflow_key=KEY,
+        enabled=extension_enabled,
+        step_overrides_json=_override("review"),
+        input_defaults_json={"goal": "Audit"},
+    )
+    # Storing or revising a disabled draft does not switch the current selection.
+    for version in ("0.1.0", "0.2.0"):
+        loader.save_project_template(
+            project_id=project_id, spec=_spec("draft", version), source="user", enabled=False
+        )
+    before = loader.describe_template(project_id=project_id, key=KEY)
+    assert before.summary.source == "project"
+    if extension_enabled and fallback == "assess":
+        versions = session.exec(select(WorkflowTemplateVersion.id)).all()
+        with pytest.raises(ValidationError) as exc:
+            loader.save_project_template(
+                project_id=project_id, spec=_spec("review", "0.3.0"), enabled=False
+            )
+        assert exc.value.data["errors"][0]["path"] == "step_overrides_json.review"
+        assert loader.describe_template(project_id=project_id, key=KEY) == before
+        assert session.exec(select(WorkflowTemplateVersion.id)).all() == versions
+    else:
+        loader.save_project_template(project_id=project_id, spec=original, enabled=False)
+        if not fallback:
+            with pytest.raises(NotFoundError):
+                loader.describe_template(project_id=project_id, key=KEY)
+            return
+        assert loader.describe_template(project_id=project_id, key=KEY).summary.source == "plugin"
+    result = plans.validate_plan(
+        project_id=project_id,
+        template_key=KEY,
+        inputs_json={"goal": "Audit"},
+        enforce_required_inputs=True,
+    )
+    assert result.valid and result.plan
+    assert result.plan.steps[0].instructions == ([NOTE] if extension_enabled else [])
 
 
 def test_effective_steps_and_fork_boundary(session: Session, project_id: int) -> None:

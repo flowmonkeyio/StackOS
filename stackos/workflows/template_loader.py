@@ -936,6 +936,27 @@ class WorkflowTemplateLoader:
             project_id=project_id,
         )
 
+    def _check_disabled_fallback(self, project_id: int, key: str, template_id: int) -> None:
+        """Check the actual selection after removing the enabled project/user source."""
+        candidates = [
+            item
+            for item in self._load_candidates(
+                project_id=project_id, repo_root=None, plugin_slug=None
+            )
+            if item.template.summary.key == key
+        ]
+        remaining = [
+            item for item in candidates if item.template.summary.template_id != template_id
+        ]
+        if not remaining or len(remaining) == len(candidates):
+            return
+        current = self.describe_template(
+            project_id=project_id, key=key, include_extension=False, _candidates=candidates
+        )
+        if current.summary.template_id == template_id:
+            fallback = self.describe_template(project_id=project_id, key=key, _candidates=remaining)
+            fallback.require_compatible_steps()
+
     def save_project_template(
         self,
         *,
@@ -973,6 +994,8 @@ class WorkflowTemplateLoader:
                 )
         if enabled:
             self._check_active_extension(project_id, spec)
+        elif row is not None and row.id is not None:
+            self._check_disabled_fallback(project_id, spec.key, row.id)
         if row is None:
             row = WorkflowTemplate(
                 project_id=project_id,
