@@ -180,18 +180,6 @@ version_info = $("${PYTHON_LINK}" -c 'import sys; print(".".join(str(part) for p
 include-system-site-packages = false
 CFG
 
-PYTHONHOME="${PAYLOAD_DIR}/.venv" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-  "${PAYLOAD_DIR}/.venv/bin/python" -B -c '
-from pathlib import Path
-import sys
-from stackos.install import ensure_gstack_runtime
-
-ok, message = ensure_gstack_runtime(runtime_root=Path(sys.argv[1]))
-if not ok:
-    raise SystemExit(message)
-print(message)
-' "${PAYLOAD_DIR}"
-
 PYTHONHOME="${PAYLOAD_DIR}/.venv" \
 PYTHONNOUSERSITE=1 \
 PYTHONDONTWRITEBYTECODE=1 \

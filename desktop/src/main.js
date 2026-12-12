@@ -465,6 +465,7 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
     return;
   }
 
+  void service.prepareBrowserRuntime();
   availabilityController.start();
 
   await showStartupProgress("Opening your workspace...", 94);
@@ -518,7 +519,14 @@ async function showCommandResult(title, result) {
   const readiness = result && typeof result === "object" ? result.readiness : null;
   const health = result && typeof result === "object" ? result.health : null;
   let copy;
-  if (!result || result.ok === false) {
+  if (title === "Doctor" && readiness?.status === "needs-repair" && result.parsed?.installation?.ok &&
+      result.parsed.checks?.browser_runtime_ready === false && result.parsed.info?.browser_runtime?.repair) {
+    copy = {
+      type: "warning",
+      message: "StackOS is ready, but browser setup is incomplete",
+      detail: result.parsed.info.browser_runtime.repair
+    };
+  } else if (!result || result.ok === false) {
     const failure = failureCopy(title, result);
     copy = {
       type: "error",

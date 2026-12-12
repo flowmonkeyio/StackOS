@@ -17,6 +17,7 @@ const STACKOS_STATE_DIR =
 const AUTH_TOKEN_PATH =
   process.env.STACKOS_DESKTOP_AUTH_TOKEN_PATH || path.join(STACKOS_STATE_DIR, "auth.token");
 let packagedRuntime = false;
+let browserPreparation = null;
 
 function isExecutable(filePath) {
   try {
@@ -163,7 +164,7 @@ function reportInstallLineProgress(options, line) {
     [/Install mode/i, ["Checking install mode...", 32]],
     [/Bootstrap state ready/i, ["Preparing local state...", 36]],
     [/Database schema/i, ["Updating local database...", 42]],
-    [/Browser runtime/i, ["Checking browser runtime...", 48]],
+    [/Browser launcher/i, ["Checking browser launcher...", 48]],
     [/Installed \d+ skills/i, ["Installing agent skills...", 54]],
     [/Installed \d+ plugins/i, ["Installing plugins...", 58]],
     [/marketplace/i, ["Registering plugin marketplace...", 60]],
@@ -624,6 +625,26 @@ async function ensureDaemonReady(options = 20) {
   });
 }
 
+// Every ready launch (including repair) retries an incomplete download. The
+// CLI owns cross-process locking, verification and reuse of the data-dir copy.
+function prepareBrowserRuntime() {
+  if (!packagedRuntime || resolveStackosCommand().mode !== "packaged") {
+    return null;
+  }
+  if (!browserPreparation) {
+    browserPreparation = runStackos(["install-browser"], { timeoutMs: 30 * 60 * 1000 })
+      .catch(() => ({ ok: false }))
+      .then((result) => {
+        if (!result.ok) {
+          console.warn("Browser preparation did not finish. Run Doctor and retry Install or Repair.");
+        }
+        return result;
+      })
+      .finally(() => { browserPreparation = null; });
+  }
+  return browserPreparation;
+}
+
 async function installOrRepair(options = 240) {
   const lifecycle = normalizeLifecycleOptions(options, 240);
   const timeoutSeconds = lifecycle.timeoutSeconds;
@@ -957,6 +978,7 @@ module.exports = {
   installKeyFor,
   installStatePath,
   inspectMcpHosts,
+  prepareBrowserRuntime,
   prepareInstalledVersion,
   prepareUpdate,
   parseDoctorPayload,

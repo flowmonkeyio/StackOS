@@ -165,7 +165,11 @@ async function verifySecondarySigningPass() {
     refreshTdlibLibraryDigest(stackosRoot);
     const protectedOptions = await optionsFor(pkg.build.mac);
     assert.equal(protectedOptions.ignore(libraryPath), true);
+    const driver = path.join(stackosRoot, ".venv/lib/python3.12/site-packages/playwright/driver/node");
+    assert.equal(protectedOptions.ignore(driver), true);
     for (const target of [
+      driver + ".backup", path.dirname(driver), driver.replace("playwright", "another"),
+      driver.replace(".venv", "other-venv"), driver.replace("python3.12", "python3x12"),
       neighborPath, runtimeRoot, appPath, libraryPath + ".backup",
       libraryPath.replace("telegram-tdlib-runtime", "telegram-tdlib-runtime-other"),
       path.join(appPath, "Contents", "Frameworks", "libtdjson.dylib")

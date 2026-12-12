@@ -7,13 +7,31 @@ const path = require("node:path");
 const { verifyStackosBrowserCli } = require("./verify-stackos-browser-cli.cjs");
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "stackos-browser-cli-verifier-test-"));
-const cliPath = path.join(fixtureRoot, "stackos.browser");
+const cliPath = path.join(fixtureRoot, "bin", "stackos.browser");
+fs.mkdirSync(path.dirname(cliPath));
 fs.writeFileSync(cliPath, "#!/bin/sh\nexit 0\n", { encoding: "utf8", mode: 0o755 });
+const driver = path.join(fixtureRoot, ".venv/lib/python3.12/site-packages/playwright/driver");
+const nodePath = path.join(driver, "node");
+const driverCli = path.join(driver, "package", "cli.js");
+fs.mkdirSync(path.dirname(driverCli), { recursive: true });
+fs.writeFileSync(driverCli, "");
+const version = { status: 0, stdout: "Version 1.66.0\n" };
 
 try {
+  assert.throws(() => verifyStackosBrowserCli(cliPath), /Expected one packaged Playwright driver/);
+  fs.writeFileSync(nodePath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  assert.throws(() => verifyStackosBrowserCli(cliPath), /did not report the pinned version/);
+  const embedded = path.join(driver, "package", ".local-browsers");
+  fs.mkdirSync(embedded);
+  assert.throws(() => verifyStackosBrowserCli(cliPath), /must not bundle/);
+  fs.rmdirSync(embedded);
   let observedCwd;
   verifyStackosBrowserCli(cliPath, {
     spawnSync(command, args, options) {
+      if (command === nodePath) {
+        assert.deepEqual(args, [driverCli, "--version"]);
+        return version;
+      }
       assert.equal(command, cliPath);
       assert.deepEqual(args, ["--help"]);
       assert.notEqual(options.cwd, fixtureRoot);
@@ -31,10 +49,18 @@ try {
   });
   assert.equal(fs.existsSync(observedCwd), false);
 
+  for (const forbidden of ["browser-runtime", "playwright-browsers", "bin/bun", "bin/browse", "gstack", "browsers"]) {
+    const leftover = path.join(fixtureRoot, forbidden);
+    fs.writeFileSync(leftover, "stale payload");
+    assert.throws(() => verifyStackosBrowserCli(cliPath), /must not bundle/);
+    fs.unlinkSync(leftover);
+  }
+
   assert.throws(
     () =>
       verifyStackosBrowserCli(cliPath, {
-        spawnSync() {
+        spawnSync(command) {
+          if (command === nodePath) return version;
           return { status: 0, stdout: "", stderr: "" };
         }
       }),
@@ -44,7 +70,8 @@ try {
   assert.throws(
     () =>
       verifyStackosBrowserCli(cliPath, {
-        spawnSync() {
+        spawnSync(command) {
+          if (command === nodePath) return version;
           return { status: 2, stdout: "", stderr: "unexpected" };
         }
       }),

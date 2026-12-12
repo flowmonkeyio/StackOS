@@ -144,7 +144,7 @@ for (const relativePath of [
   "scripts/test-verify-stackos-cli.cjs",
   "scripts/test-verify-stackos-browser-cli.cjs",
   "scripts/sign-stackos-runtime-mac.cjs",
-  "scripts/bun-entitlements.plist",
+  "scripts/playwright-driver-entitlements.plist",
   "scripts/release-preflight.mjs",
   "scripts/test-updates.cjs",
   "scripts/test-build-mac-config.cjs",
@@ -181,7 +181,11 @@ mustContain("scripts/build-icons.mjs", "iconutil");
 mustContain("scripts/build-stackos-payload.sh", "build-info.json");
 mustContain("scripts/build-stackos-payload.sh", "rsync -a");
 mustContain("scripts/build-stackos-payload.sh", "PYTHONHOME");
-mustContain("scripts/build-stackos-payload.sh", "ensure_gstack_runtime");
+if (/ensure_(gstack|browser)_runtime|install-browser|playwright install/.test(readText("scripts/build-stackos-payload.sh"))) {
+  fail("desktop payload must not install a browser during packaging");
+}
+mustContain("src/service.js", "install-browser");
+mustContain("src/main.js", "service.prepareBrowserRuntime()");
 mustContain("scripts/build-stackos-payload.sh", "build-tdlib-runtime-mac.sh");
 mustContain("scripts/build-tdlib-runtime-mac.sh", "TDLIB_LIBRARY_PATH");
 mustContain("scripts/build-tdlib-runtime-mac.sh", "TDLIB_SOURCE_ARCHIVE_SHA256");
@@ -212,9 +216,9 @@ mustContain("scripts/sign-stackos-runtime-mac.cjs", "libpython.*\\.dylib");
 mustContain("scripts/sign-stackos-runtime-mac.cjs", "developerIdIdentities");
 mustContain("scripts/sign-stackos-runtime-mac.cjs", "Mach-O");
 mustContain("scripts/sign-stackos-runtime-mac.cjs", "codesign");
-mustContain("scripts/sign-stackos-runtime-mac.cjs", "browserAppBundles");
-mustContain("scripts/sign-stackos-runtime-mac.cjs", "preservedEntitlements");
-mustContain("scripts/sign-stackos-runtime-mac.cjs", "bun-entitlements.plist");
+mustContain("scripts/sign-stackos-runtime-mac.cjs", "assertNoBundledBrowser");
+mustContain("scripts/sign-stackos-runtime-mac.cjs", "playwright-driver-entitlements.plist");
+mustContain("scripts/verify-stackos-browser-cli.cjs", "assertNoBundledBrowser");
 mustContain("scripts/verify-stackos-cli.cjs", "PYTHONHOME");
 mustContain("scripts/verify-stackos-cli.cjs", "PYTHONPATH");
 mustContain("scripts/verify-stackos-cli.cjs", "--version");

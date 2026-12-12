@@ -70,7 +70,8 @@
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "signIgnore": [
-        "\\.app/Contents/Resources/stackos/telegram-tdlib-runtime/lib/libtdjson\\.dylib$"
+        "\\.app/Contents/Resources/stackos/telegram-tdlib-runtime/lib/libtdjson\\.dylib$",
+        "\\.app/Contents/Resources/stackos/\\.venv/lib/python3\\.[0-9]+/site-packages/playwright/driver/node$"
       ],
       "target": [
         {
