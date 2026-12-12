@@ -1381,6 +1381,10 @@ class ProjectSetupRepository:
                     raise ConflictError(
                         "managed workflow selection is already fixed for this attempt"
                     )
+            # Session reports may supply a proposal as evidence only. The
+            # tracked preparation owner validates and stages its own proposal.
+            if report.adoption_proposal is not None:
+                self._validate_adoption_proposal(project_id, report.adoption_proposal)
             current = self._apply_report(
                 project_id,
                 row,
@@ -1405,7 +1409,7 @@ class ProjectSetupRepository:
         report_digest: str,
         preserve_report: bool = False,
     ) -> SetupAttempt:
-        """Apply domain evidence after its caller has established the exact writer."""
+        """Apply evidence after the caller validates the writer and any proposal."""
         if report.question is not None and (
             report.question.response_channel != current.entry_kind
             or not set(report.question.workflow_keys).issubset(current.workflow_keys)
@@ -1425,7 +1429,6 @@ class ProjectSetupRepository:
                 and report.adoption_proposal != current.adoption_proposal
             ):
                 raise ConflictError("Adopted role selection changed; start a new setup review")
-            self._validate_adoption_proposal(project_id, report.adoption_proposal)
             current.adoption_proposal = report.adoption_proposal
         for item in report.workflow_results:
             if (

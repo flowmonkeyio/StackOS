@@ -73,7 +73,13 @@ def proposal_for(managed, session, *, host="codex"):
 
 
 def install_runner(
-    managed, monkeypatch, proposal=None, *, verification_status="success", checks=None
+    managed,
+    monkeypatch,
+    proposal=None,
+    *,
+    verification_status="success",
+    checks=None,
+    claims=CLAIMS,
 ):
     """Return normal setup outputs through the actual native service lifecycle."""
     _, project, _, factory = managed
@@ -136,8 +142,8 @@ def install_runner(
                     result.verification.activation_proof = SetupActivationEvidence(
                         method_ref="fixture/selected-method",
                         status="pending",
-                        required_claims=CLAIMS,
-                        missing_claims=CLAIMS,
+                        required_claims=claims,
+                        missing_claims=claims,
                     )
                     report["workflow_results"][0]["result"] = result.model_dump(mode="json")
                     report["adoption_proposal"] = proposal
@@ -146,7 +152,7 @@ def install_runner(
                         or [
                             {
                                 "role": "review_agent",
-                                "claims": CLAIMS,
+                                "claims": claims,
                                 "instructions": "Run the bounded fixture check",
                                 "environment_ref": "fixture/isolated",
                                 "evidence_ref": "fixture/check-output",
@@ -178,7 +184,7 @@ def install_runner(
                 if proposal:
                     outputs["setup_activation_checks"] = [
                         {
-                            "claims": CLAIMS,
+                            "claims": claims,
                             "status": "passed",
                             "environment_ref": "fixture/isolated",
                             "evidence_ref": "fixture/check-output",
@@ -430,13 +436,8 @@ def test_setup_host_does_not_replace_saved_delivery_host_or_main_preferences(
     assert len(calls) == 2
 
 
-def test_explicit_inspection_requirement_replaces_saved_write_need_before_source_preflight(
-    managed, session, monkeypatch
-):
-    _, project, scheduler, _ = managed
-    proposal = proposal_for(managed, session)
+def configure_write_reviewer(tracker, project, proposal):
     reviewer = proposal["roles"]["review_agent"]
-    tracker = TrackerRepository(session)
     tracker.configure_delivery(
         project_id=project,
         delivery={
@@ -450,14 +451,27 @@ def test_explicit_inspection_requirement_replaces_saved_write_need_before_source
             },
         },
     )
-    proposal["expected_delivery_digest"] = _digest(tracker.delivery_defaults(project_id=project))
+    return tracker.delivery_defaults(project_id=project)
+
+
+@pytest.mark.parametrize("claims", [CLAIMS, ["saved_defaults", "native_consumption"]])
+def test_explicit_inspection_requirement_replaces_saved_write_need_before_source_preflight(
+    managed, session, monkeypatch, claims
+):
+    _, project, scheduler, _ = managed
+    proposal = proposal_for(managed, session)
+    reviewer = proposal["roles"]["review_agent"]
+    tracker = TrackerRepository(session)
+    proposal["expected_delivery_digest"] = _digest(
+        configure_write_reviewer(tracker, project, proposal)
+    )
     path = Path(proposal["project_dir"]) / reviewer["source_ref"]["source_path"]
     path.write_text(path.read_text() + 'sandbox_mode="read-only"\n')
     reviewer["expected_digest"] = (
         ProjectAgentService(Path(proposal["project_dir"])).get(reviewer["source_ref"]).digest
     )
     reviewer["execution_requirements"] = {"filesystem_write": False}
-    calls = install_runner(managed, monkeypatch, proposal)
+    calls = install_runner(managed, monkeypatch, proposal, claims=claims)
     opened = launch(managed, host_key="codex")
     scheduler.run()
     task, _ = task_receipts(session, project, opened.task_key)
@@ -468,6 +482,39 @@ def test_explicit_inspection_requirement_replaces_saved_write_need_before_source
     assert saved["agents"]["review_agent"]["execution_requirements"] == {"filesystem_write": False}
     assert saved["main_agent"] == {"host_key": "codex"}
     assert len(calls) == 2
+    assert calls[1]["packet"]["project_setup"]["workflow_checks"][KEY][0]["claims"] == claims
+    retained = ProjectSetupRepository(session)._row(project, KEY).successful_json
+    activation = retained["verification"]["activation_proof"]
+    assert activation["required_claims"] == claims
+    assert activation["checks"][0]["claims"] == claims
+    assert activation["missing_claims"] == []
+
+
+@pytest.mark.parametrize("invalid", ["stale-proposal", "omitted-requirements"])
+def test_preparation_cannot_drop_saved_reviewer_requirement_implicitly(
+    managed, session, monkeypatch, invalid
+):
+    _, project, scheduler, _ = managed
+    proposal = proposal_for(managed, session)
+    tracker = TrackerRepository(session)
+    before = configure_write_reviewer(tracker, project, proposal)
+    if invalid == "stale-proposal":
+        proposal["roles"]["review_agent"]["execution_requirements"] = {"filesystem_write": False}
+        reason = "proposal has a foreign or stale basis"
+    else:
+        proposal["expected_delivery_digest"] = _digest(before)
+        reason = "must declare the workflow's required role claims"
+    calls = install_runner(
+        managed, monkeypatch, proposal, claims=["saved_defaults", "native_consumption"]
+    )
+    opened = launch(managed, host_key="codex")
+    scheduler.run()
+    task, _ = task_receipts(session, project, opened.task_key)
+    assert task.metadata_json["delivery"]["status"] == "stopped"
+    assert reason in task.metadata_json["delivery"]["reason"]
+    assert len(calls) == 1 and not scheduler.jobs
+    assert tracker.delivery_defaults(project_id=project) == before
+    assert ProjectSetupRepository(session)._row(project, KEY) is None
 
 
 @pytest.mark.parametrize("role_host", ["omitted", "null"])

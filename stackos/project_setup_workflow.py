@@ -484,19 +484,21 @@ def accept_result(
             raise ValidationError("setup verification must finish the selected readiness contract")
     if report.adoption_proposal and current.requested_scope != "ready_to_use":
         raise ConflictError("infrastructure-only setup cannot adopt execution defaults")
+    preparing = step.step_id == "prepare" and native["status"] == "success"
+    if preparing:
+        # Check the proposal against the old defaults, then stage it before any
+        # receipt validation. Both added and removed role requirements must be
+        # judged against the resulting settings in the same transaction.
+        current.adopted_delivery_digest = (
+            adopt_proposal(session, project_id, report.adoption_proposal)
+            if report.adoption_proposal
+            else _digest(TrackerRepository(session).delivery_defaults(project_id=project_id))
+        )
     current = repo._apply_report(
         project_id, row, current, report, report_digest=_digest(report.model_dump(mode="json"))
     )
-    if step.step_id == "prepare" and native["status"] == "success":
+    if preparing:
         current.workflow_checks = report.workflow_checks
-        if report.adoption_proposal:
-            current.adopted_delivery_digest = adopt_proposal(
-                session, project_id, report.adoption_proposal
-            )
-        else:
-            current.adopted_delivery_digest = _digest(
-                TrackerRepository(session).delivery_defaults(project_id=project_id)
-            )
         _validate_check_selection(repo, current, report)
     current.applied_workflow_results[invocation_id] = identity
     _save(session, row, current)
