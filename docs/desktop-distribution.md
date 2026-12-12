@@ -741,6 +741,17 @@ PYTHONHOME=/tmp/bad PYTHONPATH=/tmp/bad desktop/dist/mac-arm64/StackOS.app/Conte
 The build already runs the packaged CLI smoke and fails closed; the explicit
 command above remains release evidence from the signed artifact.
 
+For a browser change, exercise the built package in a temporary home with
+its own daemon, project and local test page. This downloads Chromium and
+opens a visible window. It verifies that two tabs and the worker survive
+a daemon restart, then checks the saved session and site storage after a
+full browser stop. If shutdown cannot be confirmed, the test prints the
+fixture path and keeps it intact for recovery.
+
+```bash
+.venv/bin/python desktop/scripts/smoke-browser.py desktop/dist/mac-arm64/StackOS.app
+```
+
 Standalone payload checks should also confirm no build-machine paths leak into
 the app resources:
 
