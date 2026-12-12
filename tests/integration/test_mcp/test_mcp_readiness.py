@@ -174,6 +174,11 @@ def test_project_workflow_required_unresolved_actions_block_execution(
     assert readiness["execution_ready"] is False
     assert readiness["required_providers_ready"] is False
     assert readiness["structurally_ready"] is structurally_ready
+    first = readiness["next_steps"][0]
+    assert first["tool"] == (
+        "runPlan.validate" if structurally_ready else "workflowTemplate.describe"
+    )
+    assert first["arguments"]["source"] == "project"
     assert len(readiness["actions"]) == 1
     action = readiness["actions"][0]
     assert action["contract_key"] == "fetch_source"
@@ -388,7 +393,7 @@ def test_readiness_check_keeps_engineering_workflow_usable_without_provider_nois
     assert readiness["missing"] == []
     assert readiness["workflow"]["workflow_key"] == "engineering.tracked-delivery"
     assert "planning" in readiness["workflow"]["required_agent_roles"]
-    assert readiness["next_steps"][0]["tool"] == "runPlan.create"
+    assert readiness["next_steps"][0]["tool"] == "runPlan.validate"
 
 
 def test_readiness_check_keeps_website_seo_public_baseline_without_optional_providers(
@@ -549,7 +554,7 @@ def test_readiness_check_reports_customer_support_workflow_slack_setup(
     assert {item["required_for"] for item in telegram_action["missing"]} == {
         "optional_action_execution"
     }
-    assert readiness["next_steps"][0]["tool"] == "runPlan.create"
+    assert readiness["next_steps"][0]["tool"] == "runPlan.validate"
 
 
 def test_readiness_check_reports_only_selected_workflow_provider_gaps(
@@ -586,7 +591,7 @@ def test_readiness_check_reports_only_selected_workflow_provider_gaps(
     assert {item["required_for"] for item in ahrefs_action["missing"]} == {
         "optional_action_execution"
     }
-    assert readiness["next_steps"][0]["tool"] == "runPlan.create"
+    assert readiness["next_steps"][0]["tool"] == "runPlan.validate"
     assert len(readiness["next_steps"]) == 1
 
 
@@ -808,4 +813,4 @@ def test_readiness_check_marketing_campaign_scopes_concrete_optional_video_actio
     assert video_missing
     assert {item["required_for"] for item in video_missing} == {"optional_action_execution"}
     assert all(item["code"] != "action_not_found" for item in readiness["missing"])
-    assert readiness["next_steps"][0]["tool"] == "runPlan.create"
+    assert readiness["next_steps"][0]["tool"] == "runPlan.validate"

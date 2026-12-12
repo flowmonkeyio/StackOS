@@ -45,8 +45,9 @@ def operation_specs() -> list[OperationSpec]:
                 ),
                 "Required and optional choose-one route groups when providers are alternatives.",
                 (
-                    "Workflow responses still allow planning/runPlan.create when provider "
-                    "execution setup is incomplete."
+                    "For a usable workflow inspect prerequisites and context, then run "
+                    "strict read-only runPlan.validate with known inputs. Readiness alone "
+                    "does not authorize runPlan.create or execution."
                 ),
             ),
             examples=(

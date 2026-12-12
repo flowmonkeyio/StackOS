@@ -38,12 +38,12 @@ the request or project calls for it.
 The canonical workflow authoring guide is the StackOS operation
 `workflowTemplate.authoringGuide`. Agents should call it through
 `toolbox.call`, REST, or CLI from any repository, then validate drafts with
-`workflowTemplate.validate`. The guide first requires one explicit intent mode
-and returns the deterministic setup phases, agent materialization policy,
-prerequisite persistence policy, and completion evidence. Use its default
-compact response for mode selection. For project setup, updates or authoring,
-request `response_mode=raw` once for the complete method and examples. Keep this page as a tested
-repo-local summary, not a competing authoring path.
+`workflowTemplate.validate`. Compact shows when each mode applies, permitted
+changes, phase boundaries and completion conditions. For setup, updates,
+customization or authoring, request `response_mode=raw` once for the complete
+procedure and examples. Go directly to raw when the intent is clear. The
+examples use a bound bridge with injected `project_id`. Supply the chosen
+existing ID explicitly for global sessions and project-scoped CLI calls.
 
 ## Complete Workflow Package
 
@@ -222,7 +222,11 @@ The template should not contain project secrets or one-off task state.
 `agent_requirements` names the generic roles a workflow expects. Each item has
 `role`, `requirement`, `agent_preset_ref`, `purpose`, optional
 `applies_to_steps`, and optional `handoff_notes`. The preset ref resolves
-through `agentPreset.resolveForWorkflow`.
+through `agentPreset.resolveForWorkflow`. Use compact with
+`include_contracts=true`, retaining `project_adaptations` for the roles that
+reference them. For missing or truncated contracts read only the selected
+`agentPreset.describe` or `skillPreset.describe` keys in raw mode. Reuse complete
+contracts already read at the current source and revision.
 
 Returned presets are generic and must be adapted to project rules, tracker
 workflow, tech stack, documentation references, and signoff expectations before
@@ -540,11 +544,31 @@ project overrides are applied. Template detail responses include
 `project_extension`, and template summaries include `project_extension_id` /
 `project_extension_enabled` so agents can see when a project extension exists.
 
+Validate drafts in the intended project. `workflowTemplate.validate` checks
+enabled overrides and returns the base draft for saving. Validation by key
+returns the effective template. An incompatible enabled extension blocks
+activation of a saved version and creation of new plans. Existing plans keep
+their snapshots. Preserve referenced step IDs when possible. If a plugin
+update has already changed the steps, validate and upsert a complete remap
+against the installed version.
+
+When a version switch requires a step rename, read `workflowExtension.get` in
+raw mode and retain the complete maps. With authority to disable the extension,
+call `workflowExtension.upsert` in merge mode with the workflow key and
+`enabled=false`. Revalidate and save the draft, then call
+`workflowExtension.validate` and `workflowExtension.upsert` with `enabled=true`
+and the complete remapped `step_overrides_json`. Include the full
+`template_overrides_json` if it also changed. Defer new runs until readback
+and strict validation confirm the intended effective workflow.
+
 Use a project template or `workflowTemplate.fork` only when the workflow
 identity changes or a genuinely new reusable method should be published. Use an
 extension when the same workflow key needs project-specific route refs, channel
 context, default inputs, guardrails, agent/skill guidance, contracts, approval
-gates, or steps.
+gates, or steps. A fork records `based_on` and snapshots enabled
+`template_overrides_json` in the new base. The extension, input defaults,
+required input keys, selected context, guardrails and step overrides stay with
+the original key. Review setup and strictly validate the fork with its own inputs.
 
 When an agent needs to adjust agents or skills for one project, it should
 override the workflow's existing `agent_requirements` or `skill_requirements`
@@ -588,10 +612,12 @@ orchestrator maps as `stackos.sdlc.delivery-orchestrator`, not its source kind
 The guide's `project_setup_method` authors the shared setup/update agent prompt,
 bounded input contract, mode instructions, session notices and concrete question/
 result wording for both existing-session and managed entrypoints. Consumers load
-it with `response_mode=raw`; they do not keep separate prompt text. Inspect repository
-intent and current setup before inferring workflows from ordinary goals and the
-catalog's outcome/use boundaries, rather than requiring an exact operation-name
-match. A local development goal can select applicable engineering setup without
+it with `response_mode=raw`. Inspect repository intent and current setup. For
+an ordinary goal use `workflowTemplate.list` summaries to narrow the candidates.
+Compare `spec.experience.outcome`, `spec.when_to_use` and `spec.when_not_to_use`
+in each candidate's `workflowTemplate.describe` result for the same project.
+Read the selected effective workflow in full before adapting it.
+A local development goal can select applicable engineering setup without
 executing a delivery or build; a one-off command does not need a new workflow just
 because the catalog lacks it. Setup readiness and execution authority stay separate.
 Resolve apparent instruction conflicts using precedence, scope and current project
@@ -623,9 +649,12 @@ requiring a particular filename or directory tree. Resolve package references fr
 the effective workflow or preset response origin, not an assumed source checkout.
 Historical setup records and host or browser references are navigation aids, not
 current binding, readiness, or authority proof.
-Prove readiness with structural and strict read-only `runPlan.validate` calls;
-return the guide's complete setup proof, including deferred inputs and exact
-preset mappings. Managed Setup/Update records this work in its admitted
+Inspect `readiness.check` for the selected workflow. If `context_status` is
+`not_evaluated`, inspect prerequisites and project context even when there are
+no missing providers. Use structural and strict read-only `runPlan.validate`
+calls. The suggested strict call uses `enforce_required_inputs=true`. Supply
+known inputs and record exact deferred keys and preset mappings.
+Managed Setup/Update records this work in its admitted
 `core.project-setup` control run. Do not start the configured business workflow
 or create an additional proof workflow.
 
@@ -693,7 +722,11 @@ settings, instructions, native session, invocation and retired logical outcome.
 
 Fresh managed setup needs no preseeded reviewer task. Preparation returns selected
 missing `workflow_checks`, with actual role, exact claims, bounded instructions,
-`environment_ref` and `evidence_ref`. One missing role uses the never-started
+`environment_ref` and `evidence_ref`. Cover every remaining claim for
+`ready_to_use`, including `saved_defaults`, `native_consumption` and any required
+specialist claims. Credit only passed checks that still match the adopted
+defaults and current evidence. Incomplete selection rejects preparation and
+rolls back staged adoption and receipt updates. One missing role uses the never-started
 verification mirror; multiple distinct roles use ordinary children with normal
 delivery and independent review, followed by Main aggregation. A child's actual
 delivery and review phases may cover different selected claims. No role alias
@@ -708,9 +741,20 @@ retains prior successful evidence; it cannot advance readiness or claim completi
 Successful results require all checks to pass or justify non-applicability, and
 `ready_to_use` completion still requires actual current activation proof.
 
-Validate the exact final JSON-encoded `outputs` and native envelope after all
-fields are assembled, then emit them unchanged. Validation of an earlier saved
-artifact does not cover a reconstructed final report.
+To check the report structure, use the managed assignment's `report_schema_ref`
+or call read-only `toolbox.describe` with `tool_names=["projectSetup.report"]`.
+Follow `described_tools[0].inputSchema.properties.report` to `$defs.SetupReport`
+and retain the enclosing `$defs` for nested references. Check `status`, `progress`,
+`workflow_results` and conditional fields against that schema and the guide's
+completion rules. Managed workers return `setup_report` inside the native
+JSON-encoded `outputs`. Only the owning existing-agent session invokes
+`projectSetup.report`. Validate the assembled payload and native envelope
+after any edit and emit the checked result unchanged.
+
+For source-backed roles copy the inspected digest into `expected_digest`.
+For inline roles hash the exact quoted JSON string of the instructions with
+ASCII escapes. The schema's `SetupRoleProposal.expected_digest` includes a
+multiline Unicode test vector. Preserve whitespace and line endings.
 
 The adapter preserves native output unchanged and derives completed `task_phase`
 references from its actual invocation/receipt. It fills only matching predeclared
@@ -788,7 +832,11 @@ the receipt. Stored snapshots stay complete; this does not waive source reading,
 obligation coverage, host proof or ownership and revision checks.
 
 An update compares previous applied snapshots, current local choices and new
-effective template/main-agent/specialist sources. Verified legacy setup can be
+effective template/main-agent/specialist sources. Start with compact
+`projectSetup.get(workflow_key=...)`. Read just the needed receipt or source
+with `detail_field` set to `successful`, `latest_result` or `available_sources`
+and use the exact `source_ref` for a single source. Follow pinned continuations
+and refresh the selection if its evidence changes. Verified legacy setup can be
 adopted without forced rewrites; unknown historical versions remain unknown.
 Map the full applicable source obligations to exact adapted targets and proof,
 preserving compatible overrides and declared resilience rules with their original

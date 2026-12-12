@@ -112,11 +112,22 @@ def _workflow_readiness(
             "template contract and provider routes; inspect the listed prerequisites and "
             "selected project context before claiming execution readiness."
         )
+    scope = {
+        "project_id": project_id,
+        **inp.model_dump(include={"source", "repo_root"}, exclude_none=True),
+    }
     next_steps = [
         ReadinessNextStepOut(
-            tool="runPlan.create",
-            reason="Workflow template is usable; create a concrete run plan when ready.",
-            arguments={"project_id": project_id, "template_key": loaded.spec.key},
+            tool="runPlan.validate",
+            reason=(
+                "Inspect prerequisites and selected context. Strictly validate known inputs "
+                "read-only and resolve any gaps. Create a run only for authorized operation."
+            ),
+            arguments={
+                **scope,
+                "workflow_key": loaded.spec.key,
+                "enforce_required_inputs": True,
+            },
         )
     ]
     if contract_blocked:
@@ -127,7 +138,7 @@ def _workflow_readiness(
                     "Workflow references actions that are not registered; inspect or fix the "
                     "template/catalog contract before creating a run plan."
                 ),
-                arguments={"project_id": project_id, "key": loaded.spec.key},
+                arguments={**scope, "key": loaded.spec.key},
             )
         ]
     elif any(item.code == "action_unresolved" for item in missing) or any(

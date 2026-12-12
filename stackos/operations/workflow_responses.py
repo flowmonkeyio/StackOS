@@ -90,22 +90,22 @@ def _compact_workflow_template_describe(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_workflow_authoring_guide(data: dict[str, Any]) -> dict[str, Any]:
+    # These are bounded, authored records. The generic scalar allowlist would
+    # silently drop the use, write and completion boundaries of each mode.
     keys = (
         "schema_version",
         "source_of_truth_operation",
         "title",
         "summary",
-        "audience",
         "response_guidance",
         "intent_modes",
-        "principles",
-        "workflow_setup_protocol",
         "agent_materialization_policy",
-        "prerequisite_persistence_policy",
-        "setup_completion_contract",
-        "canonical_operations",
     )
-    out = {key: _compact_value(data[key]) for key in keys if key in data}
+    out = {key: copy.deepcopy(data[key]) for key in keys if key in data}
+    out["workflow_setup_protocol"] = [
+        {key: copy.deepcopy(value) for key, value in phase.items() if key != "ordered_actions"}
+        for phase in _mapping_items(data.get("workflow_setup_protocol"))
+    ]
     method = data.get("project_setup_method")
     if isinstance(method, dict):
         # Prompt consumers must fetch the complete instructions, never a clipped prompt.

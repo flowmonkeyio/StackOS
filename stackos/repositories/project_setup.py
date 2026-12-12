@@ -41,13 +41,17 @@ from stackos.repositories.agent_requests import AgentRequestRepository, _hash_to
 from stackos.repositories.base import ConflictError, RepositoryError, ValidationError
 from stackos.repositories.projects import ProjectRepository
 from stackos.skill_presets.loader import SkillPresetLoader
-from stackos.workflows.authoring_guide import PROJECT_SETUP_NOTICES, SETUP_ROLE_MAPPING_RULE
+from stackos.workflows.authoring_guide import (
+    PROJECT_SETUP_NOTICES,
+    SETUP_ROLE_DIGEST_RULE,
+    SETUP_ROLE_MAPPING_RULE,
+)
 from stackos.workflows.template_loader import WorkflowTemplateLoader
 
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     ).hexdigest()
 
 
@@ -119,7 +123,7 @@ class SetupRoleProposal(SetupEvidenceModel):
     """A bounded selection for the existing defaults owner, never write authority."""
 
     source_ref: AgentSourceRef | None = None
-    expected_digest: str = Field(pattern="^[0-9a-f]{64}$")
+    expected_digest: str = Field(pattern="^[0-9a-f]{64}$", description=SETUP_ROLE_DIGEST_RULE)
     host_key: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=160)
     instructions: str | None = Field(default=None, min_length=1, max_length=100_000)
@@ -1678,7 +1682,8 @@ class ProjectSetupRepository:
         proof: VerifiedSetup,
         *,
         current_sources: list[SetupSource] | None = None,
-    ) -> None:
+    ) -> dict[str, str]:
+        """Validate evidence against current defaults and return applicable claim roles."""
         activation = proof.activation_proof
         assert activation is not None
         if current_sources is None:
@@ -1722,6 +1727,8 @@ class ProjectSetupRepository:
                     evidence_ref=check.evidence_ref,
                     required_roles=required_roles,
                 )
+
+        return role_claims
 
     def activation_role_claims(self, project_id: int, sources: list[SetupSource]) -> dict[str, str]:
         template = next(source for source in sources if source.kind == "template")

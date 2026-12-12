@@ -213,6 +213,12 @@ def test_fresh_reviewer_consumes_adopted_source_and_finishes_through_task_proof(
         "prepare",
         "activate-verify",
     ]
+    for call in calls:
+        assert call["packet"]["project_setup"]["report_schema_ref"] == {
+            "tool_name": "toolbox.describe",
+            "arguments": {"tool_names": ["projectSetup.report"]},
+            "schema_path": "described_tools[0].inputSchema.properties.report",
+        }
     final = calls[-1]
     assert MARKER in final["instructions"]
     assert MARKER not in calls[0]["instructions"]
@@ -292,6 +298,37 @@ def test_failed_reviewer_resumes_same_frozen_role_without_repeating_preparation(
     assert calls[-1]["resume_thread_id"] == calls[-2]["thread_id"]
     assert calls[-1]["instructions"] == calls[-2]["instructions"]
     assert MARKER in calls[-1]["instructions"]
+
+
+def test_incomplete_claims_stop_managed_setup_at_prepare_with_actionable_gaps(
+    managed, session, monkeypatch
+):
+    _, project, scheduler, _ = managed
+    proposal = proposal_for(managed, session)
+    proposal["roles"]["review_agent"]["execution_requirements"] = {"filesystem_write": True}
+    checks = [
+        {
+            "role": "review_agent",
+            "claims": ["reviewer_verification"],
+            "instructions": "Run the reviewer check",
+            "environment_ref": "fixture/isolated",
+            "evidence_ref": "fixture/check-output",
+        }
+    ]
+    calls = install_runner(managed, monkeypatch, proposal, checks=checks)
+    opened = launch(managed, host_key="codex")
+    scheduler.run()
+    task, _ = task_receipts(session, project, opened.task_key)
+    assert [call["packet"]["workflow_step"]["step_id"] for call in calls] == ["prepare"]
+    assert not scheduler.jobs
+    delivery = task.metadata_json["delivery"]
+    assert delivery["status"] == "stopped"
+    assert all(
+        item in delivery["reason"]
+        for item in (KEY, "workflow_checks", "native_consumption", "saved_defaults")
+    )
+    assert TrackerRepository(session).delivery_defaults(project_id=project) == {}
+    assert ProjectSetupRepository(session)._row(project, KEY) is None
 
 
 def test_incompatible_adopted_reviewer_requirement_rolls_back_before_verifier(

@@ -8,9 +8,11 @@ proof identity without launching a model or changing any installed project.
 # ruff: noqa: F811
 
 import copy
+import hashlib
 import json
 
 import pytest
+from pydantic import ValidationError as ModelValidationError
 from sqlalchemy import event
 from sqlmodel import Session, select
 
@@ -36,6 +38,7 @@ from stackos.repositories.project_setup import (
     SetupActivationEvidence,
     SetupCheck,
     SetupReport,
+    SetupRoleProposal,
     _digest,
 )
 from stackos.repositories.projects import ProjectRepository
@@ -420,6 +423,118 @@ def test_tracked_acceptance_and_step_roll_back_together_then_replay_once(attempt
     session.commit()
     assert accept(session, project, plan, task, opened, ticket) == accepted
     assert len(repo._current_attempt(project).applied_workflow_results) == 1
+
+
+@pytest.mark.parametrize("host", ["claude-code", "grok", "antigravity"])
+def test_inline_proposal_digest_matches_advertised_json_string(host):
+    instructions = "Review: résumé\n"
+    digest = "9d24261ac9f667db1ee42d25d0f6edb07d37508a647947e9db8025685212f097"
+    description = SetupRoleProposal.model_json_schema()["properties"]["expected_digest"][
+        "description"
+    ]
+    assert digest in description and "ensure_ascii=True" in description
+    assert digest == hashlib.sha256(rb'"Review: r\u00e9sum\u00e9\n"').hexdigest()
+    proposal = dict(
+        host_key=host,
+        name="reviewer",
+        provenance_ref="fixture/role",
+        instructions=instructions,
+        expected_digest=digest,
+    )
+    assert SetupRoleProposal.model_validate(proposal).instructions == instructions
+    for wrong_bytes in (
+        instructions.encode(),
+        json.dumps(instructions, ensure_ascii=False).encode(),
+    ):
+        with pytest.raises(ModelValidationError, match="inline contract digest changed"):
+            SetupRoleProposal.model_validate(
+                {**proposal, "expected_digest": hashlib.sha256(wrong_bytes).hexdigest()}
+            )
+    with pytest.raises(ModelValidationError, match="inline contract digest changed"):
+        SetupRoleProposal.model_validate({**proposal, "instructions": instructions.rstrip()})
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [["native_consumption", "saved_defaults"], ["saved_defaults"], ["native_consumption"]],
+)
+def test_managed_prepare_requires_all_shared_gaps_before_acceptance(attempt, session, missing):
+    project, _, repo = attempt
+    plan, task, opened = tracked_setup(attempt, session)
+    before = TrackerRepository(session).delivery_defaults(project_id=project)
+    report = prepare_report(attempt, session, opened)
+    check = report.workflow_checks[KEY][0]
+    check.claims = [claim for claim in check.claims if claim not in missing]
+    # These shared claims apply even if the report names only a specialist.
+    proof = report.workflow_results[0].result.verification.activation_proof
+    proof.required_claims = proof.missing_claims = ["reviewer_verification"]
+    ticket, _ = stage_native(
+        session, project, plan, task, "prepare", {"setup_report": report.model_dump(mode="json")}
+    )
+    with pytest.raises(ValidationError, match="workflow_checks") as rejected:
+        accept(session, project, plan, task, opened, ticket)
+    assert rejected.value.data["workflow_key"] == KEY
+    assert rejected.value.data["missing_claims"] == missing
+    session.rollback()
+    assert TrackerRepository(session).delivery_defaults(project_id=project) == before
+    assert repo._current_attempt(project).revision == 1
+    assert not repo._current_attempt(project).workflow_checks
+    assert repo._row(project, KEY) is None
+
+
+def test_managed_prepare_selects_only_uncovered_claims(attempt, session):
+    from .test_project_setup_activation import activation_result
+
+    project, _, _ = attempt
+    result, _ = activation_result(attempt, session, reviewer=False)
+    plan, task, opened = tracked_setup(attempt, session)
+    report = prepare_report(attempt, session, opened)
+    report.adoption_proposal = None
+    activation = result.verification.activation_proof
+    activation.status = "pending"
+    activation.checks[0].claims.remove("native_consumption")
+    activation.missing_claims = ["native_consumption"]
+    report.workflow_results[0].result.verification.activation_proof = activation
+    check = report.workflow_checks[KEY][0]
+    check.role = "main_agent"
+    check.claims = ["native_consumption"]
+    ticket, _ = stage_native(
+        session, project, plan, task, "prepare", {"setup_report": report.model_dump(mode="json")}
+    )
+    accepted = accept(session, project, plan, task, opened, ticket)
+    assert accepted.workflow_checks[KEY] == [check]
+    assert accepted.outcomes[KEY].missing_activation_claims == ["native_consumption"]
+
+
+@pytest.mark.parametrize("invalid", ["stale-defaults", "undeclared-role"])
+def test_managed_preparation_rechecks_claims_after_staged_adoption(attempt, session, invalid):
+    from .test_project_setup_activation import activation_result
+
+    project, _, repo = attempt
+    previous, _ = activation_result(attempt, session, reviewer=False)
+    plan, task, opened = tracked_setup(attempt, session)
+    before = TrackerRepository(session).delivery_defaults(project_id=project)
+    report = prepare_report(attempt, session, opened)
+    activation = report.workflow_results[0].result.verification.activation_proof
+    check = report.workflow_checks[KEY][0]
+    if invalid == "stale-defaults":
+        activation.checks = previous.verification.activation_proof.checks
+        activation.missing_claims = check.claims = ["reviewer_verification"]
+        message = "foreign or stale basis"
+    else:
+        activation.required_claims.remove("reviewer_verification")
+        activation.missing_claims.remove("reviewer_verification")
+        check.claims.remove("reviewer_verification")
+        message = "must declare the workflow's required role claims"
+    ticket, _ = stage_native(
+        session, project, plan, task, "prepare", {"setup_report": report.model_dump(mode="json")}
+    )
+    with pytest.raises((ConflictError, ValidationError), match=message):
+        accept(session, project, plan, task, opened, ticket)
+    session.rollback()
+    assert TrackerRepository(session).delivery_defaults(project_id=project) == before
+    assert repo._current_attempt(project).revision == 1
+    assert repo._row(project, KEY) is None
 
 
 def test_missing_required_role_selection_rolls_back_adoption(attempt, session):

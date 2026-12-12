@@ -554,7 +554,9 @@ def _validate_check_selection(
             raise ValidationError(
                 "preparation requires explicit covered and missing activation claims"
             )
-        roles = repo.activation_role_claims(current.project_id, sources)
+        # Adoption can change role requirements and invalidate prior evidence.
+        # Check the staged defaults before freezing preparation in this transaction.
+        roles = repo._validate_activation(current.project_id, proof, current_sources=sources)
         gaps = set(proof.activation_proof.gaps())
         selected: set[str] = set()
         for request in requests:
@@ -565,10 +567,21 @@ def _validate_check_selection(
                     "selected check does not cover the declared missing role claims"
                 )
             selected.update(request.claims)
-        if (gaps & roles.keys()) - selected:
-            raise ValidationError("missing specialist claims need their bounded check selection")
-        if proof.checks["behavior"].status == "unknown" and not requests:
-            raise ValidationError("pending behavior requires a bounded native check selection")
+        missing = gaps - selected
+        pending_behavior = proof.checks["behavior"].status == "unknown" and not requests
+        if missing or pending_behavior:
+            reason = "missing activation claims need their bounded check selection"
+            if missing & roles.keys():
+                reason = "missing specialist claims need their bounded check selection"
+            elif pending_behavior:
+                reason = "pending behavior requires a bounded native check selection"
+            claims = sorted(missing)
+            # The managed stop reason retains text, not the structured operation data.
+            detail = f" ({', '.join(claims)})" if claims else ""
+            raise ValidationError(
+                f"{reason} in workflow_checks for {key}{detail}",
+                data={"workflow_key": key, "missing_claims": claims},
+            )
 
 
 def _complete_checks(
@@ -623,8 +636,7 @@ def _complete_checks(
         )
         if repo._identity(sources) != repo._identity(proof.sources):
             raise ConflictError("activation sources changed; revalidate current coverage")
-        roles = repo.activation_role_claims(project_id, sources)
-        repo._validate_activation(project_id, proof, current_sources=sources)
+        roles = repo._validate_activation(project_id, proof, current_sources=sources)
         covered: set[str] = set()
         for request in requests:
             basis = repo.activation_basis(

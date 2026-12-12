@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from stackos.workflows.authoring_guide import SETUP_ROLE_MAPPING_RULE
+import pytest
+import yaml
+from jsonschema import Draft202012Validator
+from sqlmodel import Session
+
+from stackos.repositories.project_setup import ProjectSetupRepository, SetupReport
+from stackos.workflows.authoring_guide import SETUP_REPORT_SCHEMA_REF, SETUP_ROLE_MAPPING_RULE
+from tests.integration.test_repositories.test_project_setup import verified_result
 
 from .conftest import MCPClient
+from .test_mcp_bridge_agent_path import (
+    _create_project,
+    _initialize,
+    _scoped_bridge,
+    _structured,
+    _tool_call,
+    _toolbox_call,
+)
 
 
 def _template_json(key: str = "company.review") -> dict:
@@ -22,6 +38,164 @@ def _template_json(key: str = "company.review") -> dict:
 
 def _operation_data(payload: dict) -> dict:
     return payload.get("data", payload)
+
+
+@pytest.fixture
+def guide_bridge(mcp_client, tmp_path):
+    _create_project(mcp_client, "unrelated-first-project")
+    proxy, client = _scoped_bridge(mcp_client, cwd=str(tmp_path))
+    _initialize(proxy, client)
+    startup = _structured(_tool_call(proxy, client, "workspace.startSession"))
+    assert startup["project_id"] != 1
+
+    def call(operation, arguments=None):
+        response = _toolbox_call(proxy, client, operation, arguments)
+        assert "error" not in response and not response["result"].get("isError"), response
+        return _operation_data(_structured(response))
+
+    return proxy, client, call
+
+
+def test_bound_guide_keeps_actionable_intent_and_phase_boundaries(guide_bridge):
+    _, _, call = guide_bridge
+    compact = call("workflowTemplate.authoringGuide")
+    ref = compact["project_setup_method"]["guidance_ref"]
+    raw = call(ref["tool_name"], ref["arguments"])
+    assert compact["intent_modes"] == raw["intent_modes"]
+    for brief, full in zip(
+        compact["workflow_setup_protocol"], raw["workflow_setup_protocol"], strict=True
+    ):
+        assert "ordered_actions" not in brief
+        for field in (
+            "key",
+            "purpose",
+            "allowed_writes",
+            "prohibited_actions",
+            "completion_conditions",
+        ):
+            assert brief[field] == full[field]
+    assert len(json.dumps(compact)) < len(json.dumps(raw)) / 3
+    guidance = " ".join(compact["response_guidance"])
+    assert "response_mode=raw" in guidance and "setup" in guidance and "authoring" in guidance
+    assert "global" in guidance and "CLI" in guidance and "project_id" in guidance
+
+
+def test_bound_guide_examples_and_readiness_validate_without_creating(guide_bridge):
+    _, _, call = guide_bridge
+    raw = call("workflowTemplate.authoringGuide", {"response_mode": "raw"})
+    before = call("runPlan.list")
+    for example in raw["examples"]:
+        call(example["operation"], example["arguments"])
+    call("workflowTemplate.save", {"template_yaml": raw["minimal_template_yaml"]})
+    key = "custom.example-review"
+    ready = call("readiness.check", {"workflow_key": key})
+    assert ready["context_status"] == "not_evaluated" and not ready["execution_ready"]
+    first = ready["next_steps"][0]
+    assert first["tool"] == "runPlan.validate" and "context" in first["reason"]
+    assert not any(step["tool"] == "runPlan.create" for step in ready["next_steps"])
+    assert first["arguments"]["enforce_required_inputs"] is True
+    missing = call(first["tool"], first["arguments"])
+    assert not missing["valid"] and "goal" in json.dumps(missing["errors"])
+    provided = {**first["arguments"], "inputs_json": {"goal": "Inspect scoped history"}}
+    assert call(first["tool"], provided)["valid"]
+    assert call("runPlan.list") == before
+
+
+def test_choose_similar_workflows_from_described_use_boundaries(guide_bridge):
+    _, _, call = guide_bridge
+    raw = call("workflowTemplate.authoringGuide", {"response_mode": "raw"})
+    instructions = " ".join(raw["workflow_setup_protocol"][0]["ordered_actions"])
+    assert (
+        instructions.index("workflowTemplate.list")
+        < instructions.index("workflowTemplate.describe")
+        < instructions.index("experience.outcome")
+    )
+    draft = yaml.safe_load(raw["minimal_template_yaml"])
+    for intent, excluded in [("history", "billing"), ("billing", "history")]:
+        draft["key"] = f"custom.{intent}-review"
+        draft["experience"]["outcome"] = f"Review {intent}."
+        draft["when_to_use"] = [intent]
+        draft["when_not_to_use"] = [excluded]
+        call("workflowTemplate.save", {"template_json": draft})
+    candidates = [
+        item["key"]
+        for item in call("workflowTemplate.list")["templates"]
+        if item["name"] == draft["name"]
+    ]
+    assert len(candidates) == 2
+    specs = [call("workflowTemplate.describe", {"key": key})["spec"] for key in candidates]
+    assert [
+        spec["experience"]["outcome"]
+        for spec in specs
+        if "history" in spec["when_to_use"] and "history" not in spec["when_not_to_use"]
+    ] == ["Review history."]
+
+
+def test_setup_guide_resolves_nested_report_without_calling_writer(guide_bridge, mcp_app):
+    proxy, client, call = guide_bridge
+    guide = call("workflowTemplate.authoringGuide", {"response_mode": "raw"})
+    advice = " ".join(guide["project_setup_method"]["report_guidance"])
+    assert all(
+        word in advice
+        for word in (
+            "toolbox.describe",
+            "projectSetup.report",
+            "workflow_results",
+            "expected_digest",
+        )
+    )
+    ref = _structured(
+        _tool_call(
+            proxy,
+            client,
+            SETUP_REPORT_SCHEMA_REF["tool_name"],
+            SETUP_REPORT_SCHEMA_REF["arguments"],
+        )
+    )
+    schema = ref["described_tools"][0]["inputSchema"]
+    report = schema["properties"]["report"]
+    assert report["$ref"] == "#/$defs/SetupReport"
+    validator = Draft202012Validator({**report, "$defs": schema["$defs"]})
+    assert not validator.is_valid({})
+    with Session(mcp_app.state.engine) as session:
+        proof = verified_result(ProjectSetupRepository(session), proxy.scoped_project_id)
+    key = "engineering.tracked-delivery"
+    result = {"workflow_key": key, "expected_revision": 0, "result": proof.model_dump(mode="json")}
+    for source in result["result"]["verification"]["sources"]:
+        source.pop("content")
+    for status in ("partial", "needs_input", "success"):
+        payload = {
+            "status": status,
+            "progress": {"message": "Checked", "evidence_ref": "fixture/check"},
+        }
+        if status == "needs_input":
+            payload["question"] = {
+                "question_id": "choice",
+                "revision": 1,
+                "prompt": "Which project folder?",
+                "workflow_keys": [key],
+                "response_channel": "managed_ui",
+            }
+        else:
+            payload["workflow_results"] = [result]
+            if status == "partial":
+                payload["workflow_results"].append(
+                    {
+                        "workflow_key": "agency.project-setup",
+                        "expected_revision": 0,
+                        "result": {
+                            "attempt_ref": proof.attempt_ref,
+                            "result_ref": "fixture/unfinished",
+                            "status": "unfinished",
+                        },
+                    }
+                )
+        checked = json.loads(json.dumps({"setup_report": payload}))["setup_report"]
+        validator.validate(checked)
+        assert SetupReport.model_validate(checked).status == status
+        assert not validator.is_valid({**payload, "workflow_results": [{}]})
+    rule = schema["$defs"]["SetupRoleProposal"]["properties"]["expected_digest"]["description"]
+    assert "ensure_ascii=True" in rule
 
 
 def test_compact_workflow_describe_preserves_experience_and_public_contract(
@@ -144,7 +318,7 @@ outputs:
 
     assert authoring_guide["project_setup_method"] == project_setup_method().model_dump()
     method = authoring_guide["project_setup_method"]
-    assert method["version"] == "3"
+    assert method["version"] == "4"
     for obligation in (
         "not an exact catalog operation name",
         "does not require executing a full delivery or build",
@@ -160,7 +334,8 @@ outputs:
         "nested domain followups",
         "runPlan.getStep(raw)",
         "tracker.brief(raw)",
-        "projectSetup.get(raw)",
+        "projectSetup.get",
+        "detail_field",
         "explicit gap",
         "frozen native instructions",
         "required_role_claims",

@@ -6,6 +6,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 WORKFLOW_AUTHORING_GUIDE_VERSION = "stackos.workflow-authoring-guide.v2"
 WORKFLOW_AUTHORING_GUIDE_OPERATION = "workflowTemplate.authoringGuide"
+SETUP_REPORT_SCHEMA_REF = {
+    "tool_name": "toolbox.describe",
+    "arguments": {"tool_names": ["projectSetup.report"]},
+    "schema_path": "described_tools[0].inputSchema.properties.report",
+}
+SETUP_ROLE_DIGEST_RULE = (
+    "For source_ref use the inspected source digest. For inline instructions use "
+    "hashlib.sha256(json.dumps(instructions, ensure_ascii=True).encode('utf-8')).hexdigest(), "
+    "including JSON quotes and escapes. Preserve whitespace and line endings. For Review: résumé "
+    r'followed by LF, hash the bytes of "Review: r\u00e9sum\u00e9\n" to get '
+    "9d24261ac9f667db1ee42d25d0f6edb07d37508a647947e9db8025685212f097."
+)
 SETUP_ROLE_MAPPING_RULE = (
     "For verification.role_mapping[].role, copy the effective template requirement's role "
     "when present; otherwise copy its agent_preset_ref or skill_preset_ref exactly. "
@@ -34,7 +46,7 @@ class ProjectSetupMethod(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: str = "3"
+    version: str = "4"
     shared_prompt: str
     mode_prompts: dict[str, str]
     inputs: dict[str, str]
@@ -51,9 +63,10 @@ def project_setup_method() -> ProjectSetupMethod:
             "agent_materialization_policy and setup_completion_contract below. Both existing-agent "
             "and managed entrypoints use this same method with the selected mode instruction. "
             "First inspect the repository's purpose, instruction entrypoints, current host files, "
-            "extensions and checked setup receipts. Infer suitable workflows from the user's "
-            "ordinary goals and the current catalog's outcomes, when_to_use and when_not_to_use; "
-            "the user need not know workflow names. Reuse configured methods that still fit. "
+            "extensions and checked setup receipts. Narrow workflowTemplate.list summaries "
+            "using the user's goals. Compare workflowTemplate.describe candidates by "
+            "spec.experience.outcome, spec.when_to_use and spec.when_not_to_use. "
+            "The user need not know workflow names. Reuse configured methods that still fit. "
             "A goal answer describes intended project work, not an exact catalog operation name. "
             "For development goals such as building and running a local app, prepare applicable "
             "engineering guidance when its boundaries fit the repository; selecting that setup "
@@ -98,7 +111,8 @@ def project_setup_method() -> ProjectSetupMethod:
             "a summary. Human updates explain outcomes and decisions without replaying proof. "
             "References identify owner, project, record and applicable candidate/revision. "
             "Recover workflow outputs through runPlan.getStep(raw), ordinary ticket receipts "
-            "through tracker.brief(raw), setup receipts through projectSetup.get(raw), and "
+            "through tracker.brief(raw), setup receipts through projectSetup.get(workflow_key) "
+            "then detail_field=successful or latest_result, and "
             "artifacts/resources through their declared owners. Read necessary missing or "
             "changed detail, not unchanged history. Missing, stale or inaccessible references "
             "require safe authorized inline facts where permitted or an explicit gap. On "
@@ -160,8 +174,10 @@ def project_setup_method() -> ProjectSetupMethod:
             "is still pending, report partial with the affected result unfinished, "
             "verification.checks.behavior.status=unknown and pending activation coverage. "
             "Keep syntax, registration and references passed or justifiably not_applicable; "
-            "do not label unexecuted behavior passed or not_applicable. Select the bounded "
-            "missing checks so verification can run. Each check names its "
+            "do not label unexecuted behavior passed or not_applicable. For ready_to_use select "
+            "workflow_checks for all remaining claims, including saved_defaults, "
+            "native_consumption and applicable role claims. Exclude completed current coverage. "
+            "Each check names its "
             "actual role, exact claims, bounded project-selected instructions, environment_ref "
             "and evidence_ref. One missing role uses the verification mirror; multiple distinct "
             "roles use ordinary children with normal delivery and independent review before "
@@ -284,6 +300,14 @@ def project_setup_method() -> ProjectSetupMethod:
             ),
         },
         report_guidance=[
+            "Read the report schema once via toolbox.describe with "
+            'tool_names=["projectSetup.report"]. Follow described_tools[0].inputSchema.'
+            "properties.report to $defs.SetupReport, retaining the parent schema's $defs for "
+            "nested references. Check status, progress, workflow_results and any question, "
+            "adoption_proposal or workflow_checks. Managed workers use this read-only schema "
+            "for setup_report and must never invoke projectSetup.report.",
+            "For adoption_proposal.roles entries set expected_digest as follows. "
+            + SETUP_ROLE_DIGEST_RULE,
             "Existing-agent entry admits/attaches through projectSetup.start after inspection. "
             "Only its owning session uses projectSetup.report with the admitted request/claim, "
             "expected revision and observed workflow receipt revisions. Attached callers gain "
@@ -304,8 +328,8 @@ def project_setup_method() -> ProjectSetupMethod:
             "does not replace the complete report. Success still requires completed checks "
             "and the requested scope's current activation proof.",
             "Assemble all final output fields before serializing outputs once. Parse that exact "
-            "final string as one JSON object, validate its setup_report against the supplied "
-            "schema and completion contract, and validate the native envelope. Emit the checked "
+            "final string as one JSON object, validate its setup_report against SetupReport "
+            "and the completion contract, and validate the native envelope. Emit the checked "
             "payload unchanged; any later edit requires revalidation. A previously validated "
             "saved file does not validate a reconstructed final response.",
             "For each success supply SetupResult.verification: actual source snapshots/digests, "
@@ -487,11 +511,11 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
             "Plugin authors shipping built-in workflow templates",
         ],
         response_guidance=[
-            "Use the default compact response to classify intent and perform existing-workflow "
-            "setup, prerequisite preparation, or operation without loading the full authoring "
-            "manual.",
-            "After selecting author_project or publish_plugin, request response_mode=raw once to "
-            "load the complete project/package authoring, schema, review, and example contract.",
+            "Compact identifies intent and phase boundaries. For setup, updates, customization "
+            "or authoring request response_mode=raw once for the full procedure, policies and "
+            "examples. Go directly to raw when intent is known.",
+            "Examples assume a bound bridge that injects project_id. For global sessions and "
+            "project-scoped CLI calls supply the chosen existing project ID explicitly.",
             "Do not request both agentPreset.resolveForWorkflow and "
             "skillPreset.resolveForWorkflow for the same setup unless a standalone skill packet is "
             "needed; the agent resolution response already includes skill presets.",
@@ -633,8 +657,12 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
             "Draft one complete reusable job with stable identity, bounded inputs/context, "
             "existing agent and skill preset refs, policies, approvals, ordered steps, outputs, "
             "and failure handling. Do not add plugin package files for a project/user template.",
-            "Call workflowTemplate.validate on the complete draft and repair every error. "
-            "Validation is read-only and must precede save.",
+            "Call workflowTemplate.validate on the complete draft in the intended project. "
+            "Validation is read-only and must precede save. Check enabled extension conflicts "
+            "and preserve referenced step IDs. If a rename is necessary, inspect the full "
+            "workflowExtension.get and plan the complete remap. Only with authority, disable "
+            "the extension via workflowExtension.upsert(enabled=false), revalidate and save. "
+            "Validate and upsert the remapped fields with enabled=true before any new run.",
             "Use the operator's explicit request or approval to save the validated draft with "
             "workflowTemplate.save through the bound project toolbox. Do not ask again when "
             "that authority is already clear. Pass the draft as template_json or template_yaml "
@@ -742,23 +770,22 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
                     "use workspace.resolve for read-only diagnosis. Once setup is authorized, "
                     "call workspace.startSession; use workspace.connect/bootstrap only when "
                     "StackOS requires explicit project identity.",
-                    "Inspect repository intent and current setup first. Infer relevant workflows "
-                    "from ordinary goals by comparing workflowTemplate.list outcomes, when_to_use "
-                    "and when_not_to_use; ask only for missing intent, never require workflow "
-                    "names. "
-                    "Report the selected key and reason before project-specific writes.",
-                    "Call workflowTemplate.describe for the effective workflow and inspect any "
-                    "existing workflow extension before deciding that an extension write is "
-                    "needed.",
+                    "Inspect repository intent and current setup. For ordinary goals narrow "
+                    "workflowTemplate.list summaries by name and description. Use "
+                    "workflowTemplate.describe in the same project for each candidate. Compare "
+                    "spec.experience.outcome, spec.when_to_use and spec.when_not_to_use. Ask "
+                    "only for missing intent. Report the selected key and reason before writes.",
+                    "Read the selected workflowTemplate.describe with response_mode=raw and "
+                    "inspect its existing extension before deciding whether a write is needed.",
                     "If a non-empty durable project overlay is required, call "
                     "workflowExtension.validate and then workflowExtension.upsert. Do not create "
                     "an "
                     "empty extension. Re-describe the effective workflow after the write.",
-                    "Call agentPreset.resolveForWorkflow once for the final effective workflow. It "
-                    "already returns agent requirements, installed skill requirements, and "
-                    "resolved "
-                    "skill presets; call skillPreset.resolveForWorkflow separately only when a "
-                    "standalone skill-preset packet is specifically needed.",
+                    "Use compact agentPreset.resolveForWorkflow with include_contracts=true for "
+                    "the final effective workflow. It includes main-agent skills. Read missing "
+                    "or truncated applicable contracts individually via agentPreset.describe or "
+                    "skillPreset.describe with response_mode=raw. Apply project_adaptation_ref "
+                    "from project_adaptations. Reuse complete, already read current contracts.",
                     "Discover the project's instruction entrypoint(s) and follow their routed "
                     "scoped guidance; do not require a particular filename or directory tree. "
                     "Inspect existing host-local agent, skill, command, and orchestrator files. "
@@ -773,7 +800,10 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
                     "agent_materialization_policy, preserving unrelated operator-authored "
                     "content and recording applicable workflow keys, source preset versions, "
                     "and file mappings.",
-                    "For updates compare previous applied source evidence, current local "
+                    "Use projectSetup.get(workflow_key) source identities, then detail_field "
+                    "available_sources, successful or latest_result and source_ref for a single "
+                    "source. Follow pinned continuations. For updates compare previous applied "
+                    "source evidence, current local "
                     "adaptations and new effective sources. Preserve compatible local choices; "
                     "adopt verified legacy setup without invented prior versions or forced "
                     "rewrites. "
@@ -1306,8 +1336,10 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
             WorkflowAuthoringOperationRef(
                 name="workflowTemplate.fork",
                 purpose=(
-                    "Create a separately named reusable workflow identity with "
-                    "explicit operator authorization through project-scoped setup."
+                    "Create an authorized new identity with based_on and enabled "
+                    "template_overrides_json applied. Defaults, selected context, guardrails, "
+                    "required input keys and step overrides stay with the source. Set up and "
+                    "strictly validate the new key."
                 ),
             ),
             WorkflowAuthoringOperationRef(
@@ -1345,7 +1377,7 @@ def workflow_authoring_guide() -> WorkflowAuthoringGuideOut:
             WorkflowAuthoringExample(
                 title="Inspect effective workflow setup before execution",
                 operation="workflowTemplate.describe",
-                arguments={"key": "engineering.tracked-delivery", "project_id": 1},
+                arguments={"key": "engineering.tracked-delivery"},
             ),
             WorkflowAuthoringExample(
                 title="Resolve the complete agent and main-agent preset topology once",

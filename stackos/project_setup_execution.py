@@ -398,6 +398,7 @@ def assignment_context(session, project_id, task, ticket, phase, completed_ticke
     from stackos.project_setup_workflow import load_admission
     from stackos.repositories.project_setup import SETUP_GUIDANCE_REF, ProjectSetupRepository
     from stackos.repositories.tracker import TrackerRepository
+    from stackos.workflows.authoring_guide import SETUP_REPORT_SCHEMA_REF
 
     plan_id = ticket.run_plan_id or (task.source_json or {}).get("run_plan_id")
     if plan_id is None:
@@ -421,6 +422,7 @@ def assignment_context(session, project_id, task, ticket, phase, completed_ticke
         "requested_scope": current.requested_scope,
         "workflow_keys": current.workflow_keys,
         "guidance_ref": SETUP_GUIDANCE_REF,
+        "report_schema_ref": SETUP_REPORT_SCHEMA_REF,
         "answers": [answer.model_dump(mode="json") for answer in current.answers],
         "workflow_checks": {
             key: [check.model_dump(mode="json") for check in checks]
