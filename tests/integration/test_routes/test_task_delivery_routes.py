@@ -934,6 +934,9 @@ def test_real_operation_returns_while_scheduler_delivers(
         )
 
     entered, release, finished = Event(), Event(), Event()
+    # Each invocation includes real Git and tracker work. Bound stalled progress
+    # independently of the aggregate duration of a healthy sequence.
+    invocations = [Event() for _ in range(5 if workflow else 4)]
     calls = []
 
     def run_agent(
@@ -967,6 +970,7 @@ def test_real_operation_returns_while_scheduler_delivers(
                 )
             }
         )
+        invocations[len(calls) - 1].set()
         return AgentRunResult(0, thread_id=f"{calls[-1][0]}-{delivery}", result=result)
 
     definition = service._definition_by_key("codex")
@@ -1028,6 +1032,8 @@ def test_real_operation_returns_while_scheduler_delivers(
         assert duplicate["data"]["job_ref"] == receipt["job_ref"]
     finally:
         release.set()
+    for index, completed in enumerate(invocations, start=1):
+        assert completed.wait(5), f"Scheduled invocation {index} stalled after {calls!r}"
     assert finished.wait(5), "Scheduled delivery did not finish"
     snapshot = operation("tracker.get", task_key=task_key, response_mode="raw")
     assert snapshot["tasks"][0]["active_execution"] is None

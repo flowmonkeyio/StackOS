@@ -35,8 +35,38 @@ from tests.integration.test_repositories.cfobooth_test_support import (
 pytestmark = [native_cfo, pytest.mark.fresh_catalog, pytest.mark.asyncio]
 
 
+def claim_invocation(session, project_id, action_ref):
+    plans = RunPlanRepository(session)
+    plan = plans.create(
+        project_id=project_id,
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "cfobooth.fixture",
+            "title": "Isolated CFO caller",
+            "grants": {
+                "mcp_tool_grants": [
+                    {"step_id": "invoke", "tool": "action.execute", "action_refs": [action_ref]}
+                ]
+            },
+            "steps": [{"id": "invoke", "title": "Invoke", "action_refs": [action_ref]}],
+        },
+    ).data
+    start = plans.start(plan.id, project_id=project_id).data
+    plans.claim_step(run_plan_id=plan.id, run_id=start.run_id, step_id="invoke")
+    return start
+
+
 async def caller(
-    session, project_id, ref, action_ref, payload, *, granted=False, idem=None, output_dir=None
+    session,
+    project_id,
+    ref,
+    action_ref,
+    payload,
+    *,
+    granted=False,
+    invocation=None,
+    idem=None,
+    output_dir=None,
 ):
     args = dict(
         project_id=project_id,
@@ -48,24 +78,8 @@ async def caller(
     )
     if output_dir is not None:
         args["output_policy_json"] = {"mode": "always_file", "path": str(output_dir)}
-    if granted:
-        plans = RunPlanRepository(session)
-        plan = plans.create(
-            project_id=project_id,
-            run_plan_json={
-                "schema_version": "stackos.run-plan.v1",
-                "key": "cfobooth.fixture",
-                "title": "Isolated CFO caller",
-                "grants": {
-                    "mcp_tool_grants": [
-                        {"step_id": "invoke", "tool": "action.execute", "action_refs": [action_ref]}
-                    ]
-                },
-                "steps": [{"id": "invoke", "title": "Invoke", "action_refs": [action_ref]}],
-            },
-        ).data
-        start = plans.start(plan.id, project_id=project_id).data
-        plans.claim_step(run_plan_id=plan.id, run_id=start.run_id, step_id="invoke")
+    if granted or invocation is not None:
+        start = invocation or claim_invocation(session, project_id, action_ref)
         inputs = ActionExecuteInput(**args, run_token=start.run_token)
         context = build_context(inputs.model_dump(), session)
         check_call_grant("action.execute", context, inputs)
@@ -323,6 +337,8 @@ async def test_catalog_sync_retry_requires_current_verified_scope(
     action_ref = "cfobooth.catalog.sync"
     export_url = BASE + f"/api/organizations/{ORG}/operation-catalog"
 
+    invocation = claim_invocation(session, project_id, action_ref) if granted else None
+
     async def sync_with_key(key):
         return (
             await caller(
@@ -331,7 +347,7 @@ async def test_catalog_sync_retry_requires_current_verified_scope(
                 ref,
                 action_ref,
                 {},
-                granted=granted,
+                invocation=invocation,
                 idem=key,
                 output_dir=tmp_path if granted else None,
             )
@@ -352,6 +368,19 @@ async def test_catalog_sync_retry_requires_current_verified_scope(
     replay = await sync_with_key("first-sync")
     assert replay.model_dump()["action_call"]["id"] == original.model_dump()["action_call"]["id"]
     assert replay.output_json == original.output_json
+    if granted:
+        with pytest.raises(ConflictError) as changed_run:
+            await caller(
+                session,
+                project_id,
+                ref,
+                action_ref,
+                {},
+                granted=True,
+                idem="first-sync",
+                output_dir=tmp_path,
+            )
+        assert changed_run.value.data["reason"] == "replay_identity_mismatch"
 
     auth.update_credential(
         credential_ref=ref, fields={"api_key": "replacement-fixture-key"}, display_name=None
@@ -527,8 +556,9 @@ async def test_generated_mutation_replay_conflicts_after_organization_change(
         url=BASE + f"/api/organizations/{ORG}/fixture/write",
         json={"requestId": "original-write", "data": {"organization": ORG}},
     )
+    invocation = claim_invocation(session, project_id, action_ref) if granted else None
     first = await caller(
-        session, project_id, ref, action_ref, {"body": {}}, granted=granted, idem="one-write"
+        session, project_id, ref, action_ref, {"body": {}}, invocation=invocation, idem="one-write"
     )
     original_call_id = first.data.model_dump()["action_call"]["id"]
     original_call = session.get(ActionCall, original_call_id)
@@ -544,10 +574,17 @@ async def test_generated_mutation_replay_conflicts_after_organization_change(
         != original_manifest.config_json["inventory_manifest_hash"]
     )
     same_scope = await caller(
-        session, project_id, ref, action_ref, {"body": {}}, granted=granted, idem="one-write"
+        session, project_id, ref, action_ref, {"body": {}}, invocation=invocation, idem="one-write"
     )
     assert same_scope.data.model_dump()["action_call"]["id"] == original_call_id
     assert same_scope.data.output_json == first.data.output_json
+    if granted:
+        with pytest.raises(ConflictError) as changed_run:
+            await caller(
+                session, project_id, ref, action_ref, {"body": {}}, granted=True, idem="one-write"
+            )
+        assert changed_run.value.data["reason"] == "replay_identity_mismatch"
+        assert len(httpx_mock.get_requests(method="POST")) == 1
 
     new_org = "ea283c40-3cb2-4e71-9b49-5fc48fca1ec9"
     auth = AuthRepository(session)
@@ -559,7 +596,13 @@ async def test_generated_mutation_replay_conflicts_after_organization_change(
     assert (await auth.test(project_id=project_id, credential_ref=ref)).data.ok
     with pytest.raises(RepositoryError):
         await caller(
-            session, project_id, ref, action_ref, {"body": {}}, granted=granted, idem="one-write"
+            session,
+            project_id,
+            ref,
+            action_ref,
+            {"body": {}},
+            invocation=invocation,
+            idem="one-write",
         )
     httpx_mock.add_response(
         method="GET",
@@ -578,7 +621,13 @@ async def test_generated_mutation_replay_conflicts_after_organization_change(
     request_count = len(httpx_mock.get_requests())
     with pytest.raises(ConflictError, match="different generated action scope"):
         await caller(
-            session, project_id, ref, action_ref, {"body": {}}, granted=granted, idem="one-write"
+            session,
+            project_id,
+            ref,
+            action_ref,
+            {"body": {}},
+            invocation=invocation,
+            idem="one-write",
         )
     assert len(session.exec(select(ActionCall)).all()) == call_count
     assert len(httpx_mock.get_requests()) == request_count
