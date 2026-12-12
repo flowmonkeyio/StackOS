@@ -1,12 +1,14 @@
 """Explicit effect retries prove the original request before returning a receipt."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from sqlmodel import Session, select
 
 from stackos.actions import ActionRepository
 from stackos.db.models import ActionCall, DurableActionJob, IdempotencyKey, RunPlanStep
+from stackos.repositories import runs
 from stackos.repositories.agent_requests import AgentRequestRepository
 from stackos.repositories.base import ConflictError
 from tests.integration.test_repositories.test_action_background_execution import (
@@ -230,6 +232,46 @@ def test_durable_job_key_is_bound_to_the_original_calls_step(mcp_client, seeded_
             repo.create_durable_action_job(**args, action_call_id=second)
         assert error.value.data["reason"] == "replay_identity_mismatch"
         assert len(session.exec(select(DurableActionJob)).all()) == 1
+
+
+@pytest.mark.parametrize("reclaim", [False, True])
+def test_expired_dispatcher_key_recovers_only_the_same_step_claim(
+    mcp_client, seeded_project, monkeypatch, reclaim
+):
+    project = seeded_project["data"]["id"]
+    grant = _start_plan(mcp_client, project)
+    args = {**_action_args(mcp_client, project), "run_token": grant["run_token"]}
+    first = mcp_client.call_tool_structured("action.execute", args)["data"]["action_call_id"]
+    if reclaim:
+        step = {**grant, "step_id": "first"}
+        mcp_client.call_tool_structured(
+            "runPlan.recordStep", {**step, "status": "success", "result_json": {"summary": "ok"}}
+        )
+        mcp_client.call_tool_structured(
+            "runPlan.reopen",
+            {
+                "project_id": project,
+                "run_plan_id": grant["run_plan_id"],
+                "step_id": "first",
+                "reason": "Recheck a completed fixture",
+            },
+        )
+        mcp_client.call_tool_structured("runPlan.claimStep", step)
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        call = session.get(ActionCall, first)
+        claimed_at = session.get(RunPlanStep, call.run_plan_step_id).claimed_at
+        assert (call.created_at < claimed_at) is reclaim
+
+    expired = runs._utcnow() + runs.IDEMPOTENCY_WINDOW + timedelta(seconds=1)
+    monkeypatch.setattr(runs, "_utcnow", lambda: expired)
+    if reclaim:
+        assert _conflict(mcp_client, "action.execute", args)["reason"] == "replay_identity_mismatch"
+    else:
+        retry = mcp_client.call_tool_structured("action.execute", {**args, "response_mode": "raw"})
+        assert not retry.get("idempotency_replay")
+        assert retry["data"]["replayed"] and retry["data"]["action_call"]["id"] == first
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        assert [row.id for row in session.exec(select(ActionCall))] == [first]
 
 
 def test_action_execute_key_cannot_cross_two_equally_granted_steps_or_runs(

@@ -460,7 +460,7 @@ class ActionAuditMixin:
                 data={"project_id": project_id, "action_ref": manifest.action_ref},
             )
         require_replay_scope(
-            row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
+            self._s, row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
         )
         _require_generated_replay_scope(row, manifest)
         return row
@@ -646,7 +646,7 @@ class ActionAuditMixin:
         if row is None:
             return None
         require_replay_scope(
-            row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
+            self._s, row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
         )
         _require_generated_replay_scope(row, manifest)
         if (

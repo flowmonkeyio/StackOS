@@ -448,8 +448,10 @@ execution scope. StackOS checks current permissions before replay.
 The dispatcher checks explicit keys within its existing 24-hour window
 per project and operation. The action repository also checks retained
 receipts and background reservations. A direct caller cannot adopt a
-workflow receipt or vice versa by passing the same key. An expired
-dispatcher entry does not establish whether an effect happened.
+workflow receipt or vice versa by passing the same key. Reopening a step
+can preserve its database ID. A retained receipt created before the current
+claim cannot prove work on that claim, even after the dispatcher window
+expires. Check the earlier effect before deciding how to proceed.
 
 `replay_identity_mismatch` means the request or scope changed.
 `replay_identity_unavailable` means a stored result lacks the evidence needed

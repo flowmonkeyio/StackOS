@@ -239,6 +239,7 @@ class DurableActionMixin:
             if existing is None:
                 return None
             require_replay_scope(
+                self._s,
                 existing,
                 run_id=call.run_id,
                 run_plan_id=call.run_plan_id,

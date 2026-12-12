@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from sqlmodel import Session
+
 from stackos.db.models import (
     ActionCall,
     DurableActionJob,
@@ -20,6 +22,7 @@ from stackos.repositories.runs import effect_replay_conflict
 
 
 def require_replay_scope(
+    session: Session,
     receipt: ActionCall | DurableActionJob,
     *,
     run_id: int | None,
@@ -33,6 +36,16 @@ def require_replay_scope(
         run_plan_step_id,
     ):
         raise effect_replay_conflict()
+    if run_plan_step_id is not None:
+        # A reopened step keeps its ID. The original reservation time precedes
+        # a later claim even if background work completed after that claim.
+        step = session.get(RunPlanStep, run_plan_step_id, populate_existing=True)
+        if (
+            step is not None
+            and step.claimed_at is not None
+            and receipt.created_at < step.claimed_at
+        ):
+            raise effect_replay_conflict()
 
 
 class ActionRunScopeMixin:

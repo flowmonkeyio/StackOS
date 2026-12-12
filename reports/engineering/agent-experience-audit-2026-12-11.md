@@ -91,6 +91,7 @@ The preliminary selection passed 1,983 tests. Independent review still exposed i
 | `f5abb839` | Four independent simulations and 178 tracker tests verified the corrected child, mirror, resume and blocker behavior. |
 | `8b2d0b66` | The 2,215-test integration selection passed. Simulations covered all 13 dual-use tools across four grant states and confirmed one matching workspace or project read. A 22-call approval sequence survived four fresh bridges, a deliberate denial and two successful claims and records. All five changed requests were rejected. Testing the same explicit key across direct and workflow entry points then exposed an independent fallback to an action receipt owned by another execution context. |
 | `371ae674` | Full signoff on the initial commit had 9,838 passes, four skips and two failures on expected error codes. Stripe and Shopify tests now assert the precise path and actual type for malformed values. They separately reject typed values outside the domain range. The two repository suites passed 435 tests. |
+| `a73f65d0` | Direct and granted calls could no longer exchange receipts. Both original records stayed intact. A reviewer then advanced only the dispatcher clock past its 24-hour window after reopening a step. The fallback still returned the old claim’s receipt. Retained action and job creation times now distinguish prior claims with the same IDs. The regression checks both an unchanged claim and a new claim after expiry. |
 
 ### Measured workflow
 
