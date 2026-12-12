@@ -262,8 +262,11 @@ def test_console_previews_inherited_host_without_replacing_saved_choices(
         )
 
 
+@pytest.mark.parametrize(
+    ("model", "effort"), [("gpt-6.2-sol", "ultra"), ("gpt-6.3-astra", "persistent")]
+)
 def test_console_selection_reaches_native_launch_and_frozen_exact_resume(
-    api, settings, tmp_path, monkeypatch
+    api, settings, tmp_path, monkeypatch, model, effort
 ):
     from stackos.host_mcp import progress
     from stackos.host_mcp.adapters import codex
@@ -333,7 +336,7 @@ def test_console_selection_reaches_native_launch_and_frozen_exact_resume(
             "tracker.configureDelivery",
             main_agent={
                 "host_key": "codex",
-                "model": "gpt-6.2-sol",
+                "model": model,
                 "model_reasoning_effort": "low",
             },
         ).status_code
@@ -349,12 +352,12 @@ def test_console_selection_reaches_native_launch_and_frozen_exact_resume(
     first = call(
         "projectSetup.start",
         entry_kind="managed_ui",
-        preferences={"model_reasoning_effort": "ultra"},
+        preferences={"model_reasoning_effort": effort},
         response_mode="raw",
     )
     assert first.status_code == 200, first.text
     attempt = first.json()["data"]["attempt"]
-    assert attempt["workflow_admission"]["preferences"]["model_reasoning_effort"] == "ultra"
+    assert attempt["workflow_admission"]["preferences"]["model_reasoning_effort"] == effort
     scheduler.run()
     assert len(commands) == 1
     assert (
@@ -385,8 +388,8 @@ def test_console_selection_reaches_native_launch_and_frozen_exact_resume(
     scheduler.run()
     assert len(commands) == 2
     for command in commands:
-        assert command[command.index("--model") + 1] == "gpt-6.2-sol"
-        assert 'model_reasoning_effort="ultra"' in command
+        assert command[command.index("--model") + 1] == model
+        assert f'model_reasoning_effort="{effort}"' in command
         assert "--approve-for-me" in command
     assert "resume" not in commands[0]
     assert commands[1][commands[1].index("resume") + 1] == "frozen-setup-thread"
@@ -394,7 +397,7 @@ def test_console_selection_reaches_native_launch_and_frozen_exact_resume(
         _, receipts = task_receipts(session, project, first.json()["data"]["task_key"])
         evidence = receipts[f"workflow-{first.json()['data']['run_plan_id']}-prepare"]
         snapshot = evidence["sessions"]["delivery"]["agent_snapshot"]
-        assert snapshot["model_reasoning_effort"] == "ultra"
+        assert snapshot["model_reasoning_effort"] == effort
         assert len(evidence["attempts"]) == 1
 
 

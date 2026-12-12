@@ -308,7 +308,7 @@ def test_native_effort_options_and_effort_only_write_through_registered_response
             **scope,
             "source_ref": row["source_ref"],
             "expected_digest": row["digest"],
-            "patch": {"model_reasoning_effort": "high"},
+            "patch": {"model_reasoning_effort": "persistent"},
         },
     )
     assert saved.status_code == 200, saved.text
@@ -321,7 +321,7 @@ def test_native_effort_options_and_effort_only_write_through_registered_response
         readback = response.json() if mode == "raw" else response.json()["data"]
         assert readback["native_reasoning_efforts"] == list(NATIVE_REASONING_EFFORTS)
         assert readback["fields"]["model"] is None
-        assert readback["native_settings"] == {"model_reasoning_effort": "high"}
+        assert readback["native_settings"] == {"model_reasoning_effort": "persistent"}
     registry = build_operation_registry()
     schema = registry.get("projectAgent.get").output_model.model_json_schema()
     assert schema["properties"]["native_reasoning_efforts"]["items"] == {"type": "string"}

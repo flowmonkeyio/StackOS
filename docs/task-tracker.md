@@ -1967,7 +1967,11 @@ Stop/cancel; shutdown and native per-tool, network or provider limits can still 
 work. The shared execution path retains process retirement and observed session
 and token-usage evidence when work stops.
 
-The Codex catalog was checked on 2026-11-17 against the [Codex model guide](https://learn.chatgpt.com/docs/models) and the model list advertised to Codex CLI 0.169.0. Both 6.2 models offer low, medium, high, xhigh, max and ultra. The setup dialog uses the recommendation for a fresh selection. Saved choices and admitted runs keep their explicit model IDs.
+The model list advertised to Codex CLI 0.177.1 on 2026-12-11 includes
+`gpt-6.3-astra`. It supports `persistent` in addition to the levels shared
+with `gpt-6.2-astra` and `gpt-6.2-sol` (`low`, `medium`, `high`, `xhigh`,
+`max` and `ultra`). The setup dialog recommends `gpt-6.2-sol` for a fresh
+selection. Saved choices and admitted runs keep their explicit model IDs.
 
 Source contracts checked 2026-11-05:
 [Codex models](https://learn.chatgpt.com/docs/models),

@@ -281,7 +281,7 @@ Antigravity uses exact `agy models` IDs, including Gemini 4 and Claude 5.5
 variants. Grok uses `grok models`. `catalog_source=native` and
 `model_access=observed` identify the current native list, not a guarantee that
 a model invocation will succeed. Packaged suggestions remain unverified when
-native listing is unavailable. They retain Codex `gpt-6.1-sol` and `gpt-6-astra`,
+native listing is unavailable. They include Codex `gpt-6.3-astra` alongside `gpt-6.2-astra`,
 and include Claude `claude-fable-5-2` and Grok `grok-4.7`/`grok-4.7-build-fast`.
 Fresh launches use the same list and validation; exact resumes retain frozen
 choices. Refresh changes no saved pins, drafts, defaults, or active sessions.

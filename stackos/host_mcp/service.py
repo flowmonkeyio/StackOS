@@ -1795,21 +1795,17 @@ _grok_accounts = GrokAccounts(lambda: grok.resolve_grok_bin(default_home()))
 
 
 def _definitions() -> tuple[HostMcpDefinition, ...]:
+    codex_efforts = ("low", "medium", "high", "xhigh", "max")
+    codex_ultra = (*codex_efforts, "ultra")
     codex_reasoning: dict[str, tuple[str, ...]] = {
-        model: ("low", "medium", "high", "xhigh", "max")
-        for model in (
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6-astra",
-            "gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "gpt-6-luna",
-        )
+        "gpt-6.2-sol": codex_ultra,
+        "gpt-6.3-astra": (*codex_ultra, "persistent"),
+        "gpt-6.2-astra": codex_ultra,
+        "gpt-6-astra": codex_efforts,
+        "gpt-6.1-sol": codex_efforts,
+        "gpt-6.1-terra": ("none", *codex_efforts),
+        "gpt-6-luna": ("none", *codex_efforts),
     }
-    for model in ("gpt-6.2-sol", "gpt-6.2-astra"):
-        codex_reasoning[model] = (*codex_reasoning[model], "ultra")
-    for model in ("gpt-6.1-terra", "gpt-6-luna"):
-        codex_reasoning[model] = ("none", *codex_reasoning[model])
     claude_reasoning: dict[str, tuple[str, ...]] = {
         model: ("low", "medium", "high", "xhigh", "max")
         for model in (
@@ -1835,7 +1831,7 @@ def _definitions() -> tuple[HostMcpDefinition, ...]:
                     review_sandbox="workspace-write",
                     models=tuple(codex_reasoning),
                     reasoning_efforts=codex_reasoning,
-                    checked_on="2026-11-17",
+                    checked_on="2026-12-11",
                     recommended_model="gpt-6.2-sol",
                     provider_selection=True,
                     auth_status_command=("codex", "login", "status"),

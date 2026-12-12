@@ -22,6 +22,7 @@ from tests.helpers.native_messages import messages_output
         ("codex", "gpt-6.1-sol", "max", "-c"),
         ("codex", "gpt-6.2-sol", "high", "-c"),
         ("codex", "gpt-6.2-astra", "ultra", "-c"),
+        ("codex", "gpt-6.3-astra", "persistent", "-c"),
         ("claude-code", "claude-haiku-5-5", "xhigh", "--effort"),
         ("grok", "grok-4.6", "high", "--reasoning-effort"),
     ],
@@ -89,6 +90,7 @@ def test_setup_reasoning_reaches_native_command(
     [
         ("codex", "gpt-6.1-sol", "none"),
         ("codex", "gpt-6.2-sol", "none"),
+        ("codex", "gpt-6.2-astra", "persistent"),
         ("codex", None, "high"),
         ("claude-code", "claude-opus-5-5", "ultra"),
         ("antigravity", "gemini-3.8-flash-low", "high"),
@@ -1603,7 +1605,7 @@ def test_discovery_and_execution_use_same_capability_catalog():
         assert info["connection_state"] == "connected"
         assert capability["credential_status"] == capability["model_access"] == "not_checked"
         expected_dates = {
-            "codex": "2026-11-17",
+            "codex": "2026-12-11",
             "claude-code": "2026-11-22",
             "grok": "2026-11-22",
             "antigravity": "2026-11-22",
@@ -1611,6 +1613,15 @@ def test_discovery_and_execution_use_same_capability_catalog():
         assert capability["checked_on"] == expected_dates.get(key, "2026-11-05")
         if key == "codex":
             assert capability["recommended_model"] == "gpt-6.2-sol"
+            assert tuple(capability["reasoning_efforts"]["gpt-6.3-astra"]) == (
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent",
+            )
             for model in ("gpt-6.2-astra", "gpt-6.2-sol"):
                 assert "ultra" in capability["reasoning_efforts"][model]
         assert set(capability["reasoning_efforts"]) <= set(capability["models"])

@@ -42,7 +42,17 @@ OPTIONAL_SETTINGS = tuple(
     for k in AgentFields.model_fields
     if k not in {"name", "description", "developer_instructions"}
 )
-NATIVE_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+NATIVE_REASONING_EFFORTS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+)
 _ENUMS = {
     "model_reasoning_effort": set(NATIVE_REASONING_EFFORTS),
     "model_reasoning_summary": {"auto", "concise", "detailed", "none"},
