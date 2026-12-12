@@ -138,25 +138,13 @@ def test_proportionate_proof_rules_reach_each_execution_and_planning_consumer(
             assert rule in source.prompt_contract.must_do, role
             assert rule in local["developer_instructions"], role
 
-    # Each historical amendment keeps its own revision as the source grows.
-    for role, proof_version in {
-        "planning": "0.7.30",
-        "test-designer": "0.6.14",
-        "delivery": "0.7.27",
-        "delivery-reviewer": "0.6.28",
-    }.items():
+    for role in ("planning", "test-designer", "delivery", "delivery-reviewer"):
         source = agents.describe_preset(key=f"stackos.sdlc.{role}").preset
         local_text = (ROOT / f".codex/agents/sdlc-{role}.toml").read_text()
-        assert (
-            "Scoped amendment: Proof continuity and role-specific duties from "
-            f"{source.key} v{proof_version}"
-        ) in local_text
-        assert "base adaptation and other pending deltas remain unchanged" in local_text
-    # Each scoped amendment retains its own source revision as the preset grows.
-    assert "Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.25" in orchestrator
-    assert (
-        "Scoped amendment: Proof continuity and role-specific duties from v0.8.32." in orchestrator
-    )
+        assert f"Source preset: {source.key} v{source.version}" in local_text
+        assert "Scoped amendment:" not in local_text
+    assert f"Source skill preset: `{skill.key}` v{skill.version}" in orchestrator
+    assert "Scoped amendment:" not in orchestrator
     main_capability = next(rule for rule in main_rules if rule.startswith("Establish uncertain"))
     specialist_capability = next(
         rule for rule in planning.prompt_contract.must_do if rule.startswith("Establish uncertain")
@@ -288,8 +276,16 @@ def test_project_queue_rules_reach_existing_generic_and_local_owners() -> None:
     for path in sorted((ROOT / ".codex/agents").glob("sdlc-*.toml")):
         role = path.stem.removeprefix("sdlc-")
         preset = AgentPresetLoader().describe_preset(key=f"stackos.sdlc.{role}").preset
-        assert queue_rule in " ".join(preset.project_adaptation.required_agent_action.split())
-        assert queue_rule in tomllib.loads(path.read_text())["developer_instructions"], path
+        for text in (
+            " ".join(preset.project_adaptation.required_agent_action.split()),
+            tomllib.loads(path.read_text())["developer_instructions"],
+        ):
+            # Specialists need their authority boundary and the full policy owner.
+            assert queue_rule not in text
+            assert "engineering.tracked-delivery.status_semantics" in text
+            assert "Todo placement alone grants no execution authority" in text
+            assert "Stopped work requires explicit authorized recovery" in text
+            assert "Never evict" in text
 
 
 @pytest.mark.parametrize("owner", ["planning", "orchestrator"])

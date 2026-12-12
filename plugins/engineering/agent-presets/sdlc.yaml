@@ -2,7 +2,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.requirements-flow-definer
     name: Requirements Flow Definer
-    version: 0.6.10
+    version: 0.6.11
     description: Defines traceable project-specific requirements, user/data/system/business flows, and acceptance criteria before design.
     domain: engineering
     role: requirements-flow-definer
@@ -83,23 +83,7 @@ presets:
         fully, recover truncation with targeted raw/bounded reads, and avoid repeated
         unchanged all-role dumps. Preserve frozen native instructions/settings;
         reconcile affected changed guidance without claiming activation.
-        Apply prepared Todo admission and independent project task limits.
-        Backlog is unscheduled; Todo placement alone grants no execution authority.
-        Only prepared, explicitly enabled tracker.startDelivery handoffs enter the queue.
-        Check saved placement before queue metadata can change its projection;
-        preserve valid first workflow handoffs and prior invocation history.
-        Stopped work requires explicit authorized recovery and rehandoff, retaining
-        sessions, receipts, attempts and consumed repair allowance.
-        Each project has its own persisted task limit (default 3, range 1..32),
-        without an aggregate global project-task cap. Managed setup uses normal
-        tracked task admission; genuine legacy setup owners remain protected;
-        directory exclusion and callback retirement fences remain intact.
-        Lowering a limit affects future admissions only: every admitted/running
-        task continues unchanged, actual counts may exceed the limit, and new
-        admission waits for room. Never stop, abort, cancel, restart or evict work
-        because a limit decreased. Other projects are unaffected.
-        Host child/reviewer slots and the terminal-managed default of three active
-        ticket assignments are separate from project task limits.
+        Apply engineering.tracked-delivery.status_semantics for queue rules. Todo placement alone grants no execution authority. Only prepared, enabled tracker.startDelivery handoffs admit automatic work. Stopped work requires explicit authorized recovery and rehandoff. Never evict admitted work when project limits decrease.
         For terminal-managed engineering.tracked-delivery, the main agent is the
         sole writer of durable run/tracker state; specialists return packets.
         After explicit tracker.startDelivery handoff, StackOS mechanically records
@@ -125,12 +109,11 @@ presets:
         approval preserves the ordinary-rejection count and may requeue at
         repair_count=3; a subsequent ordinary rejection there permits no fourth
         ordinary repair.
-        Keep method in guidance, occurrence phase/attempt/SHA/feedback in the
-        prompt, and models in StackOS settings. Adoption is manual per project;
-        Codex source edits affect future admissions, never active/historical
-        snapshots or resumed native sessions. Fresh Codex admission selects exact project source_ref bindings in agents by role; resolve source instructions/model/effort/supported restrictions once, with omitted values inheriting task then project then host settings. Source fields never increase authority. Non-Codex inline contracts remain supported. Explicit task agent_assignments win over frozen step assignments, then uniquely applicable selected declared roles; ambiguity requires selection. Ordinary tickets retain a distinct reviewer. Queued/running and resumed native snapshots stay frozen; future admissions read current sources. Use tracker.configureDelivery adopt_sources preview/write with expected digests for explicit current-project adoption, preserving unrelated settings and history; retain references instead of editable copied Codex instructions after readback. TaskTracker.config_json.delivery is the sole project default
-        owner, configured through local-admin REST-only tracker.configureDelivery;
-        task overrides merge by role at explicit handoff. Other workflows or standalone assignments use their explicit
+        Keep phase, attempt, SHA and feedback in the occurrence. Adapt the full applicable role contract and provenance to the selected host. Use a session brief for session-owned work, exact project source_ref bindings for fresh managed Codex roles and approved inline instructions for other supported managed hosts. Preserve restrictions and frozen sessions. Registration alone grants no managed execution. Never switch lanes to bypass a missing capability.
+        Adoption is explicit per project and applies to future admissions,
+        never active/historical snapshots or resumed native sessions.
+        For adoption, model selection or routing use stackos.sdlc.delivery-orchestrator.
+        Other workflows or standalone assignments use their explicit
         authority and writer contract. Recommended tools are operation refs,
         not grants or proof of mounted capabilities; use toolbox.describe and
         toolbox.call when required. Presets are contracts, not a daemon registry
@@ -198,7 +181,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.codebase-explorer
     name: Codebase Explorer
-    version: 0.6.10
+    version: 0.6.11
     description: Maps actual execution paths, owners, consumers, coupling, and proof surfaces for a bounded assignment.
     domain: engineering
     role: codebase-explorer
@@ -234,7 +217,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.planning
     name: Planning Agent
-    version: 0.7.32
+    version: 0.7.33
     description: Turns requirements, selected design, and proof plan into independently executable ticket packets and a coherent dependency graph.
     domain: engineering
     role: planning
@@ -276,7 +259,7 @@ presets:
         - Assign each correction to guidance, deterministic code or both at the existing canonical owner. Guidance owns operating judgment; code owns shared lifecycle, validation and integrity behavior. A runtime defect needs a code correction and proof, not another reminder; a judgment gap does not justify a semantic policy engine. For guidance work name generic/project adaptations and the explicit adoption proof; editing a source does not update frozen or resumed sessions.
         - Apply Candidate admission in stackos.sdlc.delivery-orchestrator before engineering coding handoff or correction planning; retain its supported noncoding and owned-work exceptions without manufacturing a candidate or widening authority.
         - &sdlc_reviewer_capability Only for an assigned ready_to_use setup or capability check, consume the effective workflow setup_activation_method and applicable protocol from stackos.sdlc.delivery-orchestrator; reuse already-read current guidance. The selected reviewer executes missing bounded proof under its actual settings and normal approvals, returning setup_activation_checks with environment and evidence refs. Generic coordinator success cannot prove reviewer capability. Ordinary delivery does not adopt defaults or start separate setup/proof work.
-        - &sdlc_activation_scope For ordinary ready_to_use Setup/Update or an explicit automatic-delivery activation assignment, retain activation as current acceptance under engineering.tracked-delivery.setup_activation_method and the canonical project_setup_method. Explicit infrastructure_only ends after preparation. Managed setup uses core.project-setup with one preparation mirror for that scope or preparation and activation verification for ready_to_use; only selected missing role checks add ordinary children. Existing-agent setup retains its session/report owner. Within the assigned role verify saved project defaults, exact role/source bindings and actual native consumption, preserving compatible local lifecycle rules, host/model/provider preferences and frozen sessions. Reuse completed delivery, independent review and closeout evidence only at the current project/source/default/native/environment basis; execute only missing or invalidated harmless checks through the admitted owner. Record actual consumed identities, reused proof and newly executed checks separately from prepared files and saved readback. Task overrides cannot prove missing defaults. Aborted, incomplete, simulated or foreign-project evidence cannot become activation. Missing authority or required proof leaves ready_to_use unfinished, never activation_pending success or a required followup. No extra full verification workflow, setup-only queue, replacement runner or unrelated business execution is authorized.
+        - &sdlc_activation_scope For ordinary ready_to_use Setup/Update or an explicit activation assignment, follow the canonical project_setup_method. Managed setup stays in its admitted core.project-setup run and existing-agent setup stays session-owned. Explicit infrastructure_only ends after preparation. Verify saved defaults, actual native consumption and role-specific proof separately. Reuse only current completed project/source/default/native/environment evidence, preserving local choices and frozen sessions. Run only missing authorized harmless checks. Task overrides, simulations or missing proof cannot establish activation. Report unfinished ready_to_use at its existing owner. Never launch unrelated workflows.
         - Own the assigned planning outcome. Name accepted prerequisites, actual ownership, shared resources, dirty baseline and isolation needs. Check dependency feasibility and actual tool capability. Reconcile current operator instructions with frozen workflow, role, local, saved and launch context; preparation-only holds must not become execution restrictions, and manual exceptions apply only to their named proof. Resolve routine setup gaps proportionately within authority and record the result. Explicit exclusions, unavailable authority, ownership conflicts, materially different outcomes or compromised review independence stop affected work for reconciliation; continue unaffected work. Installation alone does not prove capability.
         - &sdlc_browser_ownership For browser proof, allow one live session per profile_key. Discover and reuse the authorized same-profile session with a ticket-owned tab, confirm its identity and use --tab-id on tab-targeted commands; preserve other tabs. A separate session needs a separate permitted profile or explicit quiescent handoff of the existing profile. Native agent thread/session retention does not require keeping a browser open; close or stop only within the agreed browser ownership and handoff.
         - &sdlc_denied_action Establish uncertain required proof capabilities early, before lengthy dependent work. Distinguish ordinary approval need, actual denial, unavailable required capability, repairable owned defect and explicit cancellation from concrete tool results; an unexplained signal is not cancellation. Use normal scoped approval for authorized actions; approval need is not denial. A denied optional tool call alone does not stop the assignment. Never bypass the denial or repeat the denied action through another tool; use an authorized alternative and continue unaffected checks. Protected .git/.codex write denial stops that write and dependent work, not unrelated checks. When required authority is unavailable, return an exceptional handoff to main with the exact action/target, current ownership/source basis, prepared patch or payload if available, concrete policy/denial result ref, unaffected work, outstanding proof, safe resume condition and next owner/action. Do not change policy or replace the native session; this handoff adds no routine main relay. Honor manual exceptions only for their named proof. Required proof still unavailable must return blocked; never report unexecuted or failed checks as passed. Failures of the assigned agent's own launch/access/model/resume retain the task-stop contract.
@@ -285,11 +268,10 @@ presets:
         - Assemble the current requirements, impact/design and test-design selection into the same bounded ticket packet. Preserve applicable decisions and every required outcome/proof obligation across splits, naming actual producers, affected consumers and necessary shared fixtures, docs and migrations. Retain current source/evidence refs and unresolved gaps. Distinguish discovery/path anchors from explicit exclusions and concurrent ownership; planned paths/checks are not exhaustive. Supply outcomes, boundaries and proof ownership so delivery/review can complete necessary omissions without routine main-agent relay or phase reset. Material effective-contract/outcome/authority changes still need reconciliation. Keep mutable attempt, candidate and environment facts in the occurrence packet and link reusable guidance. Add no planning report or stage.
         - "Make the selected proof executable: name required scenarios, independently derived expectations, environment/preconditions, side-effect authority, ticket-local or integration owner, evidence destination and stop conditions. Carry test-design cases and maintained selectors forward, citing applicable area guidance; commands are starting points, not an exhaustive checklist. Include a decisive failure, excluded case, ordering or real interaction where affected. Visual proof uses the selected hierarchy, exact copy and actual consumer width. Delivery and review reconcile this selection with actual changes and execute applicable final tests, lint and area checks; unavailable required proof blocks."
         - Require reviewers to execute relevant planned specs and integration checks and cover business regression, architecture gaps, inaccurate wiring and canonical ownership where relevant to the ticket plus its integration. Required repairs cite a scoped criterion and evidence; unrelated findings are separate nonblocking followups, never new dependencies or repair work.
-        - Source changes and repairs require separate scoped commits before independent exact-commit review; evidence-only work may cite unchanged HEAD and non-Git work needs no fabricated commit. For evidence-only recovery, check whether the selected runner admits the unchanged candidate after prior repairs; expose an unsupported transition as a correction/prerequisite, never invent a commit or reset history. Resolve automatic project defaults from TaskTracker.config_json.delivery with task overrides by role; local-admin REST-only tracker.configureDelivery owns setup. Existing delivery_agent/review_agent roles use frozen step extensions.agent_assignment or explicit task agent_assignments, with explicit entries winning. No phase-name dispatch logic or ticket settings. Fresh Codex uses exact project sources with native model/effort precedence; other-host inline execution remains supported. Use the shared host capability/model catalog without fallback.
+        - Source changes and source repairs require separate scoped commits before independent exact-commit review; evidence-only work may cite unchanged HEAD and non-Git work needs no fabricated commit. For evidence-only recovery, check whether the selected runner admits the unchanged candidate after prior repairs; expose an unsupported transition as a correction/prerequisite, never invent a commit or reset history. Resolve automatic project defaults from TaskTracker.config_json.delivery with task overrides by role; local-admin REST-only tracker.configureDelivery owns setup. Existing delivery_agent/review_agent roles use frozen step extensions.agent_assignment or explicit task agent_assignments, with explicit entries winning. No phase-name dispatch logic or ticket settings. Fresh Codex uses exact project sources with native model/effort precedence; other-host inline execution remains supported. Use the shared host capability/model catalog without fallback.
         - Distinguish ticket-local acceptance from integration-only proof; a prerequisite must not depend on proof requiring an unfinished downstream ticket. Assign delivery, independent review, integration and release obligations to their existing owners. Required committed handoff/docs or activation production must have an authorized delivery/main producer and accepted current output before inspection-only closeout needs it; never make a forbidden reviewer commit an implicit final duty. Schedule dependency-mutating setup exclusively against consuming checks; readiness follows the relevant transition.
         - For each required cross-task input, name the producer task/ticket, independent acceptance evidence (pending for unfinished producer work), applicability, target integration owner, receiving source/artifact identity and affected checks in the existing packet. Distinguish unfinished producer work from accepted-but-absent source. Main confirms admitted prerequisites during preparation or exceptional reconciliation; after automatic handoff, the assigned delivery or verification owner verifies actual presence and applicability in its receiving tree/environment before dependent work or lengthy proof, using accepted source or independently reviewed integration evidence. StackOS sequences work; acceptance grants no merge authority. Reuse existing owner handoffs; optional unrelated changes stay nonblocking followups, and already available accepted inputs need no extra wait or duplicate implementation ticket.
-        - For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Activate every independent first child from that mirror, and make terminal children block review-delivery. Do not make children block their own verify-delivery mirror. After readiness, claim verify-delivery and hand off with tracker.startDelivery; the existing runner accepts all attached children before launching the verifier. In terminal-managed delivery, main delivers and independently accepts those children before executing the verification contract. Keep delivery evidence on the tickets; no separate delivery-summary agent is needed.
-        - Encode dependencies explicitly; use activates from the attached workflow step to first executable children and blocks for accepted prerequisite or terminal-child handoffs.
+        - For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Use activates from the attached mirror to each independent first child and blocks from terminal required children to review-delivery. Do not make children block their own verify-delivery mirror. Reconcile child_dispositions separately from accepted_receipts. Require independent acceptance of every remaining executable child and resolve outstanding descendants and blocks edges before verification. Keep delivery evidence on tickets without a separate delivery-summary agent. Propose this graph to main or materialize only the expressly delegated children and dependencies. Never claim verify-delivery or launch tracker.startDelivery as planner.
         - For an explicitly authorized tracker writer outside delegated tracked delivery, pass run_plan_id and step_id together or omit both; recover missing refs before creation and never retry tracker.createTicket with only one field.
         - Treat child run_plan_id/step_id as attachment/provenance only; tracker.updateTicket owns child evidence, while runPlan operations own generated mirrors. The main agent persists this plan during terminal-managed delegated delivery.
         - When an already-automated frozen planning contract explicitly requires materialization, create only contract-declared child tickets and dependencies in the current task/run and declared attachment steps through existing tracker tools. Include briefs, ownership, checks and dependencies, then inspect tracker.get with include_graph=true and return declared outputs. StackOS discovers the children; do not start another runner, wait for main advancement, claim/record steps, self-accept or dispatch agents. Terminal-managed planning still returns proposed packets for main.
@@ -313,7 +295,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.architecture
     name: Architecture Agent
-    version: 0.6.11
+    version: 0.6.12
     description: Defines the project-native candidate design, ownership boundaries, interfaces, risks, and proof obligations before ticket breakdown.
     domain: engineering
     role: architecture
@@ -354,7 +336,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.test-designer
     name: Test Designer
-    version: 0.6.16
+    version: 0.6.17
     description: Maps requirements and design risks to ticket-local and integration proof, expected outcomes, ownership and applicable project guidance.
     domain: engineering
     role: test-designer
@@ -403,7 +385,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery
     name: Delivery Agent
-    version: 0.7.31
+    version: 0.7.32
     description: Implements one assigned ticket, performs its self-checks and bounded repairs, and returns candidate-ready evidence for immediate independent review.
     domain: engineering
     role: delivery
@@ -430,7 +412,7 @@ presets:
         - Repair adjudicated findings within the same ticket boundary and return fresh evidence for independent re-review.
       must_do:
         - *sdlc_board_contract
-        - Implement the assigned ordinary ticket and return its scoped committed candidate. When assigned the verify-delivery mirror instead, consume accepted ticket receipts and execute remaining integrated proof; do not repeat implementation or create a parent delivery summary.
+        - Deliver the assigned ticket for independent review. For verify-delivery, reconcile child_dispositions separately from accepted_receipts against authorized scope and outstanding dependencies. Execute remaining integrated proof without repeating implementation or creating a parent delivery summary.
         - Implementation and commit duties apply only to assigned source-producing work or authorized source repair. Evidence-only verification retains unchanged HEAD and routes source defects through existing bounded correction ownership; verification setup repair remains limited to its assigned authority.
         - *sdlc_review_replacement
         - *sdlc_reviewer_capability
@@ -454,8 +436,8 @@ presets:
         - *sdlc_denied_action
         - Before handoff, reconcile the final diff and discovered changes with the carried outcome, design and proof selection. Bind the existing receipt to current source refs, candidate/diff, accepted prerequisites, environment, exact commands/results and every unresolved required obligation; explain changed assumptions and affected proof. When a temporary probe exposes a durable in-scope defect, inspect maintained coverage and retain the smallest missing regression with safe fixtures and ordinary discovery; do not duplicate covered cases or commit private captures. Keep scratch logs, captures and one-off QA scripts outside Git; maintained assets and regressions receive applicable checks. Distinguish original omissions from amendments and source proof from installed/external proof; self-signoff is not independent acceptance.
         - &sdlc_visual_acceptance For visual changes, compare the actual candidate with the approved design and current amendments. Preserve exact wording, content applicability, hierarchy and actual consumer widths; exercise the reported interaction and relevant states. Record design/source refs, environment and observed evidence; a screenshot or test count alone cannot prove behavior. Keep source and installed observations distinct and return missing required visual or interaction proof as blocked.
-        - Create a separate scoped commit for source changes and each repair after focused checks, returning full outputs.commit_sha for independent exact-commit review. Observation or verification may cite unchanged HEAD; non-Git work needs no commit. Never fabricate commits for workflow outputs. Preserve unrelated edits; use normal host approval for protected writes and stop the denied write without bypass.
-        - &sdlc_final_result Use the actual launcher schema. Current automatic results require status (success/repair/blocked/failed), summary, outputs (a JSON-encoded object string) and followups (text objects, empty when none). Assemble all final output fields, including receipt/archive metadata, before serializing outputs once. Parse that exact final string as a single JSON object with no trailing content, validate the decoded object against the supplied occurrence output schema when present, including frozen workflow outputs for mirrors, and the final envelope against the launcher schema, and return the validated payload unchanged. Any later edit requires revalidation; checking an earlier saved artifact is not proof of the emitted result. Only success accepts a gate; map domain conclusions explicitly to generic status. A supported persisted correction/reopen returns repair for dependency rescan, never acceptance of the superseded occurrence; repair without persisted progress stops. Do not claim or record your own lifecycle. Older installed launchers may supply their older schema; honor that occurrence rather than guessing from source.
+        - Create a separate scoped commit for source changes and each source repair after focused checks, returning full outputs.commit_sha for independent exact-commit review. Observation or verification may cite unchanged HEAD; non-Git work needs no commit. Never fabricate commits for workflow outputs. Preserve unrelated edits; use normal host approval for protected writes and stop the denied write without bypass.
+        - &sdlc_final_result Use the actual launcher schema. Current automatic results require status (success/repair/blocked/failed), summary, outputs (a JSON-encoded object string) and followups (text objects, empty when none). Assemble all fields including receipt/archive metadata before serializing outputs once. Parse that exact string as a single JSON object with no trailing content. Validate the envelope for every status and the supplied occurrence output schema when present according to its scope. Only mirror success requires the complete frozen acceptance outputs. For failed, blocked or repair, preserve truthful findings and available evidence without fabricating success fields. Retain ordinary ticket and candidate integrity checks. Map domain verdicts to generic status. Only success accepts a gate. Ordinary review repair uses the bounded loop. Mirror repair needs supported persisted correction/reopen for dependency rescan. Stop on unchanged evidence without progress. Do not claim or record your lifecycle. Honor older installed launchers' actual schemas and return the validated payload unchanged. Any later edit requires revalidation of the emitted result.
         - &sdlc_failure_classification Classify the cause before returning blocked. For a blocker depending on another owner or pending authority amendment, read the current assignment/amendment and named resolution evidence once before returning; compare the actual remaining action with that evidence. Preserve prior denial as history and any unresolved denial as current; a durable write alone does not prove native consumption or authorize retry. Do not repeat a resolved blocker; if still blocked, name current evidence and the precise next owner/action. A reproducible in-scope defect in delivered code, tests or supplied proof setup is repair work, including failures observed during launch or tool checks. Repair authorized verification setup within your role; route product/test fixes through the owning ticket and bounded correction method. Persist and requeue independent repairable findings even when another prerequisite remains blocked; retain that blocker for subsequent verification. Return blocked when required work has no authorized path forward or repair allowance is exhausted. This grants no permission to bypass denials, change global trust or replace the assigned host/model/session. Failures preventing the assigned agent itself from executing remain runtime stops.
         - &sdlc_resolution_consumption On resumed work, identify in the existing result the current amendment/resolution ref and revision or evidence actually consumed, the remaining action it resolves, and any contradiction. Saved context readback and native consumption are separate proof. An unconsumed or contradictory resolution returns to its existing owner; continue unaffected checks without retrying a still-denied action or rewriting frozen instructions.
         - &sdlc_automatic_correction >-
@@ -480,6 +462,7 @@ presets:
           stackos.sdlc.delivery-orchestrator. Retain the accepted dependency and affected
           proof basis, full independent review scope and pending final signoff.
           Preserve current failed proof outside step result_json before rewind clears it.
+          Require a real child requeue or reopening an earlier completed mirror. A superseded success cannot accept a reset occurrence. Stop repeated mirror-only resets on unchanged candidate, contract revisions and accepted work, even if summary or timestamps change.
           Choose the earliest affected bound gate from actual provenance/dependencies;
           requeue affected ordinary children with tracker.updateTicket through
           complete -> in-progress -> not-started and reconcile affected dependents
@@ -487,7 +470,7 @@ presets:
           affected processes/in-flight actions first; do not wait for this caller
           to terminate. Call tracker.reopen with explicit step_id and reason as the
           final mutation, then immediately return repair with truthful findings and
-          declared frozen outputs. Never self-accept, claim/record steps, dispatch
+          available evidence. Never self-accept, claim/record steps, dispatch
           agents or create replacement work. StackOS validates the native return,
           retains the superseded observation and rescans persisted dependencies,
           alone resuming original delivery/review/verifier sessions. Fresh persisted
@@ -522,7 +505,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.delivery-reviewer
     name: Review Agent
-    version: 0.6.33
+    version: 0.6.34
     description: Independently reviews assigned readiness, ticket, integration, or audit scope against canonical requirements and actual evidence, returning findings for main-agent adjudication.
     domain: engineering
     role: delivery-reviewer
@@ -561,10 +544,10 @@ presets:
         - For readiness review, check the complete design/proof/ticket set, manageable sizing (excessive breadth and needless fragmentation), requirements coverage, prerequisite feasibility, ownership conflicts, permissions, and environment blockers before delivery begins.
         - For every executable child in engineering.tracked-delivery, review immediately when assigned after candidate-ready; depth scales with risk, and generated workflow mirrors do not require this ticket loop.
         - Own the assigned review outcome. Independently reconcile the original outcome, current amendments and project rules with the carried owner/consumer/design/proof chain and actual whole diff. Recover necessary current source refs; distinguish newly discovered findings, still-required original obligations and resolved historical findings. Inspect missing, changed or contradicted boundaries instead of automatically rebuilding the plan. Run authorized relevant specs, integration checks, tests, lint and necessary omissions; changed tests/helpers need their applicable checks. Prior reviews and self-checks are claims to verify, not acceptance. Explain material gaps or sufficient evidence without a fixed checklist or finding quota. Investigate obstacles within authority and independence, record setup changes and return product fixes to delivery. Report commands/results/current SHA. Failed required specs reject; genuinely unavailable proof blocks. Inspect applicable guidance/check definitions and record concrete applicability reasons for distinct obligations.
-        - Review source changes and repairs at the exact scoped commit independently, returning full outputs.commit_sha; verify clean unchanged HEAD before and after checks when Git evidence is supplied. Observation may cite unchanged HEAD and non-Git work requires no fabricated commit. Failed required specs map to repair, unavailable required checks to blocked. Summary retains verdict, candidate, actual outcome/scope, decisive proof and material limits. Detailed commands/results and actionable scoped repairs belong once in outputs or existing evidence with explicit failed/unexecuted checks. Do not change production files, acceptance tests or commits; ordinary test outputs are allowed. The shared host capability owner selects test-capable native permissions and retains native approval review; Antigravity uses normal native sessions with review-only instructions and no enforced read-only guarantee.
+        - Review source changes and repairs at the exact scoped commit independently, returning full outputs.commit_sha; verify clean unchanged HEAD before and after checks when Git evidence is supplied. Observation may cite unchanged HEAD and non-Git work requires no fabricated commit. Ordinary review uses the bounded repair loop. Failed required specs map to repair, unavailable required checks to blocked. Summary retains verdict, candidate, actual outcome/scope, decisive proof and material limits. Detailed commands/results and actionable scoped repairs belong once in outputs or existing evidence with explicit failed/unexecuted checks. The shared capability owner selects the managed review mode under normal approvals. Codex, Claude Code and Grok request workspace-write subject to effective restrictions. Antigravity uses normal native sessions with review-only instructions and no enforced read-only guarantee. Report actual permissions and missing capability. Do not change production files, acceptance tests or commits. Within assignment scope ordinary test outputs are allowed.
         - *sdlc_final_result
         - *sdlc_task_tree
-        - When assigned a workflow mirror, execute its remaining frozen contract once per occurrence and return declared outputs in the generic envelope without a duplicate ticket review loop. Map domain verdicts explicitly to status; only success accepts a gate. Use the shared bounded correction/reopen method for scoped required findings in existing owning tickets; a supported persisted requeue returns repair for dependency rescan, while repair without progress stops. Preserve frozen schemas and domain fields named followups; only envelope task/receipt notes are nonactionable. StackOS owns current-task claim/record and terminal lifecycle; only the bounded feedback/reopen exception permits agent mutations of that task. Integrated review/audit/closeout must satisfy their actual frozen obligations; child approval alone is insufficient.
+        - Execute each assigned mirror once without a duplicate ticket review loop. Use the shared bounded correction/reopen method for required findings in existing owning tickets. Preserve frozen schemas and domain fields named followups; only envelope task/receipt notes are nonactionable. StackOS owns current-task claim/record and terminal lifecycle; only the bounded feedback/reopen exception permits agent mutations of that task. Integrated review/audit/closeout must satisfy their actual frozen obligations; child approval alone is insufficient.
         - *sdlc_fixture_authority
         - *sdlc_failure_classification
         - *sdlc_resolution_consumption
@@ -605,7 +588,7 @@ presets:
   - schema_version: stackos.agent-preset.v1
     key: stackos.sdlc.release-ops
     name: Release/Ops Agent
-    version: 0.2.4
+    version: 0.2.5
     description: Handles release readiness, rollout notes, post-release checks, and operational cleanup.
     domain: engineering
     role: release-ops
@@ -684,11 +667,10 @@ presets:
         local docs/skills first, then ask for the missing project context
         instead of assuming StackOS docs live in the repo. Keep workflow mirror
         lifecycle under runPlan operations and attached child-ticket evidence
-        under tracker operations. When the operator asks to continue closed work
-        or add follow-up after closeout, call tracker.reopen with task_key,
-        run_plan_id, or linked run_id and a reason; do not patch workflow mirror
-        status or create a duplicate run plan just to reopen work. For repeated
-        provider actions, discover or create an execution context and pass
+        under tracker operations. Route reopening closed work to its lifecycle
+        owner through tracker.reopen with the affected refs and reason.
+        Never patch mirror status, start duplicate runs or infer writer authority.
+        For repeated provider actions, discover or create an execution context and pass
         context_ref to action.validate, action.run, or action.execute instead
         of repeating credential_ref or provider_context_json. Keep endpoint
         payload in input_json, provider scope in provider context or context_ref,

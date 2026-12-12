@@ -552,7 +552,7 @@ relevant asynchronous lifetime risks rather than a fixed state matrix. Keep
 dependency mutation exclusive against consuming checks and readiness after the
 relevant transition; retrieve bounded current sources and expand for gaps.
 
-Source implementation and repairs produce separate scoped commits after self-checks.
+Source implementation and source repairs produce separate scoped commits after self-checks.
 A separate reviewer checks that exact commit against the assigned
 requirements and actual evidence, returning the full `commit_sha`. The main
 agent adjudicates findings, routes repairs, integrates the reviewed result,
@@ -563,8 +563,9 @@ remaining dependency-ready task work. Mirrors execute their remaining frozen
 contract once using an existing selected role; only RunPlanRepository records
 their lifecycle. A valid scoped
 rejection is persisted before each of up to three automatic repair passes in the
-same native delivery session, with a separate new descendant repair commit and
-re-verification in the same independent review session. The consumed count survives explicit
+same native delivery session. Source repairs require a new descendant commit.
+Evidence-only revalidation retains the admitted unchanged candidate. Both return
+to the same independent review session. The consumed count survives explicit
 requeue; blocked required verification, native/access/model/resume failure,
 candidate mismatch or rejection after the third repair stops that task.
 This count covers ordinary review rejections. Integration-origin correction after
@@ -575,13 +576,23 @@ Main retains scope admission and final claims. In automatic delivery, assigned a
 integration and workflow phase gates; main observes without lifecycle writes.
 Defaults use `TaskTracker.config_json.delivery`
 via local-admin REST-only `tracker.configureDelivery`, merged with task overrides by role once.
-Fresh Codex handoff selects actual project sources; non-Codex hosts retain inline
-contracts. Explicit native model/effort wins, omitted values inherit task, project
-then host choices. Supported source restrictions can only reduce capabilities.
-Reusable presets recommend no fixed models. The shared
-host capability owner selects test-capable native permissions and approval review and uses
-normal native sessions for Antigravity reviewers with review-only
-instructions, truthfully reporting no enforced read-only isolation. Until acceptance,
+Keep the full project-adapted role, conditional duties and provenance. Start
+with the mission, scope and handoff. Keep queue administration and defaults
+with main and give each specialist its authority boundary and applicable
+procedure. A task summary alone cannot replace a role. Session-owned work
+uses the current brief. Fresh managed Codex roles select exact project sources.
+Other supported managed roles use approved inline instructions. Compare the
+selected role with the actual native snapshot. Explicit native model/effort
+wins, omissions inherit task, project then host choices. Reusable presets
+recommend no fixed models.
+
+Use the selected [host capability](../stackos/host_mcp/service.py) for managed
+review. Codex, Claude Code and Grok request `workspace-write` for tests,
+subject to effective restrictions. Antigravity uses normal native permissions
+with review-only instructions and no enforced read-only isolation. Record
+actual permissions and retain normal approvals. Claude Desktop and Hermes
+registration does not provide a managed launcher. Missing required capabilities
+block that assignment without switching host, lane or reviewer. Until acceptance,
 the ticket stays `in-progress`. There is no separate review ticket by default
 and no new tracker status. Main-agent scheduling and acceptance are guidance,
 not daemon-enforced leases or semantic verification.
@@ -624,14 +635,17 @@ Required repairs cite scoped criteria/evidence. Unrelated findings go only in
 separate nonblocking `followups` text objects, never required-repair summary,
 dependencies or actionable repair prompts. All current automatic launches return
 `status` (success/repair/blocked/failed), `summary`, `outputs` (a JSON-encoded
-object string), and `followups` (text objects). Only success advances; ordinary
-review repair uses the bounded loop. Supported persisted correction/reopen returns
-to dependency scanning; mirror repair without progress stops. Agents explicitly map
-domain verdicts to status and return declared frozen mirror outputs. Honor an
-older installed launcher's actual occurrence schema. Source changes and repairs
-require exact scoped commits in `outputs.commit_sha`; observation may cite
-unchanged HEAD and non-Git work needs no fabricated commit. Ordinary test outputs are
-allowed; production files, acceptance tests and commits remain review-only.
+object string), and `followups` (text objects). Check the actual launcher's
+envelope and candidate integrity on every status. Only mirror success requires
+the complete frozen acceptance outputs. Report failures, blocks or repairs
+with truthful observations and available evidence. Never fabricate passing
+fields to satisfy a success schema. Map domain verdicts explicitly. Ordinary
+review repair uses the bounded loop. Supported persisted correction/reopen
+returns to dependency scanning. Stop repeated corrections when the evidence
+and unmet prerequisite are unchanged. Source changes require exact scoped
+commits in `outputs.commit_sha`. Observation may cite unchanged HEAD and
+non-Git work needs no fabricated commit. Ordinary test outputs are allowed.
+Reviewers leave production files, acceptance tests and commits unchanged.
 
 Only delivery and reviewer contracts carry the detailed bounded
 [automatic correction method](task-tracker.md#agent-owned-automatic-corrections).
@@ -710,6 +724,16 @@ actual consumer widths and the reported interaction and relevant states. Record
 design/source refs and observed environment. Screenshots and passing counts alone
 do not prove behavior. Source, installed and external observations remain distinct;
 missing required visual or interaction proof blocks the affected claim.
+
+The 2026-12-11 host review used the official references for
+[Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents),
+[Claude Code](https://code.claude.com/docs/en/sub-agents),
+[Claude Desktop](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop),
+[Antigravity](https://antigravity.google/docs/cli/headless/),
+[Grok](https://docs.grok.com/build/features/mcp-servers) and
+[Hermes](https://hermesagent.com/docs/user-guide/profiles).
+Verify the project's selected path against StackOS capabilities and actual
+permissions. This reference review adds no all-host setup requirement.
 
 The role revision reviewed official provider guidance on 2026-11-08. OpenAI's
 [skills and prompts guidance](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra)

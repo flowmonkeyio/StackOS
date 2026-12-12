@@ -1,17 +1,8 @@
 # SDLC Delivery Orchestrator
 
-Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.25
+Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.40
 Source: `plugins/engineering/skill-presets/sdlc.yaml`
-Scoped amendment: Candidate admission and bounded reporting-only continuation from v0.8.30.
-Scoped amendment: Simple, complete delivery first and project planning guidance routing from v0.8.31.
-Scoped amendment: Proof continuity and role-specific duties from v0.8.32.
-Scoped amendment: Remove unavailable Hermes review execution from v0.8.34.
-Scoped amendment: Tracked managed setup through the canonical project setup method from v0.8.35.
-Scoped amendment: Correction-intent selection and unchanged evidence revalidation from v0.8.36.
-Scoped amendment: Runtime-offered malformed setup digest correction from v0.8.38.
-Scoped amendment: Full cross-host contracts, bounded complete reads and consumed resolutions from v0.8.39.
-The v0.8.25 adaptation and prior scoped amendments remain; other source deltas are not claimed.
-Workflow: `engineering.tracked-delivery` v0.8.8 source contract
+Workflow: `engineering.tracked-delivery` v0.8.11 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
 
 This is the StackOS repository adaptation, not a subagent. The main agent owns
@@ -215,7 +206,10 @@ combined-readiness scope. Record the resulting packet revisions and readiness
 disposition in existing run/ticket evidence. Do not insert or reorder a phase,
 rewrite frozen outputs/grants, or mistake provisional tickets for ready work.
 
-For current plans, plan tickets after design and proof. Each bounded packet contains:
+For current plans, plan tickets after design and proof. Planning owns manageable
+scope before dispatch. Check excessive breadth and needless fragmentation at
+readiness. Route sizing findings to planning and main without automatic reslicing.
+Each bounded packet contains
 
 - run/step/ticket refs, assignment attempt and current contract revision;
 - objective, source requirement/AC refs, non-goals and current amendments;
@@ -236,19 +230,20 @@ For current plans, plan tickets after design and proof. Each bounded packet cont
 
 Fetch the full current `tracker.brief` with `response_mode=raw` when compact
 navigation omits needed fields. Send applicable context, not the entire thread
-or a demand to rediscover everything. The planner returns proposed packets;
-the main agent validates and writes the durable ticket graph. File/check lists
-are discovery anchors, not permission barriers or a complete coverage claim.
+or a demand to rediscover everything. For terminal-managed work, the planner
+proposes packets and main validates and writes the durable graph. File/check
+lists are discovery anchors. Complete necessary omissions within authority.
+Material changes to the effective contract require a revised assignment and
+reconciliation of affected gates by their owners.
 
-Validate the exact final mutation payload and submit that same semantic payload; any
-semantic edit requires revalidation. After an uncertain failed write inspect
-authoritative state before retrying, then read back the intended result. Consume
-applicable known-issue safeguards from existing followups/resolutions. For deferred
-recurring issues retain a concrete temporary safeguard, owner and resume condition;
-unrelated followups remain nonactionable.
+Validate the exact final mutation payload and submit that same semantic payload; any semantic edit requires revalidation. After an uncertain failed write inspect authoritative state before retrying, then read back the intended result. For authorized superseded-child exclusion, full-read/merge the ticket's metadata_json through tracker.updateTicket, preserving unrelated metadata, receipts and history. Set metadata_json.delivery_scope with disposition=excluded, the exact immediate parent_ticket_key in the same task, and nonempty reason and source_ref. The child status must be skipped, aborted or deferred; deferred also requires resume_owner_ref and resume_condition. Prose or terminal status alone is insufficient. Exclusion settles containment only; separately reconcile obsolete success-only blocks edges through existing dependency mutations. Read back actual attachments, dispositions and runner eligibility before dispatch/resume; a valid-looking graph alone does not prove readiness. Consume applicable known-issue safeguards from existing followups/resolutions. For deferred recurring issues retain a concrete temporary safeguard, owner and resume condition; unrelated followups remain nonactionable.
 
 Before handoff, self-review outcome coverage, current amendments, proof owners,
 satisfiable dependencies, authority, tool capability and shared-resource use.
+Check accepted inputs, actual environment/credential route, permitted payload
+and destination and owner-held proof for the next gate. Assign committed
+handoff/docs or activation to an authorized producer before inspection-only
+closeout consumes the accepted output.
 Installation or an open port alone does not prove a required capability; use one
 relevant operation when readiness is uncertain. Resolve contradictory
 authority and completion across assembled workflow, role, local, saved and launch
@@ -267,19 +262,11 @@ Model-specific advice cannot override project authority or operator requirements
 
 Ticket-local acceptance must not require a consumer blocked on that ticket.
 For example, accept an interface producer on its contract proof, then unblock
-its consumers; final verification proves the assembled journey. Use `activates`
-from the active step mirror to every independent first child and `blocks` for
-real accepted prerequisites and terminal children feeding the next step. Check
-`tracker.get(include_graph=true)` before dispatch; attachment alone is not order.
+its consumers. Check actual attachments and order with `tracker.get`
+scoped to the run plan and `include_graph=true` before dispatch.
 
-For new plans, attach implementation children to `verify-delivery`. Give every
-independent first child an `activates` edge from that mirror and make terminal
-children block `review-delivery`, never their own `verify-delivery` mirror.
-After readiness, claim `verify-delivery` and use it as the `tracker.startDelivery`
-entry context. The existing runner independently accepts the attached tickets
-before launching the verifier. For terminal-managed work, main accepts those
-children before executing the verification contract. Delivery receipts stay on
-their tickets; there is no separate delivery-summary assignment.
+For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Use activates from the attached mirror to each independent first child and blocks from terminal required children to review-delivery. Do not make children block their own verify-delivery mirror. Reconcile child_dispositions separately from accepted_receipts. Require independent acceptance of every remaining executable child and resolve outstanding descendants and blocks edges before verification. Keep delivery evidence on tickets without a separate delivery-summary agent.
+After readiness, main alone may claim verify-delivery and retain terminal dispatch and acceptance or make one authorized tracker.startDelivery handoff. After handoff StackOS owns traversal and lifecycle writes. Do not claim or launch again.
 
 ## Task Trees And Native Tools
 
@@ -303,11 +290,9 @@ must not rewrite drafts or saved values. Source/default edits affect fresh
 admissions; queued/running work and resumed native sessions retain admitted
 settings. Prove this without adding a settings owner, forcing effort or editing
 the user's host configuration.
-Antigravity reviewers use normal native permissions with review-only
-instructions and no enforced read-only isolation. The shared capability owner selects test-capable native review permissions
-and normal approval review. Reviewers may create ordinary test outputs but must
-not change production files, acceptance tests or commits. Record the actual mode
-and limitations in launch receipts.
+Use the shared host capability owner for managed review. Codex, Claude Code and Grok request workspace-write for tests subject to effective restrictions. Antigravity uses normal native permissions with review-only instructions and no enforced read-only isolation. Claude Desktop and Hermes have no managed review launcher. Retain normal approvals, independent review and actual mode/limitations in evidence. No host or model fallback.
+Reviewers may create ordinary test outputs. They must preserve production
+files, acceptance tests and commits.
 
 At setup, and when reviewer permissions or required proof environments change,
 inspect effective source sandbox and approval restrictions. Verify the smallest
@@ -339,7 +324,8 @@ extensions.agent_assignment, then uniquely applicable selected declared roles.
 Ambiguity requires selection; ordinary work retains independent review. No phase
 roles, model settings in extensions or phase-name dispatch logic. The running
 step_id is entry context only. Mirrors execute remaining frozen contracts once
-after accepted descendants; groups never launch. Only RunPlanRepository records
+after required descendants are accepted and authorized exclusions reconciled.
+Groups never launch. Only RunPlanRepository records
 mirror/plan/run terminal state. Assigned agents execute integration and workflow
 phase gates. Main retains scope admission and final claims and observes without
 competing lifecycle writes; child approval alone never satisfies final proof.
@@ -431,22 +417,20 @@ summary, dependencies, repair prompts or automatic work. Explicit automatic
 handoff authorizes routing stored scoped rejection without main message relay;
 main retains scope admission and final claims.
 
-Current automatic launches all return `status` (success/repair/blocked/failed),
-`summary`, `outputs` (a JSON-encoded object string), and `followups` (text
-objects, empty array when none). Consume validation evidence for the exact final
-payload after all receipt/archive metadata is assembled, `outputs` is serialized
-once and parsed as one JSON object with no trailing content, and the applicable
-occurrence output schema (including frozen mirror outputs) plus the actual launcher
-envelope are checked. The returned payload must remain unchanged; later edits
-require revalidation. An earlier saved artifact does not validate the emitted result.
-Only success advances; ordinary review repair
-uses the bounded loop. Supported persisted correction/reopen returns to dependency
-scanning; mirror repair without progress stops. Agents explicitly map domain
-verdicts and return declared frozen outputs. Supplied outputs.commit_sha retains
-candidate integrity checks; source changes/repairs need exact commits, while
-verification/audit/closeout must not fabricate commits. Honor an older installed
-launcher's actual occurrence schema. Preserve frozen schemas and domain fields
-named followups; filtering covers only envelope task/receipt notes.
+Current automatic launches return `status` (success/repair/blocked/failed),
+`summary`, `outputs` (a JSON-encoded object string) and `followups` (text
+objects, empty array when none). Check the actual launcher envelope on every
+return. Assemble receipt/archive metadata before serializing `outputs` once.
+Parse as one JSON object with no trailing content. Validate that exact payload
+again after any edits. Only mirror success requires the complete frozen
+acceptance outputs. Map domain verdicts explicitly. On failed, blocked or
+repair, retain truthful findings and available evidence without fabricating
+success fields. Honor older launchers' actual occurrence schemas and preserve
+domain followups. Only success advances. Ordinary review repair uses the
+bounded loop. Supported persisted correction/reopen returns to dependency
+scanning. Mirror repair without progress stops. Retain candidate integrity
+checks on supplied outputs.commit_sha. Source repairs need exact commits.
+Evidence-only work retains the admitted candidate without fabricating a commit.
 Existing ticket automatic-delivery evidence owns
 native sessions and attempts; task context followups retain text, source_ticket_key,
 source_attempt and created_at. Keep method in guidance, occurrence phase/attempt/
@@ -513,13 +497,6 @@ at the affected gate and route to main through the required handoff below. A
 required final-signoff failure prevents final approval, without retroactively
 failing unrelated accepted children. Never claim failed signoff passed. Keep
 existing receipts, sessions, attempts, history and repair allowances intact.
-
-Extend the existing P07 storage/reader proof with bounded native delivery and
-reviewer consumption: unrelated failure with passing criteria; a relevant failure;
-a necessary correction lacking owner/authority; and failed required final signoff.
-Observe dispositions, preserved failed evidence and followup isolation through
-the existing raw receipt/prompt readers. Phrase assertions alone do not prove
-behavior. This grants no current-task lifecycle writes or replacement scheduler.
 
 ## Cross-Owner Findings And Accepted Sources
 
@@ -589,13 +566,14 @@ proof basis, full independent review scope and pending final signoff. Preserve c
 outside step result_json and retain automatic_delivery sessions, attempts, receipts
 and repair_count before rewind clears current step results.
 
+Require a real child requeue or reopening an earlier completed mirror. A superseded success cannot accept a reset occurrence. Stop repeated mirror-only resets on unchanged candidate, contract revisions and accepted work, even if summary or timestamps change.
 Choose the earliest affected bound gate from actual provenance/dependencies.
 Requeue affected ordinary children through complete -> in-progress -> not-started
 with tracker.updateTicket and reconcile affected dependents with history intact.
 Finish own checks/other actions and quiesce other affected processes/in-flight
 actions first. Do not wait for this caller to terminate: tracker.reopen with
 explicit step_id and reason is its final mutation, then immediately return repair
-with truthful findings and declared frozen outputs. Never self-accept, claim/record
+with truthful findings and available evidence. Never self-accept, claim/record
 steps, dispatch agents or create replacement work. Safe reopen refs grant no
 controller authority. The runner validates the native return, retains the
 superseded observation and rescans persisted dependencies, alone reclaiming the
@@ -646,9 +624,11 @@ replacement runner or unrelated business execution is authorized. No synchronize
 watcher or implicit cross-project rollout is authorized; a scoped rollout still
 adopts each project independently.
 
-Fresh Codex admission selects exact project source_ref bindings in agents by role; resolve source instructions/model/effort/supported restrictions once, with omitted values inheriting task then project then host settings. Source fields never increase authority. Non-Codex inline contracts remain supported. Explicit task agent_assignments win over frozen step assignments, then uniquely applicable selected declared roles; ambiguity requires selection. Ordinary tickets retain a distinct reviewer. Queued/running and resumed native snapshots stay frozen; future admissions read current sources. Use tracker.configureDelivery adopt_sources preview/write with expected digests for explicit current-project adoption, preserving unrelated settings and history; retain references instead of editable copied Codex instructions after readback.
+Adapt the full applicable role contract and provenance to the selected host. Use a session brief for session-owned work, exact project source_ref bindings for fresh managed Codex roles and approved inline instructions for other supported managed hosts. Preserve restrictions and frozen sessions. Registration alone grants no managed execution. Never switch lanes to bypass a missing capability.
 
-For this project select .codex/agents/sdlc-delivery.toml and
+For Codex source adoption, use `tracker.configureDelivery adopt_sources` with
+expected digests and preview before write. For this project select
+.codex/agents/sdlc-delivery.toml and
 .codex/agents/sdlc-delivery-reviewer.toml deliberately, retaining exact refs and
 source digests from projectAgent.get. Review preview differences before writing.
 Verify actual consumed source/snapshot and prompt evidence using the current
@@ -711,7 +691,9 @@ Ordinary scoped repairs stay in the active step. On a stop use concrete
 command/tool results and prerequisite state to distinguish a repairable owner
 defect, unavailable prerequisite/capability, ordinary approval need, actual denial
 and explicit cancellation; do not infer cancellation from an unexplained signal.
-Diagnose the prerequisite before repeating dependent suites. Route required
+Diagnose the prerequisite before repeating dependent suites. For repeated failures,
+name the changed fact or bounded diagnostic question before another expensive gate.
+Separate readiness, operation, teardown and process timing. Route required
 findings and ready external dependencies to their existing owners; same-outcome
 repairs include demonstrated omitted consumers, not unrelated cleanup. An ordinary
 approval need may use normal approval review; an actual denial stops that action
@@ -727,9 +709,11 @@ retain blockers/resume conditions, reclaim the step and rebuild assignments.
 Re-evaluate authority and approval freshness. Late receipts from superseded
 attempts remain historical and cannot satisfy the current acceptance gate.
 
-On resume, rehydrate effective guidance, the frozen run, current operator contract,
-assignments, candidates, reservations, blockers and evidence. After stopped
-execution and affected processes are quiescent, use explicit resolution/requeue
+On resume, rehydrate effective guidance, frozen run, operator amendments,
+assignments, candidates, reservations, blockers and named resolution evidence.
+Compare the next action with that evidence. Do not re-dispatch a gate against
+an unchanged missing prerequisite. Continue unaffected authorized work.
+After stopped execution and affected processes are quiescent, use explicit resolution/requeue
 authority to clear only proven resolved blockers and restore affected ordinary
 work to `not-started`, preserving receipts, native sessions, attempts and consumed
 repair allowance. Read back the pending ticket, no remaining blocker, accepted

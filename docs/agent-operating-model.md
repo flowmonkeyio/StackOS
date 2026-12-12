@@ -167,10 +167,12 @@ bounded [ordinary restart/missed-launch intent](task-tracker.md#ordinary-restart
 Startup reconsiders eligible queued work or safely retired exact sessions once
 through the existing controller. Historical stops/failures, uncertain surviving
 owners and changed authority remain held; general stopped-work recovery still
-requires explicit authorization. The shared
-host capability owner selects review mode; Antigravity uses normal native
-sessions with review-only instructions and no enforced read-only isolation.
-Native read-only controls remain where supported. See
+requires explicit authorization. Use the [managed review modes](agent-presets.md)
+declared by the shared host capability owner. Codex, Claude Code and Grok
+request `workspace-write` for tests subject to effective restrictions.
+Antigravity uses normal native sessions with review-only instructions and no
+enforced read-only isolation. Keep approval controls and report actual
+permissions. Registration alone grants no managed review capability. See
 [task handoff](task-tracker.md#automated-task-delivery).
 
 On supported automatic execution, assigned verifiers/reviewers use the bounded

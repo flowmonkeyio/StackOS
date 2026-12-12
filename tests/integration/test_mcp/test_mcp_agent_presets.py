@@ -364,13 +364,13 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         raw_recommended["stackos.sdlc.test-designer"]["preset"]["summary"]["version"]
         == compact_recommended["stackos.sdlc.test-designer"]["preset"]["version"]
-        == "0.6.16"
+        == "0.6.17"
     )
     expected_versions = {
-        "stackos.sdlc.requirements-flow-definer": "0.6.10",
-        "stackos.sdlc.planning": "0.7.32",
-        "stackos.sdlc.delivery": "0.7.31",
-        "stackos.sdlc.delivery-reviewer": "0.6.33",
+        "stackos.sdlc.requirements-flow-definer": "0.6.11",
+        "stackos.sdlc.planning": "0.7.33",
+        "stackos.sdlc.delivery": "0.7.32",
+        "stackos.sdlc.delivery-reviewer": "0.6.34",
     }
     assert set(actual) == set(expected) == set(expected_versions)
     for key, item in actual.items():
@@ -484,7 +484,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         compact_skill["key"] == full_skill["summary"]["key"] == "stackos.sdlc.delivery-orchestrator"
     )
-    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.39"
+    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.40"
     full_instructions = full_skill["preset"]["operating_contract"]["must_do"]
     # Skill lists are bounded navigation; raw retains the full contract.
     assert len(compact_skill["must_do"]) == 25
@@ -513,6 +513,9 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     for requirement in (
         "name the changed fact or bounded diagnostic question before another expensive gate",
         "Read back pending state, resolved blocker",
+        "Registration alone grants no managed execution",
+        "Only mirror success requires the complete frozen acceptance outputs",
+        "Stop repeated mirror-only resets on unchanged candidate",
         "in-progress alone is not runnable",
         "retaining one mandatory final project signoff",
         "choose and verify the StackOS browser route before dispatch or resume",

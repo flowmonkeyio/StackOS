@@ -13,6 +13,7 @@ import yaml
 import stackos.agents.loader as agent_loader_module
 import stackos.skill_presets.loader as loader_module
 from stackos.agents import AgentPresetLoader
+from stackos.host_mcp.service import agent_review_sandbox, managed_execution_error
 from stackos.operations.skill_presets import resolve_skill_preset_requirements
 from stackos.repositories.tracker.schema import TrackerDeliveryScopeExclusion
 from stackos.skill_presets import SkillPresetLoader, parse_skill_preset_bundle_yaml
@@ -76,7 +77,7 @@ def test_skill_preset_describe_includes_project_adaptation_contract() -> None:
     contract = loaded.preset.operating_contract
     action = loaded.preset.project_adaptation.required_agent_action.lower()
 
-    assert loaded.preset.version == "0.8.39"
+    assert loaded.preset.version == "0.8.40"
     assert loaded.preset.project_adaptation.required is True
     assert loaded.preset.project_adaptation.do_not_use_verbatim is True
     assert "canonical owner" in action
@@ -154,6 +155,31 @@ def test_sdlc_orchestrator_defines_bounded_delegation_and_acceptance() -> None:
     assert "explicit coverage of every final review obligation" in required
 
 
+def test_sdlc_managed_review_guidance_tracks_native_capabilities() -> None:
+    skill = SkillPresetLoader().describe_preset(key="stackos.sdlc.delivery-orchestrator").preset
+    reviewer = AgentPresetLoader().describe_preset(key="stackos.sdlc.delivery-reviewer").preset
+    root = Path(__file__).resolve().parents[2]
+    local = tomllib.loads((root / ".codex/agents/sdlc-delivery-reviewer.toml").read_text())
+    for contract in (
+        " ".join(skill.operating_contract.must_do),
+        " ".join(reviewer.prompt_contract.must_do),
+        (root / ".codex/orchestrator/sdlc-delivery-orchestrator.md").read_text(),
+        local["developer_instructions"],
+    ):
+        for host in ("codex", "claude-code", "grok", "antigravity"):
+            assert managed_execution_error(host) is None
+            label = host.replace("-", " ")
+            assert any(
+                label in sentence and agent_review_sandbox(host) in sentence
+                for sentence in contract.lower().split(". ")
+            ), host
+    for host in ("claude-desktop", "hermes"):
+        assert managed_execution_error(host)
+    assert "Claude Desktop and Hermes have no managed review launcher" in " ".join(
+        skill.operating_contract.must_do
+    )
+
+
 def test_sdlc_supersession_guidance_uses_the_canonical_exclusion_contract() -> None:
     main = SkillPresetLoader().describe_preset(key="stackos.sdlc.delivery-orchestrator").preset
     planning = AgentPresetLoader().describe_preset(key="stackos.sdlc.planning").preset
@@ -172,6 +198,27 @@ def test_sdlc_supersession_guidance_uses_the_canonical_exclusion_contract() -> N
     assert "Return the proposal" in planning_rule
     assert "child-creation authority alone does not" in planning_rule
     assert "runner eligibility" in main_rule
+
+    root = Path(__file__).resolve().parents[2]
+    local_main = (root / ".codex/orchestrator/sdlc-delivery-orchestrator.md").read_text()
+    local_planner = tomllib.loads((root / ".codex/agents/sdlc-planning.toml").read_text())[
+        "developer_instructions"
+    ]
+    assert main_rule in " ".join(local_main.split())
+    assert planning_rule in local_planner
+    for planner in (" ".join(planning.prompt_contract.must_do), local_planner):
+        assert "Never claim verify-delivery or launch tracker.startDelivery" in planner
+        assert "After readiness, claim" not in planner
+        assert "child_dispositions" in planner and "accepted_receipts" in planner
+    for guidance in (" ".join(main.operating_contract.must_do), " ".join(local_main.split())):
+        assert "accepts all attached children" not in guidance
+        assert "child_dispositions" in guidance and "accepted_receipts" in guidance
+        assert "Only mirror success" in guidance
+        assert "P07" not in guidance
+        assert "Other supported hosts retain their native read-only controls" not in guidance
+        assert "no enforced read-only isolation" in guidance
+        assert "workspace-write" in guidance
+        assert "session" in guidance and "inline" in guidance
 
 
 def test_sdlc_orchestrator_preserves_model_authority_and_recovery_identity() -> None:
@@ -327,21 +374,16 @@ def test_sdlc_orchestrator_manual_adoption_and_bounded_repair() -> None:
             "Do not repeat unchanged covered checks merely for another gate",
             "contradictory results, new failures",
             "retaining one mandatory final project signoff",
+            "name the changed fact or bounded diagnostic question",
+            "ordinary approval need, actual denial, unavailable required capability",
             "no fourth ordinary repair",
         ):
             assert requirement.lower() in text.lower(), requirement
-    # These reviewed source refinements remain explicitly pending in the local adaptation.
+    # Local operational detail may differ. These obligations apply to both adaptations.
     for local_requirement, source_requirement in {
         "discovered gap": "Record the gap, necessity, change and affected proof",
         "proportionality": "gaps proportionately within current authority",
         "unrelated naming": "Unrelated cleanup remains nonblocking",
-        "Diagnose the prerequisite before repeating dependent suites": (
-            "name the changed fact or bounded diagnostic question before another expensive gate"
-        ),
-        "ordinary approval need, actual denial and explicit cancellation": (
-            "ordinary approval need, actual denial, unavailable required capability, "
-            "repairable owned defect and explicit cancellation"
-        ),
         "ready external dependencies to their existing owners": (
             "For each required cross-task input, read the planned producer task/ticket, "
             "independent acceptance refs"

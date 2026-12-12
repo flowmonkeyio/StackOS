@@ -6,7 +6,6 @@ import asyncio
 import json
 import re
 import tomllib
-from hashlib import sha256
 from pathlib import Path
 
 import yaml
@@ -158,6 +157,8 @@ def _assert_sdlc_materializations(agent_dir: Path) -> None:
         assert "model" not in parsed
         assert "model_reasoning_effort" not in parsed
         prompt = parsed["developer_instructions"]
+        assert prompt.index("Mission:") < prompt.index("Project and assignment contract:")
+        assert "Fresh Codex admission selects" not in prompt  # Main owns adoption.
         assert "sole writer of durable run/tracker state" in prompt
         assert "assignment attempt ID" in prompt
         assert "contract revision" in prompt
@@ -853,7 +854,7 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
     delivery = loader.describe_preset(key="stackos.sdlc.delivery").preset
     reviewer = loader.describe_preset(key="stackos.sdlc.delivery-reviewer").preset
 
-    assert architecture.version == "0.6.11"
+    assert architecture.version == "0.6.12"
     architecture_text = " ".join(
         [
             *architecture.prompt_contract.responsibilities,
@@ -922,13 +923,13 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
 def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -> None:
     loader = AgentPresetLoader()
     expected_versions = {
-        "requirements-flow-definer": "0.6.10",
-        "codebase-explorer": "0.6.10",
-        "planning": "0.7.32",
-        "architecture": "0.6.11",
-        "test-designer": "0.6.16",
-        "delivery": "0.7.31",
-        "delivery-reviewer": "0.6.33",
+        "requirements-flow-definer": "0.6.11",
+        "codebase-explorer": "0.6.11",
+        "planning": "0.7.33",
+        "architecture": "0.6.12",
+        "test-designer": "0.6.17",
+        "delivery": "0.7.32",
+        "delivery-reviewer": "0.6.34",
     }
     presets = {
         key: loader.describe_preset(key=f"stackos.sdlc.{key}").preset for key in expected_versions
@@ -1083,9 +1084,11 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
     assert "antigravity uses normal native sessions" in reviewer
     assert "antigravity and hermes" not in reviewer
     assert "no enforced read-only guarantee" in reviewer
-    # The shared adaptation also changes the release role's effective source.
-    assert loader.describe_preset(key="stackos.sdlc.release-ops").preset.version == "0.2.4"
+    # A release assignment alone never grants workflow lifecycle writes.
+    assert loader.describe_preset(key="stackos.sdlc.release-ops").preset.version == "0.2.5"
     release = loader.describe_preset(key="stackos.sdlc.release-ops").preset
+    release_policy = release.project_adaptation.required_agent_action
+    assert "Route reopening closed work to its lifecycle owner" in release_policy
     assert any("assembled outcome/scope" in rule for rule in release.prompt_contract.must_do)
 
 
@@ -1127,12 +1130,16 @@ def test_sdlc_final_result_rule_resolves_identically_for_delivery_and_review() -
         ]
         assert len(final_result) == 1
         rules.append(final_result[0])
+        local = tomllib.loads((REPO_ROOT / f".codex/agents/sdlc-{role}.toml").read_text())
+        assert final_result[0] in local["developer_instructions"]
 
     # Both consumers must receive the entire shared rule after YAML alias resolution.
     assert rules[0] == rules[1]
     assert "receipt/archive metadata" in rules[0]
     assert "single JSON object with no trailing content" in rules[0]
     assert "supplied occurrence output schema when present" in rules[0]
+    assert "Only mirror success" in rules[0]
+    assert "failed, blocked or repair" in rules[0]
     assert "return the validated payload unchanged" in rules[0]
     assert "Any later edit requires revalidation" in rules[0]
 
@@ -1230,29 +1237,11 @@ def test_sdlc_source_and_local_verification_repair_contracts() -> None:
 def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
     # Availability/assembly only; this does not measure agent effectiveness.
     loader = AgentPresetLoader()
-    # Only these reviewed rule revisions are pending; all other rules retain exact parity.
-    pending_rule_adoptions = {
-        ("delivery", "Before handoff,"): (
-            "0.7.26",
-            "0.7.31",
-            "f39eec2b17c99ec1b8098b276b506c22461141eae252c3346fe772b4b037fdf8",
-            "b77be96a59cc67e3aeadfb3f8b9986ac8f556a3b779dd2e432c1545200ebd34b",
-        ),
-        ("delivery-reviewer", "Own the assigned review outcome."): (
-            "0.6.27",
-            "0.6.33",
-            "a71967d68bd5e9ecf6d556be98acf85d249d5b571b81295b3d10e8551f90f1cb",
-            "8a3fd533b645f58a78d1206060afe0bd88cc26d318efcda0f87789accda238c4",
-        ),
-        ("test-designer", "For asynchronous changes"): (
-            "0.6.12",
-            "0.6.16",
-            "60b3c67f1901461747c28a76c0ca65d332193cb657a5642464d1866799cccea6",
-            "d9a61fbfcecd6b9e76f92ba5d67435fb92b30e45d56d6e6a36fe49feaf0094b2",
-        ),
-    }
     prefixes = {
-        "planning": ("For each required cross-task input,",),
+        "requirements-flow-definer": ("Reconcile current scope and amendments",),
+        "codebase-explorer": ("Compare carried requirement/design assumptions",),
+        "architecture": ("Reconcile the selected design",),
+        "planning": ("Assemble the current requirements,", "For each required cross-task input,"),
         "delivery": (
             "An explicitly assigned automated planning/materialization contract",
             "After final edits,",
@@ -1262,6 +1251,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
             "Execute the selected real caller/producer/consumer proof",
             "Complete necessary omitted",
             "For browser work,",
+            "For recurring failed proof,",
             "Classify the cause before returning blocked.",
         ),
         "delivery-reviewer": (
@@ -1274,11 +1264,13 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
             "Use the existing review receipt to give an independent disposition",
             "Order findings by severity",
             "For browser work,",
+            "For recurring failed proof,",
             "Classify the cause before returning blocked.",
         ),
         "test-designer": (
             "Refine the existing requirements/design",
             "For asynchronous changes",
+            "Return the refined selection",
             "For browser work,",
         ),
     }
@@ -1289,22 +1281,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
         local = tomllib.loads(local_text)
         for prefix in required_rules:
             rule = next(item for item in preset.prompt_contract.must_do if item.startswith(prefix))
-            pending = pending_rule_adoptions.get((role, prefix))
-            if pending is None:
-                assert rule in local["developer_instructions"], (role, prefix)
-            else:
-                local_version, source_version, local_sha, source_sha = pending
-                assert f"Source preset: stackos.sdlc.{role} v{local_version}" in local_text
-                assert preset.version == source_version
-                assert_preset_adoption(preset.key, local_version, source_version)
-                local_rules = [
-                    line.strip().removeprefix("- ")
-                    for line in local["developer_instructions"].splitlines()
-                    if line.strip().removeprefix("- ").startswith(prefix)
-                ]
-                assert len(local_rules) == 1, (role, prefix)
-                assert sha256(local_rules[0].encode()).hexdigest() == local_sha
-                assert sha256(rule.encode()).hexdigest() == source_sha
+            assert rule in local["developer_instructions"], (role, prefix)
         texts[role] = " ".join(preset.prompt_contract.must_do)
         for text in (texts[role], local["developer_instructions"]):
             if role in ("delivery", "delivery-reviewer"):
@@ -1319,7 +1296,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
                 assert "before dependent work or lengthy proof" in text
                 assert "receiving tree/environment" in text
                 assert "accepted source or independently reviewed integration evidence" in text
-        if role == "planning":
+        if role not in ("delivery", "delivery-reviewer", "test-designer"):
             continue
         # Incident-specific checks belong in this project, not the reusable preset.
         assert "Ruff" not in texts[role]
@@ -1414,10 +1391,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
                 for obligation in role_obligations[role]:
                     assert obligation in text, (role, obligation)
             if role == "test-designer":
-                assert "implicated consumers and transitions" in " ".join(
-                    preset.prompt_contract.must_do
-                )
-                assert "implicated neighboring transitions" in local["developer_instructions"]
+                assert "implicated consumers and transitions" in text
 
 
 def test_customer_support_thread_preset_requires_route_and_media_fidelity() -> None:
