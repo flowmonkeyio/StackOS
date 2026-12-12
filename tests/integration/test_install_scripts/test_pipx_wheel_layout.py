@@ -296,6 +296,7 @@ def test_wheel_declares_runtime_imports_without_unused_sdks(
     assert {"pydantic", "starlette", "sqlalchemy", "websockets"} <= runtime.keys()
     assert not runtime["fastapi"].extras
     assert runtime["uvicorn"].extras == {"standard"}
+    assert runtime["playwright"] == Requirement("playwright==1.66.0")
     assert {"anthropic", "opentelemetry-exporter-otlp-proto-http"}.isdisjoint(runtime)
 
 
