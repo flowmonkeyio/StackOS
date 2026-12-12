@@ -90,15 +90,32 @@ function walkFiles(root) {
   return out;
 }
 
-function isMachO(filePath) {
-  const output = runCapture("file", [filePath]);
-  return /Mach-O/.test(output);
+function bundledMachOFiles(stackosRoot) {
+  const files = walkFiles(stackosRoot);
+  const binaries = [];
+  for (let index = 0; index < files.length; index += 100) {
+    const batch = files.slice(index, index + 100);
+    const kinds = runCapture("file", ["-b", ...batch]).trimEnd().split("\n");
+    if (kinds.length !== batch.length || !kinds[0]) {
+      throw new Error("Unable to identify all native runtime files");
+    }
+    binaries.push(...batch.filter((_, i) => kinds[i].includes("Mach-O")));
+  }
+  return binaries.sort((a, b) => b.length - a.length);
 }
 
-function bundledMachOFiles(stackosRoot) {
-  return walkFiles(stackosRoot)
-    .filter((filePath) => isMachO(filePath))
-    .sort((a, b) => b.length - a.length);
+function verifyMacFloor(binary, minimum, inspect = runCapture) {
+  const loadCommands = inspect("otool", ["-arch", "arm64", "-l", binary]);
+  const match = loadCommands.match(/\bminos\s+([\d.]+)/)
+    || loadCommands.match(/LC_VERSION_MIN_MACOSX\s+cmdsize\s+\d+\s+version\s+([\d.]+)/);
+  if (!match) throw new Error(`Missing macOS deployment target for ${binary}`);
+  const floor = minimum.split(".").map(Number);
+  const required = match[1].split(".").map(Number);
+  for (let i = 0; i < floor.length; i++) {
+    const delta = (required[i] || 0) - floor[i];
+    if (delta < 0) return;
+    if (delta > 0) throw new Error(`${binary} requires macOS ${match[1]} above ${minimum}`);
+  }
 }
 
 function refreshTdlibLibraryDigest(stackosRoot) {
@@ -155,13 +172,15 @@ module.exports = async function signStackosRuntime(context) {
   }
 
   const driver = playwrightDriver(stackosRoot);
+  const binaries = bundledMachOFiles(stackosRoot);
+  for (const binary of binaries) verifyMacFloor(binary, pkg.build.mac.minimumSystemVersion);
   const identity = signingIdentity();
   if (!identity) {
     return;
   }
 
   const signingArgs = ["--force", "--sign", identity, "--timestamp", "--options", "runtime"];
-  for (const filePath of bundledMachOFiles(stackosRoot)) {
+  for (const filePath of binaries) {
     if (filePath !== driver.node) {
       run("codesign", [...signingArgs, filePath]);
     }
@@ -184,3 +203,4 @@ module.exports = async function signStackosRuntime(context) {
 };
 
 module.exports.refreshTdlibLibraryDigest = refreshTdlibLibraryDigest;
+module.exports.verifyMacFloor = verifyMacFloor;

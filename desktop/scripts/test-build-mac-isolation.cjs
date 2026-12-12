@@ -146,8 +146,8 @@ console.log("PACKAGING_READY " + JSON.stringify({ configPath, updatePath, config
     first.child.stdin.end("complete\n");
     const firstResult = await first.done;
     assert.equal(firstResult.code, 0, firstResult.stderr);
-    assert.equal(pkg.build.mac.minimumSystemVersion, "13.0.0");
-    assert.equal(fs.readFileSync(feed, "utf8"), `version: ${pkg.version}\nminimumSystemVersion: 22.0.0\n`);
+    assert.equal(pkg.build.mac.minimumSystemVersion, "14.0.0");
+    assert.equal(fs.readFileSync(feed, "utf8"), `version: ${pkg.version}\nminimumSystemVersion: 23.0.0\n`);
     assert.equal(fs.existsSync(firstConfig.configPath), false);
     assert.equal(fs.existsSync(firstConfig.updatePath), false);
     assert.deepEqual(fs.readdirSync(configRoot), []);
