@@ -17,6 +17,7 @@ import pytest
 from playwright.async_api import Error
 
 from stackos.browser import distribution, ipc, runtime
+from stackos.browser.commands import BrowserCommands
 from stackos.browser.runtime import BrowserRuntime, browser_profile_dir, owner_file
 from stackos.browser.worker import Worker
 from stackos.repositories.base import ConflictError, ValidationError
@@ -282,5 +283,44 @@ async def test_real_ipc_validates_identity_serializes_commands_and_redacts_error
                 await ipc.request(owner, "execute", argv=["fail"], timeout=3, cwd=tmp_path)
             assert "private-browser-fixture" not in str(exc.value)
             assert calls == [(selected, tmp_path), (["fail"], tmp_path)]
+            assert await ipc.request(owner, "stop", timeout=2) == "closing"
+            assert worker.stopping.is_set()
+
+
+async def test_worker_deadline_cancels_batch_and_releases_session_without_retry(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("stackos.browser.worker._COMMAND_TIMEOUT_SECONDS", 0.05)
+    pending = asyncio.get_running_loop().create_future()
+    page = Mock(url="about:blank")
+    page.is_closed.return_value = False
+
+    async def unresolved(_expression):
+        return await pending
+
+    page.evaluate = AsyncMock(side_effect=unresolved)
+    context = Mock(pages=[page])
+    context.browser.is_connected.return_value = True
+    with tempfile.TemporaryDirectory(dir=ipc.SOCKET_ROOT, prefix=ipc.SOCKET_PREFIX) as temp:
+        owner = _owner(Path(temp).name)
+        worker = Worker(owner, context, BrowserCommands(context))
+        server = await asyncio.start_unix_server(worker.client, owner.endpoint)
+        async with server:
+            batch = ["chain", '[["js","pending-fixture"],["click","button"]]', "--tab-id", "1"]
+            try:
+                with pytest.raises(ValueError, match=r"timed out.*Verify page state") as exc:
+                    await ipc.request(owner, "execute", argv=batch, cwd=tmp_path, timeout=2)
+                assert "pending-fixture" not in str(exc.value)
+                assert pending.cancelled()
+            finally:
+                pending.cancel()
+            page.evaluate.assert_awaited_once_with("pending-fixture")
+            page.locator.assert_not_called()
+            assert not worker.stopping.is_set()
+            assert await ipc.request(owner, "health", timeout=2) == "ready"
+            assert (
+                await ipc.request(owner, "execute", argv=["tabs"], cwd=tmp_path, timeout=2)
+                == "1* about:blank"
+            )
             assert await ipc.request(owner, "stop", timeout=2) == "closing"
             assert worker.stopping.is_set()

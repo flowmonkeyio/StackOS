@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
     from stackos.browser.commands import BrowserCommands
 
+# Expire the entire command, including a chain, before the CLI's 120s reply deadline.
+_COMMAND_TIMEOUT_SECONDS = 100.0
+
 
 class Worker:
     def __init__(
@@ -66,7 +69,14 @@ class Worker:
                 or not Path(cwd).is_dir()
             ):
                 raise ValueError("Invalid browser command or working directory.")
-            return await self.commands.execute(args, cwd=Path(cwd))
+            try:
+                async with asyncio.timeout(_COMMAND_TIMEOUT_SECONDS):
+                    return await self.commands.execute(args, cwd=Path(cwd))
+            except TimeoutError as exc:
+                # An action already dispatched to the page may still take effect.
+                raise ValueError(
+                    "Browser command timed out. Verify page state before retrying."
+                ) from exc
 
     async def client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         from playwright.async_api import Error
