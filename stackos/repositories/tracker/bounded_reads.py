@@ -12,6 +12,7 @@ from sqlmodel import col, select
 
 from stackos.db.models import TaskTracker, TrackerTask, TrackerTicket
 from stackos.repositories.base import ValidationError
+from stackos.repositories.detail_reads import json_detail_page
 from stackos.repositories.tracker.schema import (
     TrackerDetailPageOut,
     TrackerReadPageOut,
@@ -271,21 +272,6 @@ def _detail(repo: Any, tracker: Any, args: dict[str, Any]) -> TrackerDetailPageO
     field = args["detail_field"]
     if field not in record:
         raise ValidationError("detail_field must name one existing top-level record field")
-    raw = json.dumps(
-        record[field], ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    digest = hashlib.sha256(raw).hexdigest()
-    if args.get("detail_sha256") and args["detail_sha256"] != digest:
-        raise ValidationError(
-            "Selected detail changed; restart at offset zero",
-            data={"reason": "tracker_detail_changed", "current_sha256": digest},
-        )
-    offset = args.get("detail_offset_bytes", 0)
-    if offset >= len(raw) or (offset and raw[offset] & 0xC0 == 0x80):
-        raise ValidationError("detail_offset_bytes is outside the value or not a UTF-8 boundary")
-    end = min(offset + args.get("detail_max_bytes", 8192), len(raw))
-    while end < len(raw) and raw[end] & 0xC0 == 0x80:
-        end -= 1
     return TrackerDetailPageOut(
         project_id=args["project_id"],
         tracker_id=tracker.id,
@@ -293,12 +279,11 @@ def _detail(repo: Any, tracker: Any, args: dict[str, Any]) -> TrackerDetailPageO
         ticket_key=None if args["task_index_only"] else args["ticket_keys"][0],
         read_revision=snapshot.tracker.rev,
         field=field,
-        content_part=raw[offset:end].decode("utf-8"),
-        offset_bytes=offset,
-        returned_bytes=end - offset,
-        total_bytes=len(raw),
-        sha256=digest,
-        next_offset_bytes=end if end < len(raw) else None,
-        has_more=end < len(raw),
-        value_complete=offset == 0 and end == len(raw),
+        **json_detail_page(
+            record[field],
+            offset=args.get("detail_offset_bytes", 0),
+            limit=args.get("detail_max_bytes", 8192),
+            expected_sha256=args.get("detail_sha256"),
+            changed_reason="tracker_detail_changed",
+        ),
     )

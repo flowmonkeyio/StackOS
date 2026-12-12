@@ -5,7 +5,7 @@ import hmac
 import json
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from pydantic import ValidationError as ModelValidationError
 
 from stackos.db.models import AgentSession
@@ -14,6 +14,11 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations._helpers import operation_spec
+from stackos.operations.project_setup_reads import (
+    ProjectSetupDetailOut,
+    SetupDetailField,
+    project_setup_detail,
+)
 from stackos.operations.spec import (
     OperationExample,
     OperationResponsePolicy,
@@ -52,7 +57,36 @@ class ProjectSetupGetInput(MCPInput):
         description="Console-only preview of effective native launch choices; "
         "ordinary reads retain saved preferences without inspecting hosts.",
     )
+    detail_field: SetupDetailField | None = Field(
+        default=None,
+        description="With workflow_key, page current identities or a retained receipt. "
+        "Add source_ref for one full source in that field. Follow next_arguments exactly.",
+    )
+    source_ref: str | None = Field(default=None, min_length=1, max_length=2048)
+    detail_offset_bytes: int = Field(default=0, ge=0, strict=True)
+    detail_max_bytes: int = Field(default=65536, ge=4, le=65536, strict=True)
+    detail_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    detail_snapshot: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     response_mode: Literal["compact", "raw", "standard", "verbose"] = "compact"
+
+    @model_validator(mode="after")
+    def check_detail(self) -> "ProjectSetupGetInput":
+        if self.detail_field is None:
+            if self.model_fields_set.intersection(
+                {
+                    "source_ref",
+                    "detail_offset_bytes",
+                    "detail_max_bytes",
+                    "detail_sha256",
+                    "detail_snapshot",
+                }
+            ):
+                raise ValueError("setup detail options require detail_field")
+        elif not self.workflow_key or self.summary_only or self.resolve_launch_preferences:
+            raise ValueError("detail_field requires workflow_key without summary or launch preview")
+        elif self.detail_offset_bytes and not (self.detail_sha256 and self.detail_snapshot):
+            raise ValueError("use next_arguments with detail_snapshot and detail_sha256")
+        return self
 
 
 class ProjectSetupRemindersInput(MCPInput):
@@ -441,7 +475,7 @@ def validate_setup_replay(
 
 async def project_setup_get(
     inp: ProjectSetupGetInput, ctx: MCPContext, _emit: ProgressEmitter
-) -> ProjectSetupOut:
+) -> ProjectSetupOut | ProjectSetupDetailOut:
     from starlette.concurrency import run_in_threadpool
 
     if inp.resolve_launch_preferences:
@@ -452,6 +486,8 @@ async def project_setup_get(
         workflow_key=inp.workflow_key,
         summary_only=inp.summary_only,
     )
+    if inp.detail_field:
+        return project_setup_detail(state, inp)
     if inp.resolve_launch_preferences:
         from stackos.project_setup_execution import resolve_preferences
 
@@ -666,13 +702,16 @@ def operation_specs() -> list[OperationSpec]:
             name="projectSetup.get",
             summary="Read verified per-workflow setup and available updates.",
             input_model=ProjectSetupGetInput,
-            output_model=ProjectSetupOut,
+            output_model=ProjectSetupOut | ProjectSetupDetailOut,
             handler=project_setup_get,
             grant_policy="direct-read",
             mutating=False,
             browser_safe=True,
             category="project",
-            purpose="Share truthful setup state between Home and the scoped agent.",
+            purpose="Inspect setup status. Select workflow_key for a compact source index. "
+            "Use detail_field for current identities or retained receipts and add source_ref "
+            "for one complete source. Follow next_arguments, concatenate content_part in "
+            "byte order, verify total_bytes and sha256, then parse JSON.",
             returns=(
                 "Compact keeps counts, receipt revisions, diagnostics and raw detail refs.",
                 "Raw includes source snapshots, checks, adaptations and latest partial results.",
@@ -684,6 +723,14 @@ def operation_specs() -> list[OperationSpec]:
             ),
             examples=(
                 OperationExample(title="Inspect project setup", arguments={"project_id": 1}),
+                OperationExample(
+                    title="Read one applied receipt with source identities",
+                    arguments={
+                        "project_id": 1,
+                        "workflow_key": "engineering.tracked-delivery",
+                        "detail_field": "successful",
+                    },
+                ),
             ),
         ),
         OperationSpec(

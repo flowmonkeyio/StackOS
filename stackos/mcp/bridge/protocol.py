@@ -91,9 +91,22 @@ def bounded_stdio_response(
             "use detail_field, detail_max_bytes (4..16384), then "
             "detail_offset_bytes/detail_sha256; do not treat a partial read as complete."
         )
-    elif tool_name in {"agentPreset.resolveForWorkflow", "skillPreset.resolveForWorkflow"}:
+    elif tool_name == "projectSetup.get":
         repair["hint"] = (
-            "Keep the same workflow and project. Use compact resolution once, then follow "
+            "Use projectSetup.get with workflow_key in compact mode for the source index. "
+            "Use detail_field=available_sources, successful or latest_result and add source_ref "
+            "for one full source. Follow next_arguments until complete and verify total_bytes "
+            "and sha256 before parsing the joined content_part."
+        )
+    elif tool_name in {"agentPreset.resolveForWorkflow", "skillPreset.resolveForWorkflow"}:
+        together = (
+            "For all contracts use include_contracts=true. "
+            if tool_name == "agentPreset.resolveForWorkflow" and not args.get("include_contracts")
+            else ""
+        )
+        repair["hint"] = (
+            f"Keep the same workflow and project. {together}"
+            "For individual roles use compact resolution without include_contracts, then follow "
             "preset_recovery for incomplete roles using agentPreset.describe or "
             "skillPreset.describe with the selected key and response_mode=raw."
         )

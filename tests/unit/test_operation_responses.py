@@ -56,6 +56,42 @@ def _spec(name: str, *, mutating: bool = True) -> OperationSpec:
     )
 
 
+def test_setup_index_cannot_be_crowded_out_by_inline_contracts_or_source_identities():
+    from stackos.mcp.bridge.protocol import BRIDGE_MAX_RESPONSE_BYTES, _bridge_tool_result
+
+    key = "fixture.setup"
+    spec = _spec("projectSetup.get", mutating=False)
+    payload = {
+        "project_id": 7,
+        "detail_ref": {"arguments": {"workflow_key": key, "response_mode": "raw"}},
+        "current_attempt": {
+            "attempt_ref": "attempt:1",
+            "revision": 3,
+            "adoption_proposal": {"roles": [{"instructions": "🌍" * 90000}]},
+        },
+        "workflows": [
+            {
+                "workflow_key": key,
+                "successful": None,
+                "latest_result": None,
+                "available_sources": [{"ref": f"{i}:" + "🌍" * 140} for i in range(100)],
+            }
+        ],
+    }
+    compact = shape_operation_response(spec, payload, response_mode="compact")
+    assert len(_bridge_tool_result(1, compact, is_error=False).encode()) < BRIDGE_MAX_RESPONSE_BYTES
+    data = compact["data"]
+    assert data["current_attempt_truncated"]
+    assert data["current_attempt"]["revision"] == 3
+    index = data["workflows"][0]
+    assert index["available_sources_count"] == 100 and "available_sources" not in index
+    assert index["available_sources_recovery"] == {
+        "workflow_key": key,
+        "detail_field": "available_sources",
+    }
+    assert "adoption_proposal" in payload["current_attempt"]
+
+
 @pytest.mark.parametrize("oversized", [False, True])
 @pytest.mark.parametrize("shape", ["step", "plan", "wrapped"])
 def test_step_approval_context_preserves_decisions_or_explicit_recovery(oversized, shape):

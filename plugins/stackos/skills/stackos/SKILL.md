@@ -112,7 +112,10 @@ context compaction, recover current guidance and durable state in order.
    extension and declared resources. Resolve agents, installed skill requirements and
    main-agent skill presets together with `agentPreset.resolveForWorkflow`
    against the final effective template, after any authorized overlay change.
-   Use compact resolution. Follow `preset_recovery` for incomplete roles via
+   For all contracts request `include_contracts=true` once. Apply each
+   `project_adaptation_ref` from `project_adaptations`. For selection, changed
+   roles or an oversized reply use compact resolution without this flag.
+   Follow `preset_recovery` for incomplete roles via
    `agentPreset.describe` or `skillPreset.describe` with the selected key and
    `response_mode=raw`. Use `skillPreset.resolveForWorkflow` separately only
    for a standalone packet.
@@ -127,6 +130,14 @@ Read `projectSetup.get` and follow `guidance_ref` to
 `project_setup_method`, three-phase protocol, materialization policy and
 completion contract from either entrypoint. A startup notice is advisory.
 Setup alone authorizes no business execution, new template or plugin change.
+
+Use compact `projectSetup.get` with `workflow_key` for current source identities.
+Select `detail_field=successful` for applied evidence or `latest_result` for
+the latest attempt, including partial work. Each returns source identities.
+Add `source_ref` to the same field for one retained source or to
+`detail_field=available_sources` for one current source. Follow `next_arguments`
+until `has_more=false`, join `content_part` in byte order, verify `total_bytes`
+and `sha256`, then parse JSON. On a changed snapshot restart that scoped read.
 
 Select one guide mode before mutation. Use `setup_existing` or
 `customize_existing` for an existing workflow, `author_project` for a new

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -81,6 +81,12 @@ class AgentPresetResolveForWorkflowInput(MCPInput):
     plugin_slug: str | None = None
     source: str | None = None
     include_optional: bool = False
+    include_contracts: bool = Field(
+        default=False,
+        strict=True,
+        description="Return complete resolved agent and skill contracts once. Look up each "
+        "project_adaptation_ref in project_adaptations. Default compact is for discovery.",
+    )
 
 
 class AgentProjectAdaptationPacket(BaseModel):
@@ -119,22 +125,62 @@ class UnresolvedWorkflowAgentOut(BaseModel):
     reason: str
 
 
-class AgentPresetWorkflowResolutionOut(BaseModel):
+class _WorkflowResolution(BaseModel):
     workflow: WorkflowTemplateSummaryOut
     agent_requirements: list[WorkflowAgentRequirementSpec]
     skill_requirements: list[WorkflowSkillRequirementSpec]
     skill_preset_requirements: list[WorkflowSkillPresetRequirementSpec]
-    required_agents: list[ResolvedWorkflowAgentOut]
-    recommended_agents: list[ResolvedWorkflowAgentOut]
-    optional_agents: list[ResolvedWorkflowAgentOut]
     unresolved_requirements: list[UnresolvedWorkflowAgentOut]
-    required_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
-    recommended_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
-    optional_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
     unresolved_skill_preset_requirements: list[UnresolvedWorkflowSkillPresetOut] = Field(
         default_factory=list
     )
     setup_guidance: list[str]
+
+
+class AgentPresetWorkflowResolutionOut(_WorkflowResolution):
+    required_agents: list[ResolvedWorkflowAgentOut]
+    recommended_agents: list[ResolvedWorkflowAgentOut]
+    optional_agents: list[ResolvedWorkflowAgentOut]
+    required_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
+    recommended_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
+    optional_skill_presets: list[ResolvedWorkflowSkillPresetOut] = Field(default_factory=list)
+
+
+class ResolvedPresetContractOut(BaseModel):
+    """Keep all validated role-specific fields from the canonical resolution."""
+
+    model_config = ConfigDict(extra="allow")
+    requirement: AgentRequirementKind
+    preset: dict[str, Any]
+    project_adaptation_ref: str
+
+
+class WorkflowPresetContractsOut(_WorkflowResolution):
+    project_adaptations: dict[str, AgentProjectAdaptationPacket]
+    required_agents: list[ResolvedPresetContractOut]
+    recommended_agents: list[ResolvedPresetContractOut]
+    optional_agents: list[ResolvedPresetContractOut]
+    required_skill_presets: list[ResolvedPresetContractOut]
+    recommended_skill_presets: list[ResolvedPresetContractOut]
+    optional_skill_presets: list[ResolvedPresetContractOut]
+
+
+def _full_contracts(resolution: AgentPresetWorkflowResolutionOut) -> WorkflowPresetContractsOut:
+    data = resolution.model_dump(mode="json", by_alias=True)
+    packets: dict[str, dict[str, Any]] = {}
+    for category in ("required", "recommended", "optional"):
+        for kind in ("agents", "skill_presets"):
+            for role in data[f"{category}_{kind}"]:
+                packet = role.pop("project_adaptation")
+                # The resolved packet includes the source adaptation plus status
+                # and generic_preset. Share only equal packets, even across roles.
+                role["preset"]["preset"].pop("project_adaptation")
+                ref = next((key for key, value in packets.items() if value == packet), None)
+                if ref is None:
+                    ref = f"adaptation-{len(packets) + 1}"
+                    packets[ref] = packet
+                role["project_adaptation_ref"] = ref
+    return WorkflowPresetContractsOut.model_validate({**data, "project_adaptations": packets})
 
 
 def _adaptation_packet(preset: AgentPresetSpec) -> AgentProjectAdaptationPacket:
@@ -290,7 +336,7 @@ async def agent_preset_resolve_for_workflow(
     inp: AgentPresetResolveForWorkflowInput,
     ctx: MCPContext,
     _emitter: ProgressEmitter,
-) -> AgentPresetWorkflowResolutionOut:
+) -> AgentPresetWorkflowResolutionOut | WorkflowPresetContractsOut:
     workflow = WorkflowTemplateLoader(ctx.session).describe_template(
         key=inp.workflow_key,
         project_id=inp.project_id,
@@ -339,7 +385,7 @@ async def agent_preset_resolve_for_workflow(
         repo_root=inp.repo_root,
         include_optional=inp.include_optional,
     )
-    return AgentPresetWorkflowResolutionOut(
+    resolution = AgentPresetWorkflowResolutionOut(
         workflow=workflow.summary,
         agent_requirements=list(workflow.spec.agent_requirements),
         skill_requirements=list(workflow.spec.skill_requirements),
@@ -357,6 +403,7 @@ async def agent_preset_resolve_for_workflow(
             *skill_preset_setup_guidance(),
         ],
     )
+    return _full_contracts(resolution) if inp.include_contracts else resolution
 
 
 def operation_specs() -> list[OperationSpec]:
@@ -455,7 +502,7 @@ def operation_specs() -> list[OperationSpec]:
                 "for one workflow."
             ),
             input_model=AgentPresetResolveForWorkflowInput,
-            output_model=AgentPresetWorkflowResolutionOut,
+            output_model=AgentPresetWorkflowResolutionOut | WorkflowPresetContractsOut,
             handler=agent_preset_resolve_for_workflow,
             surfaces=OperationSurfaces(
                 mcp=OperationSurface(enabled=True),
@@ -471,7 +518,10 @@ def operation_specs() -> list[OperationSpec]:
             purpose=(
                 "Use this when setting up agents for a workflow template. It returns the inert "
                 "workflow's agent requirements, installed skill requirements, resolved agent "
-                "presets, resolved skill presets, and mandatory project-adaptation guidance."
+                "presets, resolved skill presets, and mandatory project-adaptation guidance. "
+                "For all contracts use include_contracts=true and resolve each "
+                "project_adaptation_ref in project_adaptations. For one missing role follow "
+                "preset_recovery from compact discovery."
             ),
             when_to_use=(
                 "A main agent is deciding which local agents or roles to configure for a workflow.",
@@ -504,6 +554,13 @@ def operation_specs() -> list[OperationSpec]:
                 OperationExample(
                     title="Resolve roles for project memory review",
                     arguments={"workflow_key": "core.project-memory-review"},
+                ),
+                OperationExample(
+                    title="Read full engineering role and skill contracts together",
+                    arguments={
+                        "workflow_key": "engineering.tracked-delivery",
+                        "include_contracts": True,
+                    },
                 ),
             ),
             mutating=False,

@@ -28,6 +28,7 @@ from stackos.operations.discovery_responses import (
     _compact_resource_definition,
 )
 from stackos.operations.handoff_responses import compact_ingress, compact_request_handoff
+from stackos.operations.project_setup_reads import add_setup_evidence_index
 from stackos.operations.read_projections import compact_budget_list, compact_cost, compact_sitemap
 from stackos.operations.response_fields import (
     _MAX_COMPACT_LIST_ITEMS,
@@ -194,6 +195,8 @@ def _compact_payload(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, 
         attempt.pop("reports", None)
         return out
     if spec.name in {"projectSetup.get", "projectSetup.setReminders"}:
+        if data.get("kind") == "project_setup_detail":
+            return payload
         out = _base_payload(spec, payload)
         out["data"] = {
             key: copy.deepcopy(value) for key, value in data.items() if key != "workflows"
@@ -223,6 +226,9 @@ def _compact_payload(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, 
             for item in workflows[:25]
         ]
         out["data"]["workflows_truncated"] = len(workflows) > 25
+        scoped_key = data.get("detail_ref", {}).get("arguments", {}).get("workflow_key")
+        if scoped_key and not data.get("summary_only") and len(workflows) == 1:
+            add_setup_evidence_index(out["data"], workflows[0])
         return out
     if spec.name in {
         "tracker.taskActivity",
@@ -742,6 +748,8 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
         _mark_preset_truncation(data, out, operation_name)
         return out
     if operation_name == "agentPreset.resolveForWorkflow":
+        if "project_adaptations" in data:
+            return data
         return _compact_agent_preset_resolution(data)
     if operation_name == "skillPreset.resolveForWorkflow":
         return _compact_skill_preset_resolution(data)

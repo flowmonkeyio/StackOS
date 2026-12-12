@@ -28,8 +28,10 @@ unchanged evidence. See the bounded-read contract in `docs/agent-operating-model
   workflow, project extension, required skills and presets using
   `workflowTemplate.describe` and `agentPreset.resolveForWorkflow`. The latter
   includes main-agent skill presets; request a separate skill packet only when
-  needed. Read complete applicable contracts: compact navigation can truncate
-  guidance, so use targeted `response_mode=raw` descriptions/resolution. Read
+  needed. For all contracts request `include_contracts=true` once and apply
+  each `project_adaptation_ref` from `project_adaptations`. For selection or
+  oversized contracts use compact discovery without the flag, then follow
+  `preset_recovery` with targeted `response_mode=raw` descriptions. Read
   applicable source sections in bounded pieces. Use concise receipts and inspect
   underlying evidence for missing contracts, contradictions or changed evidence.
   If output is truncated, narrow the next read. Return current conclusions with
@@ -66,7 +68,10 @@ a hard length limit; this changes no schema, authority or frozen history.
 Identify references by owner, project, record/step and candidate/revision. Recover
 workflow outputs with `runPlan.getStep(response_mode=raw)`, ordinary ticket receipts
 with `tracker.brief(response_mode=raw)`, setup receipts with
-`projectSetup.get(response_mode=raw)`, and artifacts/resources through their declared
+`projectSetup.get` scoped by `workflow_key` and `detail_field=successful` or
+`latest_result`. Add `source_ref` to read a retained source or select
+`available_sources` for current sources. Follow `next_arguments` and verify
+the joined byte count and SHA256. Recover artifacts/resources through their declared
 owners. Read only necessary missing or changed detail. Missing, stale or inaccessible
 refs need safe authorized inline facts where permitted or an explicit gap.
 
