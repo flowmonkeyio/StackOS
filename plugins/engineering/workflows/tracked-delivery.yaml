@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: engineering.tracked-delivery
 name: Engineering Tracked Delivery
-version: 0.8.10
+version: 0.8.11
 description: Reusable SDLC workflow for requirements, project-native design and proof planning, executable ticket breakdown, delegated delivery with immediate independent review, integrated verification, and truthful release closeout.
 domain: engineering
 owner:
@@ -275,7 +275,7 @@ policies:
     description: When the operator explicitly asks to use a workflow, engineering workflow, StackOS workflow, "the workflow", to follow the SDLC, for release-grade delivery, or equivalent lifecycle enforcement, agents must create or resolve the workflow-backed run plan before creating tracker tickets; direct tracker tasks are valid only when the operator asks for task/dependency tracking without invoking lifecycle intent.
   - key: workflow_dependency_spine
     kind: delivery
-    description: run_plan_id and step_id attachment is containment/linkage only; an activates edge connects every independent first executable child to its active parent step, blocks edges hold dependents until accepted prerequisites complete, and all terminal children block the next workflow step.
+    description: run_plan_id and step_id identify the parent. Add activates edges from the attached parent step to its independent first children and blocks edges from required terminal children to the next step. Explicit exclusions settle containment only. Reconcile obsolete blocking edges separately.
   - key: effective_delivery_contract
     kind: requirements
     description: Material operator input and accepted decisions compile into one precedence-aware current contract; retired decisions remain auditable and unresolved material contradictions block affected implementation. At every handoff, the producer reconciles current inputs and preserves applicable decisions, unresolved obligations, prerequisites and evidence validity, explaining changes. The receiver checks these against its next owned action. Direct predecessor summaries are entrypoints, not complete ancestry; carry current owner/project/step/revision refs for requirements, flows, impact, design and proof through existing outputs/context and recover necessary missing or changed detail through canonical owners. Do not copy history, add frozen output fields or invent dependency edges for context hydration.
@@ -291,6 +291,10 @@ policies:
   - key: status_semantics
     kind: delivery
     description: >-
+      Validate the launcher envelope on every return. A successful step
+      must satisfy its frozen expected outputs. Preserve actual blockers,
+      repair requests and failed proof in non-success results without
+      manufacturing approval or discarding evidence.
       Failed means an attempted check or action failed; deferred means work was
       not executed because of an explicit instruction or external prerequisite
       and requires a named resume condition. Apply the StackOS skill's Board
@@ -326,7 +330,7 @@ policies:
     description: Main owns scope admission and final claims. Terminal-managed delivery keeps workflow/tracker writes and acceptance with main. Explicit tracker.startDelivery handoff delegates all remaining dependency-ready task work to StackOS, including integration and frozen workflow gates through assigned agents. Ordinary tickets require independent review; RunPlanRepository alone records mirror/plan/run lifecycle. Specialists return evidence and never complete their own tickets.
   - key: delegated_ticket_acceptance
     kind: delivery
-    description: Terminal-managed delivery allows up to three active ticket lifecycles within host capacity. Source changes and each repair create separate scoped commits before independent exact-commit review; observation work may cite unchanged HEAD and needs no fabricated commit. Every executable child needs independent review. Explicit automatic delivery advances serially and permits up to three automatic repair passes per ticket after valid scoped ordinary rejections (initial delivery plus three repairs) in the same native delivery/review sessions. Persist repair_count across explicit requeue; never reset it. When repair_count is absent, historical repair_pass_used=true counts as one pass. Integration-origin correction after child approval preserves the ordinary-rejection count and may requeue at repair_count=3; a subsequent ordinary rejection there permits no fourth ordinary repair. This is not a total-all-origin cap. Blocked verification, native agent launch/access/model/resume failure, candidate mismatch or rejection after the third repair stops the task. Generated mirrors execute the frozen contract once through an existing selected role, without a duplicate ordinary review loop; child approval alone never satisfies integration or final signoff.
+    description: Terminal-managed delivery allows up to three active ticket lifecycles within host capacity. Source changes and each source repair create separate scoped commits before independent exact-commit review; observation work may cite unchanged HEAD and needs no fabricated commit. Every required executable child needs independent review. Explicit automatic delivery advances serially and permits up to three automatic repair passes per ticket after valid scoped ordinary rejections (initial delivery plus three repairs) in the same native delivery/review sessions. Persist repair_count across explicit requeue; never reset it. When repair_count is absent, historical repair_pass_used=true counts as one pass. Integration-origin correction after child approval preserves the ordinary-rejection count and may requeue at repair_count=3; a subsequent ordinary rejection there permits no fourth ordinary repair. This is not a total-all-origin cap. Blocked verification, native agent launch/access/model/resume failure, candidate mismatch or rejection after the third repair stops the task. Generated mirrors execute the frozen contract once through an existing selected role, without a duplicate ordinary review loop; child approval alone never satisfies integration or final signoff.
   - key: ticket_and_integration_proof
     kind: verification
     description: Ticket acceptance proves assigned local obligations against accepted prerequisite state; combined requirements stay with integration. A ticket cannot rely on unaccepted sibling changes. Reuse evidence only with a covered-scope, candidate, prerequisite and environment basis; rerun invalidated changed-consumer proof and execute required never-executed and remaining combined checks. Dependency-mutating setup is exclusive against its consuming checks; readiness follows the relevant transition. Agents select concrete commands from project guidance.
@@ -356,7 +360,7 @@ policies:
       and reconcile affected dependents. Finish own checks/other actions and quiesce
       other affected processes/in-flight actions; do not wait for this caller to
       terminate. Call tracker.reopen with explicit step_id and reason as its final
-      mutation, then immediately return repair with truthful declared outputs.
+      mutation, then immediately return repair with the actual findings.
       Never self-accept, claim/record steps, dispatch agents or create replacement
       work. StackOS validates the native return, retains the superseded observation
       and rescans persisted dependencies, alone resuming original delivery/review/verifier
@@ -429,7 +433,7 @@ steps:
       - Treat contradictory current contract entries as blocking unresolved decisions; do not ask implementation to reconcile them implicitly.
       - Keep the brief project-adapted and implementation-aware, but avoid importing domain assumptions from another project.
       - Name the proof surface expected for each acceptance criterion.
-      - Give each current acceptance_case a unique nonblank id, applicability (required or not_applicable), acceptance_kind (technical, human_acceptance or deployment), and permission_required. Accepted N/A needs authority_basis; bounded proof needs approval_ref to the original decision carrying source, scope, target, effects, budget and stops. A budget alone never grants permission.
+      - Give each current acceptance_case a unique nonblank id, statement, source reference, applicability (required or not_applicable), acceptance_kind (technical, human_acceptance or deployment), and permission_required. Accepted N/A needs authority_basis. Bounded proof needs approval_ref to the original decision carrying source, scope, target, effects, budget and stops. A budget alone never grants permission.
       - Trace the original operator request and subsequent clarifications to current acceptance criteria; distinguish ticket-local obligations from combined business outcomes whose proof belongs to integration.
     policy_refs:
       - evidence_over_assertion
@@ -531,7 +535,8 @@ steps:
     title: Plan Tracker Tickets
     purpose: Turn the completed design and proof plan into executable assignments with dependencies, exclusive ownership, acceptance criteria, review instructions, and integration obligations.
     instructions:
-      - For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Activate every independent first child from that mirror, and make terminal children block review-delivery. Do not make children block their own verify-delivery mirror. After readiness, claim verify-delivery and hand off with tracker.startDelivery; the existing runner accepts all attached children before launching the verifier. In terminal-managed delivery, main delivers and independently accepts those children before executing the verification contract. Keep delivery evidence on the tickets; no separate delivery-summary agent is needed.
+      - For new engineering.tracked-delivery plans, attach implementation children to verify-delivery. Add activates edges from that attached mirror to each independent first child and make required terminal children block review-delivery. Do not make children block their own verify-delivery mirror.
+      - Delegated planning returns packets to main. An automated planner may materialize only explicitly assigned children and dependencies, then returns its output without claiming a step or starting another runner. After readiness, main alone may claim verify-delivery and retain terminal dispatch and acceptance or make one authorized tracker.startDelivery handoff.
       - Reconcile current requirements, impact_map, design_summary and test_plan refs, then slice by independently acceptable outcomes, ownership and proof surface. Preserve all required outcomes, decisions and unresolved proof obligations across splits; preparation already completed in mirrors needs no duplicate child tickets.
       - Represent flow proof and integration work in the plan where it is a distinct deliverable; keep per-ticket review and repair inside the same child ticket instead of creating duplicate verification tickets.
       - When workflow intent was explicit, create every discovery, design, delivery, verification, and closeout ticket under the workflow task/run plan from the start.
@@ -543,11 +548,10 @@ steps:
       - Identify up to three safe concurrent ticket lifecycles and serialize or isolate conflicting ownership of interfaces, generated files, migrations, databases, ports, browser sessions, and other shared resources. Distinct filenames alone do not establish independence.
       - Create no ticket from feedback unless the main orchestrator traces it to the agreed deliverable or changed-surface correctness/safety.
       - "For workflow-backed child tickets, pass run_plan_id and step_id at creation time; treat them as attachment/provenance only. Main writes terminal-managed child status/evidence with tracker.updateTicket. Explicit tracker.startDelivery delegates all remaining task work by dependencies; ordinary results need independent review and mirror lifecycle remains with RunPlanRepository. Workers return evidence; only assigned automatic verification/review has the bounded feedback/reopen exception in recovery_reconciliation."
-      - Add an activates edge from the active workflow step mirror to every independent first executable child; use blocks edges only for prerequisites that must complete.
       - "Keep the workflow graph to one root: the first generated workflow step mirror ticket. Any extra root under a workflow-backed task is detached work that must be repaired before delivery continues."
-      - Make every independent first executable child of a workflow step activate from the workflow step ticket, and make the next workflow step block on all terminal child tickets from the prior step.
+      - When scope narrows, route authorized exclusions to main. Preserve history, check the exact parent and metadata_json.delivery_scope, and reconcile obsolete success dependencies separately. Read back runner eligibility for skipped, aborted or deferred children.
       - Keep delivery verification, docs, signoff, and release tickets inside the delivery graph so they cannot become ready independently of the workflow spine.
-      - Independent review gates completion of every executable child, including discovery or design; source changes and repairs require exact-commit review. Terminal-managed delivery adds main-agent acceptance. Automatic handoff records approved ordinary results and executes frozen mirror gates through assigned agents; never add a duplicate review loop for a mirror.
+      - Independent review gates completion of every required executable child, including discovery or design; source changes and source repairs require exact-commit review. Terminal-managed delivery adds main-agent acceptance. Automatic handoff records approved ordinary results and executes frozen mirror gates through assigned agents; never add a duplicate review loop for a mirror.
       - After creating or updating workflow-backed tickets, call tracker.get with run_plan_id and include_graph=true; review graph warnings, repair material sequencing issues, and record non-blocking cleanup instead of freezing progress.
       - Keep the tracker aligned with project rules; the tracker mirrors work, it does not replace policy or verification.
     policy_refs:
@@ -581,7 +585,7 @@ steps:
       - Check coverage against the original operator request and subsequent clarifications, rather than trusting the requirement summary alone. Identify omitted outcomes and unjustified scope expansion.
       - Recover the current requirements/design/proof chain behind tracker_plan and review the assembled packets together. Check continuity of original outcomes, decisions, unresolved obligations, revisions, accepted inputs, local/combined proof and independent review; individually plausible tickets cannot hide an omitted requirement.
       - Confirm the exact next gate has compatible ownership, actual inputs/environment/credential route, permitted proof payload/destination, tools and shared resources. Required owner-held proof or committed handoff/docs must have its authorized producer and acceptance prerequisite. Record unresolved dependencies and resume conditions before dispatch; planned proof or accepted-but-absent source is insufficient.
-      - Lead with blocking issues and distinguish non-blocking risks from preferences.
+      - Trace a current criterion through its receiving consumer and a check that would fail with the defect present. Success requires evidence of approval or an authorized waiver or inapplicability. Unresolved blockers require a non-success result.
       - Do not begin implementation until blocking design gaps are resolved, or explicitly waived/deferred with an owner, reason, and resume condition.
     policy_refs:
       - evidence_over_assertion
@@ -600,7 +604,8 @@ steps:
     title: Verify Delivery
     purpose: Prove the assembled outcome, cross-ticket interactions, remaining requirements, and mandatory project checks using current ticket receipts plus the remaining integrated proof.
     instructions:
-      - Begin integrated verification after every attached implementation child has current independent acceptance. Consume their receipts plus current requirements/design/test-plan refs and amendments; identify the actual assembled candidate, receiving prerequisites and unresolved obligations. A readiness summary alone is insufficient, and no separate summary assignment is needed. Verify named owner-held prerequisites before lengthy dependent proof; do not merely rediscover a known unchanged missing gate while unaffected authorized checks remain available.
+      - Begin integrated verification after every required implementation child has current independent acceptance. Reconcile child_dispositions separately from accepted_receipts against current scope. A skipped status alone cannot release the parent. Unresolved descendants and explicit blocks edges still apply.
+      - Use the accepted receipts, current requirements, design, proof plan and amendments to identify the assembled candidate and unresolved obligations. Verify named owner-held prerequisites before lengthy dependent proof. Continue unaffected checks when an unchanged gate remains unavailable.
       - Classify changed surfaces and choose the smallest convincing checks first.
       - Map accepted ticket receipts to the approved proof plan and verify their candidate, prerequisite, environment, and scope freshness. Reuse valid receipts; execute remaining combined-flow checks and recheck only evidence invalidated by relevant changes, failures, or project requirements.
       - Record enough structured evidence to reproduce and judge each check. Repository-bound executed checks identify the covered candidate; other checks identify their exact run, environment, scope, time, result, and lifecycle.
@@ -648,7 +653,7 @@ steps:
       - Classify each confirmed finding, identify affected tickets and evidence, and invalidate stale proof. Run a horizontal pattern audit only when the finding indicates shared ownership, repeated behavior, or a delivery-wide pattern risk.
       - Escalate repeated findings in the same category to a delivery-level root-cause finding when the evidence points to a common cause, rather than applying another isolated patch.
       - Reject, defer, or mark residual feedback that is unsupported, already covered, out of scope, or would over-engineer beyond the scoped deliverable.
-      - Lead with confirmed findings ordered by severity; separate false positives, project decisions, and residual gaps.
+      - Lead with confirmed findings ordered by severity. Separate false positives, project decisions and residual gaps. Return success only with evidence-backed approval and no required repairs. Preserve blockers or required repairs under non-success.
       - For a scoped required correction in supported automatic execution, apply recovery_reconciliation through existing owning tickets without main relay, preserving failed outputs and history before the final tracker.reopen and repair return. Re-verification consumes fresh correction before historical approval, preserving full original independent review scope and consumed repair allowance. For source_repair, require independent exact-SHA review of a separate descendant commit. For admitted evidence_only, independently review the exact pinned candidate, unchanged from the target's accepted candidate or advanced only through supported clean independently accepted direct-prerequisite admission, without fabricating a source commit. Candidate validation stays with its existing runtime owner; arbitrary moved HEAD is ineligible. Terminal-managed routing stays with main; unrelated followups remain nonblocking.
     policy_refs:
       - evidence_over_assertion
@@ -685,7 +690,7 @@ steps:
       - Treat any ticket or edit without a scope trace as delivery drift; remove it from this delivery or defer it.
       - Treat duplicate direct tracker tasks created before a workflow-backed run plan for explicitly requested workflow work as a blocking tracker-truth finding.
       - Treat a detached workflow step ticket versus child-ticket chain as a blocking tracker-truth finding, not a vague missing-dependencies note.
-      - Do not let tracker completion override failed or missing verification.
+      - Do not let tracker completion override failed or missing verification. Unresolved discrepancies require non-success. For an authorized waiver or inapplicability, retain the decision source and reason.
     policy_refs:
       - truthful_tracker_state
       - workflow_selection_precedence
@@ -848,7 +853,10 @@ outputs:
                     kind: {const: acceptance_case}
                     status: {const: current}
                 then:
-                  required: [applicability, acceptance_kind, permission_required]
+                  required: [source, applicability, acceptance_kind, permission_required]
+                  properties:
+                    source: {pattern: '\S'}
+                    statement: {pattern: '\S'}
               - if:
                   required: [applicability]
                   properties:
@@ -948,10 +956,16 @@ outputs:
       type: object
       required: [task_ref, tickets, dependencies, evidence_expectations, approval_gates]
       properties:
-        task_ref: {type: string}
-        tickets: {type: array}
+        task_ref: {type: string, pattern: '\S'}
+        tickets:
+          type: array
+          minItems: 1
+          items: &reference_or_record
+            anyOf:
+              - {type: string, pattern: '\S'}
+              - {type: object, minProperties: 1}
         dependencies: {type: array}
-        evidence_expectations: {type: object}
+        evidence_expectations: {type: object, minProperties: 1}
         approval_gates: {type: array}
   - key: design_summary
     name: Design Summary
@@ -969,8 +983,8 @@ outputs:
         - migration_or_removal
         - risk_controls
       properties:
-        chosen_design: {type: object}
-        canonical_owner: {type: string}
+        chosen_design: {type: object, minProperties: 1}
+        canonical_owner: {type: string, pattern: '\S'}
         alternatives: {type: array}
         invariants: {type: array}
         interfaces: {type: array}
@@ -987,12 +1001,12 @@ outputs:
       properties:
         disposition:
           type: string
-          enum: [approve, repair, block, waived, not_applicable]
-        reason: {type: string, minLength: 1}
-        blockers: {type: array}
-        repairs: {type: array}
+          enum: [approve, waived, not_applicable]
+        reason: {type: string, pattern: '\S'}
+        blockers: {type: array, maxItems: 0}
+        repairs: {type: array, description: Completed corrections. Outstanding required work belongs in blockers.}
         residual_risk: {type: array}
-        evidence_refs: {type: array}
+        evidence_refs: {type: array, minItems: 1, items: *reference_or_record}
   - key: test_plan
     name: Test Plan
     type: object
@@ -1010,13 +1024,17 @@ outputs:
         - acceptance_evidence
       properties:
         risks: {type: array}
-        automated_checks: {type: array}
-        e2e_scenarios: {type: array}
-        manual_scenarios: {type: array}
+        automated_checks: {type: array, items: *reference_or_record}
+        e2e_scenarios: {type: array, items: *reference_or_record}
+        manual_scenarios: {type: array, items: *reference_or_record}
         fixtures: {type: array}
         commands: {type: array}
-        acceptance_evidence: {type: object}
+        acceptance_evidence: {type: object, minProperties: 1}
         tdd_expectations: {type: array}
+      anyOf:
+        - properties: {automated_checks: {minItems: 1}}
+        - properties: {e2e_scenarios: {minItems: 1}}
+        - properties: {manual_scenarios: {minItems: 1}}
   - key: verification_summary
     name: Verification Summary
     type: object
@@ -1025,6 +1043,7 @@ outputs:
     schema:
       type: object
       x-stackos-coverage:
+        validate_source: true
         source_step: define-requirements
         source_output: requirements_brief
         source_path: [effective_contract]
@@ -1169,11 +1188,11 @@ outputs:
       type: object
       required: [verdict, findings, required_repairs, residual_risks, evidence_refs]
       properties:
-        verdict: {type: string, enum: [approve, repair, block]}
+        verdict: {const: approve}
         findings: {type: array}
-        required_repairs: {type: array}
+        required_repairs: {type: array, maxItems: 0}
         residual_risks: {type: array}
-        evidence_refs: {type: array}
+        evidence_refs: {type: array, minItems: 1, items: *reference_or_record}
         pattern_audits: {type: array}
         delivery_root_cause: {type: object}
   - key: tracker_audit
@@ -1195,13 +1214,13 @@ outputs:
       properties:
         disposition:
           type: string
-          enum: [pass, repair, block, waived, not_applicable]
-        reason: {type: string, minLength: 1}
-        task_ref: {type: string}
+          enum: [pass, waived, not_applicable]
+        reason: {type: string, pattern: '\S'}
+        task_ref: {type: string, pattern: '\S'}
         ticket_statuses: {type: object}
         dependency_check: {type: object}
-        evidence_check: {type: object}
-        discrepancies: {type: array}
+        evidence_check: {type: object, minProperties: 1}
+        discrepancies: {type: array, maxItems: 0}
         deferred_items: {type: array}
   - key: release_summary
     name: Release Summary

@@ -17,8 +17,7 @@ WORKFLOW_PATH = REPO_ROOT / "plugins/engineering/workflows/tracked-delivery.yaml
 
 
 def test_workflow_adoption_accepts_only_equal_or_reviewed_pending_versions() -> None:
-    assert_workflow_adoption("engineering.tracked-delivery", "0.8.10", "0.8.10")
-    assert_workflow_adoption("engineering.tracked-delivery", "0.8.8", "0.8.10")
+    assert_workflow_adoption("engineering.tracked-delivery", "0.8.11", "0.8.11")
     for key, local_version, source_version in (
         ("unrelated.workflow", "0.8.8", "0.8.9"),
         ("engineering.tracked-delivery", "0.8.7", "0.8.9"),
@@ -47,6 +46,7 @@ def _verification_summary() -> dict:
                     "kind": "acceptance_case",
                     "status": "current",
                     "statement": "Current proof covers the contract",
+                    "source": "operator-request",
                     "applicability": "required",
                     "acceptance_kind": "technical",
                     "permission_required": False,
@@ -102,7 +102,7 @@ def test_tracked_delivery_keeps_one_key_and_eleven_steps() -> None:
 
     assert validation.valid is True, validation.errors
     assert workflow["key"] == "engineering.tracked-delivery"
-    assert workflow["version"] == "0.8.10"
+    assert workflow["version"] == "0.8.11"
     assert [step["id"] for step in workflow["steps"]] == [
         "scope-work",
         "define-requirements",
@@ -161,7 +161,8 @@ def test_tracked_delivery_is_guidance_driven_with_concise_truth_contracts() -> N
         assert requirement in acceptance
     verify = next(step for step in workflow["steps"] if step["id"] == "verify-delivery")
     assert verify["depends_on"] == ["review-design"]
-    assert "every attached implementation child has current independent acceptance" in str(verify)
+    assert "every required implementation child has current independent acceptance" in str(verify)
+    assert "child_dispositions separately from accepted_receipts" in steps["verify-delivery"]
     assert "attach implementation children to verify-delivery" in steps["plan-tickets"]
     assert "terminal children block review-delivery" in steps["plan-tickets"]
     assert "Do not make children block their own verify-delivery mirror" in steps["plan-tickets"]
@@ -297,6 +298,9 @@ def test_current_acceptance_cases_require_applicability_and_authority() -> None:
     validator = Draft202012Validator(schema)
     criterion = deepcopy(_verification_summary()["checks"][0]["criterion"])
     assert not list(validator.iter_errors([criterion]))
+    for field in ("statement", "source"):
+        assert list(validator.iter_errors([criterion | {field: " "}]))
+        assert list(validator.iter_errors([{k: v for k, v in criterion.items() if k != field}]))
     assert list(validator.iter_errors([]))
     criterion["status"] = "retired"
     assert list(validator.iter_errors([criterion]))
@@ -329,6 +333,20 @@ def test_dedicated_review_and_release_outputs_require_explicit_disposition() -> 
     missing_reason = deepcopy(waived_review)
     missing_reason.pop("reason")
     assert list(Draft202012Validator(review_schema).iter_errors(missing_reason))
+
+    audit = Draft202012Validator(_output(workflow, "tracker_audit")["schema"])
+    waived_audit = dict(
+        disposition="not_applicable",
+        reason="No separate downstream delivery",
+        task_ref="workflow-1",
+        ticket_statuses={},
+        dependency_check={},
+        evidence_check={"decision": "operator-message-1"},
+        discrepancies=[],
+        deferred_items=[],
+    )
+    assert audit.is_valid(waived_audit)
+    assert not audit.is_valid(waived_audit | {"evidence_check": {}})
 
     held_release = {
         "decision": "held",

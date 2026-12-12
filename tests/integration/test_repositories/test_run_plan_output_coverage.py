@@ -12,12 +12,136 @@ from stackos.repositories.base import ValidationError
 from stackos.repositories.run_plans import RunPlanRepository
 
 
+@pytest.fixture(scope="module")
+def contracts() -> dict:
+    workflow = yaml.safe_load(
+        (
+            Path(__file__).parents[3] / "plugins/engineering/workflows/tracked-delivery.yaml"
+        ).read_text()
+    )
+    return {
+        row["key"]: {"type": row["type"], "required": row["required"], "schema_json": row["schema"]}
+        for row in workflow["outputs"]
+    }
+
+
+@pytest.mark.parametrize(
+    "key,invalid",
+    [
+        ("design_review", {"disposition": "block"}),
+        ("design_review", {"blockers": ["Missing proof"]}),
+        ("design_review", {"evidence_refs": []}),
+        ("review_summary", {"verdict": "repair"}),
+        ("review_summary", {"required_repairs": ["Missing proof"]}),
+        ("review_summary", {"evidence_refs": [" "]}),
+        ("tracker_audit", {"disposition": "block"}),
+        ("tracker_audit", {"discrepancies": ["Unverified ticket"]}),
+        ("tracker_audit", {"evidence_check": {}}),
+        ("test_plan", {"automated_checks": []}),
+        ("test_plan", {"acceptance_evidence": {}}),
+        ("tracker_plan", {"task_ref": " "}),
+        ("tracker_plan", {"tickets": []}),
+        ("tracker_plan", {"evidence_expectations": {}}),
+        ("design_summary", {"chosen_design": {}}),
+        ("design_summary", {"canonical_owner": " "}),
+    ],
+)
+def test_engineering_success_only_contracts(session, project_id, contracts, key, invalid):
+    payloads = {
+        "design_review": dict(
+            disposition="approve",
+            reason="Ready",
+            blockers=[],
+            repairs=["Added the missing verification owner"],
+            residual_risk=[],
+            evidence_refs=["scope-v2"],
+        ),
+        "review_summary": dict(
+            verdict="approve",
+            findings=["Nonblocking followup"],
+            required_repairs=[],
+            residual_risks=[],
+            evidence_refs=["review-v2"],
+        ),
+        "tracker_audit": dict(
+            disposition="pass",
+            reason="Verified",
+            task_ref="task",
+            ticket_statuses={"one": "complete"},
+            dependency_check={"ready": True},
+            evidence_check={"one": "review-v2"},
+            discrepancies=[],
+            deferred_items=[],
+        ),
+        "test_plan": dict(
+            risks=[],
+            automated_checks=["A: verify export"],
+            e2e_scenarios=[],
+            manual_scenarios=[],
+            fixtures=[],
+            commands=[],
+            acceptance_evidence={"A": "CSV receipt"},
+        ),
+        "tracker_plan": dict(
+            task_ref="task",
+            tickets=["one"],
+            dependencies=[],
+            evidence_expectations={"one": "proof"},
+            approval_gates=[],
+        ),
+        "design_summary": dict(
+            chosen_design={"format": "CSV"},
+            canonical_owner="export",
+            alternatives=[],
+            invariants=[],
+            interfaces=[],
+            migration_or_removal={},
+            risk_controls=[],
+        ),
+    }
+    repo = RunPlanRepository(session)
+    plan = repo.create(
+        project_id=project_id,
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "proof.fixture",
+            "title": "Proof",
+            "steps": [{"id": "gate", "title": "Gate", "expected_outputs": {key: contracts[key]}}],
+        },
+    ).data
+    run = repo.start(plan.id, project_id=project_id).data
+    ref = dict(run_plan_id=plan.id, run_id=run.run_id, step_id="gate")
+    repo.claim_step(**ref)
+    result = {key: payloads[key] | invalid}
+    with pytest.raises(ValidationError) as err:
+        repo.record_step(**ref, status=RunPlanStepStatus.SUCCESS, result_json=result)
+    assert err.value.data["code"] == "step_output_validation"
+    step = repo.get_step(plan.id, "gate")
+    assert step.status == RunPlanStepStatus.RUNNING and step.result_json is None
+    ticket = session.exec(
+        select(TrackerTicket).where(TrackerTicket.key == f"workflow-{plan.id}-gate")
+    ).one()
+    assert ticket.status == TrackerItemStatus.IN_PROGRESS
+    if "disposition" in invalid or "verdict" in invalid:
+        status = RunPlanStepStatus.BLOCKED if "disposition" in invalid else RunPlanStepStatus.FAILED
+        repo.record_step(**ref, status=status, result_json=result)
+        step = repo.get_step(plan.id, "gate")
+        assert step.status == status and step.result_json == result
+    else:
+        accepted = repo.record_step(
+            **ref, status=RunPlanStepStatus.SUCCESS, result_json={key: payloads[key]}
+        )
+        assert accepted.data.status == "completed"
+
+
 @pytest.mark.parametrize(
     "case",
     [
         "valid",
         "reuse",
         "accepted-na",
+        "duplicate-current",
+        "retired",
         "omitted",
         "invented-na",
         "invalid",
@@ -31,30 +155,15 @@ from stackos.repositories.run_plans import RunPlanRepository
         "permission-exhausted",
     ],
 )
-def test_engineering_evidence_roundtrip(session: Session, project_id: int, case: str) -> None:
-    workflow = yaml.safe_load(
-        (
-            Path(__file__).parents[3] / "plugins/engineering/workflows/tracked-delivery.yaml"
-        ).read_text()
-    )
-    contracts = {
-        item["key"]: {
-            "type": item["type"],
-            "required": item["required"],
-            "schema_json": item["schema"],
-        }
-        for item in workflow["outputs"]
-        if item["key"]
-        in {
-            "requirements_brief",
-            "verification_summary",
-        }
-    }
+def test_engineering_evidence_roundtrip(
+    session: Session, project_id: int, case: str, contracts
+) -> None:
     criterion = {
         "id": "AC1",
         "kind": "acceptance_case",
         "status": "current",
         "statement": "Prove the accepted outcome",
+        "source": "operator-request",
         "applicability": "required",
         "acceptance_kind": "technical",
         "permission_required": True,
@@ -75,6 +184,14 @@ def test_engineering_evidence_roundtrip(session: Session, project_id: int, case:
         ]
     }
     requirements["effective_contract"] = [criterion]
+    if case in {"duplicate-current", "retired"}:
+        requirements["effective_contract"].append(
+            dict(
+                criterion,
+                statement="Old scope",
+                status="retired" if case == "retired" else "current",
+            )
+        )
     check = {
         "criterion": deepcopy(criterion),
         "check_id": "AC1-proof",
@@ -161,6 +278,18 @@ def test_engineering_evidence_roundtrip(session: Session, project_id: int, case:
         ("middle", {}),
     ]:
         repo.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id=step_id)
+        if case == "duplicate-current":
+            with pytest.raises(ValidationError) as err:
+                repo.record_step(
+                    run_plan_id=plan.id,
+                    run_id=started.run_id,
+                    step_id=step_id,
+                    status=RunPlanStepStatus.SUCCESS,
+                    result_json=result,
+                )
+            assert err.value.data["issues"][0]["code"] == "coverage_identity"
+            assert repo.get_step(plan.id, step_id).status == RunPlanStepStatus.RUNNING
+            return
         repo.record_step(
             run_plan_id=plan.id,
             run_id=started.run_id,
@@ -176,7 +305,7 @@ def test_engineering_evidence_roundtrip(session: Session, project_id: int, case:
         status=RunPlanStepStatus.SUCCESS,
         result_json={"verification_summary": report},
     )
-    if case in {"valid", "reuse", "accepted-na"}:
+    if case in {"valid", "reuse", "accepted-na", "retired"}:
         assert repo.record_step(**record).data.status == "completed"
     else:
         with pytest.raises(ValidationError) as rejected:

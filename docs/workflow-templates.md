@@ -419,12 +419,22 @@ relation: `source_step`, `source_output`, `source_path` (object-key array),
 run. The selected source set must be nonempty, with unique nonblank string IDs;
 the result must contain each ID exactly once and retain its exact accepted
 record. Missing, extra, duplicate or changed records reject success before
-step or tracker state changes. Templates without the keyword keep their frozen
-behavior. Domain schemas define evidence dispositions; this structural check
-does not establish that an agent's evidence is true.
+step or tracker state changes. Set `validate_source: true` on the consumer's
+coverage declaration to check the selected set and its identities when the
+source itself reports success. This uses the same frozen selection and leaves
+the later comparison intact. Existing declarations default to checking at
+the consumer only. Evidence quality still requires independent judgment.
 
-Engineering 0.8.10 uses this relation for current accepted criteria and grouped
-verification checks. Its success schema requires current successful proof or
+Engineering 0.8.11 opts into this early check for current acceptance cases.
+Each must include a nonblank statement and source. Retired records remain
+history. Successful design, proof and ticket plans must identify a design
+owner, planned checks, tickets and evidence expectations. Readiness and
+tracker audit can record an authorized waiver or inapplicability with a
+reason and evidence. Delivery review success requires evidenced approval
+without required repairs. Record blocking or repair findings as non-success
+with the actual observations. These success schemas leave earlier plans frozen.
+
+The verification summary requires current successful proof or
 previously accepted N/A, empty gaps, candidate/environment/reuse basis, and valid
 execution permission where the accepted criterion requires it. Permission
 observations reference the existing approval decision and remain separate from

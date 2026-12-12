@@ -220,6 +220,7 @@ class OutputCoverageSpec(BaseModel):
     source_step: str = Field(pattern=r"\S")
     source_output: str = Field(pattern=r"\S")
     source_path: list[str] = Field(min_length=1)
+    validate_source: bool = False
     where: dict[str, Any] = Field(min_length=1)
     identity_field: str = Field(pattern=r"\S")
     result_path: list[str] = Field(min_length=1)

@@ -66,6 +66,51 @@ def test_transitive_coverage_and_legacy_contracts(coverage):
     validate_step_expected_outputs(target, {"report": {}})
 
 
+def test_early_identity_check_is_frozen_opt_in_and_plan_scoped(coverage):
+    source, middle, target, _ = coverage
+    source.expected_outputs_json = {"accepted": {"type": "object", "required": True}}
+    source.status = RunPlanStepStatus.RUNNING
+    source.result_json["accepted"]["records"].append({"id": "one", "selected": True})
+    steps = [source, middle, target]
+    validate_step_expected_outputs(source, source.result_json, steps=steps)
+    relation = target.expected_outputs_json["report"]["schema_json"]["x-stackos-coverage"]
+    relation["validate_source"] = False
+    validate_step_expected_outputs(source, source.result_json, steps=steps)
+    relation["validate_source"] = True
+    with pytest.raises(ValidationError) as rejected:
+        validate_step_expected_outputs(source, source.result_json, steps=steps)
+    assert rejected.value.data["issues"][0]["code"] == "coverage_identity"
+    assert rejected.value.data["issues"][0]["path"] == "$.accepted.records"
+    target.run_plan_id = 2
+    validate_step_expected_outputs(source, source.result_json, steps=steps)
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_source_validation_requires_a_boolean(coverage, value):
+    source, middle, target, _ = coverage
+    schema = target.expected_outputs_json["report"]["schema_json"]
+    schema["x-stackos-coverage"]["validate_source"] = value
+    with pytest.raises(SchemaValidationError):
+        TemplateIOSpec(key="report", schema=schema)
+    with pytest.raises(ValidationError) as rejected:
+        validate_step_expected_outputs(source, source.result_json, steps=[middle, target])
+    assert rejected.value.data["issues"][0]["code"] == "invalid_output_coverage"
+
+
+def test_source_validation_bounds_issues(coverage):
+    source, middle, target, _ = coverage
+    report = target.expected_outputs_json["report"]
+    report["schema_json"]["x-stackos-coverage"]["validate_source"] = True
+    target.expected_outputs_json = {str(index): report for index in range(25)}
+    with pytest.raises(ValidationError) as rejected:
+        validate_step_expected_outputs(
+            source, {"accepted": {"records": []}}, steps=[middle, target]
+        )
+    issues = rejected.value.data["issues"]
+    assert len(issues) == 20
+    assert all(issue["code"] == "coverage_empty" for issue in issues)
+
+
 @pytest.mark.parametrize(
     "mutation,code",
     [

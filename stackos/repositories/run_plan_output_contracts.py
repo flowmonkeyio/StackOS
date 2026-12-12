@@ -14,6 +14,8 @@ from stackos.db.models import RunPlanStep, RunPlanStepStatus
 from stackos.repositories.base import ValidationError
 from stackos.workflows.template_schema import OutputCoverageSpec
 
+_MAX_ISSUES = 20
+
 
 def _json_equal(left: Any, right: Any) -> bool:
     # Python equality conflates JSON booleans and numbers (True == 1).
@@ -33,16 +35,38 @@ def _at_path(value: Any, path: list[str]) -> Any:
     return value
 
 
+def _coverage_records(
+    result: Any, relation: OutputCoverageSpec
+) -> dict[str, Any] | tuple[str, str]:
+    records = _at_path(result, [relation.source_output, *relation.source_path])
+    if not isinstance(records, list):
+        return "coverage_shape", "coverage source path must contain an array"
+    selected = [
+        record
+        for record in records
+        if isinstance(record, dict)
+        and all(
+            key in record and _json_equal(record[key], value)
+            for key, value in relation.where.items()
+        )
+    ]
+    if not selected:
+        return "coverage_empty", "coverage source must select at least one record"
+    accepted: dict[str, Any] = {}
+    for record in selected:
+        identity = record.get(relation.identity_field)
+        if not isinstance(identity, str) or not identity.strip() or identity in accepted:
+            return "coverage_identity", "source identities must be nonblank and unique"
+        accepted[identity] = record
+    return accepted
+
+
 def _coverage_issue(
     step: RunPlanStep,
     output: Any,
-    declaration: Any,
+    relation: OutputCoverageSpec,
     steps: Sequence[RunPlanStep],
 ) -> tuple[str, str] | None:
-    try:
-        relation = OutputCoverageSpec.model_validate(declaration)
-    except SchemaValidationError:
-        return "invalid_output_coverage", "frozen coverage declaration is invalid"
     same_plan = {item.step_id: item for item in steps if item.run_plan_id == step.run_plan_id}
     pending = list(step.depends_on_json or [])
     ancestors: set[str] = set()
@@ -61,27 +85,12 @@ def _coverage_issue(
         or source.status != RunPlanStepStatus.SUCCESS
     ):
         return "coverage_source", "coverage requires a successful same-run ancestor"
-    records = _at_path(source.result_json, [relation.source_output, *relation.source_path])
+    accepted = _coverage_records(source.result_json, relation)
+    if isinstance(accepted, tuple):
+        return accepted
     reported = _at_path(output, relation.result_path)
-    if not isinstance(records, list) or not isinstance(reported, list):
-        return "coverage_shape", "coverage source and result paths must contain arrays"
-    selected = [
-        record
-        for record in records
-        if isinstance(record, dict)
-        and all(
-            key in record and _json_equal(record[key], value)
-            for key, value in relation.where.items()
-        )
-    ]
-    if not selected:
-        return "coverage_empty", "coverage source must select at least one record"
-    accepted: dict[str, Any] = {}
-    for record in selected:
-        identity = record.get(relation.identity_field)
-        if not isinstance(identity, str) or not identity.strip() or identity in accepted:
-            return "coverage_identity", "source identities must be nonblank and unique"
-        accepted[identity] = record
+    if not isinstance(reported, list):
+        return "coverage_shape", "coverage result path must contain an array"
     seen: set[str] = set()
     for row in reported:
         reported_record = row.get(relation.record_field) if isinstance(row, dict) else None
@@ -109,6 +118,44 @@ def _output_schema(contract: dict[str, Any]) -> dict[str, Any]:
     if "type" not in schema and isinstance(output_type, str) and output_type:
         schema["type"] = output_type
     return schema
+
+
+def _source_coverage_issues(
+    step: RunPlanStep, result: dict[str, Any], steps: Sequence[RunPlanStep]
+) -> list[dict[str, str]]:
+    """Enforce only relations whose frozen consumer opts in to early validation."""
+    issues: list[dict[str, str]] = []
+    for consumer in steps:
+        if consumer.run_plan_id != step.run_plan_id or consumer.step_id == step.step_id:
+            continue
+        for contract in (consumer.expected_outputs_json or {}).values():
+            if len(issues) >= _MAX_ISSUES:
+                return issues
+            if not isinstance(contract, dict):
+                continue
+            declaration = _at_path(contract, ["schema_json", "x-stackos-coverage"])
+            if (
+                not isinstance(declaration, dict)
+                or declaration.get("validate_source", False) is False
+                or declaration.get("source_step") != step.step_id
+            ):
+                continue
+            try:
+                relation = OutputCoverageSpec.model_validate(declaration)
+            except SchemaValidationError:
+                issues.append(
+                    {
+                        "path": "$",
+                        "code": "invalid_output_coverage",
+                        "message": "frozen coverage declaration is invalid",
+                    }
+                )
+                continue
+            records = _coverage_records(result, relation)
+            if isinstance(records, tuple):
+                path = ".".join(["$", relation.source_output, *relation.source_path])
+                issues.append({"path": path, "code": records[0], "message": records[1]})
+    return issues
 
 
 def _schema_error_path(output_key: str, error: Any) -> str:
@@ -152,10 +199,8 @@ def validate_step_expected_outputs(
     """Validate a step result against its frozen expected-output contracts."""
 
     contracts = step.expected_outputs_json or {}
-    if not contracts:
-        return
     result = result_json or {}
-    issues: list[dict[str, str]] = []
+    issues = _source_coverage_issues(step, result, steps)
     required_output_keys: list[str] = []
     for output_key, raw_contract in contracts.items():
         if not isinstance(output_key, str) or not isinstance(raw_contract, dict):
@@ -171,9 +216,10 @@ def validate_step_expected_outputs(
         if required:
             required_output_keys.append(output_key)
         schema = _output_schema(raw_contract)
+        relation = None
         if "x-stackos-coverage" in schema:
             try:
-                OutputCoverageSpec.model_validate(schema["x-stackos-coverage"])
+                relation = OutputCoverageSpec.model_validate(schema["x-stackos-coverage"])
             except SchemaValidationError:
                 issues.append(
                     {
@@ -207,8 +253,8 @@ def validate_step_expected_outputs(
             )
             continue
         validator = Draft202012Validator(schema)
-        if "x-stackos-coverage" in schema:
-            issue = _coverage_issue(step, result[output_key], schema["x-stackos-coverage"], steps)
+        if relation is not None:
+            issue = _coverage_issue(step, result[output_key], relation, steps)
             if issue:
                 issues.append({"path": f"$.{output_key}", "code": issue[0], "message": issue[1]})
         schema_errors = sorted(
@@ -223,9 +269,9 @@ def validate_step_expected_outputs(
                     "message": _schema_error_message(schema_error),
                 }
             )
-            if len(issues) >= 20:
+            if len(issues) >= _MAX_ISSUES:
                 break
-        if len(issues) >= 20:
+        if len(issues) >= _MAX_ISSUES:
             break
     if issues:
         raise ValidationError(
@@ -234,7 +280,7 @@ def validate_step_expected_outputs(
                 "code": "step_output_validation",
                 "run_plan_id": step.run_plan_id,
                 "step_id": step.step_id,
-                "issues": issues,
+                "issues": issues[:_MAX_ISSUES],
                 "required_output_keys": sorted(required_output_keys),
                 "next_operations": ["runPlan.getStep", "runPlan.recordStep"],
             },
