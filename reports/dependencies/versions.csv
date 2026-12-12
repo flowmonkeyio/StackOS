@@ -1,0 +1,1092 @@
+project,package,before,after
+python,annotated-doc,0.0.4,0.0.7
+python,annotated-types,0.7.0,0.8.0
+python,anthropic,0.100.0,
+python,anyio,4.13.0,4.16.0
+python,boto3,1.43.121,1.43.127
+python,botocore,1.43.121,1.43.127
+python,certifi,2026.4.22,2026.11.20
+python,cffi,2.0.0,2.1.1
+python,charset-normalizer,3.5.2,3.5.3
+python,click,8.3.3,8.5.1
+python,cryptography,48.0.1,51.0.1
+python,distro,1.9.0,
+python,dnspython,2.8.0,
+python,docstring-parser,0.18.0,
+python,email-validator,2.3.0,
+python,fastapi,0.162.0,0.168.0
+python,fastapi-cli,0.0.32,
+python,fastapi-cloud-cli,0.17.1,
+python,fastar,0.11.0,
+python,freezegun,1.5.5,
+python,graphql-core,3.2.13,3.3.2
+python,greenlet,3.5.0,3.5.6
+python,httpcore2,2.10.0,2.18.1
+python,httpx2,2.10.0,2.18.1
+python,idna,3.18,3.22
+python,iniconfig,2.3.0,2.3.1
+python,jinja2,3.1.6,
+python,jiter,0.14.0,
+python,librt,0.16.0,0.17.0
+python,mako,1.3.12,1.4.3
+python,markdown-it-py,4.1.0,4.3.0
+python,markupsafe,3.0.3,3.0.4
+python,mypy-extensions,1.1.0,1.2.0
+python,opentelemetry-api,1.44.0,1.46.1
+python,opentelemetry-exporter-http-transport,,0.67b1
+python,opentelemetry-exporter-otlp-common,,0.67b1
+python,opentelemetry-exporter-otlp-proto-common,1.44.0,1.46.1
+python,opentelemetry-exporter-otlp-proto-http,1.44.0,1.46.1
+python,opentelemetry-proto,1.44.0,1.46.1
+python,opentelemetry-sdk,1.44.0,1.46.1
+python,opentelemetry-semantic-conventions,0.65b0,0.67b1
+python,packaging,26.2,26.4
+python,playwright,,1.66.0
+python,pluggy,1.6.0,1.7.0
+python,protobuf,7.36.2,7.37.0
+python,pycparser,3.0,3.12
+python,pydantic,2.13.4,2.14.4
+python,pydantic-core,2.46.4,2.50.5
+python,pydantic-extra-types,2.11.1,
+python,pydantic-settings,2.16.2,2.16.4
+python,pygments,2.20.0,2.21.0
+python,pyjwt,2.12.1,2.15.1
+python,pyproject-hooks,1.2.0,1.3.3
+python,pytest-asyncio,1.4.1,1.5.0
+python,pytest-xdist,3.8.0,3.9.0
+python,python-multipart,0.0.27,0.0.34
+python,pywin32,311,312
+python,pyyaml,6.0.3,6.0.4
+python,rich-toolkit,0.19.7,
+python,rignore,0.7.6,
+python,rpds-py,0.30.0,2026.9.1
+python,ruff,0.17.3,0.17.7
+python,sentry-sdk,2.59.0,
+python,sniffio,1.3.1,
+python,sqlalchemy,2.0.49,2.1.10
+python,sqlmodel,0.0.44,0.0.50
+python,sse-starlette,3.4.2,3.7.1
+python,starlette,1.0.0,1.10.0
+python,tomlkit,0.15.2,0.15.3
+python,truststore,0.10.4,0.10.5
+python,typer,0.27.3,0.29.3
+python,typing-extensions,4.15.0,4.16.0
+python,typing-inspection,0.4.2,0.4.5
+python,tzdata,2026.2,2026.6
+python,tzlocal,5.3.1,5.4.5
+python,urllib3,2.6.3,2.8.0
+python,uvicorn,0.54.0,0.56.0
+python,uvloop,0.22.1,0.24.0
+python,watchfiles,1.1.1,1.3.0
+python,websockets,16.0,17.4
+ui,@alloc/quick-lru,5.2.0,
+ui,@asamuzakjp/css-color,3.2.0,
+ui,@axe-core/playwright,4.14.0,4.14.1
+ui,@babel/code-frame,7.29.0,7.29.17
+ui,@babel/helper-string-parser,7.29.11,7.29.17 8.1.5
+ui,@babel/helper-validator-identifier,7.28.5 7.29.7,7.29.17 8.1.5
+ui,@babel/parser,7.29.11 7.29.3,7.29.18 8.1.6
+ui,@babel/types,7.29.0 7.29.11,7.29.18 8.1.6
+ui,@cacheable/memory,,2.2.0
+ui,@cacheable/utils,,2.5.0
+ui,@csstools/color-helpers,5.1.0,
+ui,@csstools/css-calc,2.1.4,
+ui,@csstools/css-color-parser,3.1.0,
+ui,@csstools/css-parser-algorithms,3.0.5,
+ui,@csstools/css-tokenizer,3.0.4,
+ui,@dagrejs/dagre,3.1.3,3.1.5
+ui,@dagrejs/graphlib,4.0.6,4.1.0
+ui,@esbuild/aix-ppc64,0.21.5,
+ui,@esbuild/android-arm,0.21.5,
+ui,@esbuild/android-arm64,0.21.5,
+ui,@esbuild/android-x64,0.21.5,
+ui,@esbuild/darwin-arm64,0.21.5,
+ui,@esbuild/darwin-x64,0.21.5,
+ui,@esbuild/freebsd-arm64,0.21.5,
+ui,@esbuild/freebsd-x64,0.21.5,
+ui,@esbuild/linux-arm,0.21.5,
+ui,@esbuild/linux-arm64,0.21.5,
+ui,@esbuild/linux-ia32,0.21.5,
+ui,@esbuild/linux-loong64,0.21.5,
+ui,@esbuild/linux-mips64el,0.21.5,
+ui,@esbuild/linux-ppc64,0.21.5,
+ui,@esbuild/linux-riscv64,0.21.5,
+ui,@esbuild/linux-s390x,0.21.5,
+ui,@esbuild/linux-x64,0.21.5,
+ui,@esbuild/netbsd-x64,0.21.5,
+ui,@esbuild/openbsd-x64,0.21.5,
+ui,@esbuild/sunos-x64,0.21.5,
+ui,@esbuild/win32-arm64,0.21.5,
+ui,@esbuild/win32-ia32,0.21.5,
+ui,@esbuild/win32-x64,0.21.5,
+ui,@eslint-community/eslint-utils,4.10.1 4.9.1,4.10.1
+ui,@eslint-community/regexpp,4.12.2,4.12.4
+ui,@eslint/config-array,0.21.2,0.23.7
+ui,@eslint/config-helpers,0.4.2,0.7.0
+ui,@eslint/core,0.17.0,1.2.1
+ui,@eslint/eslintrc,3.3.7,
+ui,@eslint/js,9.39.5,10.0.1
+ui,@eslint/object-schema,2.1.7,3.0.5
+ui,@eslint/plugin-kit,0.4.1,0.7.3
+ui,@exodus/bytes,,1.16.0
+ui,@fontsource-variable/inter,5.3.0,5.3.1
+ui,@fontsource-variable/jetbrains-mono,5.3.0,5.3.1
+ui,@isaacs/nonrecursive-glob-match,,1.1.0
+ui,@jridgewell/remapping,,2.3.5
+ui,@jridgewell/resolve-uri,3.1.2,3.1.3
+ui,@jridgewell/sourcemap-codec,1.5.5,1.6.0
+ui,@keyv/bigmap,,1.3.1
+ui,@keyv/serialize,,1.1.1
+ui,@kurkle/color,0.3.4,0.6.6
+ui,@nodelib/fs.scandir,2.1.5,
+ui,@nodelib/fs.stat,2.0.5,
+ui,@nodelib/fs.walk,1.2.8,
+ui,@oxc-project/types,,0.161.0
+ui,@playwright/test,1.64.1,1.66.0
+ui,@redocly/openapi-core,1.34.14,1.34.25
+ui,@rolldown/binding-android-arm-eabi,,1.4.0
+ui,@rolldown/binding-android-arm64,,1.4.0
+ui,@rolldown/binding-darwin-arm64,,1.4.0
+ui,@rolldown/binding-darwin-x64,,1.4.0
+ui,@rolldown/binding-freebsd-x64,,1.4.0
+ui,@rolldown/binding-linux-arm-gnueabihf,,1.4.0
+ui,@rolldown/binding-linux-arm64-gnu,,1.4.0
+ui,@rolldown/binding-linux-arm64-musl,,1.4.0
+ui,@rolldown/binding-linux-ppc64-gnu,,1.4.0
+ui,@rolldown/binding-linux-s390x-gnu,,1.4.0
+ui,@rolldown/binding-linux-x64-gnu,,1.4.0
+ui,@rolldown/binding-linux-x64-musl,,1.4.0
+ui,@rolldown/binding-openharmony-arm64,,1.4.0
+ui,@rolldown/binding-wasm32-wasi,,1.4.0
+ui,@rolldown/binding-win32-arm64-msvc,,1.4.0
+ui,@rolldown/binding-win32-x64-msvc,,1.4.0
+ui,@rolldown/pluginutils,,1.1.2
+ui,@rollup/rollup-android-arm-eabi,4.60.3,
+ui,@rollup/rollup-android-arm64,4.60.3,
+ui,@rollup/rollup-darwin-arm64,4.60.3,
+ui,@rollup/rollup-darwin-x64,4.60.3,
+ui,@rollup/rollup-freebsd-arm64,4.60.3,
+ui,@rollup/rollup-freebsd-x64,4.60.3,
+ui,@rollup/rollup-linux-arm-gnueabihf,4.60.3,
+ui,@rollup/rollup-linux-arm-musleabihf,4.60.3,
+ui,@rollup/rollup-linux-arm64-gnu,4.60.3,
+ui,@rollup/rollup-linux-arm64-musl,4.60.3,
+ui,@rollup/rollup-linux-loong64-gnu,4.60.3,
+ui,@rollup/rollup-linux-loong64-musl,4.60.3,
+ui,@rollup/rollup-linux-ppc64-gnu,4.60.3,
+ui,@rollup/rollup-linux-ppc64-musl,4.60.3,
+ui,@rollup/rollup-linux-riscv64-gnu,4.60.3,
+ui,@rollup/rollup-linux-riscv64-musl,4.60.3,
+ui,@rollup/rollup-linux-s390x-gnu,4.60.3,
+ui,@rollup/rollup-linux-x64-gnu,4.60.3,
+ui,@rollup/rollup-linux-x64-musl,4.60.3,
+ui,@rollup/rollup-openbsd-x64,4.60.3,
+ui,@rollup/rollup-openharmony-arm64,4.60.3,
+ui,@rollup/rollup-win32-arm64-msvc,4.60.3,
+ui,@rollup/rollup-win32-ia32-msvc,4.60.3,
+ui,@rollup/rollup-win32-x64-gnu,4.60.3,
+ui,@rollup/rollup-win32-x64-msvc,4.60.3,
+ui,@tailwindcss/node,,4.3.5
+ui,@tailwindcss/oxide,,4.3.5
+ui,@tailwindcss/oxide-android-arm64,,4.3.5
+ui,@tailwindcss/oxide-darwin-arm64,,4.3.5
+ui,@tailwindcss/oxide-darwin-x64,,4.3.5
+ui,@tailwindcss/oxide-freebsd-x64,,4.3.5
+ui,@tailwindcss/oxide-linux-arm-gnueabihf,,4.3.5
+ui,@tailwindcss/oxide-linux-arm64-gnu,,4.3.5
+ui,@tailwindcss/oxide-linux-arm64-musl,,4.3.5
+ui,@tailwindcss/oxide-linux-x64-gnu,,4.3.5
+ui,@tailwindcss/oxide-linux-x64-musl,,4.3.5
+ui,@tailwindcss/oxide-wasm32-wasi,,4.3.5
+ui,@tailwindcss/oxide-win32-arm64-msvc,,4.3.5
+ui,@tailwindcss/oxide-win32-x64-msvc,,4.3.5
+ui,@tailwindcss/vite,,4.3.5
+ui,@types/chai,,5.2.3
+ui,@types/d3-color,,3.1.3
+ui,@types/d3-drag,,3.0.7
+ui,@types/d3-interpolate,,3.0.4
+ui,@types/d3-selection,,3.0.14
+ui,@types/d3-transition,,3.0.9
+ui,@types/d3-zoom,,3.0.9
+ui,@types/deep-eql,,4.0.2
+ui,@types/dompurify,3.2.0,
+ui,@types/estree,1.0.8 1.0.9,1.0.11
+ui,@types/node,20.19.43,22.20.8
+ui,@types/web-bluetooth,0.0.20,0.0.21
+ui,@typescript-eslint/eslint-plugin,8.72.1,8.75.0
+ui,@typescript-eslint/parser,8.72.1,8.75.0
+ui,@typescript-eslint/project-service,8.72.1,8.75.0
+ui,@typescript-eslint/scope-manager,8.72.1,8.75.0
+ui,@typescript-eslint/tsconfig-utils,8.72.1,8.75.0
+ui,@typescript-eslint/type-utils,8.72.1,8.75.0
+ui,@typescript-eslint/types,8.72.1,8.75.0
+ui,@typescript-eslint/typescript-estree,8.72.1,8.75.0
+ui,@typescript-eslint/utils,8.72.1,8.75.0
+ui,@typescript-eslint/visitor-keys,8.72.1,8.75.0
+ui,@vitejs/plugin-vue,5.2.4,6.1.1
+ui,@vitest/expect,2.1.9,
+ui,@vitest/mocker,2.1.9,5.1.2
+ui,@vitest/pretty-format,2.1.9,
+ui,@vitest/runner,2.1.9,
+ui,@vitest/snapshot,2.1.9,
+ui,@vitest/spy,2.1.9,5.1.2
+ui,@vitest/utils,2.1.9,
+ui,@volar/language-core,2.4.15,2.4.33
+ui,@volar/language-service,,2.4.33
+ui,@volar/source-map,2.4.15,2.4.33
+ui,@volar/typescript,2.4.15,2.4.33
+ui,@vue-flow/background,1.3.2,
+ui,@vue-flow/controls,1.1.3,
+ui,@vue-flow/core,1.48.2,
+ui,@vue-flow/minimap,1.5.4,
+ui,@vue-macros/common,,3.1.4
+ui,@vue/compiler-core,3.5.34 3.5.44,3.5.47
+ui,@vue/compiler-dom,3.5.34 3.5.44,3.5.47
+ui,@vue/compiler-sfc,3.5.44,3.5.47
+ui,@vue/compiler-ssr,3.5.44,3.5.47
+ui,@vue/compiler-vue2,2.7.16,
+ui,@vue/devtools-api,6.6.4,8.2.1
+ui,@vue/devtools-kit,,8.2.1
+ui,@vue/devtools-shared,,8.2.1
+ui,@vue/language-core,2.2.12,3.4.1
+ui,@vue/reactivity,3.5.44,3.5.47
+ui,@vue/runtime-core,3.5.44,3.5.47
+ui,@vue/runtime-dom,3.5.44,3.5.47
+ui,@vue/server-renderer,3.5.44,3.5.47
+ui,@vue/shared,3.5.34 3.5.44,3.5.47
+ui,@vue/test-utils,2.5.1,2.6.0
+ui,@vueuse/core,10.11.1,14.4.0
+ui,@vueuse/metadata,10.11.1,14.4.0
+ui,@vueuse/shared,10.11.1,14.4.0
+ui,@xyflow/system,,1.0.2
+ui,@xyflow/vue,,2.1.0
+ui,alien-signals,1.0.13,3.2.1
+ui,ansi-styles,4.3.0,
+ui,any-promise,1.3.0,
+ui,anymatch,3.1.3,
+ui,arg,5.0.2,
+ui,ast-kit,,2.2.0 3.0.1
+ui,ast-walker-scope,,0.10.0
+ui,asynckit,0.4.0,
+ui,autoprefixer,10.6.2,
+ui,axe-core,4.14.0,4.14.1
+ui,baseline-browser-mapping,2.11.34,
+ui,bcp-47,,3.0.1
+ui,bcp-47-match,,3.0.0
+ui,binary-extensions,2.3.0,
+ui,birpc,,2.9.0
+ui,brace-expansion,1.1.21 2.1.0 2.1.7 5.0.12,2.1.8 5.1.4
+ui,braces,3.0.3,
+ui,browserslist,4.29.5,
+ui,cac,6.7.14,
+ui,cacheable,,2.5.0
+ui,call-bind-apply-helpers,1.0.2,
+ui,callsites,3.1.0,
+ui,camelcase-css,2.0.1,
+ui,caniuse-lite,1.0.30001819,
+ui,chai,5.3.3,6.3.0
+ui,chalk,4.1.2,
+ui,chart.js,4.6.1,4.6.3
+ui,check-error,2.1.3,
+ui,chokidar,3.6.0,6.0.1
+ui,color-convert,2.0.1,
+ui,color-name,1.1.4,
+ui,combined-stream,1.0.8,
+ui,commander,14.0.3 4.1.1,14.0.3
+ui,concat-map,0.0.1,
+ui,confbox,,0.1.8 0.3.2
+ui,cross-spawn,7.0.6,7.1.2
+ui,cssesc,3.0.0,
+ui,cssstyle,4.6.0,
+ui,csstype,3.2.3,3.2.4
+ui,d3-color,3.1.0,3.1.1
+ui,d3-dispatch,3.0.1,3.0.2
+ui,d3-drag,3.0.0,3.0.1
+ui,d3-ease,3.0.1,3.0.2
+ui,d3-interpolate,3.0.1,3.0.2
+ui,d3-selection,3.0.0,3.0.1
+ui,d3-timer,3.0.1,3.0.2
+ui,d3-transition,3.0.1,3.0.2
+ui,d3-zoom,3.0.0,3.0.1
+ui,data-urls,5.0.0,8.0.0
+ui,de-indent,1.0.2,
+ui,deep-eql,5.0.2,
+ui,delayed-stream,1.0.0,
+ui,detect-libc,,2.1.2
+ui,didyoumean,1.2.2,
+ui,dlv,1.1.3,
+ui,dompurify,3.4.17,3.5.1
+ui,dunder-proto,1.0.1,
+ui,electron-to-chromium,1.5.467,
+ui,enhanced-resolve,,5.27.2
+ui,entities,6.0.1 7.0.1,7.0.1 9.0.0
+ui,es-define-property,1.0.1,
+ui,es-errors,1.3.0,
+ui,es-module-lexer,1.7.0,2.3.2
+ui,es-object-atoms,1.1.1,
+ui,es-set-tostringtag,2.1.0,
+ui,esbuild,0.21.5,
+ui,escalade,3.2.0,
+ui,eslint,9.39.5,10.17.0
+ui,eslint-plugin-vue,9.33.0,10.13.0
+ui,eslint-scope,7.2.2 8.4.0,9.1.3
+ui,eslint-visitor-keys,3.4.3 4.2.1 5.0.1,3.4.3 5.0.1
+ui,espree,10.4.0 9.6.1,11.2.0
+ui,esrecurse,4.3.0,
+ui,expect-type,1.3.0,1.4.0
+ui,exsolve,,1.2.0
+ui,fast-glob,3.3.3,
+ui,fastq,1.20.1,
+ui,file-entry-cache,8.0.0,11.1.5
+ui,fill-range,7.1.1,
+ui,flat-cache,4.0.1,6.1.23
+ui,flatted,3.4.4,3.6.1
+ui,form-data,4.0.5,
+ui,fraction.js,5.3.4,
+ui,function-bind,1.1.2,
+ui,get-intrinsic,1.3.0,
+ui,get-proto,1.0.1,
+ui,glob,13.0.6,13.0.7
+ui,glob-parent,5.1.2 6.0.2,6.0.2
+ui,globals,13.24.0 14.0.0,17.15.0
+ui,gopd,1.2.0,
+ui,graceful-fs,,4.2.12
+ui,has-flag,4.0.0,
+ui,has-symbols,1.1.0,
+ui,has-tostringtag,1.0.2,
+ui,hashery,,1.5.1
+ui,hasown,2.0.3,
+ui,he,1.2.0,
+ui,hookable,,5.5.3
+ui,hookified,,1.15.1 2.2.0
+ui,html-encoding-sniffer,4.0.0,7.0.0
+ui,http-proxy-agent,7.0.2,
+ui,iconv-lite,0.6.3,
+ui,ignore,5.3.2 7.0.14,5.3.2 7.0.17
+ui,import-fresh,3.3.1,
+ui,is-alphabetical,,2.0.1
+ui,is-alphanumerical,,2.0.1
+ui,is-binary-path,2.1.0,
+ui,is-core-module,2.16.2,
+ui,is-decimal,,2.0.1
+ui,is-number,7.0.0,
+ui,jiti,1.21.7,2.7.0
+ui,js-yaml,4.1.1 4.3.2,4.3.3
+ui,jsdom,25.0.1,31.2.0
+ui,json-buffer,3.0.1,
+ui,keyv,4.5.4,5.6.0
+ui,lightningcss,,1.33.0
+ui,lightningcss-android-arm64,,1.33.0
+ui,lightningcss-darwin-arm64,,1.33.0
+ui,lightningcss-darwin-x64,,1.33.0
+ui,lightningcss-freebsd-x64,,1.33.0
+ui,lightningcss-linux-arm-gnueabihf,,1.33.0
+ui,lightningcss-linux-arm64-gnu,,1.33.0
+ui,lightningcss-linux-arm64-musl,,1.33.0
+ui,lightningcss-linux-x64-gnu,,1.33.0
+ui,lightningcss-linux-x64-musl,,1.33.0
+ui,lightningcss-win32-arm64-msvc,,1.33.0
+ui,lightningcss-win32-x64-msvc,,1.33.0
+ui,lilconfig,3.1.3,
+ui,lines-and-columns,1.2.4,
+ui,local-pkg,,1.2.1 2.0.0
+ui,lodash,4.18.1,
+ui,lodash.merge,4.6.2,
+ui,loupe,3.2.1,
+ui,lru-cache,10.4.3 11.5.3,11.6.0
+ui,magic-string,0.30.21,0.30.21 1.4.5
+ui,magic-string-ast,,1.0.3
+ui,marked,14.1.4,18.4.1
+ui,math-intrinsics,1.1.0,
+ui,merge2,1.4.1,
+ui,micromatch,4.0.8,
+ui,mime-db,1.52.0,
+ui,mime-types,2.1.35,
+ui,minimatch,10.2.6 3.1.5 5.1.9 9.0.9,10.2.6 11.0.12 5.1.9
+ui,mlly,,1.8.2
+ui,muggle-string,0.4.1,0.4.1 1.0.6
+ui,mz,2.7.0,
+ui,napi-windows-process-start-time,,0.1.0
+ui,node-releases,2.0.60,
+ui,normalize-path,3.0.0,
+ui,nostics,,1.4.0
+ui,nwsapi,2.2.23,
+ui,object-assign,4.1.1,
+ui,object-hash,3.0.0,
+ui,obug,,3.0.0
+ui,parent-module,1.0.1,
+ui,parse5,7.3.0,8.1.1
+ui,parse5-parser-stream,,8.1.1
+ui,path-parse,1.0.7,
+ui,pathe,1.1.2,2.0.3
+ui,pathval,2.0.1,
+ui,perfect-debounce,,2.1.0
+ui,picomatch,2.3.2 4.0.4 4.0.7,4.0.7
+ui,pify,2.3.0,
+ui,pinia,2.3.1,4.1.0
+ui,pirates,4.0.7,
+ui,pkg-types,,1.3.1 2.4.0
+ui,playwright,1.64.1,1.66.0
+ui,playwright-core,1.64.1,1.66.0
+ui,postcss,8.5.32,8.5.34
+ui,postcss-import,15.1.0,
+ui,postcss-js,4.1.0,
+ui,postcss-load-config,6.0.1,
+ui,postcss-nested,6.2.0,
+ui,postcss-selector-parser,6.1.2,7.2.1
+ui,postcss-value-parser,4.2.0,
+ui,prettier,3.9.10,3.10.2
+ui,qified,,0.10.1
+ui,quansync,,0.2.11 1.0.0
+ui,queue-microtask,1.2.3,
+ui,read-cache,1.0.0,
+ui,readdirp,3.6.0,5.1.1
+ui,resolve,1.22.12,
+ui,resolve-from,4.0.0,
+ui,reusify,1.1.0,
+ui,rolldown,,1.4.0
+ui,rollup,4.60.3,
+ui,rrweb-cssom,0.7.1 0.8.0,
+ui,run-parallel,1.2.0,
+ui,safer-buffer,2.1.2,
+ui,scule,,1.3.0
+ui,semver,7.7.4 7.8.5,7.8.6
+ui,siginfo,2.0.0,
+ui,source-map-js,1.2.2,1.3.0
+ui,stackback,0.0.2,
+ui,std-env,3.10.0,4.3.0
+ui,strip-json-comments,3.1.1,
+ui,sucrase,3.35.1,
+ui,supports-color,10.2.2 7.2.0,10.2.2
+ui,supports-preserve-symlinks-flag,1.0.0,
+ui,symbol-tree,3.2.4,
+ui,tailwindcss,3.4.19,4.3.5
+ui,tapable,,2.3.6
+ui,thenify,3.3.1,
+ui,thenify-all,1.6.0,
+ui,tinybench,2.9.0,6.2.5
+ui,tinyexec,0.3.2,1.5.1
+ui,tinyglobby,0.2.16 0.2.17,0.2.17
+ui,tinypool,1.1.1,
+ui,tinyrainbow,1.2.0,
+ui,tinyspy,3.0.2,
+ui,tldts,6.1.86,7.6.6
+ui,tldts-core,6.1.86,7.6.6
+ui,to-regex-range,5.0.1,
+ui,tough-cookie,5.1.2,6.1.0
+ui,tr46,5.1.1,7.0.0
+ui,ts-interface-checker,0.1.13,
+ui,type-fest,0.20.2 4.41.0,4.41.0
+ui,typescript-eslint,8.72.1,8.75.0
+ui,ufo,,1.6.4
+ui,undici,,8.14.1
+ui,unplugin,,3.7.0
+ui,unplugin-utils,,0.3.2
+ui,update-browserslist-db,1.3.4,
+ui,uri-js-replace,1.0.1,1.0.3
+ui,vite,5.4.21,8.4.2
+ui,vite-node,2.1.9,
+ui,vitest,2.1.9,5.1.2
+ui,vscode-jsonrpc,,10.0.2
+ui,vscode-languageserver-protocol,,3.18.7
+ui,vscode-languageserver-textdocument,,1.0.16
+ui,vscode-languageserver-types,,3.18.6
+ui,vscode-uri,3.1.0,3.2.0
+ui,vue,3.5.44,3.5.47
+ui,vue-component-type-helpers,3.3.13,3.4.1
+ui,vue-demi,0.14.10,
+ui,vue-eslint-parser,9.4.3,10.5.1
+ui,vue-router,4.6.4,5.7.1
+ui,vue-tsc,2.2.12,3.4.1
+ui,w3c-xmlserializer,5.0.0,6.0.0
+ui,webidl-conversions,7.0.0,8.0.1
+ui,webpack-virtual-modules,,0.6.2
+ui,whatwg-encoding,3.1.1,
+ui,whatwg-mimetype,4.0.0,5.0.0
+ui,whatwg-url,14.2.0,17.3.1
+ui,why-is-node-running,2.3.0,3.2.1
+ui,ws,8.20.0,
+ui,xml-name-validator,4.0.0 5.0.0,5.0.0
+desktop,@electron-internal/extract-zip,,1.0.11
+desktop,@electron/get,2.0.3 3.1.0,3.1.0 5.1.0
+desktop,@noble/hashes,1.8.0 2.4.0,1.8.0 1.8.2
+desktop,@types/node,22.20.0 26.6.6,24.19.5 26.6.12
+desktop,@types/yauzl,2.10.3,
+desktop,app-builder-lib,26.15.3 26.18.0,26.18.0
+desktop,brace-expansion,1.1.21 2.1.7 5.0.12,1.1.22 2.1.8 5.1.4
+desktop,buffer-crc32,0.2.13,
+desktop,builder-util,26.15.3 26.16.0,26.16.0
+desktop,ci-info,4.3.1 4.4.0,4.3.1 4.5.0
+desktop,cross-spawn,7.0.6,7.1.2
+desktop,electron,39.8.10,45.7.0
+desktop,electron-publish,26.15.3 26.18.0,26.18.0
+desktop,env-paths,2.2.1,2.2.1 3.0.0
+desktop,extract-zip,2.0.1,
+desktop,fd-slicer,1.1.0,
+desktop,form-data,4.0.6,4.0.7
+desktop,graceful-fs,4.2.11,4.2.12
+desktop,http-cache-semantics,4.2.0,4.3.0
+desktop,js-yaml,4.3.2,4.3.3
+desktop,node-abi,4.40.0,4.43.0
+desktop,pend,1.2.0,
+desktop,sanitize-filename,1.6.4,1.6.5
+desktop,semver,5.7.2 6.3.1 7.7.4 7.8.5,5.7.3 6.3.2 7.7.4 7.8.6
+desktop,tar,7.5.22,7.5.24
+desktop,tslib,2.8.1,2.9.1
+desktop,undici,6.29.1,6.29.2 7.30.5
+desktop,undici-types,6.21.0 8.9.0,7.24.6 8.9.0
+desktop,yauzl,2.10.0,
+website,@axe-core/playwright,4.14.0,4.14.1
+website,@babel/code-frame,7.29.7,7.29.17 8.1.5
+website,@babel/compat-data,7.29.7,7.29.17
+website,@babel/core,7.29.7,7.29.17
+website,@babel/generator,7.29.8,7.29.17
+website,@babel/helper-annotate-as-pure,7.29.7,7.29.17
+website,@babel/helper-compilation-targets,7.29.7,7.29.17
+website,@babel/helper-create-class-features-plugin,7.29.7,7.29.18
+website,@babel/helper-globals,7.29.7,7.29.17
+website,@babel/helper-member-expression-to-functions,7.29.7,7.29.18
+website,@babel/helper-module-imports,7.29.7,7.29.17
+website,@babel/helper-module-transforms,7.29.7,7.29.17
+website,@babel/helper-optimise-call-expression,7.29.7,7.29.17
+website,@babel/helper-plugin-utils,7.29.7,7.29.17
+website,@babel/helper-replace-supers,7.29.7,7.29.17
+website,@babel/helper-skip-transparent-expression-wrappers,7.29.7,7.29.17
+website,@babel/helper-string-parser,7.29.11 7.29.7 8.0.8,7.29.17 8.1.5
+website,@babel/helper-validator-identifier,7.29.7 8.0.6,7.29.17 8.1.5
+website,@babel/helper-validator-option,7.29.7,7.29.17
+website,@babel/helpers,7.29.10,7.29.17
+website,@babel/parser,7.29.11 7.29.7 8.0.8,7.29.18 8.1.6
+website,@babel/plugin-syntax-jsx,7.29.7,7.29.17
+website,@babel/plugin-syntax-typescript,7.29.7,7.29.17
+website,@babel/plugin-transform-typescript,7.29.9,7.29.18
+website,@babel/template,7.29.7,7.29.17
+website,@babel/traverse,7.29.10,7.29.18
+website,@babel/types,7.29.11 7.29.7 8.0.8,7.29.18 8.1.6
+website,@capsizecss/unpack,4.0.1,
+website,@clack/core,1.5.1,1.6.0
+website,@clack/prompts,1.8.1,1.9.0
+website,@colordx/core,7.3.0,7.5.0
+website,@csstools/css-tokenizer,4.0.2,4.0.3
+website,@devframes/hub-ui-onboard,,1.4.0
+website,@dxup/nuxt,0.5.10,0.5.11
+website,@emnapi/core,1.11.1 1.11.2,1.11.2
+website,@emnapi/runtime,1.11.1 1.11.2 1.11.3,1.11.2 1.11.3
+website,@esbuild/aix-ppc64,0.27.7 0.28.2,0.28.2
+website,@esbuild/android-arm,0.27.7 0.28.2,0.28.2
+website,@esbuild/android-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/android-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/darwin-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/darwin-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/freebsd-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/freebsd-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-arm,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-ia32,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-loong64,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-mips64el,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-ppc64,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-riscv64,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-s390x,0.27.7 0.28.2,0.28.2
+website,@esbuild/linux-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/netbsd-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/netbsd-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/openbsd-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/openbsd-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/openharmony-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/sunos-x64,0.27.7 0.28.2,0.28.2
+website,@esbuild/win32-arm64,0.27.7 0.28.2,0.28.2
+website,@esbuild/win32-ia32,0.27.7 0.28.2,0.28.2
+website,@esbuild/win32-x64,0.27.7 0.28.2,0.28.2
+website,@fontsource-variable/jetbrains-mono,5.3.0,5.3.1
+website,@fontsource-variable/manrope,5.3.0,5.3.2
+website,@img/sharp-darwin-arm64,0.35.5,0.35.6
+website,@img/sharp-darwin-x64,0.35.5,0.35.6
+website,@img/sharp-freebsd-wasm32,0.35.5,0.35.6
+website,@img/sharp-libvips-darwin-arm64,1.3.4,1.3.5
+website,@img/sharp-libvips-darwin-x64,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-arm,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-arm64,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-ppc64,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-riscv64,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-s390x,1.3.4,1.3.5
+website,@img/sharp-libvips-linux-x64,1.3.4,1.3.5
+website,@img/sharp-libvips-linuxmusl-arm64,1.3.4,1.3.5
+website,@img/sharp-libvips-linuxmusl-x64,1.3.4,1.3.5
+website,@img/sharp-linux-arm,0.35.5,0.35.6
+website,@img/sharp-linux-arm64,0.35.5,0.35.6
+website,@img/sharp-linux-ppc64,0.35.5,0.35.6
+website,@img/sharp-linux-riscv64,0.35.5,0.35.6
+website,@img/sharp-linux-s390x,0.35.5,0.35.6
+website,@img/sharp-linux-x64,0.35.5,0.35.6
+website,@img/sharp-linuxmusl-arm64,0.35.5,0.35.6
+website,@img/sharp-linuxmusl-x64,0.35.5,0.35.6
+website,@img/sharp-wasm32,0.35.5,0.35.6
+website,@img/sharp-webcontainers-wasm32,0.35.5,0.35.6
+website,@img/sharp-win32-arm64,0.35.5,0.35.6
+website,@img/sharp-win32-ia32,0.35.5,0.35.6
+website,@img/sharp-win32-x64,0.35.5,0.35.6
+website,@ioredis/commands,1.10.0,
+website,@isaacs/cliui,8.0.2,
+website,@isaacs/nonrecursive-glob-match,,1.1.0
+website,@jridgewell/resolve-uri,3.1.2,3.1.3
+website,@jridgewell/sourcemap-codec,1.5.5 1.6.0,1.6.0
+website,@mdream/js,,2.2.1
+website,@mdream/rust-android-arm-eabi,,2.2.1
+website,@mdream/rust-android-arm64,,2.2.1
+website,@mdream/rust-darwin-arm64,,2.2.1
+website,@mdream/rust-darwin-x64,,2.2.1
+website,@mdream/rust-freebsd-x64,,2.2.1
+website,@mdream/rust-linux-arm-gnueabihf,,2.2.1
+website,@mdream/rust-linux-arm64-gnu,,2.2.1
+website,@mdream/rust-linux-arm64-musl,,2.2.1
+website,@mdream/rust-linux-x64-gnu,,2.2.1
+website,@mdream/rust-linux-x64-musl,,2.2.1
+website,@mdream/rust-wasm32-wasi,,2.2.1
+website,@mdream/rust-win32-arm64-msvc,,2.2.1
+website,@mdream/rust-win32-x64-msvc,,2.2.1
+website,@napi-rs/lzma-linux-x64-gnu,1.5.1,
+website,@napi-rs/wasm-runtime,1.2.6,1.3.0
+website,@noble/hashes,2.4.0,2.5.0
+website,@nuxt/cli,4.0.1,4.1.1
+website,@nuxt/content,3.16.2,3.17.0
+website,@nuxt/devtools,3.4.4,
+website,@nuxt/devtools-kit,3.4.4 4.0.0-alpha.7,3.4.4
+website,@nuxt/devtools-onboard,,4.3.0
+website,@nuxt/devtools-wizard,3.4.4,
+website,@nuxt/image,2.2.0,2.2.1
+website,@nuxt/kit,4.4.8 4.6.3,4.7.1
+website,@nuxt/nitro-server,4.6.3,4.7.1
+website,@nuxt/nitro-v3-server,,4.7.1
+website,@nuxt/schema,4.6.3,4.7.1
+website,@nuxt/scripts,1.3.12,1.3.15
+website,@nuxt/telemetry,2.9.1,2.9.2
+website,@nuxt/vite-builder,4.6.3,4.7.1
+website,@nuxt/vite-server,4.6.3,4.7.1
+website,@nuxtjs/mdc,0.23.2,0.23.5
+website,@nuxtjs/robots,6.2.4,7.3.0
+website,@nuxtjs/seo,5.3.16,6.2.0
+website,@nuxtjs/sitemap,8.6.2,9.4.0
+website,@oxc-parser/binding-android-arm-eabi,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-android-arm64,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-darwin-arm64,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-darwin-x64,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-freebsd-x64,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-arm-gnueabihf,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-arm-musleabihf,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-arm64-gnu,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-arm64-musl,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-ppc64-gnu,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-riscv64-gnu,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-riscv64-musl,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-s390x-gnu,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-x64-gnu,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-linux-x64-musl,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-openharmony-arm64,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-wasm32-wasi,0.139.0 0.140.0 0.141.0,0.140.0
+website,@oxc-parser/binding-win32-arm64-msvc,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-win32-ia32-msvc,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-parser/binding-win32-x64-msvc,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,@oxc-project/types,0.139.0 0.140.0 0.141.0 0.151.0 0.155.0,0.140.0 0.154.0 0.155.0 0.160.0 0.161.0
+website,@parcel/watcher,2.5.6,
+website,@parcel/watcher-android-arm64,2.5.6,
+website,@parcel/watcher-darwin-arm64,2.5.6,
+website,@parcel/watcher-darwin-x64,2.5.6,
+website,@parcel/watcher-freebsd-x64,2.5.6,
+website,@parcel/watcher-linux-arm-glibc,2.5.6,
+website,@parcel/watcher-linux-arm-musl,2.5.6,
+website,@parcel/watcher-linux-arm64-glibc,2.5.6,
+website,@parcel/watcher-linux-arm64-musl,2.5.6,
+website,@parcel/watcher-linux-x64-glibc,2.5.6,
+website,@parcel/watcher-linux-x64-musl,2.5.6,
+website,@parcel/watcher-win32-arm64,2.5.6,
+website,@parcel/watcher-win32-ia32,2.5.6,
+website,@parcel/watcher-win32-x64,2.5.6,
+website,@pkgjs/parseargs,0.11.0,
+website,@playwright/test,1.64.1,1.66.0
+website,@rolldown/binding-android-arm-eabi,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-android-arm64,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-darwin-arm64,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-darwin-x64,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-freebsd-x64,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-arm-gnueabihf,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-arm64-gnu,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-arm64-musl,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-ppc64-gnu,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-s390x-gnu,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-x64-gnu,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-linux-x64-musl,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-openharmony-arm64,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-wasm32-wasi,,1.3.4 1.4.0
+website,@rolldown/binding-win32-arm64-msvc,1.2.15,1.3.4 1.4.0
+website,@rolldown/binding-win32-x64-msvc,1.2.15,1.3.4 1.4.0
+website,@rolldown/pluginutils,1.0.1,1.1.2
+website,@rollup/plugin-alias,6.0.1,6.1.0
+website,@rollup/plugin-commonjs,29.0.3,29.1.1
+website,@rollup/plugin-inject,5.0.5,5.1.0
+website,@rollup/plugin-json,6.1.0,6.2.0
+website,@rollup/plugin-node-resolve,16.0.3,16.1.0
+website,@rollup/plugin-replace,6.0.3,6.1.0
+website,@rollup/plugin-terser,1.0.2,1.1.0
+website,@rollup/pluginutils,5.5.1,5.6.1
+website,@rollup/rollup-android-arm-eabi,4.66.0,4.70.2
+website,@rollup/rollup-android-arm64,4.66.0,4.70.2
+website,@rollup/rollup-android-x64,,4.70.2
+website,@rollup/rollup-darwin-arm64,4.66.0,4.70.2
+website,@rollup/rollup-darwin-x64,4.66.0,4.70.2
+website,@rollup/rollup-freebsd-arm64,4.66.0,4.70.2
+website,@rollup/rollup-freebsd-x64,4.66.0,4.70.2
+website,@rollup/rollup-linux-arm-gnueabihf,4.66.0,4.70.2
+website,@rollup/rollup-linux-arm-musleabihf,4.66.0,4.70.2
+website,@rollup/rollup-linux-arm64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-arm64-musl,4.66.0,4.70.2
+website,@rollup/rollup-linux-loong64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-loong64-musl,4.66.0,4.70.2
+website,@rollup/rollup-linux-ppc64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-ppc64-musl,4.66.0,4.70.2
+website,@rollup/rollup-linux-riscv64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-riscv64-musl,4.66.0,4.70.2
+website,@rollup/rollup-linux-s390x-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-x64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-linux-x64-musl,4.66.0,4.70.2
+website,@rollup/rollup-openbsd-x64,4.66.0,4.70.2
+website,@rollup/rollup-openharmony-arm64,4.66.0,4.70.2
+website,@rollup/rollup-win32-arm64-msvc,4.66.0,4.70.2
+website,@rollup/rollup-win32-ia32-msvc,4.66.0,4.70.2
+website,@rollup/rollup-win32-x64-gnu,4.66.0,4.70.2
+website,@rollup/rollup-win32-x64-msvc,4.66.0,4.70.2
+website,@shikijs/core,4.5.0,4.6.1
+website,@shikijs/engine-javascript,4.5.0,4.6.1
+website,@shikijs/engine-oniguruma,4.5.0,4.6.1
+website,@shikijs/langs,4.5.0,4.6.1
+website,@shikijs/primitive,4.5.0,4.6.1
+website,@shikijs/themes,4.5.0,4.6.1
+website,@shikijs/transformers,4.5.0,4.6.1
+website,@shikijs/types,4.5.0,4.6.1
+website,@tybys/wasm-util,0.10.4,0.10.5
+website,@types/d3-color,,3.1.3
+website,@types/d3-drag,,3.0.7
+website,@types/d3-interpolate,,3.0.4
+website,@types/d3-selection,,3.0.14
+website,@types/d3-transition,,3.0.9
+website,@types/d3-zoom,,3.0.9
+website,@types/estree,1.0.9,1.0.11
+website,@types/node,26.6.6,22.20.8
+website,@types/parse-path,7.1.0,7.0.3
+website,@types/web-bluetooth,0.0.20 0.0.21,0.0.21 0.0.22
+website,@unhead/bundler,3.4.3,3.5.5
+website,@unhead/vue,3.4.3,3.5.5
+website,@valibot/to-json-schema,1.7.1,
+website,@vercel/nft,1.11.0,1.11.22
+website,@vitejs/plugin-vue,6.0.10,6.1.1
+website,@vitejs/plugin-vue-jsx,5.1.6,5.1.7
+website,@volar/language-core,2.4.15 2.4.28,2.4.33
+website,@volar/language-service,,2.4.33
+website,@volar/source-map,2.4.15 2.4.28,2.4.33
+website,@volar/typescript,2.4.15 2.4.28,2.4.33
+website,@vue-flow/background,1.3.2,
+website,@vue-flow/controls,1.1.3,
+website,@vue-flow/core,1.48.2,
+website,@vue/compiler-core,3.5.39 3.5.44,3.5.47
+website,@vue/compiler-dom,3.5.39 3.5.44,3.5.47
+website,@vue/compiler-sfc,3.5.44,3.5.47
+website,@vue/compiler-ssr,3.5.44,3.5.47
+website,@vue/compiler-vue2,2.7.16,
+website,@vue/devtools-core,8.2.1,
+website,@vue/language-core,2.2.12 3.3.13,3.4.1
+website,@vue/reactivity,3.5.44,3.5.47
+website,@vue/runtime-core,3.5.44,3.5.47
+website,@vue/runtime-dom,3.5.44,3.5.47
+website,@vue/server-renderer,3.5.44,3.5.47
+website,@vue/shared,3.5.39 3.5.44,3.5.47
+website,@vueuse/core,10.11.1 14.4.0,14.4.0 15.1.0
+website,@vueuse/metadata,10.11.1 14.4.0,14.4.0 15.1.0
+website,@vueuse/shared,10.11.1 14.4.0,14.4.0 15.1.0
+website,@xyflow/system,,1.0.2
+website,@xyflow/vue,,2.1.0
+website,acorn,8.17.0 8.19.0,8.19.0
+website,alien-signals,1.0.13 3.2.1,3.2.1
+website,ansi-regex,5.0.1 6.4.0,6.6.0
+website,ansi-styles,4.3.0 6.2.3,6.2.3
+website,ansis,4.4.0,
+website,archiver,7.0.1,8.0.0
+website,archiver-utils,5.0.2,
+website,ast-kit,2.2.0 3.0.0,2.2.0 3.0.1
+website,async-lock,1.4.1,1.5.0
+website,autoprefixer,10.6.2,10.7.1
+website,available-typed-arrays,1.0.7,
+website,axe-core,4.14.0,4.14.1
+website,b4a,1.9.0,1.9.1
+website,balanced-match,1.0.2 4.0.4,4.0.4
+website,bare-buffer,,3.7.4
+website,bare-events,2.9.2,2.10.3
+website,bare-fs,4.8.4,4.8.8
+website,bare-path,3.1.2,3.1.3
+website,bare-url,2.5.5,2.7.0
+website,baseline-browser-mapping,2.11.34,2.11.43
+website,better-sqlite3,12.11.1,13.2.0
+website,birpc,2.9.0 4.2.0,2.9.0
+website,bl,4.1.0,
+website,brace-expansion,2.1.2 2.1.7 5.0.12,5.1.4
+website,browserslist,4.29.5,4.29.6
+website,buffer,5.7.1 6.0.3,6.0.3
+website,cac,7.1.0,7.1.1
+website,call-bind,1.0.9,
+website,call-bind-apply-helpers,1.0.2,
+website,call-bound,1.0.4,
+website,caniuse-lite,1.0.30001819,1.0.30001832
+website,chokidar,5.0.0,5.0.0 6.0.1
+website,chownr,1.1.4 3.0.0,3.0.0
+website,chrome-launcher,1.2.2,
+website,cluster-key-slot,1.1.1,
+website,collapse-white-space,,2.1.0
+website,color-convert,2.0.1,
+website,compress-commons,6.0.2,7.0.1
+website,confbox,0.1.8 0.2.4 0.3.1,0.1.8 0.2.4 0.3.2
+website,cookie-es,1.2.3 2.0.1 3.1.1,1.2.3 3.1.1
+website,crc32-stream,6.0.0,7.0.1
+website,croner,10.0.1,11.1.0
+website,cross-spawn,7.0.6,7.1.2
+website,css-box-shadow,1.0.0-3,
+website,css-tree,3.2.1,
+website,csstype,3.2.3,3.2.4
+website,d3-color,3.1.0,3.1.1
+website,d3-dispatch,3.0.1,3.0.2
+website,d3-drag,3.0.0,3.0.1
+website,d3-ease,3.0.1,3.0.2
+website,d3-interpolate,3.0.1,3.0.2
+website,d3-selection,3.0.0,3.0.1
+website,d3-timer,3.0.1,3.0.2
+website,d3-transition,3.0.1,3.0.2
+website,d3-zoom,3.0.0,3.0.1
+website,de-indent,1.0.2,
+website,deep-extend,0.6.0,
+website,define-data-property,1.1.4,
+website,denque,2.1.0,
+website,devalue,6.0.3,6.0.4
+website,dunder-proto,1.0.1,
+website,eastasianwidth,0.2.0,
+website,electron-to-chromium,1.5.467,1.5.506
+website,emoji-regex,10.6.0 8.0.0 9.2.2,10.6.0
+website,encodeurl,2.0.1,2.0.3
+website,end-of-stream,1.4.5,
+website,engine.io-client,6.6.7,6.6.8
+website,entities,6.0.1 7.0.1 8.1.0,7.0.1 9.0.0
+website,error-stack-parser-es,1.0.5 2.0.1,1.0.5
+website,errx,0.1.0 0.2.2,0.2.2
+website,es-define-property,1.0.1,
+website,es-module-lexer,2.3.2 3.0.4,2.3.2 3.0.5
+website,es-object-atoms,1.1.2,
+website,esbuild,0.27.7 0.28.2,0.28.2
+website,escape-string-regexp,4.0.0 5.0.0,5.0.0
+website,expand-template,2.0.3,
+website,exsolve,1.1.0 1.2.0,1.2.0
+website,fast-npm-meta,2.2.0,
+website,fast-wrap-ansi,0.2.2,0.2.4
+website,fast-xml-builder,1.3.1,1.3.2
+website,fast-xml-parser,5.11.2,5.12.1
+website,fetchdts,0.2.0,0.2.2
+website,fflate,0.7.3,0.7.5
+website,fontaine,0.8.0,
+website,fontkitten,1.0.3,
+website,fontless,0.2.1,
+website,for-each,0.3.5,
+website,foreground-child,3.3.1,
+website,fs-constants,1.0.0,
+website,get-intrinsic,1.3.0,
+website,get-proto,1.0.1,
+website,giget,3.3.0 3.3.1,3.3.1
+website,git-up,8.1.1,8.1.2
+website,git-url-parse,16.1.0,16.1.1
+website,github-from-package,0.0.0,
+website,glob,10.5.0 13.0.6,14.0.9
+website,global-directory,4.0.1,
+website,gopd,1.2.0,
+website,graceful-fs,4.2.11,4.2.12
+website,has-property-descriptors,1.0.2,
+website,has-symbols,1.1.0,
+website,has-tostringtag,1.0.2,
+website,hast-util-from-parse5,8.0.3,8.0.4
+website,hast-util-raw,9.1.0,9.2.2
+website,hast-util-to-html,9.0.5,9.0.7
+website,hast-util-to-mdast,10.1.2,10.1.4
+website,hast-util-to-parse5,8.0.1,8.0.2
+website,hast-util-to-text,4.0.3,4.0.5
+website,hastscript,9.0.1,9.0.3
+website,he,1.2.0,
+website,ignore,5.3.2 7.0.14 7.0.5,5.3.2 7.0.17
+website,image-meta,0.3.0,0.3.1
+website,ini,1.3.8 4.1.1,
+website,ioredis,5.11.1,
+website,ipx,4.0.0,4.1.0
+website,is-callable,1.2.7,
+website,is-core-module,2.17.0,2.18.0
+website,is-docker,2.2.1 3.0.0,3.0.0
+website,is-fullwidth-code-point,3.0.0,
+website,is-installed-globally,1.0.1,
+website,is-ssh,1.4.1,1.4.2
+website,is-stream,2.0.1 3.0.0,3.0.0 4.0.1
+website,is-typed-array,1.1.15,
+website,is-unsafe,2.0.2,2.0.3
+website,is-wsl,2.2.0 3.1.1,3.1.1
+website,isarray,1.0.0 2.0.5,1.0.0
+website,isexe,2.0.0 4.0.0,2.0.0
+website,isomorphic-git,1.44.8,1.45.7
+website,jackspeak,3.4.3,
+website,js-tokens,10.0.0 4.0.0,10.0.2 4.0.0
+website,js-yaml,4.3.2,4.3.3
+website,launch-editor,2.14.2,
+website,lighthouse-logger,2.0.2,
+website,local-pkg,1.2.1,1.2.1 2.0.0
+website,lodash,4.18.1,
+website,lru-cache,10.4.3 11.5.3 5.1.1,11.6.0 5.1.1
+website,magic-regexp,0.10.0,
+website,magicast,0.5.3 0.5.5,0.5.5
+website,markdown-table,3.0.4,3.1.0
+website,marky,1.3.0,
+website,math-intrinsics,1.1.0,
+website,mdast-util-find-and-replace,3.0.4,3.0.5
+website,mdast-util-gfm-autolink-literal,2.0.1,2.1.2
+website,mdast-util-gfm-table,2.0.0,2.0.1
+website,mdast-util-gfm-task-list-item,2.0.0,2.0.1
+website,mdast-util-to-hast,13.2.1,13.2.2
+website,mdast-util-to-markdown,2.2.1,2.2.6
+website,mdn-data,2.27.1,
+website,mdream,,2.2.1
+website,minimatch,10.2.6 5.1.9 9.0.9,10.2.6 11.0.12
+website,mkdirp-classic,0.5.3,
+website,modern-tar,,0.8.7
+website,muggle-string,0.4.1,0.4.1 1.0.6
+website,my-bad,0.2.11,1.3.1
+website,nanotar,0.3.0,
+website,napi-build-utils,2.0.0,
+website,napi-windows-process-start-time,,0.1.0
+website,nitropack,2.13.5,2.14.0
+website,node-abi,3.94.0,
+website,node-addon-api,7.1.1,8.9.2
+website,node-forge,1.4.2,1.4.4
+website,node-releases,2.0.60,2.0.69
+website,nostics,1.3.0,1.4.0
+website,npm-run-path,5.3.0 6.0.0,5.3.0
+website,nuxt,4.6.3,4.7.1
+website,nuxt-ai-ready,,3.7.0
+website,nuxt-component-meta,0.18.0,0.19.0
+website,nuxt-link-checker,5.3.0,6.1.0
+website,nuxt-og-image,6.10.4,7.4.0
+website,nuxt-schema-org,6.4.3,7.2.0
+website,nuxt-seo-utils,8.6.1,9.2.0
+website,nuxt-site-config,4.2.3,5.2.0
+website,nuxt-site-config-kit,4.2.3,5.2.0
+website,nuxt-skew-protection,,2.1.0
+website,nuxtseo-shared,5.3.16,6.0.7
+website,ofetch,1.5.1,1.5.1 2.0.0-alpha.3
+website,ohash,2.0.11 2.0.12,2.0.12
+website,oxc-parser,0.139.0 0.140.0 0.141.0 0.151.0,0.140.0 0.154.0 0.155.0 0.161.0
+website,package-json-from-dist,1.0.1,
+website,package-manager-detector,1.9.0,1.10.0
+website,parse-path,7.1.0,7.1.2
+website,parse5,7.3.0 8.0.1,8.1.1
+website,path-scurry,1.11.1 2.0.2,3.0.3
+website,picomatch,2.3.2 4.0.5 4.0.7,2.3.2 4.0.7
+website,pkg-types,1.3.1 2.3.1 2.4.0,1.3.1 2.4.0
+website,playwright,1.64.1,1.66.0
+website,playwright-core,1.64.1,1.66.0
+website,possible-typed-array-names,1.1.0,
+website,postcss,8.5.32,8.5.34
+website,postcss-calc,11.2.3,11.3.0
+website,prebuild-install,7.1.3,
+website,proper-lockfile,4.1.2,
+website,protocols,2.0.2,2.0.3
+website,pump,3.0.4,
+website,quansync,0.2.11,0.2.11 1.0.0
+website,rc,1.2.8,
+website,rc9,3.0.1 3.1.0,3.1.0
+website,readable-stream,2.3.8 3.6.2 4.8.0,2.3.8 4.8.0
+website,readdir-glob,1.1.3,3.0.0
+website,readdirp,5.0.0 5.1.1,5.1.1
+website,redis-errors,1.2.0,
+website,redis-parser,3.0.0,
+website,regexp-tree,0.1.27,
+website,resolve,1.22.13,1.22.14
+website,retry,0.12.0,
+website,rolldown,1.2.15,1.3.4 1.4.0
+website,rollup,4.66.0,4.70.2
+website,rollup-plugin-visualizer,7.1.1,7.3.0
+website,rou3,0.9.2,0.9.2 1.0.0
+website,satori,0.33.5,0.64.3
+website,semver,6.3.1 7.8.5,6.3.2 7.8.6
+website,serialize-javascript,7.1.4,7.1.5
+website,seroval,1.7.3,1.9.1
+website,set-function-length,1.2.2,
+website,sha.js,2.4.12,
+website,sharp,0.35.5,0.35.6
+website,shell-quote,1.12.0,
+website,shiki,4.5.0,4.6.1
+website,signal-exit,3.0.7 4.1.0,4.1.0
+website,sisteransi,1.0.5,2.0.1
+website,site-config-stack,4.2.3,5.2.0
+website,sitemapd,0.2.3,0.2.4
+website,source-map,0.6.1 0.7.6 0.8.0,0.6.1 0.8.0
+website,source-map-js,1.2.1 1.2.2,1.3.0
+website,srvx,1.0.5 1.0.8,1.0.8 1.0.9
+website,standard-as-callback,2.1.0,
+website,string-width,4.2.3 5.1.2 7.2.0 8.3.0,7.2.0 8.3.0
+website,string_decoder,1.1.1 1.3.0,1.1.1 1.4.0
+website,stringify-entities,4.0.4,4.0.5
+website,strip-ansi,6.0.1 7.2.0,7.2.0
+website,strip-json-comments,2.0.1,
+website,structured-clone-es,2.0.1,
+website,tailwindcss,4.3.2,
+website,tar,7.5.22,7.5.24
+website,tar-fs,2.1.5,
+website,tar-stream,2.2.0 3.2.2,3.3.0
+website,terser,5.51.2,5.51.4
+website,tiny-invariant,1.3.3,
+website,tinyexec,1.3.1,1.5.1
+website,to-buffer,1.2.2,
+website,tslib,2.8.1,2.9.1
+website,tunnel-agent,0.6.0,
+website,type-level-regexp,0.1.17,
+website,typed-array-buffer,1.0.3,
+website,typescript,5.9.3,5.9.3 6.0.3
+website,undici,6.29.1 8.12.3,6.29.2 8.14.1
+website,undici-types,8.9.0,6.21.0
+website,unenv,2.0.0-rc.24,2.0.0-rc.24 2.0.0-rc.25
+website,unhead,3.4.3,3.5.5
+website,unicorn-magic,0.3.0 0.4.1,0.4.1
+website,unifont,0.7.4,
+website,unimport,6.5.0 7.0.2,7.0.3
+website,unrouting,0.3.1,0.3.3
+website,unstorage,1.17.6,1.17.6 2.0.0-beta.0
+website,unwasm,0.5.3,0.5.3 0.6.3
+website,update-browserslist-db,1.3.4,1.4.0
+website,valibot,1.5.0,1.6.0
+website,vfile-location,5.0.3,5.0.4
+website,vfile-message,4.0.3,4.0.4
+website,vite,8.3.5,8.4.2
+website,vite-dev-rpc,2.0.0,
+website,vite-hot-client,2.2.0,
+website,vite-plugin-checker,0.14.5,1.1.0
+website,vite-plugin-inspect,11.4.1,
+website,vite-plugin-vue-tracer,1.6.0,
+website,vscode-jsonrpc,,10.0.2
+website,vscode-languageserver-protocol,,3.18.7
+website,vscode-languageserver-textdocument,,1.0.16
+website,vscode-languageserver-types,,3.18.6
+website,vscode-uri,3.1.0 3.2.0,3.2.0
+website,vue,3.5.44,3.5.47
+website,vue-bundle-renderer,2.4.0,2.5.0
+website,vue-component-meta,3.3.13,3.4.1
+website,vue-component-type-helpers,3.3.13,3.4.1
+website,vue-demi,0.14.10,
+website,vue-router,5.4.0,5.7.0
+website,vue-tsc,2.2.12,3.4.1
+website,which,2.0.2 6.0.1,2.0.2
+website,which-typed-array,1.1.24,
+website,wrap-ansi,7.0.0 8.1.0 9.0.2,9.0.2
+website,ws,8.21.3 8.22.0,8.21.3
+website,xml-naming,0.3.0,0.3.1
+website,yargs,18.2.0,18.2.1
+website,yoga-layout,3.2.1,
+website,zip-stream,6.0.1,7.0.5
+website,zod,3.25.76,3.25.76 4.6.7
