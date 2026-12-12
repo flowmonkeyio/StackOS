@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.tools.workflows import (
+    TEMPLATE_DRAFT_EXAMPLE,
     WorkflowExtensionDeleteInput,
     WorkflowExtensionGetInput,
     WorkflowExtensionListInput,
@@ -231,14 +232,13 @@ def operation_specs():
                 "canonical workflow authoring contract.",
             ),
             returns=(
-                "Compact mode returns intent modes, deterministic setup phases, agent and "
-                "prerequisite policies, completion proof, and canonical operations. Raw mode "
-                "adds complete project/plugin authoring paths, schema/review gates, and examples.",
+                "Compact mode gives intent and phase boundaries for selection. Read raw once "
+                "for setup or update, complete project/plugin authoring paths and examples.",
             ),
             examples=(
-                OperationExample(title="Read compact setup contract", arguments={}),
+                OperationExample(title="Select intent and setup phase", arguments={}),
                 OperationExample(
-                    title="Read complete project/plugin authoring contract",
+                    title="Read full setup, update and authoring instructions",
                     arguments={"response_mode": "raw"},
                 ),
             ),
@@ -302,7 +302,9 @@ def operation_specs():
             handler=_template_validate,
             purpose=(
                 "Use this after workflowTemplate.authoringGuide to validate template JSON/YAML "
-                "before saving, or to validate an existing template key before runPlan.create."
+                "before saving, or to validate an existing template key before runPlan.create. "
+                "Project-scoped validation checks enabled overrides. A draft returns the "
+                "original base, while a key returns the effective template."
             ),
             when_to_use=(
                 "A caller drafted template_json/template_yaml and wants validation only.",
@@ -339,26 +341,15 @@ def operation_specs():
                 "Use workflowExtension.validate/upsert instead when the base workflow should "
                 "stay reusable and only project defaults, context, guardrails, agent/skill "
                 "requirements, or step guidance need to change.",
+                "Activation checks enabled overrides even for a previously saved version. "
+                "If a step moves, preserve its ID or, when authorized, disable the extension, "
+                "save, then validate and upsert the remapped overrides with enabled=true "
+                "before creating a run.",
             ),
             examples=(
                 OperationExample(
                     title="Save project template",
-                    arguments={
-                        "project_id": 1,
-                        "template_json": {
-                            "schema_version": "stackos.workflow-template.v1",
-                            "key": "custom.flow",
-                            "name": "Custom Flow",
-                            "version": "0.1.0",
-                            "steps": [
-                                {
-                                    "id": "complete-work",
-                                    "title": "Complete Work",
-                                    "purpose": "Complete the bounded request.",
-                                }
-                            ],
-                        },
-                    },
+                    arguments={"project_id": 1, "template_json": TEMPLATE_DRAFT_EXAMPLE},
                 ),
             ),
             returns=(
@@ -370,7 +361,7 @@ def operation_specs():
         ),
         operation_spec(
             name="workflowTemplate.fork",
-            summary="Fork an existing workflow template into a project/user template.",
+            summary="Copy an effective workflow template to a separate project key.",
             input_model=WorkflowTemplateForkInput,
             output_model=WriteEnvelope[LoadedWorkflowTemplate],
             handler=_template_fork,
@@ -396,8 +387,11 @@ def operation_specs():
                 ),
             ),
             returns=(
-                "The new project-scoped template. Forking does not create a run, execute "
-                "actions, or grant tools.",
+                "The fork records based_on and includes enabled template_overrides_json. "
+                "The source extension, input defaults, selected context, guardrails, required "
+                "keys and step_overrides_json stay with the original key. Review setup for "
+                "the new key and run strict runPlan.validate with intended inputs. Forking "
+                "does not create a run, execute actions, or grant tools.",
             ),
             mutating=True,
             grant_policy="direct-setup-write",

@@ -164,31 +164,36 @@ def validate_template_overrides(
     return validation
 
 
-def apply_template_overrides(
+def step_override_issues(
     spec: WorkflowTemplateSpec,
-    *,
-    workflow_key: str,
-    template_overrides_json: dict[str, Any],
-) -> WorkflowTemplateSpec:
-    """Apply validated workflow overrides or raise the legacy value error."""
-    validation = validate_template_overrides(
-        spec,
-        workflow_key=workflow_key,
-        template_overrides_json=template_overrides_json,
-    )
-    if not validation.valid or validation.template is None:
-        messages = "; ".join(item.message for item in validation.errors) or "invalid override"
-        raise ValueError(messages)
-    return validation.template
+    step_overrides_json: dict[str, Any],
+) -> list[WorkflowTemplateIssue]:
+    """Resolve additive guidance against the steps after atomic template replacement."""
+    if not step_overrides_json:
+        return []
+    step_ids = {step.id for step in spec.steps}
+    return [
+        WorkflowTemplateIssue(
+            path=f"step_overrides_json.{step_id}",
+            code="unknown_step",
+            message=(
+                f"Step override references unknown step {step_id!r} in {spec.key!r}. "
+                "Inspect workflowExtension.get and remap the complete step override map "
+                "to the effective steps before enabling it."
+            ),
+        )
+        for step_id in step_overrides_json
+        if step_id not in step_ids
+    ]
 
 
 __all__ = [
     "EXTENSION_JSON_FIELDS",
     "EXTENSION_JSON_FIELD_DEFAULTS",
     "EXTENSION_UPDATE_MODES",
-    "apply_template_overrides",
     "compose_extension_update_values",
     "extension_update_issues",
+    "step_override_issues",
     "template_override_data",
     "validate_template_overrides",
 ]

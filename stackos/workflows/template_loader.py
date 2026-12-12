@@ -129,6 +129,7 @@ class WorkflowTemplateSummaryOut(BaseModel):
     shadowed_by: str | None = None
     project_extension_id: int | None = None
     project_extension_enabled: bool = False
+    warnings: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class WorkflowTemplateExtensionOut(BaseModel):
@@ -148,6 +149,12 @@ class WorkflowTemplateExtensionOut(BaseModel):
     created_by: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    def require_compatible_steps(self, spec: WorkflowTemplateSpec) -> None:
+        if self.enabled:
+            issues = workflow_extension_policy.step_override_issues(spec, self.step_overrides_json)
+            if issues:
+                raise IncompatibleWorkflowExtension(spec.key, issues)
 
 
 class WorkflowTemplateExtensionUpsertOut(WorkflowTemplateExtensionOut):
@@ -177,10 +184,33 @@ class WorkflowTemplateExtensionValidationOut(BaseModel):
     warnings: list[WorkflowTemplateIssue] = Field(default_factory=list)
 
 
+class IncompatibleWorkflowExtension(ValidationError):
+    """Keep the same project-scoped diagnostics through save and plan derivation."""
+
+    def __init__(self, workflow_key: str, issues: list[WorkflowTemplateIssue]) -> None:
+        self.issues = issues
+        super().__init__(
+            f"Enabled workflow extension is incompatible with {workflow_key!r}.",
+            data={
+                "workflow_key": workflow_key,
+                "errors": [item.model_dump(mode="json") for item in issues],
+                "next_action": (
+                    "Inspect workflowExtension.get. Preserve the current setup or, with "
+                    "authority, disable the extension before switching versions. Validate "
+                    "the repaired overrides with enabled=true and upsert before creating a run."
+                ),
+            },
+        )
+
+
 class LoadedWorkflowTemplate(BaseModel):
     summary: WorkflowTemplateSummaryOut
     spec: WorkflowTemplateSpec
     project_extension: WorkflowTemplateExtensionOut | None = None
+
+    def require_compatible_steps(self) -> None:
+        if self.project_extension is not None:
+            self.project_extension.require_compatible_steps(self.spec)
 
 
 class WorkflowTemplateListOut(BaseModel):
@@ -309,13 +339,36 @@ class WorkflowTemplateLoader:
                 repo_root=repo_root,
                 plugin_slug=plugin_slug,
                 source=source,
-                include_extension=True,
+                include_extension=False,
             )
-            return validate_workflow_template_obj(loaded.spec.model_dump(mode="json"))
-        if template_json is not None:
-            return validate_workflow_template_obj(template_json)
-        assert template_yaml is not None
-        return validate_workflow_template_yaml(template_yaml)
+            result = validate_workflow_template_obj(loaded.spec.model_dump(mode="json"))
+        elif template_json is not None:
+            result = validate_workflow_template_obj(template_json)
+        else:
+            assert template_yaml is not None
+            result = validate_workflow_template_yaml(template_yaml)
+        if project_id is not None and result.template is not None:
+            try:
+                effective = self._check_active_extension(project_id, result.template)
+            except IncompatibleWorkflowExtension as exc:
+                return WorkflowTemplateValidationOut(valid=False, errors=exc.issues)
+            # Key previews describe effective behavior. A draft must remain safe to save
+            # without baking this project's overrides into the reusable base template.
+            if key is not None:
+                result.template = effective
+        return result
+
+    def _check_active_extension(
+        self, project_id: int, spec: WorkflowTemplateSpec
+    ) -> WorkflowTemplateSpec:
+        extension = self.get_extension(
+            project_id=project_id, workflow_key=spec.key, include_disabled=False
+        )
+        if extension is None:
+            return spec
+        effective = self._effective_spec(spec, extension)
+        extension.require_compatible_steps(effective)
+        return effective
 
     def get_extension(
         self,
@@ -584,8 +637,21 @@ class WorkflowTemplateLoader:
             )
 
         effective_spec = loaded.spec if loaded is not None else None
-        if loaded is not None and isinstance(template_overrides, dict) and template_overrides:
-            override_validation = self._validate_template_overrides(
+        # A plugin update can strand previously valid overrides. Permit disabling or
+        # clearing them without discarding the stored map. New edits still validate.
+        disable_only = (
+            not desired["enabled"]
+            and row is not None
+            and template_overrides in ({}, row.template_overrides_json)
+            and step_overrides in ({}, row.step_overrides_json)
+        )
+        if (
+            loaded is not None
+            and not disable_only
+            and isinstance(template_overrides, dict)
+            and template_overrides
+        ):
+            override_validation = workflow_extension_policy.validate_template_overrides(
                 loaded.spec,
                 workflow_key=workflow_key,
                 template_overrides_json=template_overrides,
@@ -598,7 +664,6 @@ class WorkflowTemplateLoader:
         template_input_keys = (
             {item.key for item in effective_spec.inputs} if effective_spec else set()
         )
-        step_ids = {step.id for step in effective_spec.steps} if effective_spec else set()
         required_keys = payloads["required_input_keys_json"]
         if not isinstance(required_keys, list):
             errors.append(
@@ -647,6 +712,10 @@ class WorkflowTemplateLoader:
                     )
 
         if isinstance(step_overrides, dict):
+            if effective_spec is not None and not disable_only:
+                errors.extend(
+                    workflow_extension_policy.step_override_issues(effective_spec, step_overrides)
+                )
             allowed_keys = {
                 "extra_instructions",
                 "instructions_append",
@@ -657,15 +726,6 @@ class WorkflowTemplateLoader:
                 "metadata_json",
             }
             for step_id, override in step_overrides.items():
-                if loaded is not None and step_id not in step_ids:
-                    errors.append(
-                        WorkflowTemplateIssue(
-                            path=f"step_overrides_json.{step_id}",
-                            code="unknown_step",
-                            message=f"step override references unknown step {step_id!r}",
-                        )
-                    )
-                    continue
                 if not isinstance(override, dict):
                     errors.append(
                         WorkflowTemplateIssue(
@@ -898,6 +958,21 @@ class WorkflowTemplateLoader:
                 WorkflowTemplate.source == source,
             )
         ).first()
+        version = None
+        if row is not None:
+            version = self._s.exec(
+                select(WorkflowTemplateVersion).where(
+                    WorkflowTemplateVersion.template_id == row.id,
+                    WorkflowTemplateVersion.version == spec.version,
+                )
+            ).first()
+            if version is not None and version.checksum != checksum:
+                raise ConflictError(
+                    "workflow template version already exists with different content",
+                    data={"template_id": row.id, "version": spec.version},
+                )
+        if enabled:
+            self._check_active_extension(project_id, spec)
         if row is None:
             row = WorkflowTemplate(
                 project_id=project_id,
@@ -919,18 +994,6 @@ class WorkflowTemplateLoader:
         self._s.flush()
         assert row.id is not None
 
-        version = self._s.exec(
-            select(WorkflowTemplateVersion).where(
-                WorkflowTemplateVersion.template_id == row.id,
-                WorkflowTemplateVersion.version == spec.version,
-            )
-        ).first()
-        if version is not None and version.checksum != checksum:
-            self._s.rollback()
-            raise ConflictError(
-                "workflow template version already exists with different content",
-                data={"template_id": row.id, "version": spec.version},
-            )
         if version is None:
             version = WorkflowTemplateVersion(
                 template_id=row.id,
@@ -1090,7 +1153,16 @@ class WorkflowTemplateLoader:
                 continue
             extension = self._extension_out(row)
             template.project_extension = extension
-            self._apply_extension_to_loaded(template, extension)
+            try:
+                self._apply_extension_to_loaded(template, extension)
+                template.require_compatible_steps()
+            except IncompatibleWorkflowExtension:
+                # Keep unrelated workflows discoverable. Do not present this entry
+                # as ready when its effective contract cannot be assembled.
+                template.summary.warnings.append(
+                    "Incompatible project extension. Check workflowExtension.get and "
+                    "workflowTemplate.validate before using this entry."
+                )
 
     def _attach_extension(
         self,
@@ -1120,49 +1192,27 @@ class WorkflowTemplateLoader:
         if not extension.enabled:
             return
         if extension.template_overrides_json:
-            loaded.spec = self._apply_template_overrides(
-                loaded.spec,
-                workflow_key=extension.workflow_key,
-                template_overrides_json=extension.template_overrides_json,
-            )
+            loaded.spec = self._effective_spec(loaded.spec, extension)
             loaded.summary.key = loaded.spec.key
             loaded.summary.name = loaded.spec.name
             loaded.summary.version = loaded.spec.version
             loaded.summary.description = loaded.spec.description
             loaded.summary.domain = loaded.spec.domain
 
-    def _validate_template_overrides(
-        self,
-        spec: WorkflowTemplateSpec,
-        *,
-        workflow_key: str,
-        template_overrides_json: dict[str, Any],
-    ) -> WorkflowTemplateValidationOut:
-        return workflow_extension_policy.validate_template_overrides(
-            spec,
-            workflow_key=workflow_key,
-            template_overrides_json=template_overrides_json,
-        )
-
-    def _apply_template_overrides(
-        self,
-        spec: WorkflowTemplateSpec,
-        *,
-        workflow_key: str,
-        template_overrides_json: dict[str, Any],
-    ) -> WorkflowTemplateSpec:
-        return workflow_extension_policy.apply_template_overrides(
-            spec,
-            workflow_key=workflow_key,
-            template_overrides_json=template_overrides_json,
-        )
-
     @staticmethod
-    def _template_override_data(
-        spec: WorkflowTemplateSpec,
-        template_overrides_json: dict[str, Any],
-    ) -> dict[str, Any]:
-        return workflow_extension_policy.template_override_data(spec, template_overrides_json)
+    def _effective_spec(
+        spec: WorkflowTemplateSpec, extension: WorkflowTemplateExtensionOut
+    ) -> WorkflowTemplateSpec:
+        if not extension.template_overrides_json:
+            return spec
+        result = workflow_extension_policy.validate_template_overrides(
+            spec,
+            workflow_key=extension.workflow_key,
+            template_overrides_json=extension.template_overrides_json,
+        )
+        if result.template is None:
+            raise IncompatibleWorkflowExtension(spec.key, result.errors)
+        return result.template
 
     def _extension_out(self, row: WorkflowTemplateExtension) -> WorkflowTemplateExtensionOut:
         if row.id is None:

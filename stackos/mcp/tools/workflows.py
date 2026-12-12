@@ -35,6 +35,19 @@ _TEMPLATE_SOURCE_DESCRIPTION = (
     "Optional template-origin filter: plugin, project, user, or repo. "
     "This is not workflow provenance; omit it unless selecting a specific origin."
 )
+TEMPLATE_DRAFT_EXAMPLE: dict[str, Any] = {
+    "schema_version": "stackos.workflow-template.v1",
+    "key": "custom.flow",
+    "name": "Custom Flow",
+    "version": "0.1.0",
+    "steps": [
+        {
+            "id": "complete-work",
+            "title": "Complete Work",
+            "purpose": "Complete the bounded request.",
+        }
+    ],
+}
 
 
 class WorkflowTemplateAuthoringGuideInput(MCPInput):
@@ -73,7 +86,7 @@ class WorkflowTemplateValidateInput(MCPInput):
         json_schema_extra={
             "examples": [
                 {"key": "core.project-memory-review"},
-                {"template_json": {}},
+                {"template_json": TEMPLATE_DRAFT_EXAMPLE},
             ]
         },
     )
@@ -93,7 +106,10 @@ class WorkflowTemplateValidateInput(MCPInput):
 
 
 class WorkflowTemplateSaveInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"project_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"example": {"project_id": 1, "template_json": TEMPLATE_DRAFT_EXAMPLE}},
+    )
 
     project_id: int
     template_json: dict[str, Any] | None = None

@@ -76,7 +76,11 @@ from stackos.workflows.run_plan_schema import (
     run_plan_readiness_warnings,
     validate_run_plan_obj,
 )
-from stackos.workflows.template_loader import LoadedWorkflowTemplate, WorkflowTemplateLoader
+from stackos.workflows.template_loader import (
+    IncompatibleWorkflowExtension,
+    LoadedWorkflowTemplate,
+    WorkflowTemplateLoader,
+)
 
 RUN_PLAN_CONTROLLER_SKILL = "stackos/run-plan-controller"
 
@@ -137,8 +141,15 @@ class RunPlanRepository:
         metadata_json: dict[str, Any] | None = None,
         enforce_required_inputs: bool = False,
     ) -> RunPlanValidationOut:
+        explicit = None
         if run_plan_json is not None:
-            return validate_run_plan_obj(run_plan_json)
+            explicit = validate_run_plan_obj(run_plan_json)
+            if project_id is None or explicit.plan is None:
+                return explicit
+            # Creation loads a referenced template even for a caller-supplied plan.
+            template_key = template_key or explicit.plan.template_key
+            if template_key is None:
+                return explicit
         if template_key is None:
             return RunPlanValidationOut(
                 valid=False,
@@ -158,12 +169,20 @@ class RunPlanRepository:
                 plugin_slug=plugin_slug,
                 source=source,
             )
+            if explicit is not None:
+                loaded.require_compatible_steps()
+                return explicit
             plan = run_plan_from_template(
                 loaded,
                 inputs_json=inputs_json,
                 selected_context_json=selected_context_json,
                 metadata_json=metadata_json,
                 enforce_required_inputs=enforce_required_inputs,
+            )
+        except IncompatibleWorkflowExtension as exc:
+            return RunPlanValidationOut(
+                valid=False,
+                errors=[RunPlanIssue(**issue.model_dump()) for issue in exc.issues],
             )
         except Exception as exc:
             return RunPlanValidationOut(
@@ -215,6 +234,8 @@ class RunPlanRepository:
                     plugin_slug=plugin_slug,
                     source=source,
                 )
+            if loaded is not None:
+                loaded.require_compatible_steps()
         elif loaded is not None:
             try:
                 plan = run_plan_from_template(

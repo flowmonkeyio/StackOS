@@ -128,6 +128,7 @@ def build_run_plan_from_template(
     enforce_required_inputs: bool = True,
 ) -> Any:
     """Create a concrete editable baseline from an inert workflow template."""
+    loaded.require_compatible_steps()
     spec = loaded.spec
     extension = loaded.project_extension if loaded.project_extension is not None else None
     active_extension = extension if extension is not None and extension.enabled else None

@@ -1982,6 +1982,40 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     assert "browser.cli.run" not in _AGENT_VISIBLE_TOOL_ORDER
 
 
+def test_bound_workflow_schema_examples_execute_after_project_injection(
+    mcp_client: MCPClient, tmp_path: Path
+) -> None:
+    _create_project(mcp_client, "first-example-project")
+    proxy, client = _scoped_bridge(mcp_client, cwd=str(tmp_path / "example-workspace"))
+    _initialize(proxy, client)
+    project_id = _structured(_tool_call(proxy, client, "workspace.startSession", {}))["project_id"]
+    assert project_id != 1
+    names = ["workflowTemplate.validate", "workflowTemplate.save", "workflowTemplate.fork"]
+    described = _structured(
+        _tool_call(
+            proxy, client, "toolbox.describe", {"tool_names": names, "include_schemas": True}
+        )
+    )
+    schemas = {item["name"]: item["inputSchema"] for item in described["described_tools"]}
+    for name in names:
+        schema = schemas[name]
+        examples = schema["examples"] if "examples" in schema else [schema["example"]]
+        assert examples
+        for example in examples:
+            assert "project_id" not in example
+            response = _toolbox_call(proxy, client, name, example)
+            assert not response["result"]["isError"], response
+            result = _structured(response)
+            if name == "workflowTemplate.validate":
+                assert _operation_data(result)["valid"], result
+            else:
+                assert result["project_id"] == project_id
+    assert (
+        schemas["workflowTemplate.save"]["example"]
+        in schemas["workflowTemplate.validate"]["examples"]
+    )
+
+
 @pytest.mark.parametrize("source", ["project", "user"])
 def test_bound_bridge_authors_templates_without_run_grants(
     mcp_client: MCPClient,

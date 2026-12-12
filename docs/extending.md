@@ -248,13 +248,21 @@ context_requirements:
 steps:
   - id: inspect-context
     title: Inspect Context
-    instructions: Review prior runs, learnings, active experiments, and provider status.
+    context_refs: [recent_campaign_runs]
+    instructions:
+      - Review the campaign goal and recent runs for unresolved issues.
   - id: propose-plan
     title: Propose Launch Plan
-    instructions: Decide channels, structure, budget, assets, and approval needs.
+    depends_on: [inspect-context]
+    instructions:
+      - Propose channels, structure, budget, assets, and required approvals.
   - id: execute-approved-actions
     title: Execute Approved Actions
-    instructions: Call only validated actions after required approvals.
+    depends_on: [propose-plan]
+    instructions:
+      - Call only granted, validated actions after required approvals.
+      - Record completed actions and any blocked work in the launch summary.
+    output_refs: [launch_summary]
 outputs:
   - key: launch_summary
     type: object

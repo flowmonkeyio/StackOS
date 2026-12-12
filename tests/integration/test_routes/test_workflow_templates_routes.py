@@ -74,6 +74,37 @@ def test_template_save_returns_model_readable_validation_error(
     assert rejected.json()["data"]["errors"]
 
 
+def test_template_upgrade_returns_actionable_conflict_without_switching_versions(
+    api: TestClient, project_id: int
+) -> None:
+    def call(name: str, **arguments):
+        return api.post(
+            f"/api/v1/operations/{name}/call",
+            headers={"X-StackOS-Client-Surface": "cli"},
+            json={"arguments": {"project_id": project_id, **arguments}},
+        )
+
+    draft = _custom_template()
+    assert call("workflowTemplate.save", template_json=draft).status_code == 200
+    extension = call(
+        "workflowExtension.upsert",
+        workflow_key=draft["key"],
+        step_overrides_json={"review": {"extra_instructions": ["Check exceptions."]}},
+    )
+    assert extension.status_code == 200, extension.text
+    before = call("workflowTemplate.describe", key=draft["key"]).json()
+    next_draft = draft | {"version": "0.2.0", "steps": [{"id": "replace", "title": "Review"}]}
+    preview = call("workflowTemplate.validate", template_json=next_draft)
+    assert preview.status_code == 200 and not preview.json()["valid"], preview.text
+    rejected = call("workflowTemplate.save", template_json=next_draft)
+    assert rejected.status_code == 422, rejected.text
+    details = rejected.json()["data"]
+    assert details["errors"] == preview.json()["errors"]
+    assert details["errors"][0]["path"] == "step_overrides_json.review"
+    assert "workflowExtension.get" in details["next_action"]
+    assert call("workflowTemplate.describe", key=draft["key"]).json() == before
+
+
 def test_template_fork_rejects_invalid_key_without_writes(
     api: TestClient,
     project_id: int,
