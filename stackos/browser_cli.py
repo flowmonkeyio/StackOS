@@ -2,25 +2,37 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import typer
+from stackos.browser.identity import BROWSER_PROVIDER, owner_file, project_id_from_session_ref
 
-from stackos.browser import ipc
-from stackos.browser.runtime import BROWSER_PROVIDER, owner_file
-from stackos.cli.api_client import _api_request
-from stackos.config import get_settings
-from stackos.repositories.base import ValidationError
-from stackos.repositories.browser import BrowserRepository
+if TYPE_CHECKING:
+    from stackos.config import Settings
 
 _USAGE = "Usage: stackos.browser --session <full-session-ref> COMMAND [args]"
 
 
-def _lifecycle(action: str, project_id: int, session_ref: str) -> dict[str, Any]:
+def get_settings() -> Settings:
+    # Local help and malformed selectors need no configuration or daemon.
+    from stackos.config import get_settings as resolve
+
+    return resolve()
+
+
+def _api_request(method: str, path: str, *, settings: Settings, body: dict[str, Any]) -> Any:
+    from stackos.cli_transport import _read_daemon_token, daemon_request
+
+    return daemon_request(
+        method, path, body=body, settings=settings, token=_read_daemon_token(settings)
+    )
+
+
+def _lifecycle(
+    action: str, project_id: int, session_ref: str, settings: Settings
+) -> dict[str, Any]:
     _, project, profile, session = session_ref.split(":")
     profile_ref = f"browser-profile:{project}:{profile}"
     args: dict[str, Any] = {"project_id": project_id, "response_mode": "raw"}
@@ -29,7 +41,10 @@ def _lifecycle(action: str, project_id: int, session_ref: str) -> dict[str, Any]
     else:
         args["session_ref"] = session_ref
     result = _api_request(
-        "POST", f"/api/v1/operations/browser.session.{action}/call", body={"arguments": args}
+        "POST",
+        f"/api/v1/operations/browser.session.{action}/call",
+        body={"arguments": args},
+        settings=settings,
     )
     if action != "status" and isinstance(result, dict):
         result = result.get("data")
@@ -45,32 +60,36 @@ def _lifecycle(action: str, project_id: int, session_ref: str) -> dict[str, Any]
 
 
 def _run(project_id: int, session_ref: str, argv: list[str]) -> str:
-    if not argv or argv in (["--help"], ["-h"]):
-        from stackos.browser.commands import HELP
-
-        return HELP
-    info = _lifecycle("status", project_id, session_ref)
+    # Use the same daemon and data directory for the entire command.
+    settings = get_settings()
+    # Explicit start may reopen a known session, never create an unknown ref.
+    info = _lifecycle("status", project_id, session_ref, settings)
+    running = info.get("status") == "running" and info.get("healthy") is True
     if argv in (["start"], ["restart"], ["stop"], ["status"]):
         if argv == ["stop"] and info.get("status") == "stale":
             raise ValueError(info.get("repair") or "This session no longer owns a browser.")
         if argv in (["restart"], ["stop"]) and info.get("status") not in {"stale", "stopped"}:
-            info = _lifecycle("stop", project_id, session_ref)
+            info = _lifecycle("stop", project_id, session_ref, settings)
             if info.get("status") != "stopped":
                 raise ValueError("Browser retirement was not confirmed. Check session status.")
-        if argv in (["start"], ["restart"]):
-            info = _lifecycle("start", project_id, session_ref)
+        if argv == ["restart"] or (argv == ["start"] and not running):
+            info = _lifecycle("start", project_id, session_ref, settings)
             if info.get("healthy") is not True:
                 raise ValueError("Browser did not start. Check session status.")
         return json.dumps(
             {key: info.get(key) for key in ("session_ref", "status", "healthy", "repair")}
         )
-    if info.get("status") != "running" or info.get("healthy") is not True:
+    if not running:
         raise ValueError(
             info.get("repair") or "Open the selected session with browser.session.start."
         )
+    import asyncio
+
+    from stackos.browser import ipc
+
     context = info.get("native_cli")
     profile_key = session_ref.split(":")[2]
-    state_file = owner_file(get_settings().data_dir, project_id=project_id, profile_key=profile_key)
+    state_file = owner_file(settings.data_dir, project_id=project_id, profile_key=profile_key)
     owner = ipc.read_owner(state_file)
     if (
         owner is None
@@ -89,12 +108,20 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     session_ref = args[1]
     try:
-        project_id = BrowserRepository.project_id_from_session_ref(session_ref)
-    except (ValidationError, ValueError) as exc:
+        project_id = project_id_from_session_ref(session_ref)
+    except ValueError as exc:
         print(f"{exc}\n{_USAGE}", file=sys.stderr)
         return 2
+    command = args[2:]
+    if not command or command in (["--help"], ["-h"]):
+        from stackos.browser.commands import HELP
+
+        print(HELP)
+        return 0
+    import typer
+
     try:
-        result = _run(project_id, session_ref, args[2:])
+        result = _run(project_id, session_ref, command)
         if result:
             print(result, end="" if result.endswith("\n") else "\n")
     except typer.Exit as exc:

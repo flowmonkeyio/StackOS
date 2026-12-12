@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -73,14 +75,63 @@ def test_help_is_local(selection, capsys):
     execute.assert_not_called()
 
 
-def test_command_pins_one_authorized_instance_and_preserves_argv_cwd(selection, capsys):
+@pytest.mark.parametrize("command", ["--help", "tabs"])
+def test_fresh_browser_process_loads_only_its_client_dependencies(tmp_path, command):
+    """A warm interpreter would hide eager imports on every terminal command."""
+    script = """
+import io, json, sys, urllib.request
+from stackos import browser_cli
+
+ref, verb = sys.argv[1:]
+requests = []
+def respond(request, timeout):
+    requests.append(request.full_url)
+    assert request.get_header("Authorization") == "Bearer local-test"
+    assert request.get_header("X-stackos-client-surface") == "cli"
+    return io.BytesIO(json.dumps({
+        "session_ref": ref, "project_id": 7, "profile_ref": "browser-profile:project-7:_saved",
+        "provider": "playwright", "status": "stopped", "healthy": False,
+    }).encode())
+
+urllib.request.urlopen = respond
+code = browser_cli.main(["--session", ref, verb])
+forbidden = {"stackos.cli", "stackos.db", "stackos.mcp", "sqlmodel", "sqlalchemy", "boto3"}
+if verb == "--help":
+    assert code == 0 and not requests
+    forbidden.update({"typer", "pydantic"})
+else:
+    assert code == 1 and requests == ["http://127.0.0.1:5189/api/v1/operations/browser.session.status/call"]
+assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+"""
+    (tmp_path / "auth.token").write_text("local-test")
+    subprocess.run(
+        [sys.executable, "-B", "-c", script, REF, command],
+        cwd=Path(__file__).resolve().parents[2],
+        env={
+            **os.environ,
+            "STACKOS_STATE_DIR": str(tmp_path),
+            "STACKOS_DATA_DIR": str(tmp_path),
+            "STACKOS_HOST": "127.0.0.1",
+            "STACKOS_PORT": "5189",
+        },
+        check=True,
+    )
+
+
+def test_command_pins_one_authorized_instance_and_preserves_argv_cwd(
+    selection, capsys, tmp_path, monkeypatch
+):
     request, execute, owner = selection
+    settings = Mock(return_value=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(browser_cli, "get_settings", settings)
     argv = ["fill", "@e1", "a b ✓\n--session", "--tab-id", "8"]
     assert browser_cli.main([*PREFIX, *argv]) == 0
     assert capsys.readouterr().out == "line 1\nline 2\n"
+    settings.assert_called_once_with()
     request.assert_called_once_with(
         "POST",
         "/api/v1/operations/browser.session.status/call",
+        settings=settings.return_value,
         body={"arguments": {"project_id": 7, "session_ref": REF, "response_mode": "raw"}},
     )
     execute.assert_awaited_once_with(owner, "execute", timeout=120, argv=argv, cwd=Path.cwd())
@@ -126,7 +177,7 @@ def test_lost_response_is_not_replayed_and_daemon_exit_propagates(selection, cap
     [
         ("status", ["status"]),
         ("stop", ["status", "stop"]),
-        ("start", ["status", "start"]),
+        ("start", ["status"]),
         ("restart", ["status", "stop", "start"]),
     ],
 )
@@ -162,6 +213,24 @@ def test_explicit_lifecycle_uses_authenticated_operations_and_preserves_exact_id
             "response_mode": "raw",
             **selector,
         }
+    execute.assert_not_called()
+
+
+def test_start_reopens_confirmed_stopped_session_and_rejects_unknown_session(selection):
+    request, execute, _ = selection
+    status = request.return_value
+    request.side_effect = [
+        dict(status, status="stopped", healthy=False),
+        {"data": status},
+        typer.Exit(1),
+    ]
+    assert browser_cli.main([*PREFIX, "start"]) == 0
+    assert [call.args[1].split(".")[-1] for call in request.call_args_list] == [
+        "status/call",
+        "start/call",
+    ]
+    assert browser_cli.main([*PREFIX, "start"]) == 1
+    assert request.call_count == 3
     execute.assert_not_called()
 
 
