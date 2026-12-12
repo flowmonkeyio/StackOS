@@ -293,6 +293,9 @@ def _launchd_plist_content(
 
     payload = {
         "Label": _LAUNCHD_LABEL,
+        # Visible Chromium inherits the daemon's scheduling limits. Our HTTP
+        # and Unix socket traffic cannot trigger Adaptive's XPC promotion.
+        "ProcessType": "Interactive",
         "ProgramArguments": daemon_processes._daemon_args(host, port, log_level),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},

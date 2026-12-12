@@ -2345,6 +2345,7 @@ def test_launchd_autostart_install_writes_python_plist(
     assert "installed launchd plist" in message
     plist = sandbox / "Library" / "LaunchAgents" / "com.stackos.daemon.plist"
     content = plist.read_text(encoding="utf-8")
+    assert plistlib.loads(content.encode())["ProcessType"] == "Interactive"
     assert sys.executable in content
     assert "<string>stackos</string>" in content
     assert "<string>serve</string>" in content
@@ -2380,7 +2381,51 @@ def test_packaged_launchd_plist_associates_with_stackos_app(
     )
 
     payload = plistlib.loads(content)
+    assert payload["ProcessType"] == "Interactive"
     assert payload["AssociatedBundleIdentifiers"] == ["io.stackos.desktop"]
+
+
+def test_launchd_autostart_refreshes_legacy_scheduling_once(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        data_dir=sandbox / ".local" / "share" / "stackos",
+        state_dir=sandbox / ".local" / "state" / "stackos",
+    )
+    current = launchd_cli._launchd_plist_content(
+        settings, home=sandbox, host="127.0.0.1", port=5180, log_level="INFO"
+    )
+    # Same executable, paths and settings as an in-place upgrade.
+    legacy = plistlib.loads(current)
+    legacy.pop("ProcessType", None)
+    previous = plistlib.dumps(legacy, sort_keys=False)
+    plist = launchd_cli._launchd_plist_path(sandbox)
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(previous)
+    loaded = True
+    changes: list[str] = []
+
+    def fake_launchctl(args: list[str]) -> tuple[bool, str]:
+        nonlocal loaded
+        if args[0] == "print":
+            return loaded, ""
+        changes.append(args[0])
+        loaded = args[0] == "bootstrap"
+        return True, ""
+
+    monkeypatch.setattr(launchd_cli.shutil, "which", lambda name: "/bin/launchctl")
+    monkeypatch.setattr(launchd_cli, "_launchctl", fake_launchctl)
+
+    for expected in ("installed launchd plist", "launchd plist already current"):
+        ok, message = launchd_cli._install_launchd_autostart(
+            settings, home=sandbox, force=True, host="127.0.0.1", port=5180, log_level="INFO"
+        )
+        assert ok, message
+        assert expected in message
+        assert changes == ["bootout", "bootstrap"]
+        assert plist.with_suffix(".plist.bak").read_bytes() == previous
+        assert plist.read_bytes() == current
 
 
 def test_launchd_autostart_requires_force_for_different_plist(

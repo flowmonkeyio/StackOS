@@ -2,8 +2,9 @@
 
 StackOS runs the official Playwright driver against visible Chromium.
 There is one durable browser profile per project and profile key.
-The session ref selects the work inside that profile. Use the returned
-command prefix in every host, including after a handoff.
+People type, click and scroll directly in the Chromium window. Agents use
+the returned CLI prefix for every page command in every host, including
+after a handoff. The session ref selects the work inside that profile.
 
 ```sh
 stackos.browser --session browser-session:project-1:default:main tabs
@@ -24,6 +25,15 @@ Opening the desktop offline still works. The first page operation requires
 the download to finish. Diagnose failures with `browser.runtime.status`,
 then retry after connectivity returns through Install or Repair, a later
 app launch or the CLI. Never delete a profile to repair the browser.
+
+On macOS the StackOS LaunchAgent uses `ProcessType=Interactive` for the
+daemon and its descendants, including Chromium's renderer and GPU processes.
+This avoids the default launchd limits on CPU and I/O during manual and
+automated use. During [managed upgrade or repair](upgrade.md),
+`stackos install --launchd --force` refreshes an older job. A detached worker
+keeps its original scheduling policy across daemon restarts. Once other users
+are done, close the session normally and reopen it with the same profile and
+session keys to pick up the change.
 
 Existing gstack profiles use the same Chromium user data directory under
 `browser-profiles/playwright-chromium/project-<id>/<profile_key>`.
