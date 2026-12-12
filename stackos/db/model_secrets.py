@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Column, ForeignKey, Index, LargeBinary, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, LargeBinary, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from stackos.db.model_base import _utcnow
@@ -31,7 +31,7 @@ class PayloadSecret(SQLModel, table=True):
     value_type: str = Field(default="string", max_length=40, nullable=False)
     encrypted_payload: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     nonce: bytes = Field(sa_column=Column(LargeBinary(12), nullable=False))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = ["PayloadSecret"]

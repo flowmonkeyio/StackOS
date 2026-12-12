@@ -218,7 +218,7 @@ class ResourceRepository:
         project_id: int,
         plugin_slug: str | None,
         resource_key: str | None,
-    ) -> Select[tuple[ResourceRecord, Resource, Plugin]]:
+    ) -> Select[ResourceRecord, Resource, Plugin]:
         self._sync_catalog()
         filters: list[Any] = [col(ResourceRecord.project_id) == project_id]
         disabled_plugin_ids = self._disabled_plugin_ids(project_id)

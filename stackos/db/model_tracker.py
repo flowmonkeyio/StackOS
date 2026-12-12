@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKey,
     Index,
     Text,
@@ -45,8 +46,8 @@ class ManagedUpgrade(SQLModel, table=True):
     status: str = Field(default="preparing", max_length=40)
     checkpoint_refs_json: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSON))
     postflight_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TaskDeliveryCapacity(SQLModel, table=True):
@@ -91,8 +92,8 @@ class TaskTracker(SQLModel, table=True):
     description: str = Field(default="")
     rev: int = Field(default=0, nullable=False)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TaskTrackerLane(SQLModel, table=True):
@@ -114,8 +115,8 @@ class TaskTrackerLane(SQLModel, table=True):
     key: str = Field(max_length=80)
     label: str = Field(max_length=160)
     position: int = Field(default=0, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TaskTrackerPriority(SQLModel, table=True):
@@ -138,8 +139,8 @@ class TaskTrackerPriority(SQLModel, table=True):
     label: str = Field(max_length=120)
     rank: int = Field(default=100, nullable=False)
     position: int = Field(default=0, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TrackerTask(SQLModel, table=True):
@@ -187,10 +188,10 @@ class TrackerTask(SQLModel, table=True):
     context_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_by: str | None = Field(default=None, max_length=120)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    started_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    started_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 class TrackerTicket(SQLModel, table=True):
@@ -285,11 +286,11 @@ class TrackerTicket(SQLModel, table=True):
     context_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_by: str | None = Field(default=None, max_length=120)
-    claimed_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    started_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
+    claimed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    started_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 class TrackerReceiptProjection(SQLModel, table=True):
@@ -318,8 +319,9 @@ class TrackerReceiptProjection(SQLModel, table=True):
     timing: bool
     current: bool
     position: int
-    launch_at: datetime | None = None  # validated offset-aware source time, stored as UTC
-    finished_at: datetime | None = None
+    # Validate offset-aware source time and store as UTC.
+    launch_at: datetime | None = Field(default=None, sa_type=DateTime)
+    finished_at: datetime | None = Field(default=None, sa_type=DateTime)
     closed: bool = False
     review_outcome: str | None = None
     receipt_json: str = Field(sa_column=Column(Text, nullable=False))
@@ -385,7 +387,7 @@ class TrackerTicketDependency(SQLModel, table=True):
     )
     dependency_type: str = Field(default="blocks", max_length=80)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TrackerTicketReference(SQLModel, table=True):
@@ -421,7 +423,7 @@ class TrackerTicketReference(SQLModel, table=True):
     ref: str = Field(max_length=1000)
     title: str | None = Field(default=None, max_length=300)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TrackerTicketLink(SQLModel, table=True):
@@ -518,7 +520,7 @@ class TrackerTicketLink(SQLModel, table=True):
     )
     title: str | None = Field(default=None, max_length=300)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TrackerRevision(SQLModel, table=True):
@@ -555,7 +557,7 @@ class TrackerRevision(SQLModel, table=True):
     after_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     patch_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 # Fixed paths must compile identically in the index and statistics queries.
@@ -625,7 +627,7 @@ class TrackerTombstone(SQLModel, table=True):
     deleted_by: str | None = Field(default=None, max_length=120)
     reason: str | None = Field(default=None, sa_column=Column(Text))
     snapshot_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    deleted_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    deleted_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

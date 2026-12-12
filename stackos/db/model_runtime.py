@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKey,
     Index,
     Text,
@@ -74,8 +75,8 @@ class AgentRequest(SQLModel, table=True):
     )
     claimed_by: str | None = Field(default=None, max_length=120)
     claim_token_hash: str | None = Field(default=None, max_length=128)
-    claimed_at: datetime | None = Field(default=None)
-    claim_expires_at: datetime | None = Field(default=None)
+    claimed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    claim_expires_at: datetime | None = Field(default=None, sa_type=DateTime)
     run_plan_id: int | None = Field(
         default=None,
         sa_column=Column(
@@ -83,11 +84,11 @@ class AgentRequest(SQLModel, table=True):
             nullable=True,
         ),
     )
-    completed_at: datetime | None = Field(default=None)
-    ignored_at: datetime | None = Field(default=None)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    ignored_at: datetime | None = Field(default=None, sa_type=DateTime)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class WorkspaceBinding(SQLModel, table=True):
@@ -119,9 +120,9 @@ class WorkspaceBinding(SQLModel, table=True):
     last_known_root: str | None = Field(default=None, max_length=1000)
     framework: str | None = Field(default=None, max_length=120)
     content_model_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    last_seen_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    last_seen_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 class AgentSession(SQLModel, table=True):
@@ -155,8 +156,8 @@ class AgentSession(SQLModel, table=True):
     git_remote_url: str | None = Field(default=None, max_length=500)
     thread_id: str | None = Field(default=None, max_length=160)
     client_session_id: str | None = Field(default=None, max_length=160)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    last_seen_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    last_seen_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Run(SQLModel, table=True):
@@ -190,13 +191,13 @@ class Run(SQLModel, table=True):
         ),
     )
     client_session_id: str | None = Field(default=None, max_length=120)
-    started_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    ended_at: datetime | None = Field(default=None)
+    started_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    ended_at: datetime | None = Field(default=None, sa_type=DateTime)
     status: RunStatus = Field(sa_column=_enum_column(RunStatus))
     error: str | None = Field(default=None)
-    heartbeat_at: datetime | None = Field(default=None)
+    heartbeat_at: datetime | None = Field(default=None, sa_type=DateTime)
     last_step: str | None = Field(default=None, max_length=120)
-    last_step_at: datetime | None = Field(default=None)
+    last_step_at: datetime | None = Field(default=None, sa_type=DateTime)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
 
 
@@ -224,8 +225,8 @@ class WorkItemOwnership(SQLModel, table=True):
     continuity_json: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
     quiescence_ref: str | None = Field(default=None, max_length=1000)
     quiescence_revision: int | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class RunStep(SQLModel, table=True):
@@ -247,8 +248,8 @@ class RunStep(SQLModel, table=True):
     )
     step_index: int = Field(nullable=False)
     skill_name: str = Field(max_length=120)
-    started_at: datetime | None = Field(default=None)
-    ended_at: datetime | None = Field(default=None)
+    started_at: datetime | None = Field(default=None, sa_type=DateTime)
+    ended_at: datetime | None = Field(default=None, sa_type=DateTime)
     status: RunStepStatus = Field(sa_column=_enum_column(RunStepStatus))
     input_snapshot_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     output_snapshot_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
@@ -312,7 +313,7 @@ class IdempotencyKey(SQLModel, table=True):
         ),
     )
     response_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ScheduledJob(SQLModel, table=True):
@@ -343,8 +344,8 @@ class ScheduledJob(SQLModel, table=True):
         default=None,
         sa_column=Column(ForeignKey("agent_requests.id", ondelete="SET NULL"), nullable=True),
     )
-    next_run_at: datetime | None = Field(default=None)
-    last_run_at: datetime | None = Field(default=None)
+    next_run_at: datetime | None = Field(default=None, sa_type=DateTime)
+    last_run_at: datetime | None = Field(default=None, sa_type=DateTime)
     last_run_status: str | None = Field(default=None, max_length=32)
     enabled: bool = Field(default=False)
 

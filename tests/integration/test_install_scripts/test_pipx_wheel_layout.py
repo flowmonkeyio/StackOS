@@ -279,44 +279,46 @@ def test_wheel_no_duplicate_entries(built_wheel: Path) -> None:
     assert len(names) == len(set(names)), "wheel contains duplicate zip entries"
 
 
-def test_wheel_bounds_supported_mcp_major(built_wheel: Path) -> None:
-    """Wheel installs must not resolve against an untested MCP major."""
+@pytest.fixture(scope="module")
+def wheel_requirements(built_wheel: Path) -> list[Requirement]:
     with zipfile.ZipFile(built_wheel) as wheel:
         metadata_name = next(
             name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")
         )
         metadata = Parser().parsestr(wheel.read(metadata_name).decode("utf-8"))
+    return [Requirement(value) for value in metadata.get_all("Requires-Dist", [])]
 
-    mcp_requirements = [
-        requirement
-        for requirement in metadata.get_all("Requires-Dist", [])
-        if requirement.split(";", 1)[0].strip().startswith("mcp")
-    ]
-    assert mcp_requirements == ["mcp<3,>=2.0"]
+
+def test_wheel_declares_runtime_imports_without_unused_sdks(
+    wheel_requirements: list[Requirement],
+) -> None:
+    runtime = {canonicalize_name(req.name): req for req in wheel_requirements}
+    assert {"pydantic", "starlette", "sqlalchemy", "websockets"} <= runtime.keys()
+    assert not runtime["fastapi"].extras
+    assert runtime["uvicorn"].extras == {"standard"}
+    assert {"anthropic", "opentelemetry-exporter-otlp-proto-http"}.isdisjoint(runtime)
+
+
+def test_wheel_bounds_supported_mcp_major(wheel_requirements: list[Requirement]) -> None:
+    """Wheel installs must not resolve against an untested MCP major."""
+    mcp = [req for req in wheel_requirements if canonicalize_name(req.name) == "mcp"]
+    assert mcp == [Requirement("mcp>=2.3.0,<3")]
 
 
 @pytest.mark.parametrize(
     ("package", "supported", "migration"),
     [
-        ("anthropic", "0.100.0", "0.101.0"),
-        ("cryptography", "48.0.1", "49.0.0"),
-        ("sqlmodel", "0.0.44", "0.0.45"),
+        ("apscheduler", "3.11.3", "4.0.0"),
+        ("cryptography", "51.0.1", "52.0.0"),
+        ("httpx", "0.28.1", "0.29.0"),
+        ("sqlmodel", "0.0.50", "0.0.51"),
     ],
 )
-def test_wheel_excludes_deferred_dependency_migrations(
-    built_wheel: Path, package: str, supported: str, migration: str
+def test_wheel_bounds_reviewed_dependency_branches(
+    wheel_requirements: list[Requirement], package: str, supported: str, migration: str
 ) -> None:
     """Pipx installs have no uv.lock, so the wheel must preserve reviewed branches."""
-    with zipfile.ZipFile(built_wheel) as wheel:
-        metadata_name = next(
-            name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")
-        )
-        metadata = Parser().parsestr(wheel.read(metadata_name).decode("utf-8"))
-    requirements = [
-        requirement
-        for value in metadata.get_all("Requires-Dist", [])
-        if canonicalize_name((requirement := Requirement(value)).name) == package
-    ]
+    requirements = [req for req in wheel_requirements if canonicalize_name(req.name) == package]
     assert len(requirements) == 1
     assert supported in requirements[0].specifier
     assert migration not in requirements[0].specifier
@@ -332,8 +334,8 @@ def test_graphql_dev_requirement_stays_on_reviewed_api_branch() -> None:
         if canonicalize_name((requirement := Requirement(value)).name) == "graphql-core"
     ]
     assert len(requirements) == 1
-    assert "3.2.13" in requirements[0].specifier
-    assert "3.3.0" not in requirements[0].specifier
+    assert "3.3.2" in requirements[0].specifier
+    assert "3.4.0" not in requirements[0].specifier
 
 
 def test_wheel_keeps_s3_host_assets_and_uses_separate_connector_package(

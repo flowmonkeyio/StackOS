@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Column, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
@@ -66,13 +66,13 @@ class DurableActionJob(SQLModel, table=True):
         default=DurableActionJobStatus.SCHEDULED,
         sa_column=_enum_column(DurableActionJobStatus),
     )
-    due_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    expires_at: datetime | None = Field(default=None)
-    paused_at: datetime | None = Field(default=None)
-    cancelled_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    due_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    expires_at: datetime | None = Field(default=None, sa_type=DateTime)
+    paused_at: datetime | None = Field(default=None, sa_type=DateTime)
+    cancelled_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class DurableActionItem(SQLModel, table=True):
@@ -101,16 +101,16 @@ class DurableActionItem(SQLModel, table=True):
         default=DurableActionItemStatus.PENDING,
         sa_column=_enum_column(DurableActionItemStatus),
     )
-    next_eligible_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    next_eligible_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
     lease_ref: str | None = Field(default=None, max_length=120)
-    lease_expires_at: datetime | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(default=None, sa_type=DateTime)
     attempt_count: int = Field(default=0, nullable=False)
-    first_attempted_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
+    first_attempted_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
     result_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     error: str | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class DurableActionAttempt(SQLModel, table=True):
@@ -140,8 +140,8 @@ class DurableActionAttempt(SQLModel, table=True):
     progress_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     receipt_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     error: str | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    completed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 class ActionDeliveryAdmission(SQLModel, table=True):
@@ -158,12 +158,12 @@ class ActionDeliveryAdmission(SQLModel, table=True):
         sa_column=Column(ForeignKey("credentials.id", ondelete="RESTRICT"), nullable=False)
     )
     scope_key: str = Field(max_length=400)
-    next_eligible_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    next_eligible_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
     lease_ref: str | None = Field(default=None, max_length=120)
-    lease_expires_at: datetime | None = Field(default=None)
-    quiesced_at: datetime | None = Field(default=None)
+    lease_expires_at: datetime | None = Field(default=None, sa_type=DateTime)
+    quiesced_at: datetime | None = Field(default=None, sa_type=DateTime)
     quiesce_reason: str | None = Field(default=None, max_length=300)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class DurableActionArtifact(SQLModel, table=True):
@@ -184,7 +184,7 @@ class DurableActionArtifact(SQLModel, table=True):
     )
     artifact_uri: str = Field(max_length=2048)
     content_sha256: str = Field(max_length=64)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

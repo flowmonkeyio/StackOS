@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Column,
+    DateTime,
     ForeignKey,
     Index,
     UniqueConstraint,
@@ -47,8 +48,8 @@ class Resource(SQLModel, table=True):
     )
     ui_schema_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ResourceRecord(SQLModel, table=True):
@@ -83,8 +84,8 @@ class ResourceRecord(SQLModel, table=True):
     title: str | None = Field(default=None, max_length=300)
     data_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     provenance_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Artifact(SQLModel, table=True):
@@ -137,8 +138,8 @@ class Artifact(SQLModel, table=True):
     provenance_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     # Internal producer custody, deliberately absent from artifact tool inputs/outputs.
     managed_file_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ProjectEvent(SQLModel, table=True):
@@ -172,8 +173,8 @@ class ProjectEvent(SQLModel, table=True):
     summary: str | None = Field(default=None)
     tags_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    occurred_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    occurred_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

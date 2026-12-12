@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Column, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-
-def _utcnow() -> datetime:
-    return datetime.now(UTC)
+from stackos.db.model_base import _utcnow
 
 
 class ExecutionContext(SQLModel, table=True):
@@ -55,8 +53,8 @@ class ExecutionContext(SQLModel, table=True):
     status: str = Field(default="active", max_length=40)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_by: str | None = Field(default=None, max_length=120)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ExecutionContextLink(SQLModel, table=True):
@@ -93,7 +91,7 @@ class ExecutionContextLink(SQLModel, table=True):
     link_ref: str = Field(max_length=240)
     role: str = Field(default="default", max_length=80)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ExecutionContextArtifact(SQLModel, table=True):
@@ -142,7 +140,7 @@ class ExecutionContextArtifact(SQLModel, table=True):
     action_ref: str | None = Field(default=None, max_length=240)
     input_hash: str | None = Field(default=None, max_length=120)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

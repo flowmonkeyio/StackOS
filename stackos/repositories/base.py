@@ -177,7 +177,7 @@ def _normalise_limit(limit: int | None) -> int:
 
 def cursor_paginate(
     session: Session,
-    statement: Select[Any],
+    statement: Select[*tuple[Any, ...]],
     *,
     id_col: Any,
     limit: int | None,
@@ -229,7 +229,7 @@ def cursor_paginate(
 
 def cursor_paginate_desc(
     session: Session,
-    statement: Select[Any],
+    statement: Select[*tuple[Any, ...]],
     *,
     id_col: Any,
     limit: int | None,

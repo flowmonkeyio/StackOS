@@ -40,9 +40,10 @@ def _enum_column(
 def _utcnow() -> datetime:
     """Naive UTC default for ``created_at`` / ``updated_at`` columns.
 
-    SQLite stores datetimes as ISO-8601 text; we keep the value naive but
-    explicitly UTC for consistency. Tests rely on a callable default so
-    rows inserted in the same transaction do not share a frozen timestamp.
+    SQLite stores UTC timestamps without an offset. Use sa_type=DateTime
+    on these columns to preserve that convention across SQLModel versions,
+    including the previous environment used by prepare-upgrade. The callable
+    default gives each row in a transaction its own timestamp.
     """
     return datetime.now(tz=UTC).replace(tzinfo=None)
 

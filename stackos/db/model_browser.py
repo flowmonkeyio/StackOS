@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Column, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
@@ -39,8 +39,8 @@ class BrowserProfile(SQLModel, table=True):
     allowed_origins_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     launch_options_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class BrowserSession(SQLModel, table=True):
@@ -67,9 +67,9 @@ class BrowserSession(SQLModel, table=True):
     page_refs_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     current_url: str | None = Field(default=None, max_length=2048)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    started_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    ended_at: datetime | None = Field(default=None)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    started_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    ended_at: datetime | None = Field(default=None, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class BrowserActionReceipt(SQLModel, table=True):
@@ -110,8 +110,8 @@ class BrowserActionReceipt(SQLModel, table=True):
     input_summary_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     result_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     error: str | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    completed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 __all__ = ["BrowserActionReceipt", "BrowserProfile", "BrowserSession"]

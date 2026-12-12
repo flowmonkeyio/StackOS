@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Column,
+    DateTime,
     ForeignKey,
     Index,
     UniqueConstraint,
@@ -66,8 +67,8 @@ class WorkflowTemplate(SQLModel, table=True):
     origin_path: str | None = Field(default=None, max_length=1000)
     status: str = Field(default="active", max_length=40)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class WorkflowTemplateVersion(SQLModel, table=True):
@@ -95,7 +96,7 @@ class WorkflowTemplateVersion(SQLModel, table=True):
     spec_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     checksum: str = Field(max_length=64)
     created_by: str | None = Field(default=None, max_length=200)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ProjectWorkflowTemplate(SQLModel, table=True):
@@ -134,8 +135,8 @@ class ProjectWorkflowTemplate(SQLModel, table=True):
     )
     enabled: bool = Field(default=True)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class WorkflowTemplateExtension(SQLModel, table=True):
@@ -175,8 +176,8 @@ class WorkflowTemplateExtension(SQLModel, table=True):
     template_overrides_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     metadata_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     created_by: str | None = Field(default=None, max_length=200)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class RunPlan(SQLModel, table=True):
@@ -248,10 +249,10 @@ class RunPlan(SQLModel, table=True):
     output_contract_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_by: str | None = Field(default=None, max_length=120)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    started_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    started_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 class RunPlanStep(SQLModel, table=True):
@@ -297,11 +298,11 @@ class RunPlanStep(SQLModel, table=True):
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     error: str | None = Field(default=None)
     claimed_by: str | None = Field(default=None, max_length=120)
-    claimed_at: datetime | None = Field(default=None)
-    started_at: datetime | None = Field(default=None)
-    completed_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    claimed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    started_at: datetime | None = Field(default=None, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ApprovalRequest(SQLModel, table=True):
@@ -343,12 +344,12 @@ class ApprovalRequest(SQLModel, table=True):
     status: ApprovalRequestStatus = Field(sa_column=_enum_column(ApprovalRequestStatus))
     requested_by: str | None = Field(default=None, max_length=120)
     decided_by: str | None = Field(default=None, max_length=120)
-    requested_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    decided_at: datetime | None = Field(default=None)
+    requested_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    decided_at: datetime | None = Field(default=None, sa_type=DateTime)
     decision_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

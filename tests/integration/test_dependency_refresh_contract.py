@@ -83,7 +83,7 @@ def unexpected(*args, **kwargs):
     attempts.append("outbound/exporter")
     raise AssertionError("default StackOS startup must not export telemetry")
 
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 

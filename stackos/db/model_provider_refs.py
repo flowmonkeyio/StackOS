@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Column, ForeignKey, Index, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.types import JSON
 from sqlmodel import Field, SQLModel
 
@@ -56,9 +56,9 @@ class ProviderObjectReference(SQLModel, table=True):
     safe_ref: str = Field(max_length=120)
     display_name: str | None = Field(default=None, max_length=500)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    stale_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    stale_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = ["ProviderObjectReference"]

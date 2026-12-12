@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, Text
+from sqlalchemy import JSON, Column, DateTime, Text
 from sqlmodel import Field, SQLModel
 
 from stackos.db.model_base import _utcnow
@@ -19,8 +19,8 @@ class Pattern(SQLModel, table=True):
     body: str = Field(sa_column=Column(Text, nullable=False))
     tags_json: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     revision: int = Field(default=1)
-    created_at: datetime = Field(default_factory=_utcnow)
-    updated_at: datetime = Field(default_factory=_utcnow)
+    created_at: datetime = Field(default_factory=_utcnow, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, sa_type=DateTime)
     bundled_id: str | None = Field(default=None, max_length=120, unique=True)
     bundled_version: str | None = Field(default=None, max_length=120)
     bundled_base_hash: str | None = Field(default=None, max_length=64)

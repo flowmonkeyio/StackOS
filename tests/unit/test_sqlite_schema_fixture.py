@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
+from sqlalchemy import literal, literal_column
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
 
@@ -46,6 +49,22 @@ def engines():
 
 def _project(slug: str) -> Project:
     return Project(slug=slug, name=slug, domain="example.test", locale="en")
+
+
+def test_sqlite_datetime_columns_read_and_bind_naive_utc(engines):
+    """Exercise each mapped type with existing SQLite text and a new query parameter."""
+    timestamp = datetime(2026, 5, 4, 3, 2, 1, 123456)
+    engine = engines()
+    with engine.connect() as connection:
+        for table in SQLModel.metadata.tables.values():
+            for column in table.columns:
+                if column.type.compile(dialect=engine.dialect) != "DATETIME":
+                    continue
+                stored = literal_column("'2026-05-04 03:02:01.123456'", type_=column.type)
+                restored = connection.scalar(select(stored))
+                assert restored == timestamp, column
+                bound = connection.scalar(select(literal(timestamp, type_=column.type)))
+                assert bound == timestamp, column
 
 
 def test_clone_has_the_complete_metadata_schema_and_connection_pragmas(engines):

@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Column,
+    DateTime,
     ForeignKey,
     Index,
     UniqueConstraint,
@@ -41,8 +42,8 @@ class Project(SQLModel, table=True):
     is_active: bool = Field(default=False)
     cleanup_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     schedule_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    setup_reminder_dismissed_at: datetime | None = None
-    update_reminder_dismissed_at: datetime | None = None
+    setup_reminder_dismissed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    update_reminder_dismissed_at: datetime | None = Field(default=None, sa_type=DateTime)
     # Optional reverse link: bindings still own their project; exclude this edge
     # from metadata's creation order to avoid a cyclic table-sort dependency.
     primary_workspace_binding_id: int | None = Field(
@@ -52,8 +53,8 @@ class Project(SQLModel, table=True):
             nullable=True,
         ),
     )
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ProjectSetupReceipt(SQLModel, table=True):
@@ -70,7 +71,7 @@ class ProjectSetupReceipt(SQLModel, table=True):
     revision: int = Field(default=0)
     successful_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     latest_result_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Plugin(SQLModel, table=True):
@@ -90,8 +91,8 @@ class Plugin(SQLModel, table=True):
     description: str = Field(default="")
     source: PluginSource = Field(sa_column=_enum_column(PluginSource))
     manifest_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ProjectPlugin(SQLModel, table=True):
@@ -118,10 +119,10 @@ class ProjectPlugin(SQLModel, table=True):
     )
     enabled: bool = Field(default=True)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    enabled_at: datetime | None = Field(default_factory=_utcnow)
-    disabled_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    enabled_at: datetime | None = Field(default_factory=_utcnow, sa_type=DateTime)
+    disabled_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Capability(SQLModel, table=True):
@@ -145,8 +146,8 @@ class Capability(SQLModel, table=True):
     description: str = Field(default="")
     kind: str = Field(default="domain", max_length=80)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Provider(SQLModel, table=True):
@@ -170,8 +171,8 @@ class Provider(SQLModel, table=True):
     description: str = Field(default="")
     auth_type: str = Field(default="none", max_length=80)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Action(SQLModel, table=True):
@@ -210,8 +211,8 @@ class Action(SQLModel, table=True):
     input_schema_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     output_schema_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ActionVersion(SQLModel, table=True):
@@ -232,7 +233,7 @@ class ActionVersion(SQLModel, table=True):
     )
     version: str = Field(max_length=40)
     manifest_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ActionCall(SQLModel, table=True):
@@ -310,8 +311,8 @@ class ActionCall(SQLModel, table=True):
     cost_cents: int = Field(default=0)
     duration_ms: int | None = Field(default=None)
     error: str | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    completed_at: datetime | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime)
 
 
 __all__ = [

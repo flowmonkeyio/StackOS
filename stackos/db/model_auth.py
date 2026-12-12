@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Column,
+    DateTime,
     ForeignKey,
     Index,
     LargeBinary,
@@ -42,8 +43,8 @@ class AuthProvider(SQLModel, table=True):
     auth_type: str = Field(default="none", max_length=80)
     scopes_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Credential(SQLModel, table=True):
@@ -86,12 +87,12 @@ class Credential(SQLModel, table=True):
     auth_type: str = Field(default="none", max_length=80)
     auth_method_key: str = Field(default="default", max_length=160)
     status: str = Field(default="connected", max_length=40)
-    expires_at: datetime | None = Field(default=None)
-    last_tested_at: datetime | None = Field(default=None)
-    revoked_at: datetime | None = Field(default=None)
+    expires_at: datetime | None = Field(default=None, sa_type=DateTime)
+    last_tested_at: datetime | None = Field(default=None, sa_type=DateTime)
+    revoked_at: datetime | None = Field(default=None, sa_type=DateTime)
     config_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ProjectCredential(SQLModel, table=True):
@@ -121,7 +122,7 @@ class ProjectCredential(SQLModel, table=True):
             nullable=False,
         )
     )
-    attached_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    attached_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
     attached_by: str | None = Field(default=None, max_length=120)
 
 
@@ -142,7 +143,7 @@ class CredentialScope(SQLModel, table=True):
         )
     )
     scope: str = Field(max_length=200)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class CredentialAccount(SQLModel, table=True):
@@ -164,8 +165,8 @@ class CredentialAccount(SQLModel, table=True):
     provider_account_id: str | None = Field(default=None, max_length=300)
     display_name: str | None = Field(default=None, max_length=300)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class OAuthState(SQLModel, table=True):
@@ -207,9 +208,9 @@ class OAuthState(SQLModel, table=True):
     )
     state: str = Field(max_length=200)
     redirect_uri: str | None = Field(default=None, max_length=2048)
-    expires_at: datetime | None = Field(default=None)
-    consumed_at: datetime | None = Field(default=None)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    expires_at: datetime | None = Field(default=None, sa_type=DateTime)
+    consumed_at: datetime | None = Field(default=None, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class CredentialUsageEvent(SQLModel, table=True):
@@ -234,7 +235,7 @@ class CredentialUsageEvent(SQLModel, table=True):
     operation: str = Field(max_length=120)
     status: str = Field(max_length=40)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class CredentialRefreshEvent(SQLModel, table=True):
@@ -258,7 +259,7 @@ class CredentialRefreshEvent(SQLModel, table=True):
     provider_key: str = Field(max_length=160)
     status: str = Field(max_length=40)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class IntegrationCredential(SQLModel, table=True):
@@ -274,8 +275,8 @@ class IntegrationCredential(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     encrypted_payload: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     nonce: bytes = Field(sa_column=Column(LargeBinary(12), nullable=False))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class TelegramApplication(SQLModel, table=True):
@@ -286,8 +287,8 @@ class TelegramApplication(SQLModel, table=True):
     id: int = Field(default=1, primary_key=True)
     encrypted_payload: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     nonce: bytes = Field(sa_column=Column(LargeBinary(12), nullable=False))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class IntegrationBudget(SQLModel, table=True):
@@ -315,9 +316,9 @@ class IntegrationBudget(SQLModel, table=True):
     current_month_spend: float = Field(default=0.0)
     current_month_calls: int = Field(default=0)
     qps: float = Field(default=1.0)
-    last_reset: datetime = Field(default_factory=_utcnow, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    last_reset: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [

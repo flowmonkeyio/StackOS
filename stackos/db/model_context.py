@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy import (
     Column,
+    DateTime,
     ForeignKey,
     Index,
     UniqueConstraint,
@@ -43,8 +44,8 @@ class ContextIndexEntry(SQLModel, table=True):
     status: str | None = Field(default=None, max_length=80)
     tags_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    occurred_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    occurred_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ContextSnapshot(SQLModel, table=True):
@@ -78,7 +79,7 @@ class ContextSnapshot(SQLModel, table=True):
     )
     summary_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Learning(SQLModel, table=True):
@@ -121,8 +122,8 @@ class Learning(SQLModel, table=True):
     applies_to_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     evidence_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Experiment(SQLModel, table=True):
@@ -152,8 +153,8 @@ class Experiment(SQLModel, table=True):
     metric_targets_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     decision_policy_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    updated_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ExperimentVariant(SQLModel, table=True):
@@ -176,7 +177,7 @@ class ExperimentVariant(SQLModel, table=True):
     name: str | None = Field(default=None, max_length=300)
     resources_json: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class ExperimentObservation(SQLModel, table=True):
@@ -212,8 +213,8 @@ class ExperimentObservation(SQLModel, table=True):
     metrics_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     summary: str | None = Field(default=None)
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    observed_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    observed_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class Decision(SQLModel, table=True):
@@ -254,7 +255,7 @@ class Decision(SQLModel, table=True):
     tags_json: list[str] | None = Field(default=None, sa_column=Column(JSON))
     evidence_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 class MetricSnapshot(SQLModel, table=True):
@@ -279,8 +280,8 @@ class MetricSnapshot(SQLModel, table=True):
     metric_value: float | None = Field(default=None)
     dimensions_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     metadata_json: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
-    captured_at: datetime = Field(default_factory=_utcnow, nullable=False)
-    created_at: datetime = Field(default_factory=_utcnow, nullable=False)
+    captured_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
+    created_at: datetime = Field(default_factory=_utcnow, nullable=False, sa_type=DateTime)
 
 
 __all__ = [
