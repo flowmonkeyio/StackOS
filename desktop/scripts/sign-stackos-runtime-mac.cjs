@@ -91,17 +91,24 @@ function walkFiles(root) {
 }
 
 function bundledMachOFiles(stackosRoot) {
-  const files = walkFiles(stackosRoot);
-  const binaries = [];
-  for (let index = 0; index < files.length; index += 100) {
-    const batch = files.slice(index, index + 100);
-    const kinds = runCapture("file", ["-b", ...batch]).trimEnd().split("\n");
-    if (kinds.length !== batch.length || !kinds[0]) {
-      throw new Error("Unable to identify all native runtime files");
+  // file(1) emits multiple lines per universal binary, even for one slice.
+  // Check magic first to avoid spawning a process for each Python source file.
+  const magic = new Set([
+    0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe,
+    0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca
+  ]);
+  const header = Buffer.alloc(4);
+  return walkFiles(stackosRoot).filter(filePath => {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      if (fs.readSync(fd, header, 0, 4, 0) !== 4 || !magic.has(header.readUInt32BE())) return false;
+    } finally {
+      fs.closeSync(fd);
     }
-    binaries.push(...batch.filter((_, i) => kinds[i].includes("Mach-O")));
-  }
-  return binaries.sort((a, b) => b.length - a.length);
+    const kind = runCapture("file", ["-b", filePath]);
+    if (!kind) throw new Error(`Cannot identify native file ${filePath}`);
+    return kind.includes("Mach-O");
+  }).sort((a, b) => b.length - a.length);
 }
 
 function verifyMacFloor(binary, minimum, inspect = runCapture) {
