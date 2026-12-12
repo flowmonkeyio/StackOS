@@ -390,9 +390,9 @@ discovery task. Generated workflow step mirrors retain their phase gates.
 The workflow owns phase order and gates; the
 `stackos.sdlc.delivery-orchestrator` skill preset owns scheduling, model choice,
 recovery and acceptance. Specialist presets own bounded task behavior. The
-main agent reads their complete applicable contracts before execution. Compact
-preset resolution is useful for routing and may truncate adaptation text;
-request targeted raw resolution or description when it omits instructions.
+main agent reads their complete applicable contracts before execution. Use
+[`include_contracts=true`](operations.md#reading-a-workflows-role-contracts)
+for the team, or a targeted raw description for one missing contract.
 The resulting assignment can still be bounded and reference only relevant
 context. The
 main agent stays in the existing thread with its current model/settings and

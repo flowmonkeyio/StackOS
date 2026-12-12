@@ -225,7 +225,7 @@ its operation ID is preserved, including across restart.
 
 ## Project setup receipts and reminders
 
-`projectSetup.get({"project_id": 1})` reads shared setup status without launching
+`projectSetup.get` reads shared setup status without launching
 an agent or changing completion. Optional `workflow_key` selects detail while
 project counts remain aggregate. The bound MCP bridge injects and fences project
 scope. Directoryless projects return `ineligible` with no update count; a selected
@@ -247,6 +247,33 @@ partial-change flags, attempt/result refs and `detail_ref` for full evidence. Ra
 includes receipt-owned source snapshots, role/obligation mappings, checked readiness,
 activation status and the latest partial result. Source identity never proves
 installed activation. Missing source evidence remains diagnostic uncertainty.
+
+### Reading setup evidence on a bounded connection
+
+On a bound bridge, call `projectSetup.get` with
+`{"workflow_key":"engineering.tracked-delivery","response_mode":"compact"}`.
+In a global session include the selected project ID in every call. Use the
+workflow's source identities to compare versions and digests. An oversized
+index supplies `available_sources_recovery`. Omit `summary_only` for evidence.
+When `current_attempt_truncated` is true, use the retained attempt identity
+for status and the workflow's own receipts for evidence of applied changes.
+
+| Add `detail_field` | Without `source_ref` | With the exact `source_ref` from that index |
+| --- | --- | --- |
+| `available_sources` | Current source identities | One current source including content |
+| `successful` | Last successful receipt, with source identities | One retained source from that success |
+| `latest_result` | Most recent result, including partial work | One source retained by that result, if available |
+
+Read only the changed sources and relevant receipts. Keep a partial update
+separate from the previous success. For a detail response, append the UTF-8
+bytes of each decoded `content_part` at `offset_bytes`. While `has_more` is
+true, pass `next_arguments` to the same operation. It pins the snapshot,
+digest and next byte offset. Check `total_bytes` and `sha256` on the joined
+bytes before parsing the JSON. A changed selection or digest invalidates
+the partial value. Refresh the scoped index and restart that read. Never
+combine pages across revisions or assume missing verification means success.
+
+### Setup reminders
 
 `projectSetup.setReminders` is a browser-safe local-admin REST/CLI operation,
 unavailable over agent MCP. For example:
@@ -936,9 +963,11 @@ returned payload.
 - `ack`: minimal success envelope for safe internal writes only.
 
 `workflowTemplate.list` includes up to 64 summaries and reports truncation.
-Use compact `workflowTemplate.describe` for selection. For setup, planning or
-execution request `response_mode=raw` directly with the same project, source
-and template key. The compact preview omits step instructions and output
+Narrow the list by name and description. For a decision between similar jobs,
+inspect `spec.experience.outcome`, `spec.when_to_use` and `spec.when_not_to_use`
+with `workflowTemplate.describe` and `response_mode=raw`. Reuse that effective
+contract for setup, planning and execution while the project, source, key and
+revision remain current. The compact preview omits step instructions and output
 schemas. A claimed step has its own executable contract. Follow any recovery
 hint on that step before acting on missing instructions or handoffs.
 
@@ -950,7 +979,20 @@ same adaptation projection as workflow preset resolution. The top-level
 references (`ref`, `purpose`, `required`, and conditional `when`), alongside the
 preset's source/version identity. Read the same operation with
 `response_mode="raw"` for the complete contract when compact text or lists are
-truncated. References provide guidance; they grant no execution authority.
+truncated. References provide guidance only.
+
+### Reading a workflow's role contracts
+
+When the whole team is needed, call `agentPreset.resolveForWorkflow` once
+with `{"workflow_key":"engineering.tracked-delivery","include_contracts":true}`.
+This explicit request returns complete resolved agent and main-skill contracts
+even in compact mode. Join each row's `project_adaptation_ref` to
+`project_adaptations` in that same response. Equal adaptations appear once.
+Check both unresolved lists before dispatch. For a single role or a packet
+that still exceeds the transport limit, omit `include_contracts` and use
+compact `preset_recovery` to describe only the missing roles in raw mode.
+
+### Errors and write receipts
 
 Errors are never compacted. Validation failures, grant denials, auth/setup
 diagnostics, and provider partial failures keep structured repair context so an

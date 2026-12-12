@@ -7446,8 +7446,92 @@ export interface components {
              */
             run_token: string | null;
         };
+        /** ProjectSetupDetailOut */
+        ProjectSetupDetailOut: {
+            /** Content Part */
+            content_part: string;
+            /**
+             * Content Type
+             * @default application/json
+             * @constant
+             */
+            content_type: "application/json";
+            /**
+             * Encoding
+             * @default utf-8
+             * @constant
+             */
+            encoding: "utf-8";
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: ProjectSetupDetailOutField;
+            /** Has More */
+            has_more: boolean;
+            /**
+             * Kind
+             * @default project_setup_detail
+             * @constant
+             */
+            kind: "project_setup_detail";
+            /** Next Arguments */
+            next_arguments: {
+                [key: string]: unknown;
+            } | null;
+            /** Next Offset Bytes */
+            next_offset_bytes: number | null;
+            /** Offset Bytes */
+            offset_bytes: number;
+            /** Project Id */
+            project_id: number;
+            /** Read Revision */
+            read_revision: number;
+            /** Receipt Id */
+            receipt_id: number | null;
+            /** Returned Bytes */
+            returned_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** Snapshot */
+            snapshot: string;
+            /** Source Ref */
+            source_ref: string | null;
+            /** Total Bytes */
+            total_bytes: number;
+            /** Value Complete */
+            value_complete: boolean;
+            /** Workflow Key */
+            workflow_key: string;
+        };
         /** ProjectSetupGetInput */
         ProjectSetupGetInput: {
+            /**
+             * Detail Field
+             * @description With workflow_key, page current identities or a retained receipt. Add source_ref for one full source in that field. Follow next_arguments exactly.
+             * @default null
+             */
+            detail_field: ProjectSetupGetInputDetail_fieldAnyOf0 | null;
+            /**
+             * Detail Max Bytes
+             * @default 65536
+             */
+            detail_max_bytes: number;
+            /**
+             * Detail Offset Bytes
+             * @default 0
+             */
+            detail_offset_bytes: number;
+            /**
+             * Detail Sha256
+             * @default null
+             */
+            detail_sha256: string | null;
+            /**
+             * Detail Snapshot
+             * @default null
+             */
+            detail_snapshot: string | null;
             /**
              * Expected Etag
              * @default null
@@ -7477,6 +7561,11 @@ export interface components {
              * @default null
              */
             run_token: string | null;
+            /**
+             * Source Ref
+             * @default null
+             */
+            source_ref: string | null;
             /**
              * Summary Only
              * @description Keep every workflow's canonical status and diagnostics without constructing source snapshots or historical result output. Full detail remains the default.
@@ -9052,7 +9141,10 @@ export interface components {
         SetupRoleProposal: {
             /** @default null */
             execution_requirements: components["schemas"]["AgentExecutionRequirements"] | null;
-            /** Expected Digest */
+            /**
+             * Expected Digest
+             * @description For source_ref use the inspected source digest. For inline instructions use hashlib.sha256(json.dumps(instructions, ensure_ascii=True).encode('utf-8')).hexdigest(), including JSON quotes and escapes. Preserve whitespace and line endings. For Review: résumé followed by LF, hash the bytes of "Review: r\u00e9sum\u00e9\n" to get 9d24261ac9f667db1ee42d25d0f6edb07d37508a647947e9db8025685212f097.
+             */
             expected_digest: string;
             /** Host Key */
             host_key: string;
@@ -11738,6 +11830,8 @@ export interface components {
             version: string;
             /** Version Id */
             version_id?: number | null;
+            /** Warnings */
+            warnings?: string[];
         };
         /** WriteEnvelope[AccountView] */
         WriteEnvelope_AccountView_: {
@@ -12519,6 +12613,7 @@ export type SchemaProjectPluginOut = components['schemas']['ProjectPluginOut'];
 export type SchemaProjectSetupAnswerInput = components['schemas']['ProjectSetupAnswerInput'];
 export type SchemaProjectSetupCancelInput = components['schemas']['ProjectSetupCancelInput'];
 export type SchemaProjectSetupContinueInput = components['schemas']['ProjectSetupContinueInput'];
+export type SchemaProjectSetupDetailOut = components['schemas']['ProjectSetupDetailOut'];
 export type SchemaProjectSetupGetInput = components['schemas']['ProjectSetupGetInput'];
 export type SchemaProjectSetupOut = components['schemas']['ProjectSetupOut'];
 export type SchemaProjectSetupRemindersInput = components['schemas']['ProjectSetupRemindersInput'];
@@ -16340,6 +16435,16 @@ export enum ProjectSetupContinueInputResponse_mode {
     raw = "raw",
     standard = "standard",
     verbose = "verbose"
+}
+export enum ProjectSetupDetailOutField {
+    available_sources = "available_sources",
+    successful = "successful",
+    latest_result = "latest_result"
+}
+export enum ProjectSetupGetInputDetail_fieldAnyOf0 {
+    available_sources = "available_sources",
+    successful = "successful",
+    latest_result = "latest_result"
 }
 export enum ProjectSetupGetInputResponse_mode {
     compact = "compact",

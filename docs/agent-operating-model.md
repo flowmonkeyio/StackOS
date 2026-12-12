@@ -294,7 +294,7 @@ actionable scoped findings once in existing outputs or evidence.
 
 | Transition | Inline decision facts | Detail owner and targeted retrieval |
 | --- | --- | --- |
-| Setup -> adaptation/continuation | Scope/status, source-to-target roles, preserved/missing obligations, activation limits, next action | Existing setup receipt via `projectSetup.get(raw)` and selected source owners |
+| Setup -> adaptation/continuation | Scope/status, source-to-target roles, preserved/missing obligations, activation limits, next action | [Scoped setup evidence](operations.md#reading-setup-evidence-on-a-bounded-connection) via `projectSetup.get` with `workflow_key`, then the relevant receipt or source |
 | Main/current context -> specialist | Objective, current amendments, criteria, ownership/authority, attempt/candidate, prerequisite outcomes and gaps | Current ticket via `tracker.brief(raw)`; applicable workflow output via `runPlan.getStep(raw)` |
 | Delivery -> review/dependent | Disposition, changed behavior/scope, candidate, decisive proof, limitations | Ordinary receipt via `tracker.brief(raw)`; workflow outputs via `runPlan.getStep(raw)` |
 | Review -> repair/main | Verdict/candidate, actionable scoped findings, failed/unavailable proof, next action | Review outputs and evidence in the existing ticket receipt |
@@ -448,11 +448,12 @@ When discovering browser tools for a running step, follow the returned toolbox
 route with the outer `run_id` so the bridge can check current grants. Keep
 direct browser calls for ordinary use outside the workflow.
 
-Use the compact `agentPreset.resolveForWorkflow` packet for role selection.
-If a contract is incomplete, follow `preset_recovery` using the selected key
-and same project scope. Raw `agentPreset.describe` and `skillPreset.describe`
-read one contract at a time. A combined raw engineering packet exceeds the
-stdio limit.
+For a known workflow requiring the full team, request
+`agentPreset.resolveForWorkflow` with `include_contracts=true` directly.
+Read [each role with its shared adaptation](operations.md#reading-a-workflows-role-contracts).
+For selection only, use the compact default. Follow `preset_recovery` for
+individual missing contracts. Reuse complete, current roles across steps.
+
 The MCP and REST defaults return a compact receipt with a file reference for
 external output. Raw mode expands the receipt. Use the referenced output or
 `actionCall.get` to check an uncertain result before considering a retry.
