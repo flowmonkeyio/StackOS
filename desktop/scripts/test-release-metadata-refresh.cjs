@@ -39,12 +39,17 @@ async function main() {
   );
 
   try {
+    const { setMacUpdateFloor } = require("./release-artifacts.cjs");
+    assert.throws(() => setMacUpdateFloor(metadataPath, "99.0.0"), /Unreviewed/);
+    setMacUpdateFloor(metadataPath, "13.0.0");
+    assert.throws(() => setMacUpdateFloor(metadataPath, "13.0.0"), /already/);
     const result = await refreshNotarizedUpdateMetadata(artifactPath, metadataPath);
     const metadata = fs.readFileSync(metadataPath, "utf8");
     const blockMap = JSON.parse(
       zlib.gunzipSync(fs.readFileSync(`${artifactPath}.blockmap`)).toString("utf8")
     );
 
+    assert.match(metadata, /^minimumSystemVersion: 22\.0\.0$/m);
     assert.equal(result.sha512, expectedSha512);
     assert.equal(result.size, artifact.length);
     assert.match(metadata, new RegExp(`sha512: ${expectedSha512.replace(/\+/g, "\\+")}`));

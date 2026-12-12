@@ -75,16 +75,22 @@ function fixture(t, options = {}) {
     }
   };
   const safeStorage = {
-    isEncryptionAvailable: () => options.available !== false,
+    async isAsyncEncryptionAvailable() {
+      if (options.probeFails) throw new Error(PRIVATE);
+      return options.available !== false;
+    },
     getSelectedStorageBackend: () => options.backend || "gnome_libsecret",
-    encryptString(value) {
+    async encryptStringAsync(value) {
       assert.ok(reserved, "custody must be reserved before encryption");
       if (options.encryptFails) throw new Error(PRIVATE);
       return Buffer.from(`protected:${Buffer.from(value).toString("base64")}`);
     },
-    decryptString(value) {
+    async decryptStringAsync(value) {
       if (!value.toString().startsWith("protected:")) throw new Error(PRIVATE);
-      return Buffer.from(value.toString().slice(10), "base64").toString();
+      return {
+        result: Buffer.from(value.toString().slice(10), "base64").toString(),
+        shouldReEncrypt: true
+      };
     }
   };
   const dialog = Object.fromEntries(["showOpenDialog", "showSaveDialog"].map((name) => [name,
@@ -157,7 +163,7 @@ test("missing legacy cache selects original without rotation and caches matching
   assert.equal((await createBackupController(f.inputs).exportRecoveryKey()).status, "completed");
 });
 
-for (const options of [{ available: false }, { platform: "linux", backend: "basic_text" },
+for (const options of [{ probeFails: true }, { available: false }, { platform: "linux", backend: "basic_text" },
   { platform: "linux", backend: "unknown" }]) {
   test(`setup requires OS protected storage ${JSON.stringify(options)}`, async (t) => {
     const f = fixture(t, options);

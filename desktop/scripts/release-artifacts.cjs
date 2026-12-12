@@ -31,7 +31,20 @@ function createLatestDmgAliases(artifactPaths) {
   });
 }
 
+// electron-builder sets LSMinimumSystemVersion, but electron-updater compares
+// the feed against os.release() (Darwin). Review both floors on major upgrades.
+function setMacUpdateFloor(metadataPath, macVersion) {
+  const darwin = { "13.0.0": "22.0.0" }[macVersion];
+  if (!darwin) throw new Error(`Unreviewed macOS update floor: ${macVersion}`);
+  const original = fs.readFileSync(metadataPath, "utf8");
+  if (/^minimumSystemVersion:/m.test(original)) {
+    throw new Error("Unexpected minimumSystemVersion already in latest-mac.yml");
+  }
+  fs.appendFileSync(metadataPath, `${original.endsWith("\n") ? "" : "\n"}minimumSystemVersion: ${darwin}\n`);
+}
+
 module.exports = {
+  setMacUpdateFloor,
   createLatestDmgAliases,
   latestDmgAliasPath
 };

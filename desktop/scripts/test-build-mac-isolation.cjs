@@ -33,6 +33,8 @@ async function main() {
   }
   fs.mkdirSync(path.join(desktopDir, "dist"));
   fs.writeFileSync(path.join(desktopDir, "dist", `stackos-${pkg.version}-mac-arm64.dmg`), "fixture dmg");
+  const feed = path.join(desktopDir, "dist", "latest-mac.yml");
+  fs.writeFileSync(feed, `version: ${pkg.version}\n`);
   const builderPath = path.join(binDir, "electron-builder");
   fs.writeFileSync(builderPath, `#!${process.execPath}
 const assert = require("node:assert/strict");
@@ -144,6 +146,8 @@ console.log("PACKAGING_READY " + JSON.stringify({ configPath, updatePath, config
     first.child.stdin.end("complete\n");
     const firstResult = await first.done;
     assert.equal(firstResult.code, 0, firstResult.stderr);
+    assert.equal(pkg.build.mac.minimumSystemVersion, "13.0.0");
+    assert.equal(fs.readFileSync(feed, "utf8"), `version: ${pkg.version}\nminimumSystemVersion: 22.0.0\n`);
     assert.equal(fs.existsSync(firstConfig.configPath), false);
     assert.equal(fs.existsSync(firstConfig.updatePath), false);
     assert.deepEqual(fs.readdirSync(configRoot), []);

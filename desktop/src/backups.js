@@ -107,9 +107,9 @@ function createBackupController({ dialog, safeStorage, service, shell, getWindow
   const custody = path.join(userData, "backup-recovery", installation);
   let busy = false;
 
-  const storageAvailable = () => {
+  const storageAvailable = async () => {
     try {
-      return safeStorage.isEncryptionAvailable() && (platform !== "linux" ||
+      return await safeStorage.isAsyncEncryptionAvailable() && (platform !== "linux" ||
         ["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"].includes(safeStorage.getSelectedStorageBackend()));
     } catch { return false; }
   };
@@ -164,7 +164,7 @@ function createBackupController({ dialog, safeStorage, service, shell, getWindow
   async function setupBackups() {
     const current = await status();
     if (current.configured) return failure("already_configured");
-    if (!storageAvailable()) return failure("secure_storage_unavailable");
+    if (!(await storageAvailable())) return failure("secure_storage_unavailable");
     const destination = await open("Choose a backup folder", ["openDirectory", "createDirectory"]);
     if (!destination) return cancelled();
     const portable = await save("Save your recovery key separately from backups", "StackOS recovery key.pem", pem);
@@ -177,10 +177,10 @@ function createBackupController({ dialog, safeStorage, service, shell, getWindow
       generated = true;
       recipient = fingerprint(keys.recipient_fingerprint);
       privateDirectory(custody);
-      if (!storageAvailable()) fail("secure_storage_unavailable");
+      if (!(await storageAvailable())) fail("secure_storage_unavailable");
       const portableKey = readSmall(portable).toString("utf8");
       let encrypted;
-      try { encrypted = safeStorage.encryptString(portableKey); }
+      try { encrypted = await safeStorage.encryptStringAsync(portableKey); }
       catch { fail("secure_storage_unavailable"); }
       if (!Buffer.isBuffer(encrypted) || !encrypted.length || encrypted.length > 8192) fail("secure_storage_unavailable");
       encryptedFile = cachePath(recipient);
@@ -234,8 +234,13 @@ function createBackupController({ dialog, safeStorage, service, shell, getWindow
     if (!output) return cancelled();
     const encryptedFile = cachePath(recipient);
     let plaintext;
-    if (storageAvailable()) {
-      try { plaintext = safeStorage.decryptString(readSmall(encryptedFile, true)); } catch { /* Ask for the original below. */ }
+    if (await storageAvailable()) {
+      try {
+        // The async API also reads previous Electron ciphertext. Export never
+        // rotates a recovery key or overwrites a protected cache in place.
+        const decrypted = await safeStorage.decryptStringAsync(readSmall(encryptedFile, true));
+        plaintext = decrypted.result;
+      } catch { /* Ask for the original below. */ }
     }
     if (typeof plaintext === "string" && plaintext.length && Buffer.byteLength(plaintext) <= 8192) {
       await reserve(recipient);
@@ -256,10 +261,10 @@ function createBackupController({ dialog, safeStorage, service, shell, getWindow
     await command(["backups", "export-key", "--private-key-file", original,
       "--output", output, "--expected-recipient", recipient]);
     let savedCopy = false;
-    if (storageAvailable()) {
+    if (await storageAvailable()) {
       try {
         await reserve(recipient);
-        const encrypted = safeStorage.encryptString(readSmall(output, true).toString("utf8"));
+        const encrypted = await safeStorage.encryptStringAsync(readSmall(output, true).toString("utf8"));
         if (!Buffer.isBuffer(encrypted) || !encrypted.length || encrypted.length > 8192) fail("secure_storage_unavailable");
         writePrivate(encryptedFile, encrypted);
         savedCopy = true;

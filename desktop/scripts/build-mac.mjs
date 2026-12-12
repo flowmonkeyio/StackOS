@@ -405,6 +405,11 @@ if (dynamicConfigNeeded) {
 runStep("bash", ["scripts/build-stackos-payload.sh"]);
 runStep(process.execPath, ["scripts/build-icons.mjs"]);
 runStep(command, args);
+if (updateUrl) {
+  releaseArtifacts.setMacUpdateFloor(
+    path.join(desktopDir, "dist", "latest-mac.yml"), config.mac.minimumSystemVersion
+  );
+}
 runStep(process.execPath, [
   "scripts/verify-stackos-cli.cjs",
   path.join(
