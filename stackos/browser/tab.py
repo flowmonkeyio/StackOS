@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import difflib
 import json
 import os
@@ -22,6 +23,45 @@ _CONTROL = re.compile(
     r"^\s*- (?:button|checkbox|combobox|link|listbox|menuitem\w*|option|radio|searchbox|"
     r"slider|spinbutton|switch|tab|textbox|treeitem)\b"
 )
+# SequenceMatcher takes quadratic time on alternating changed and stable controls.
+_MAX_MATCH_LINES = 256
+
+
+def _large_snapshot_diff(before: list[str], after: list[str]) -> str:
+    """Emit linear-time replacement hunks with up to three context lines per edge."""
+    shared = min(len(before), len(after))
+    first = 0
+    while first < shared and before[first] == after[first]:
+        first += 1
+    tail = 0
+    while tail < shared - first and before[-tail - 1] == after[-tail - 1]:
+        tail += 1
+    patch = ["--- previous", "+++ current"]
+
+    def replace(left: int, old_end: int, new_end: int) -> None:
+        start = max(0, left - 3)
+        context_end = min(len(before), old_end + 3)
+        old_count = context_end - start
+        new_count = old_count + new_end - old_end
+        patch.append(
+            f"@@ -{start + bool(old_count)},{old_count} +{start + bool(new_count)},{new_count} @@"
+        )
+        patch.extend(" " + line for line in before[start:left])
+        patch.extend("-" + line for line in before[left:old_end])
+        patch.extend("+" + line for line in after[left:new_end])
+        patch.extend(" " + line for line in before[old_end:context_end])
+
+    # When rows still align, leave out stable runs longer than the two context margins.
+    if len(before) == len(after):
+        end = first + 1
+        for i in range(end, len(before) - tail):
+            if before[i] != after[i]:
+                if i - end > 6:
+                    replace(first, end, end)
+                    first = i
+                end = i + 1
+    replace(first, len(before) - tail, len(after) - tail)
+    return "\n".join(patch)
 
 
 class _Options(argparse.ArgumentParser):
@@ -122,14 +162,20 @@ class BrowserTab:
                 continue
             lines.append(_REFERENCE.sub(remember, line))
         result = "\n".join(lines)
-        previous, self._baseline = self._baseline, result
-        if opts.diff and previous:
-            return "\n".join(
-                difflib.unified_diff(
-                    previous.splitlines(), lines, "previous", "current", lineterm=""
+        output = result
+        if opts.diff and self._baseline:
+            if self._baseline == result:
+                return ""
+            before = self._baseline.splitlines()
+            if max(len(before), len(lines)) > _MAX_MATCH_LINES:
+                # Keep health probes responsive. The thread never touches tab state or refs.
+                output = await asyncio.to_thread(_large_snapshot_diff, before, lines)
+            else:
+                output = "\n".join(
+                    difflib.unified_diff(before, lines, "previous", "current", lineterm="")
                 )
-            )
-        return result
+        self._baseline = result
+        return output
 
     async def _screenshot(self, args: list[str], cwd: Path) -> str:
         parser = _Options("screenshot")
