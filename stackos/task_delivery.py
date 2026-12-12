@@ -1598,8 +1598,16 @@ def _descendants(tickets, parent_key):
         keys = expanded
 
 
+def _is_mirror(ticket: TrackerTicketOut) -> bool:
+    return (
+        ticket.run_plan_step_id is not None
+        and ticket.parent_ticket_id is None
+        and ticket.source_kind == TrackerSourceKind.WORKFLOW
+    )
+
+
 def _workflow_step(plans, state, ticket):
-    if state.get("run_plan_id") is None:
+    if state.get("run_plan_id") is None or not _is_mirror(ticket):
         return None
     plan = plans.get(state["run_plan_id"])
     return next(
@@ -1608,11 +1616,58 @@ def _workflow_step(plans, state, ticket):
             for step in plan.steps
             if ticket.key == workflow_step_ticket_key(plan.id, step.step_id)
             and ticket.run_plan_step_id == step.id
-            and ticket.parent_ticket_id is None
-            and ticket.source_kind == TrackerSourceKind.WORKFLOW
         ),
         None,
     )
+
+
+def _rewind_progress(
+    before: dict[str, TrackerTicketOut],
+    after: list[TrackerTicketOut],
+    evidence: dict[str, Any],
+    phase: str,
+) -> bool:
+    """Allow a mirror-only rewind once per distinct accepted work and reset scope."""
+    # Keep all completed work here, including children omitted from the agent prompt.
+    completed = {
+        key: t
+        for key, t in before.items()
+        if t.status == TrackerItemStatus.COMPLETE and t.kind != TrackerTicketKind.GROUP
+    }
+    reset = completed.keys() & {t.key for t in after if t.status == TrackerItemStatus.NOT_STARTED}
+    if not reset:
+        return False
+    if any(not _is_mirror(completed[key]) for key in reset):
+        return True  # Requeued ordinary work can still await its pending parent.
+
+    # Replaying a mirror creates fresh receipts even with unchanged inputs. Ignore
+    # its attempt number, timestamps, summaries and arbitrary domain outputs.
+    accepted = {}
+    for key, ticket in completed.items():
+        receipt = (ticket.completion_evidence_json or {}).get("automatic_delivery")
+        if _is_mirror(ticket) or not isinstance(receipt, dict):
+            receipt = {}
+        accepted[key] = (
+            (ticket.context_json or {}).get("contract_revision"),
+            receipt.get("attempt"),
+            receipt.get("candidate"),
+        )
+    occurrence = evidence[phase]["occurrence"]
+    basis = {
+        "reset": sorted(reset),
+        "accepted": accepted,
+        "candidate": occurrence["candidate"],
+        "task_contract_revision": occurrence["task_contract_revision"],
+        "ticket_contract_revision": occurrence["ticket_contract_revision"],
+    }
+    digest = sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()
+    evidence[phase]["mirror_rewind_digest"] = digest
+    for attempt in evidence.get("attempts", []):
+        for role in ("delivery", "review"):
+            prior = attempt.get(role) if isinstance(attempt, dict) else None
+            if isinstance(prior, dict) and prior.get("mirror_rewind_digest") == digest:
+                return False
+    return True
 
 
 def _excluded_child(ticket, tickets_by_key):
@@ -4991,9 +5046,6 @@ def run_delivery(
                         for t in task_tickets
                         if _excluded_child(t, tickets_by_key)
                     ]
-                    # Progress detection must retain the full set even when a ticket
-                    # is outside the model's current prerequisite/integration scope.
-                    completed_ticket_keys = {ticket["key"] for ticket in completed_tickets}
                     from stackos.project_setup_execution import assignment_context
 
                     setup_context = assignment_context(
@@ -5658,24 +5710,23 @@ def run_delivery(
                             # canonical owner. Its return is evidence, not acceptance
                             # of the newly pending occurrence (even for success).
                             evidence[phase]["superseded"] = True
-                            _save_evidence(repo, project_id, ticket_key, evidence)
-                            # Requeued children may still await activation by their
-                            # pending parent. Detect persisted progress here; the next
-                            # selection applies dependency readiness and claims it.
-                            if (
+                            rescan = (
                                 valid
                                 and decision in {"success", "repair"}
                                 and current_step.status == RunPlanStepStatus.PENDING
-                                and any(
-                                    t.key in completed_ticket_keys
-                                    and t.status == TrackerItemStatus.NOT_STARTED
-                                    for t in repo.get(
+                                and _rewind_progress(
+                                    tickets_by_key,
+                                    repo.get(
                                         project_id=project_id,
                                         task_key=task_key,
                                         include_graph=False,
-                                    ).tickets
+                                    ).tickets,
+                                    evidence,
+                                    phase,
                                 )
-                            ):
+                            )
+                            _save_evidence(repo, project_id, ticket_key, evidence)
+                            if rescan:
                                 break
                             _update_delivery(
                                 repo,
@@ -5695,8 +5746,13 @@ def run_delivery(
                                     if decision in {"blocked", "failed"}
                                     else None
                                 )
-                                or "Workflow occurrence changed without valid "
-                                "reopened dependency work",
+                                or (
+                                    "Repeated workflow rewind with unchanged candidate and "
+                                    "prerequisites. Inspect superseded results before rehandoff."
+                                    if "mirror_rewind_digest" in evidence[phase]
+                                    else "Workflow occurrence changed without valid "
+                                    "reopened dependency work"
+                                ),
                             )
                             return
                         # Only the run-plan owner can validate outputs and advance mirrors.

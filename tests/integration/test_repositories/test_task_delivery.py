@@ -392,6 +392,10 @@ def test_mirror_domain_candidate_uses_frozen_output_contract(
         (False, "session-error"),
         (False, "no-reopen"),
         (False, "self-reopen"),
+        (False, "mirror-repair"),
+        (False, "mirror-success"),
+        (False, "mirror-new-candidate"),
+        (False, "mirror-new-revision"),
         (False, "stale-correction"),
         (False, "missing-correction-candidate"),
     ],
@@ -449,6 +453,9 @@ def test_agent_reopen_rescans_dependencies_and_resumes_original_sessions(
     commits = []
     correction = {"source_ticket": measure, "check": "consumer", "required_outcome": "wired"}
     failed_outputs = {"check": "consumer", "observed": "missing"}
+    mirror_only = observation_result.startswith("mirror-")
+    new_candidate = observation_result == "mirror-new-candidate"
+    new_revision = observation_result == "mirror-new-revision"
 
     def launch(_host, _directory, _instructions, prompt, _schema, **kwargs):
         packet = json.loads(prompt)
@@ -492,6 +499,31 @@ def test_agent_reopen_rescans_dependencies_and_resumes_original_sessions(
             outputs = {"commit_sha": commits[-1]}
             if correcting and observation_result == "missing-correction-candidate":
                 outputs = {}
+        elif key == root and mirror_only:
+            if new_candidate and len(prior_calls) == 1:
+                commits.append(commit(tmp_path, "changed-prerequisite"))
+            if new_revision and len(prior_calls) == 1:
+                with Session(session.get_bind()) as active:
+                    TrackerRepository(active).update_ticket(
+                        project_id=project_id,
+                        ticket_key=root,
+                        patch_json={"context_json": {"contract_revision": "v2"}},
+                    )
+            outputs = {
+                "commit_sha": commits[-1],
+                "checked_at": f"2026-01-01T00:00:0{len(prior_calls)}Z",
+            }
+        elif key == measure and mirror_only and len(prior_calls) < 2:
+            # Limit the simulation even if the runner erroneously keeps rescanning.
+            with Session(session.get_bind()) as active:
+                RunPlanRepository(active).reopen(
+                    run_plan_id=plan.id,
+                    project_id=project_id,
+                    step_id="assemble",
+                    reason=f"Repeat observation {len(prior_calls)}",
+                )
+            status = "success" if observation_result == "mirror-success" else "repair"
+            outputs = failed_outputs
         elif key == measure and not prior_calls:
             with Session(session.get_bind()) as active:
                 ctx = MCPContext(
@@ -549,7 +581,9 @@ def test_agent_reopen_rescans_dependencies_and_resumes_original_sessions(
             elif observation_result == "session-error":
                 thread = None
         return AgentRunResult(
-            0, thread_id=thread, result=generic_result(status, outputs, summary="Consumer check")
+            0,
+            thread_id=thread,
+            result=generic_result(status, outputs, summary=f"Check {len(calls)}"),
         )
 
     monkeypatch.setattr(task_delivery, "run_agent", launch)
@@ -566,6 +600,32 @@ def test_agent_reopen_rescans_dependencies_and_resumes_original_sessions(
     scheduler.run()
     session.expire_all()
     final = repo.get(project_id=project_id, task_key=task_key)
+    if mirror_only:
+        state = final.tasks[0].metadata_json["delivery"]
+        cycle = [(root, "delivery"), (measure, "review")]
+        expected = [("producer", "delivery"), ("producer", "review")] + cycle * 2
+        if new_candidate or new_revision:
+            expected += [*cycle, (f"{task_key}-finish", "delivery")]
+        assert calls == expected
+        assert len(commits) == (2 if new_candidate else 1)
+        assert repo.brief(project_id=project_id, ticket_key="producer").ticket.status == "complete"
+        ticket = repo.brief(project_id=project_id, ticket_key=measure).ticket
+        receipt = ticket.completion_evidence_json["automatic_delivery"]
+        assert receipt["sessions"]["review"]["thread_id"] == f"{measure}-review"
+        assert len(receipt["attempts"]) == (2 if new_candidate or new_revision else 1)
+        for attempt in [*receipt["attempts"], receipt][:2]:
+            assert attempt["review"]["superseded"] is True
+            assert attempt["review"]["validated_outcome"] is None
+            assert json.loads(attempt["review"]["result"]["outputs"]) == failed_outputs
+        if new_candidate or new_revision:
+            assert state["status"] == "complete"
+            assert plans.get(plan.id).status == "completed"
+        else:
+            assert state["status"] == "stopped"
+            assert state["stop_context"]["code"] == "workflow_changed"
+            assert "unchanged" in state["reason"]
+            assert plans.get_step(plan.id, "assemble").status == "pending"
+        return
     integrity_failure = observation_result not in {"repair", "success"}
     assert final.tasks[0].metadata_json["delivery"]["status"] == (
         "stopped" if consumed_repair or integrity_failure else "complete"

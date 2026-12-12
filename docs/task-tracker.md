@@ -2332,6 +2332,18 @@ count is preserved, never reset to evade the three-repair limit. Unsupported
 or no-progress correction and actual native/access/model/resume/schema/candidate
 errors stop without fallback. An old success cannot accept a reset occurrence.
 
+Requeuing a completed ordinary ticket gives the runner work to rescan. Resetting
+only the active step gives it none. When only earlier completed mirrors reset,
+the runner allows one rescan for that set of mirrors on the current candidate,
+contract revisions and accepted ordinary ticket attempts and candidates. It
+stores a digest on the superseded receipt and checks prior attempts of the
+calling mirror, including across resumed sessions. Repeating that rewind stops
+the task with `workflow_changed`. New timestamps, wording, mirror attempt numbers
+and arbitrary domain outputs do not establish progress. If only domain evidence
+changed, inspect the retained observations and resolve the finding with its
+owner before an authorized rehandoff. Preserve the history and record any real
+contract change or requeue the affected work through its existing owner.
+
 Source guidance edits do not activate this path in installed runtimes, saved
 instructions or frozen jobs. Adoption remains explicit and reviewed per project;
 local agent files are optional sources. Configure/read back only the authorized
