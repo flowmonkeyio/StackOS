@@ -7,6 +7,7 @@ obvious without loading every document.
 
 | Work | Primary Docs |
 | --- | --- |
+| Updating dependencies, native runtimes or the browser | [Dependency map and version constraints](./dependencies.md), [Browser sessions and installation](./browser-automation.md) |
 | Understanding what StackOS is or evaluating a proposed product change | [`product-direction.md`](./product-direction.md), [`architecture.md`](./architecture.md), [`agent-operating-model.md`](./agent-operating-model.md) |
 | Helping a person take the first steps after installing StackOS | [Public getting-started guide](https://stackos.flowmonkey.io/getting-started); use [`setup.md`](./setup.md) only for the technical install and repair contract |
 | Installing, starting, repairing, or lifecycle-smoke testing StackOS | [`setup.md`](./setup.md), [`upgrade.md`](./upgrade.md), [`lifecycle-smoke-verification.md`](./lifecycle-smoke-verification.md), [`security.md`](./security.md) |
