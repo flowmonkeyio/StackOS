@@ -1300,6 +1300,22 @@ class RunStepCallRepository:
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 
+def effect_replay_conflict(*, unavailable: bool = False) -> ConflictError:
+    """A rejected replay must guide receipt inspection without suggesting another effect."""
+    return ConflictError(
+        "The idempotency key cannot verify this request and execution scope.",
+        data={
+            "reason": "replay_identity_unavailable" if unavailable else "replay_identity_mismatch",
+            "retry_safe": False,
+            "side_effect": "not_started",
+            "hint": (
+                "No new call was made. Inspect the original receipt with actionCall.get or "
+                "actionCall.query with dry_run=null before considering another request."
+            ),
+        },
+    )
+
+
 class IdempotencyKeyRepository:
     """24-hour dedup keyed on ``(project_id, tool_name, idempotency_key)``."""
 
@@ -1407,4 +1423,5 @@ __all__ = [
     "RunStepCallRepository",
     "RunStepOut",
     "RunStepRepository",
+    "effect_replay_conflict",
 ]

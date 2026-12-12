@@ -445,6 +445,12 @@ inputs, timing and dry-run choice identical. You can change `response_mode`
 to recover the original result. A new workflow step or claim is a different
 execution scope. StackOS checks current permissions before replay.
 
+The dispatcher checks explicit keys within its existing 24-hour window
+per project and operation. The action repository also checks retained
+receipts and background reservations. A direct caller cannot adopt a
+workflow receipt or vice versa by passing the same key. An expired
+dispatcher entry does not establish whether an effect happened.
+
 `replay_identity_mismatch` means the request or scope changed.
 `replay_identity_unavailable` means a stored result lacks the evidence needed
 to check it, including older receipts. Both stop before another dispatch.

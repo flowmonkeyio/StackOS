@@ -310,6 +310,9 @@ class ActionExecutionMixin:
         if durable_execution:
             replay = self._background_replay(
                 project_id=project_id,
+                run_id=run_id,
+                run_plan_id=run_plan_id,
+                run_plan_step_id=run_plan_step_id,
                 manifest=manifest,
                 credential_ref=resolved_ref,
                 idempotency_key=idempotency_key,
@@ -347,9 +350,13 @@ class ActionExecutionMixin:
                 due_at=durable_due_at,
                 expires_at=durable_expires_at,
             )
-        if idempotency_key is not None and not background_execution:
+        if idempotency_key is not None:
             replay = self._idempotency_replay(
                 project_id=project_id,
+                background_execution=background_execution,
+                run_id=run_id,
+                run_plan_id=run_plan_id,
+                run_plan_step_id=run_plan_step_id,
                 manifest=manifest,
                 idempotency_key=idempotency_key,
                 request_json=payload,

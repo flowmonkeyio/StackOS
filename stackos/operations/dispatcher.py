@@ -32,7 +32,7 @@ from stackos.repositories.base import (
     RepositoryError,
     ValidationError,
 )
-from stackos.repositories.runs import IdempotencyKeyRepository
+from stackos.repositories.runs import IdempotencyKeyRepository, effect_replay_conflict
 from stackos.validation_errors import safe_validation_errors
 from stackos.workflows.run_plan_grants import RUN_PLAN_OWNER_TOOL_NAMES
 
@@ -68,20 +68,7 @@ def _effect_request_digest(name: str, parsed: BaseModel, ctx: MCPContext) -> str
 def _effect_replay(cached: dict[str, Any], expected: str) -> dict[str, Any]:
     saved = cached.get(_EFFECT_DIGEST_FIELD)
     if saved != expected:
-        raise ConflictError(
-            "The idempotency key cannot verify this request and execution scope.",
-            data={
-                "reason": "replay_identity_unavailable"
-                if not saved
-                else "replay_identity_mismatch",
-                "retry_safe": False,
-                "side_effect": "not_started",
-                "hint": (
-                    "No new call was made. Inspect the original receipt with actionCall.get or "
-                    "actionCall.query with dry_run=null before considering another request."
-                ),
-            },
-        ) from None
+        raise effect_replay_conflict(unavailable=not saved) from None
     return {key: value for key, value in cached.items() if key != _EFFECT_DIGEST_FIELD}
 
 

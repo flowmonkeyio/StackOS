@@ -5,10 +5,18 @@ import json
 import pytest
 from sqlmodel import Session, select
 
-from stackos.db.models import ActionCall, IdempotencyKey
+from stackos.actions import ActionRepository
+from stackos.db.models import ActionCall, DurableActionJob, IdempotencyKey, RunPlanStep
 from stackos.repositories.agent_requests import AgentRequestRepository
+from stackos.repositories.base import ConflictError
+from tests.integration.test_repositories.test_action_background_execution import (
+    _GatedConnector,
+    _registry,
+    _seed_action,
+)
+from tests.integration.test_repositories.test_durable_action_runtime import _new_action_call
 
-from .test_mcp_actions import _create_mock_credential
+from .test_mcp_actions import _create_mock_credential, _create_wordpress_credential
 from .test_mcp_communications import _seed_telegram_credential
 
 
@@ -76,6 +84,29 @@ def test_action_key_binds_request_even_after_lost_response(mcp_client, seeded_pr
         assert [call.id for call in session.exec(select(ActionCall))] == [call_id]
 
 
+def test_direct_intent_replays_one_write_at_the_action_owner(
+    mcp_client, seeded_project, httpx_mock
+):
+    project = seeded_project["data"]["id"]
+    httpx_mock.add_response(
+        method="POST", url="https://wp.example/wp-json/wp/v2/posts", json={"id": 55}
+    )
+    args = {
+        "project_id": project,
+        "action_ref": "publishing.wordpress.post.create",
+        "input_json": {"post": {"title": "Review", "content": "Draft", "status": "draft"}},
+        "credential_ref": _create_wordpress_credential(mcp_client, project),
+        "confirm_direct": True,
+        "intent_id": "one-draft",
+        "intent_summary": "Create one draft.",
+    }
+    first = mcp_client.call_tool_structured("action.run", args)
+    raw = mcp_client.call_tool_structured("action.run", {**args, "response_mode": "raw"})
+    assert raw["data"]["replayed"]
+    assert raw["data"]["action_call"]["id"] == first["data"]["action_call_id"]
+    assert len(httpx_mock.get_requests()) == 1
+
+
 def _start_plan(client, project_id):
     steps = [
         {"id": step, "title": step, "action_refs": ["utils.mock.echo"]}
@@ -110,6 +141,95 @@ def _start_plan(client, project_id):
     grant = {"run_plan_id": plan_id, "run_token": started["data"]["run_token"]}
     client.call_tool_structured("runPlan.claimStep", {**grant, "step_id": "first"})
     return grant
+
+
+@pytest.mark.parametrize("direct_first", [True, False])
+def test_action_receipt_never_crosses_direct_and_workflow_scope(
+    mcp_client, seeded_project, direct_first
+):
+    project = seeded_project["data"]["id"]
+    args = _action_args(mcp_client, project)
+    grant = _start_plan(mcp_client, project)
+    direct = ("action.run", args)
+    workflow = ("action.execute", {**args, "run_token": grant["run_token"]})
+    original, other = (direct, workflow) if direct_first else (workflow, direct)
+    first = mcp_client.call_tool_structured(*original)["data"]
+    # Each operation has its own dispatcher key. The shared ActionCall still
+    # belongs only to the original scope.
+    assert _conflict(mcp_client, *other)["reason"] == "replay_identity_mismatch"
+    retry = mcp_client.call_tool_structured(*original)
+    assert retry["idempotency_replay"] and retry["data"] == first
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        assert [row.id for row in session.exec(select(ActionCall))] == [first["action_call_id"]]
+
+
+@pytest.mark.asyncio
+async def test_background_reservation_rechecks_the_winning_calls_scope(mcp_client, seeded_project):
+    project = seeded_project["data"]["id"]
+    grant = _start_plan(mcp_client, project)
+    connector = _GatedConnector()
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        repo = ActionRepository(session, connectors=_registry(connector))
+        args = {
+            "project_id": project,
+            "action_ref": _seed_action(session, background=True),
+            "input_json": {"path": "/fixture"},
+            "idempotency_key": "background",
+        }
+        first = (await repo.execute(**args)).data
+        try:
+            retry = (await repo.execute(**args)).data
+            assert retry.replayed and retry.action_call.id == first.action_call.id
+            with pytest.raises(ConflictError) as error:
+                await repo.execute(**args, run_plan_id=grant["run_plan_id"])
+            assert error.value.data["reason"] == "replay_identity_mismatch"
+            with pytest.raises(ConflictError) as error:
+                await repo.execute(**args, dry_run=True, run_plan_id=grant["run_plan_id"])
+            assert error.value.data["reason"] == "replay_identity_mismatch"
+            assert len(session.exec(select(ActionCall)).all()) == 1
+            args["idempotency_key"] = "simulation"
+            await repo.execute(**args, dry_run=True)
+            with pytest.raises(ConflictError) as error:
+                await repo.execute(**args, run_plan_id=grant["run_plan_id"])
+            assert error.value.data["reason"] == "replay_identity_mismatch"
+            assert len(session.exec(select(ActionCall)).all()) == 2
+        finally:
+            connector.release.set()
+            await connector.finishing.wait()
+        assert connector.calls == 1
+
+
+def test_durable_job_key_is_bound_to_the_original_calls_step(mcp_client, seeded_project):
+    project = seeded_project["data"]["id"]
+    credential = _seed_telegram_credential(mcp_client, project)
+    grant = _start_plan(mcp_client, project)
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        repo = ActionRepository(session)
+        steps = session.exec(
+            select(RunPlanStep).where(RunPlanStep.run_plan_id == grant["run_plan_id"])
+        ).all()
+        first, second = [
+            _new_action_call(session, project_id=project, credential_ref=credential) for _ in steps
+        ]
+        for call_id, step in zip((first, second), steps, strict=True):
+            call = session.get(ActionCall, call_id)
+            call.run_plan_id = step.run_plan_id
+            call.run_plan_step_id = step.id
+            session.add(call)
+        session.commit()
+        args = {
+            "project_id": project,
+            "action_ref": "communications.telegram.message.send",
+            "credential_ref": credential,
+            "items": [{"destination_ref": "one", "input_json": {"text": "fixture"}}],
+            "idempotency_key": "durable",
+        }
+        original = repo.create_durable_action_job(**args, action_call_id=first)
+        assert repo.create_durable_action_job(**args, action_call_id=first).id == original.id
+        with pytest.raises(ConflictError) as error:
+            repo.create_durable_action_job(**args, action_call_id=second)
+        assert error.value.data["reason"] == "replay_identity_mismatch"
+        assert len(session.exec(select(DurableActionJob)).all()) == 1
 
 
 def test_action_execute_key_cannot_cross_two_equally_granted_steps_or_runs(

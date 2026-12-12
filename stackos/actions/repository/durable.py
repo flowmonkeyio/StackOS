@@ -40,6 +40,7 @@ from .durable_artifacts import (
     attach_durable_action_artifact_pins,
     validate_durable_action_artifact_pins,
 )
+from .run_scope import require_replay_scope
 from .utils import utcnow
 
 _ACCOUNT_SCOPE = "account"
@@ -224,26 +225,39 @@ class DurableActionMixin:
         if multipliers:
             snapshot["destination_interval_multipliers"] = multipliers
         digest = _digest_snapshot(snapshot)
-        if idempotency_key is not None:
+        call = self._action_call(project_id=project_id, action_call_id=action_call_id)
+
+        def replay_job() -> DurableActionJobOut | None:
+            if idempotency_key is None:
+                return None
             existing = self._s.exec(
                 select(DurableActionJob).where(
                     col(DurableActionJob.project_id) == project_id,
                     col(DurableActionJob.idempotency_key) == idempotency_key,
                 )
             ).first()
-            if existing is not None:
-                if existing.input_digest != digest:
-                    raise ConflictError(
-                        "durable action idempotency key replayed with different input",
-                        data={"job_id": existing.id, "idempotency_key": idempotency_key},
-                    )
-                return self._job_out(existing)
+            if existing is None:
+                return None
+            require_replay_scope(
+                existing,
+                run_id=call.run_id,
+                run_plan_id=call.run_plan_id,
+                run_plan_step_id=call.run_plan_step_id,
+            )
+            if existing.input_digest != digest:
+                raise ConflictError(
+                    "durable action idempotency key replayed with different input",
+                    data={"job_id": existing.id, "idempotency_key": idempotency_key},
+                )
+            return self._job_out(existing)
+
+        if replay := replay_job():
+            return replay
         self.validate_durable_action_schedule(due_at=due_input, expires_at=expiry, now=now)
         credential = self._credential_for_project(
             project_id=project_id,
             credential_ref=credential_ref,
         )
-        call = self._action_call(project_id=project_id, action_call_id=action_call_id)
         if call.status != ActionCallStatus.RUNNING:
             raise ConflictError(
                 "durable action job requires a running action call",
@@ -277,7 +291,13 @@ class DurableActionMixin:
             updated_at=now,
         )
         self._s.add(job)
-        self._s.flush()
+        try:
+            self._s.flush()
+        except IntegrityError:
+            self._s.rollback()
+            if replay := replay_job():
+                return replay
+            raise
         job_id = _required_id(job.id)
         attach_durable_action_artifact_pins(
             self._s,
@@ -310,22 +330,11 @@ class DurableActionMixin:
         self._s.add(call)
         try:
             self._s.commit()
-        except IntegrityError as exc:
+        except IntegrityError:
             self._s.rollback()
-            if idempotency_key is None:
-                raise
-            existing = self._s.exec(
-                select(DurableActionJob).where(
-                    col(DurableActionJob.project_id) == project_id,
-                    col(DurableActionJob.idempotency_key) == idempotency_key,
-                )
-            ).first()
-            if existing is not None and existing.input_digest == digest:
-                return self._job_out(existing)
-            raise ConflictError(
-                "durable action idempotency key replayed with different input",
-                data={"idempotency_key": idempotency_key},
-            ) from exc
+            if replay := replay_job():
+                return replay
+            raise
         self._s.refresh(job)
         return self._job_out(job)
 

@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from stackos.db.models import (
+    ActionCall,
+    DurableActionJob,
     Run,
     RunKind,
     RunPlan,
@@ -14,6 +16,23 @@ from stackos.db.models import (
     RunStatus,
 )
 from stackos.repositories.base import ConflictError, NotFoundError
+from stackos.repositories.runs import effect_replay_conflict
+
+
+def require_replay_scope(
+    receipt: ActionCall | DurableActionJob,
+    *,
+    run_id: int | None,
+    run_plan_id: int | None,
+    run_plan_step_id: int | None,
+) -> None:
+    """Missing links identify direct calls, never a wildcard for workflow replay."""
+    if (receipt.run_id, receipt.run_plan_id, receipt.run_plan_step_id) != (
+        run_id,
+        run_plan_id,
+        run_plan_step_id,
+    ):
+        raise effect_replay_conflict()
 
 
 class ActionRunScopeMixin:

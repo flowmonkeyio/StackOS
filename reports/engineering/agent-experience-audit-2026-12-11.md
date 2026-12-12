@@ -58,6 +58,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | Incomplete and wrongly typed inputs could trigger connector exceptions. | Check payload structure before calling validators that assume typed fields. Keep independent context and account issues. Test missing invoice dates and malformed values across action families without any provider call. |
 | Compact action reads hid availability, provider scope, compatibility and replay state. | Keep the policy decision, scope and repair fields. Fit complete small schemas in the first call and mark larger schemas with a raw recovery request. Distinguish action-owner reuse from dispatcher replay. A mocked repeat produced one provider write. |
 | Five mismatched retries returned an earlier success. One simulated request to dispatch received a dry-run result. | Bind the dispatcher receipt for explicitly keyed action and communication calls to the parsed request and execution scope. An exact retry can change response mode. A changed request or an older receipt without proof returns a conflict with inspection guidance before another dispatch. |
+| An explicit key could cross direct and workflow entry points when the action owner recovered an earlier receipt. | Check the stored run, plan and step before returning foreground results, background reservations and durable jobs, including a concurrent reservation winner. Direct calls require absent workflow links. Test in both directions and preserve same-scope recovery. |
 | Large pages skipped resources, obscured messages or exceeded the bridge ceiling. | Cursor after the last visible resource. Apply project and message filters before selecting the latest history. Preserve requested fields. Page durable receipts in sealed order. A 1,000-item fixture returned 20 pages of 50 once each, all below 34 KB. Cross-job cursors failed. |
 | Routing policy, ingress diagnostics, request leases, money and budget totals, and sitemap results lost decision fields. | Preserve the relevant typed fields and warn on omissions. Test both permitted and denied destinations. Normal delivery stays on the raw-only communication tools. Browser listing uses one reconciled inventory. |
 
@@ -81,6 +82,17 @@ In the offline fixture, `catalog.list` measured 5,112,660 wire bytes raw and 35,
 ## Verification
 
 The preliminary selection passed 1,983 tests. Independent review still exposed incorrect grant availability, lossy resource schemas and missing tracker board state. The broader suite passed 9,814 tests with four skips during implementation. These observations predate the freeze. Final review and signoff results belong to the revision-specific receipt on the delivery ticket.
+
+### Independent findings and repair history
+
+| Revision | What changed the decision |
+| --- | --- |
+| `293758c0` | Three independent reviewers simulated real call sequences. They found duplicate matching lookups, misleading guidance before claiming a step, a manual child described as its parent, failure messages that said the check passed, and successful dispatcher replay after changing an action, account, payload or dry-run choice. |
+| `f5abb839` | Four independent simulations and 178 tracker tests verified the corrected child, mirror, resume and blocker behavior. |
+| `8b2d0b66` | The 2,215-test integration selection passed. Simulations covered all 13 dual-use tools across four grant states and confirmed one matching workspace or project read. A 22-call approval sequence survived four fresh bridges, a deliberate denial and two successful claims and records. All five changed requests were rejected. Testing the same explicit key across direct and workflow entry points then exposed an independent fallback to an action receipt owned by another execution context. |
+| `371ae674` | Full signoff on the initial commit had 9,838 passes, four skips and two failures on expected error codes. Stripe and Shopify tests now assert the precise path and actual type for malformed values. They separately reject typed values outside the domain range. The two repository suites passed 435 tests. |
+
+### Measured workflow
 
 A synthetic global session used an existing isolated project, exact discovery, validation, creation, startup, run-scoped discovery, two claim/record pairs with a dependency and a final tracker read. Each record used `ack`. A missing board column required one raw tracker read on the baseline. Both runs ended on `done` with two complete tickets and the expected evidence handoff. No message was sent.
 

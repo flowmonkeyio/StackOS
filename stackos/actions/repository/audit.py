@@ -43,6 +43,7 @@ from stackos.repositories.base import (
 from stackos.repositories.resources import ArtifactRepository
 
 from .audit_queries import audit_predicates
+from .run_scope import require_replay_scope
 from .schema import (
     ActionCallAuditOut,
     ActionCallOut,
@@ -386,6 +387,9 @@ class ActionAuditMixin:
             self._s.rollback()
             replay = self._background_replay(
                 project_id=project_id,
+                run_id=run_id,
+                run_plan_id=run_plan_id,
+                run_plan_step_id=run_plan_step_id,
                 manifest=manifest,
                 credential_ref=credential_ref,
                 idempotency_key=idempotency_key,
@@ -402,6 +406,9 @@ class ActionAuditMixin:
         self,
         *,
         project_id: int,
+        run_id: int | None,
+        run_plan_id: int | None,
+        run_plan_step_id: int | None,
         manifest: ExecutableActionManifest,
         credential_ref: str | None,
         idempotency_key: str | None,
@@ -452,6 +459,9 @@ class ActionAuditMixin:
                 "background action reservation is missing its action call",
                 data={"project_id": project_id, "action_ref": manifest.action_ref},
             )
+        require_replay_scope(
+            row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
+        )
         _require_generated_replay_scope(row, manifest)
         return row
 
@@ -604,6 +614,10 @@ class ActionAuditMixin:
         self,
         *,
         project_id: int,
+        background_execution: bool,
+        run_id: int | None,
+        run_plan_id: int | None,
+        run_plan_step_id: int | None,
         manifest: ExecutableActionManifest,
         idempotency_key: str,
         request_json: dict[str, Any],
@@ -611,6 +625,13 @@ class ActionAuditMixin:
         credential_ref: str | None,
         dry_run: bool,
     ) -> ActionExecutionOut | None:
+        # Dry runs have no background reservation. Check both directions of a
+        # mode switch here, leaving real background retries to their reservation.
+        statuses = [ActionCallStatus.DRY_RUN]
+        if not background_execution:
+            statuses.append(ActionCallStatus.SUCCESS)
+        if dry_run:
+            statuses.append(ActionCallStatus.RUNNING)
         row = self._s.exec(
             select(ActionCall)
             .where(
@@ -618,12 +639,15 @@ class ActionAuditMixin:
                 ActionCall.plugin_slug == manifest.plugin_slug,
                 ActionCall.action_key == manifest.action_key,
                 ActionCall.idempotency_key == idempotency_key,
-                ActionCall.status.in_([ActionCallStatus.SUCCESS, ActionCallStatus.DRY_RUN]),  # type: ignore[attr-defined]
+                col(ActionCall.status).in_(statuses),
             )
             .order_by(ActionCall.id.desc())  # type: ignore[union-attr]
         ).first()
         if row is None:
             return None
+        require_replay_scope(
+            row, run_id=run_id, run_plan_id=run_plan_id, run_plan_step_id=run_plan_step_id
+        )
         _require_generated_replay_scope(row, manifest)
         if (
             row.request_json != _redact_for_audit(request_json, action_ref=manifest.action_ref)
