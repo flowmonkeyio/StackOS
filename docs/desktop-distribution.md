@@ -279,17 +279,19 @@ check to unblock a build. Repairing and proving source reproducibility is
 separate from obtaining the existing build input.
 
 The after-pack hook owns the final TDLib library signature and refreshes its
-manifest digest afterward. Electron-builder excludes only that exact library
-from its later force-sign pass; it still signs the enclosing app and performs
+manifest digest afterward. Electron-builder excludes that library and the
+Playwright Node driver from its later signing pass so their signatures and
+the driver's JIT entitlement survive. It signs the enclosing app and performs
 deep signature verification. The packaged CLI smoke runs the packaged Python
 runtime's TDLib integrity validator after app signing, before DMG notarization
 and stable download alias creation. No runtime files are changed after app signing.
 
-For a source-checkout daemon, stage the same explicit artifact in the managed
-development runtime root instead of relying on an ambient dylib:
+For a source-checkout daemon, restage the pinned registry build in the
+managed development runtime root. This also replaces an older npm variant
+whose manifest the current validator rejects. Leave `TDLIB_LIBRARY_PATH`
+and `TDLIB_INPUT_VARIANT` unset to select the default.
 
 ```bash
-TDLIB_LIBRARY_PATH=/absolute/path/to/libtdjson.1.8.67.dylib \
 TDLIB_RUNTIME_ROOT="${STACKOS_DATA_DIR:-$HOME/.local/share/stackos}/telegram-tdlib-runtime" \
 bash desktop/scripts/build-tdlib-runtime-mac.sh
 ```
