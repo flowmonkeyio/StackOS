@@ -32,7 +32,7 @@ Files must be inside the caller's directory or a temporary directory."""
 
 
 def _tab_id(value: str) -> int:
-    if not value.isascii() or not value.isdecimal() or not 0 < len(value) <= 10:
+    if not value.isascii() or not value.isdecimal() or not 0 < len(value) <= 16:
         raise ValueError("Expected a numeric tab ID from tabs")
     return int(value)
 
@@ -66,11 +66,14 @@ def _batch(raw: str) -> list[list[str]]:
 class BrowserCommands:
     """Tab numbers are allocated once, including for popups. Never renumber on close."""
 
-    def __init__(self, context: BrowserContext):
+    def __init__(self, context: BrowserContext, *, instance_id: str):
         self.context = context
         self.tabs: dict[int, BrowserTab] = {}
-        self._next = 1
-        self._references = count(1)
+        # A saved session can reopen under the same ref. Start both counters at a
+        # worker-specific offset so old pins and snapshot labels stay stale. Use
+        # 52 bits to leave room for increments within JavaScript's safe integers.
+        self._next = int(instance_id[:13], 16) + 1
+        self._references = count(self._next)
         self._active: int | None = None
         self.context.on("page", self._on_page)
         for page in context.pages:

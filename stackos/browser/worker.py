@@ -158,7 +158,7 @@ async def run(data_dir: Path, session_ref: str, lease_fd: int) -> None:
         context.set_default_navigation_timeout(30_000)
         with tempfile.TemporaryDirectory(dir=ipc.SOCKET_ROOT, prefix=ipc.SOCKET_PREFIX) as tmp:
             owner = ipc.WorkerState(session_ref, os.getpid(), Path(tmp).name, secrets.token_hex(32))
-            worker = Worker(owner, context, BrowserCommands(context))
+            worker = Worker(owner, context, BrowserCommands(context, instance_id=owner.instance_id))
             for sig in (signal.SIGTERM, signal.SIGINT):
                 asyncio.get_running_loop().add_signal_handler(sig, worker.stopping.set)
             await worker.serve(path)

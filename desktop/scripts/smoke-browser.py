@@ -161,7 +161,24 @@ def check_sessions(package: Package, url: str):
             fresh = op("browser.session.start", **keys)
             assert fresh["cli_argv"] == argv and fresh["native_cli"]["instance_id"] != instance
             reopened = re.search(r"^(\d+)", run(*argv, "tabs"), re.MULTILINE)[1]
+            assert reopened != tab
             run(*argv, "goto", url, "--tab-id", reopened)
+            new_tree = run(*argv, "snapshot", "-i", "--tab-id", reopened)
+            assert re.search(r"button[^\n]*(@e\d+)", new_tree)[1] != button
+            for target, tab_id, reason in (
+                ("button", tab, "closed tab"),
+                (button, reopened, "Stale or unknown reference"),
+            ):
+                rejected = subprocess.run(
+                    [*argv, "click", target, "--tab-id", tab_id],
+                    cwd=package.root,
+                    env=package.env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                assert rejected.returncode and reason in rejected.stderr
+            assert "Initial" in run(*argv, "text", "h1", "--tab-id", reopened)
             value = run(*argv, "js", "localStorage.getItem('marker')", "--tab-id", reopened)
             assert "saved" in value
         finally:

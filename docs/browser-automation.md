@@ -85,7 +85,9 @@ Profile and session metadata live in the project database. One detached
 worker runs a persistent Chromium context for the selected profile. A daemon
 restart can rediscover a healthy worker without reopening pages. A full
 browser stop preserves persistent cookies and site storage. Opening it again
-starts a new live context. Rediscover tabs and discard old element refs.
+starts a new live context. Numeric tab IDs and element references belong to
+that worker. Rediscover tabs and discard old references after reopening.
+Treat the numbers as opaque. The first tab need not have ID 1.
 
 ```mermaid
 sequenceDiagram

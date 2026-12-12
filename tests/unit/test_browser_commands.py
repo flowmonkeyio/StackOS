@@ -23,7 +23,7 @@ def _page():
 
 @pytest.fixture
 def browser():
-    return BrowserCommands(Mock(pages=[_page(), _page()]))
+    return BrowserCommands(Mock(pages=[_page(), _page()]), instance_id="0" * 64)
 
 
 async def test_pinned_command_never_redirects_to_another_tab(browser):
@@ -38,6 +38,22 @@ async def test_pinned_command_never_redirects_to_another_tab(browser):
         await browser.execute(["click", "button", "--tab-id", "1"])
     second.locator.assert_not_called()
     third.locator.assert_not_called()
+
+
+async def test_previous_worker_handles_cannot_act_on_reopened_profile(browser):
+    tab = (await browser.execute(["tabs"])).split("*")[0]
+    ref = (await browser.execute(["snapshot", "-i"])).split()[-1]
+    page = _page()
+    reopened = BrowserCommands(Mock(pages=[page]), instance_id="f" * 64)
+    new_tab = (await reopened.execute(["tabs"])).split("*")[0]
+    new_ref = (await reopened.execute(["snapshot", "-i"])).split()[-1]
+    with pytest.raises(ValueError, match="closed tab"):
+        await reopened.execute(["click", "button", "--tab-id", tab])
+    with pytest.raises(ValueError, match="Stale"):
+        await reopened.execute(["click", ref, "--tab-id", new_tab])
+    page.locator.return_value.click.assert_not_awaited()
+    await reopened.execute(["click", new_ref, "--tab-id", new_tab])
+    page.locator.return_value.click.assert_awaited_once()
 
 
 async def test_reference_is_scoped_to_tab_and_current_document(browser):
