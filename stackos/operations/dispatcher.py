@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, cast, get_origin
@@ -13,10 +15,14 @@ from sqlmodel import Session
 
 from stackos.config import Settings
 from stackos.db.models import IdempotencyKey
-from stackos.mcp.context import bind_context, build_context
+from stackos.mcp.context import MCPContext, bind_context, build_context
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
-from stackos.mcp.permissions import check_call_grant
+from stackos.mcp.permissions import (
+    RUN_PLAN_CONTROLLER_SKILL,
+    active_run_plan_step,
+    check_call_grant,
+)
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.registry import OperationRegistry
 from stackos.operations.responses import resolve_response_mode, shape_operation_response
@@ -29,6 +35,54 @@ from stackos.repositories.base import (
 from stackos.repositories.runs import IdempotencyKeyRepository
 from stackos.validation_errors import safe_validation_errors
 from stackos.workflows.run_plan_grants import RUN_PLAN_OWNER_TOOL_NAMES
+
+_EFFECT_OPERATIONS = frozenset(
+    {
+        "action.run",
+        "action.execute",
+        "communication.send",
+        "communication.sendBatch",
+        "communication.reply",
+    }
+)
+_EFFECT_DIGEST_FIELD = "_effect_request_digest"
+
+
+def _effect_request_digest(name: str, parsed: BaseModel, ctx: MCPContext) -> str:
+    """Bind the parsed request to the authorized occurrence, independent of presentation."""
+    scope = {"operation": name, "run_id": ctx.run_id}
+    if ctx.skill_name == RUN_PLAN_CONTROLLER_SKILL:
+        plan, step = active_run_plan_step(ctx, name)
+        scope.update(
+            run_plan_id=plan.id,
+            run_plan_step_id=step.id,
+            claimed_at=step.claimed_at.isoformat() if step.claimed_at else None,
+        )
+    request = parsed.model_dump(
+        mode="json", exclude={"idempotency_key", "response_mode", "verbose", "run_token"}
+    )
+    body = json.dumps({"scope": scope, "request": request}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _effect_replay(cached: dict[str, Any], expected: str) -> dict[str, Any]:
+    saved = cached.get(_EFFECT_DIGEST_FIELD)
+    if saved != expected:
+        raise ConflictError(
+            "The idempotency key cannot verify this request and execution scope.",
+            data={
+                "reason": "replay_identity_unavailable"
+                if not saved
+                else "replay_identity_mismatch",
+                "retry_safe": False,
+                "side_effect": "not_started",
+                "hint": (
+                    "No new call was made. Inspect the original receipt with actionCall.get or "
+                    "actionCall.query with dry_run=null before considering another request."
+                ),
+            },
+        ) from None
+    return {key: value for key, value in cached.items() if key != _EFFECT_DIGEST_FIELD}
 
 
 @dataclass(frozen=True)
@@ -104,13 +158,16 @@ class OperationDispatcher:
                 from stackos.repositories.projects import ProjectRepository
 
                 ProjectRepository(session).require_available(ctx.project_id)
+            effect_digest = None
             if (
                 spec.idempotency_policy == "dispatcher"
                 and not spec.read_only
                 and ctx.idempotency_key is not None
                 and ctx.project_id is not None
             ):
-                cached = self._idempotency_check(spec.name, ctx, parsed)
+                if spec.name in _EFFECT_OPERATIONS:
+                    effect_digest = _effect_request_digest(spec.name, parsed, ctx)
+                cached = self._idempotency_check(spec.name, ctx, parsed, effect_digest)
                 if cached is not None:
                     shaped = shape_operation_response(
                         spec,
@@ -164,7 +221,7 @@ class OperationDispatcher:
                 and ctx.idempotency_key is not None
                 and ctx.project_id is not None
             ):
-                self._idempotency_record(spec.name, ctx, parsed, payload)
+                self._idempotency_record(spec.name, ctx, parsed, payload, effect_digest)
             shaped = shape_operation_response(spec, payload, response_mode=response_mode)
             return OperationDispatchResult(payload=shaped, duration_ms=duration_ms)
 
@@ -173,6 +230,7 @@ class OperationDispatcher:
         operation_name: str,
         ctx: Any,
         parsed: Any,
+        effect_digest: str | None,
     ) -> dict[str, Any] | None:
         repo = IdempotencyKeyRepository(ctx.session)
         assert ctx.project_id is not None
@@ -187,6 +245,8 @@ class OperationDispatcher:
         except IdempotencyReplayError as exc:
             cached = exc.data.get("response_json")
             if cached is not None and isinstance(cached, dict):
+                if effect_digest is not None:
+                    return _effect_replay(cached, effect_digest)
                 if operation_name in RUN_PLAN_OWNER_TOOL_NAMES:
                     from stackos.operations.runs import validate_owner_replay
 
@@ -233,10 +293,13 @@ class OperationDispatcher:
         ctx: Any,
         parsed: Any,
         payload: dict[str, Any],
+        effect_digest: str | None,
     ) -> None:
         assert ctx.project_id is not None
         assert ctx.idempotency_key is not None
-        if operation_name in {
+        if effect_digest is not None:
+            payload = {**payload, _EFFECT_DIGEST_FIELD: effect_digest}
+        elif operation_name in {
             "projectSetup.start",
             "projectSetup.report",
             "projectSetup.answer",

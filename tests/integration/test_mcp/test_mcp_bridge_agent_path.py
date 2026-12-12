@@ -739,6 +739,114 @@ def _create_project(mcp: MCPClient, slug: str) -> int:
     return int(created["data"]["id"])
 
 
+def test_explicit_scope_reads_do_not_repeat_the_same_daemon_lookup(
+    mcp_client: MCPClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+    original = _BridgeHttpClient.post
+
+    def trace(self, url, *, content, **kwargs):
+        payload = json.loads(content)
+        if payload["method"] == "tools/call":
+            calls.append(payload["params"]["name"])
+        return original(self, url, content=content, **kwargs)
+
+    monkeypatch.setattr(_BridgeHttpClient, "post", trace)
+    root = str(tmp_path / "scope-read")
+    owner, client = _scoped_bridge(mcp_client, cwd=root)
+    _tool_call(owner, client, "workspace.startSession")
+    project = owner.scoped_project_id
+    assert project is not None
+    for mode in ("compact", "raw"):
+        calls.clear()
+        proxy, client = _scoped_bridge(mcp_client, cwd=root)
+        read = _tool_call if mode == "compact" else _toolbox_call
+        resolved = read(proxy, client, "workspace.resolve", {"response_mode": mode})
+        assert _operation_data(_structured(resolved))["project_id"] == project
+        assert proxy.scoped_project_id == project
+        _tool_call(proxy, client, "toolbox.describe", {"tool_names": ["tracker.get"]})
+        assert calls == ["workspace.resolve"]
+
+        proxy, client = _bridge(mcp_client)
+        _tool_call(proxy, client, "workspace.startSession", {"global_session": True})
+        for requested_id in (project, project + 1000):
+            calls.clear()
+            result = _toolbox_call(
+                proxy, client, "project.get", {"project_id": requested_id, "response_mode": mode}
+            )
+            if requested_id == project:
+                assert _operation_data(_structured(result))["id"] == project
+            else:
+                assert _structured(result)["data"]["reason"] == "project_unavailable"
+            assert calls == ["project.get"]
+            assert proxy.scoped_project_id is None
+        invalid = _toolbox_call(proxy, client, "project.get", {"project_id": project, "bad": True})
+        assert _structured(invalid)["code"] == -32602
+        calls.clear()
+        distinct = _toolbox_call(
+            proxy, client, "project.get", {"project_id": project + 1000, "id_or_slug": project}
+        )
+        assert _structured(distinct)["data"]["reason"] == "project_unavailable"
+        assert calls == ["project.get"]
+
+
+def test_started_run_and_empty_running_step_have_distinct_grant_repairs(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = seeded_project["data"]["id"]
+    proxy, client = _bridge(mcp_client)
+    _tool_call(proxy, client, "workspace.startSession", {"global_session": True})
+    name = "browser.profile.list"
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "bridge.pending.run",
+        "title": "Review before reading profiles",
+        "steps": [
+            {"id": "review", "title": "Review"},
+            {"id": "read", "title": "Read profiles", "depends_on": ["review"]},
+        ],
+        "grants": {"mcp_tool_grants": [{"step_id": "read", "tool": name}]},
+    }
+    created = _toolbox_call(
+        proxy, client, "runPlan.create", {"project_id": project_id, "run_plan_json": plan}
+    )
+    args = {"project_id": project_id, "run_plan_id": _structured(created)["data"]["id"]}
+    started = _toolbox_call(proxy, client, "runPlan.start", args)
+    run_id = _structured(started)["data"]["run_id"]
+
+    def dispatch(tool, arguments):
+        return _tool_call(
+            proxy,
+            client,
+            "toolbox.call",
+            {"run_id": run_id, "tool_name": tool, "arguments": arguments},
+        )
+
+    def denied(reason):
+        result = _tool_call(
+            proxy,
+            client,
+            "toolbox.describe",
+            {"project_id": project_id, "run_id": run_id, "tool_names": [name]},
+        )
+        status = _structured(result)["tool_statuses"][0]
+        assert not status["allowed"] and status["reason_code"] == reason
+        attempted = dispatch(name, {"project_id": project_id})
+        assert attempted["result"]["isError"]
+        failure = _structured(attempted)["data"]
+        assert failure["reason"] == reason
+        assert failure["repair"] == status["repair"]
+        return failure["repair"]["hint"]
+
+    assert "runPlan.claimStep" in denied("run_plan_step_grant_required")
+    dispatch("runPlan.claimStep", {**args, "step_id": "review"})
+    assert "running step" in denied("not_granted_to_active_step")
+    dispatch("runPlan.recordStep", {**args, "step_id": "review", "status": "success"})
+    assert "runPlan.claimStep" in denied("run_plan_step_grant_required")
+    dispatch("runPlan.claimStep", {**args, "step_id": "read"})
+    assert not dispatch(name, {"project_id": project_id})["result"]["isError"]
+
+
 def _is_bridge_scope_error(envelope: dict[str, Any]) -> bool:
     result = envelope["result"]
     return result["isError"] is True and result["structuredContent"]["code"] == -32007

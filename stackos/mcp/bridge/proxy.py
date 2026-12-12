@@ -15,7 +15,6 @@ from .catalog import (
     _bridge_tool_catalog,
 )
 from .constants import (
-    _AGENT_ADMIN_GATED_TOOL_NAMES,
     _AGENT_BASE_TOOLBOX_NAMES,
     _AGENT_RUN_PLAN_GATED_TOOL_NAMES,
     _AGENT_STEP_GATED_TOOL_NAMES,
@@ -50,6 +49,8 @@ from .toolbox import (
     _bridge_cache_step_context,
     _bridge_structured_content,
     _bridge_toolbox_describe,
+    _denied_status,
+    _grant_policy_is_local_admin,
     _unknown_tool_repair,
 )
 from .workspace import (
@@ -110,6 +111,7 @@ class AgentBridgeProxy:
         self.tokens_by_run: dict[int, str] = {}
         self.plans_by_run: dict[int, int] = {}
         self.projects_by_run: dict[int, int] = {}
+        self.runs_without_step: set[int] = set()
         self.global_session: bool | None = None
         self.workspace_alias: str | None = None
         self.workspace_scope_checked = False
@@ -211,11 +213,32 @@ class AgentBridgeProxy:
             )
         ):
             self._refresh_workspace_scope(client)
-        self._ensure_workspace_scope(client)
+        # The explicit read can supply the initial host binding. A diagnostic
+        # for an alias or a different directory must never select that scope.
+        target_name = tool_name
+        target_args = arguments
+        if tool_name == _TOOLBOX_CALL_TOOL:
+            target_name = arguments.get("tool_name")
+            target_args = arguments.get("arguments", {})
+        reads_host_scope = (
+            target_name == "workspace.resolve"
+            and isinstance(target_args, dict)
+            and not self.workspace_scope_checked
+            and self._has_workspace_hints()
+            and arguments.get("run_id") is None
+            and target_args.get("workspace_alias") is None
+            and target_args.get("cwd", self.cwd) == self.cwd
+            and target_args.get("repo_fingerprint", self.repo_fingerprint) == self.repo_fingerprint
+            and target_args.get("git_remote_url", self.git_remote_url) == self.git_remote_url
+        )
+        if not reads_host_scope:
+            self._ensure_workspace_scope(client)
         if tool_name == _TOOLBOX_DESCRIBE_TOOL:
             return self._handle_toolbox_describe(client, request_id, arguments)
         if tool_name == _TOOLBOX_CALL_TOOL:
-            return self._handle_toolbox_call(client, request_id, arguments)
+            return self._handle_toolbox_call(
+                client, request_id, arguments, reads_host_scope=reads_host_scope
+            )
         if tool_name in _AGENT_VISIBLE_TOOL_NAMES:
             if catalog_error := self._ensure_tool_catalog(client, request_id):
                 return catalog_error
@@ -269,7 +292,9 @@ class AgentBridgeProxy:
                 client,
                 _bridge_replace_tool_call_arguments(payload, arguments=forwarded_args),
             )
-            if tool_name in _WORKSPACE_SCOPE_UPDATING_TOOL_NAMES:
+            if reads_host_scope:
+                self._observe_workspace_scope(out)
+            elif tool_name in _WORKSPACE_SCOPE_UPDATING_TOOL_NAMES:
                 self._update_workspace_scope(out, tool_name=tool_name, arguments=workspace_args)
             return _bridge_compact_tool_response(
                 tool_name=tool_name,
@@ -355,11 +380,7 @@ class AgentBridgeProxy:
                     {**arguments, "response_mode": "raw"},
                 ),
             )
-            data = _bridge_structured_content(out)
-            if data is None:
-                raise ValueError("workspace.resolve returned no resolution")
-            data = data.get("data", data)
-            if not isinstance(data, dict) or "needs_connect" not in data:
+            if not self._observe_workspace_scope(out):
                 raise ValueError("workspace.resolve returned an invalid resolution")
         except Exception as exc:
             diagnostic = emit_bridge_diagnostic(
@@ -373,12 +394,20 @@ class AgentBridgeProxy:
                 "workspace.resolve failed; inspect bridge diagnostic "
                 f"{diagnostic['diagnostic_id']} (persistence={diagnostic['persistence']['status']})"
             )
-            return
+
+    def _observe_workspace_scope(self, out: str) -> bool:
+        structured = _bridge_structured_content(out)
+        if structured is None:
+            return False
+        data = structured.get("data", structured)
+        if not isinstance(data, dict) or "needs_connect" not in data:
+            return False
         self.workspace_scope_checked = True
         self.workspace_scope_error = None
         self.scoped_project_id = _bridge_as_int(data.get("project_id"))
         if self.scoped_project_id is not None or self.deliberate_workspace_root:
             self.global_session = False
+        return True
 
     def _update_workspace_scope(
         self, response_text: str, *, tool_name: str, arguments: dict[str, Any]
@@ -469,6 +498,7 @@ class AgentBridgeProxy:
             self.tokens_by_run.clear()
             self.plans_by_run.clear()
             self.projects_by_run.clear()
+            self.runs_without_step.clear()
 
     def _has_workspace_hints(self) -> bool:
         return any((self.cwd, self.repo_fingerprint, self.git_remote_url))
@@ -572,7 +602,9 @@ class AgentBridgeProxy:
             }
         )
 
-    def _validate_project(self, client: Any, project_id: object) -> dict[str, Any] | None:
+    def _validate_project(
+        self, client: Any, project_id: object, *, response: str | None = None
+    ) -> dict[str, Any] | None:
         if self.global_session is not True or project_id is None:
             return None
         if not isinstance(project_id, int) or isinstance(project_id, bool) or project_id <= 0:
@@ -580,14 +612,15 @@ class AgentBridgeProxy:
         started_at = time.monotonic()
         diagnostic = None
         try:
-            response = self.request_daemon(
-                client,
-                _bridge_make_tool_call_payload(
-                    "stackos-bridge-project",
-                    "project.get",
-                    {"project_id": project_id, "response_mode": "raw"},
-                ),
-            )
+            if response is None:
+                response = self.request_daemon(
+                    client,
+                    _bridge_make_tool_call_payload(
+                        "stackos-bridge-project",
+                        "project.get",
+                        {"project_id": project_id, "response_mode": "raw"},
+                    ),
+                )
             data = _bridge_structured_content(response)
             if isinstance(data, dict):
                 data = data.get("data", data)
@@ -622,6 +655,7 @@ class AgentBridgeProxy:
         self.tokens_by_run.pop(run_id, None)
         self.plans_by_run.pop(run_id, None)
         self.projects_by_run.pop(run_id, None)
+        self.runs_without_step.discard(run_id)
 
     def _refresh_run_context(
         self,
@@ -733,6 +767,8 @@ class AgentBridgeProxy:
                 plans_by_run=self.plans_by_run,
             )
             self.projects_by_run[run_id] = project_id
+            if not running:
+                self.runs_without_step.add(run_id)
             return run_id, None
         except Exception as exc:
             if run_id is not None:
@@ -843,6 +879,7 @@ class AgentBridgeProxy:
             arguments=arguments,
             run_id=run_id,
             allowed_by_run=self.allowed_by_run,
+            awaiting_claim=run_id in self.runs_without_step,
             injected_fields=self._injected_fields(),
             global_session=self.global_session is True,
             scope_hints=scope_hints,
@@ -854,6 +891,8 @@ class AgentBridgeProxy:
         client: Any,
         request_id: object,
         arguments: dict[str, Any],
+        *,
+        reads_host_scope: bool,
     ) -> str:
         target_name = arguments.get("tool_name")
         target_args = arguments.get("arguments")
@@ -910,7 +949,16 @@ class AgentBridgeProxy:
             )
         assert scoped_args is not None
         project_id = scoped_args.get("project_id", self.scoped_project_id)
-        error = self._validate_project(client, project_id)
+        # When this read targets exactly the selected project, validate its
+        # response in place. Other selectors and grant lookups need preflight.
+        reads_selected_project = (
+            target_name == "project.get"
+            and self.global_session is True
+            and project_id is not None
+            and arguments.get("run_id") is None
+            and scoped_args.get("id_or_slug") in (None, project_id)
+        )
+        error = None if reads_selected_project else self._validate_project(client, project_id)
         if error is not None:
             return _bridge_call_error(request_id, -32007, "Project selection failed.", error)
         run_id = _bridge_as_int(arguments.get("run_id"))
@@ -983,6 +1031,7 @@ class AgentBridgeProxy:
                     tool_name=target_name,
                     run_id=run_id,
                     allowed_by_run=self.allowed_by_run,
+                    awaiting_claim=run_id in self.runs_without_step,
                     catalog=self.tool_catalog,
                 ),
             )
@@ -1004,7 +1053,18 @@ class AgentBridgeProxy:
                 forwarded_args,
             ),
         )
-        if target_name in _WORKSPACE_SCOPE_UPDATING_TOOL_NAMES:
+        if reads_selected_project:
+            # A malformed request has its own field-level repair. Only a
+            # missing record should become the bridge's project selection error.
+            result = json.loads(out).get("result", {})
+            if result.get("isError") and result.get("structuredContent", {}).get("code") != -32004:
+                return out
+            error = self._validate_project(client, project_id, response=out)
+            if error is not None:
+                return _bridge_call_error(request_id, -32007, "Project selection failed.", error)
+        if reads_host_scope:
+            self._observe_workspace_scope(out)
+        elif target_name in _WORKSPACE_SCOPE_UPDATING_TOOL_NAMES:
             self._update_workspace_scope(out, tool_name=target_name, arguments=workspace_args)
         return _bridge_compact_tool_response(
             tool_name=target_name,
@@ -1019,58 +1079,31 @@ def _toolbox_call_denial_repair(
     run_id: int | None,
     allowed_by_run: dict[int, set[str]],
     catalog: dict[str, dict[str, Any]],
+    awaiting_claim: bool = False,
 ) -> dict[str, Any]:
-    active_step_tools = sorted(allowed_by_run.get(run_id, set())) if run_id is not None else []
+    status = _denied_status(
+        name=tool_name,
+        run_id=run_id,
+        active_step_tools=allowed_by_run.get(run_id, set()) if run_id is not None else set(),
+        grant_policy=_bridge_tool_grant_policy(catalog.get(tool_name)),
+        awaiting_claim=awaiting_claim,
+    )
     data: dict[str, Any] = {
         "tool": tool_name,
         "run_id": run_id,
-        "hint": (
-            "Use setup tools, a started run plan's controller tools, or a running "
-            "run-plan step whose grants include this tool."
-        ),
+        "reason": status["reason_code"],
+        "repair": status["repair"],
     }
-    if active_step_tools:
-        data["active_step_tool_names"] = active_step_tools
-    grant_policy = _bridge_tool_grant_policy(catalog.get(tool_name))
-    if tool_name in _AGENT_ADMIN_GATED_TOOL_NAMES or _grant_policy_is_local_admin(grant_policy):
-        data["reason"] = "local_admin_required"
-        data["grant_policy"] = grant_policy
-        data["repair"] = {
-            "hint": (
-                "Use an explicit operator/admin setup flow; this is not available "
-                "to the normal agent toolbox."
-            )
+    for key in ("active_step_tool_names", "grant_policy"):
+        if key in status:
+            data[key] = status[key]
+    if run_id is None and data["reason"] == "run_plan_step_grant_required":
+        data["repair"]["required_tool"] = tool_name
+        data["repair"]["retry_arguments"] = {
+            "tool_name": tool_name,
+            "run_id": "<run_id returned by runPlan.start or runPlan.claimStep>",
+            "arguments": "<original arguments>",
         }
-        return data
-    if run_id is not None and active_step_tools and tool_name not in active_step_tools:
-        data["reason"] = "not_granted_to_active_step"
-        data["repair"] = {
-            "hint": (
-                "Use a tool granted to the running step, or move to a step that grants this tool."
-            )
-        }
-        return data
-    if tool_name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES:
-        data["reason"] = "run_plan_step_grant_required"
-        data["repair"] = {
-            "steps": [
-                "Create or validate a run plan whose step grants this tool.",
-                "Start the run plan with runPlan.start.",
-                "Claim the intended step with runPlan.claimStep.",
-                (
-                    "Retry toolbox.call with run_id so the bridge can refresh grants "
-                    "and inject run_token."
-                ),
-            ],
-            "required_tool": tool_name,
-            "retry_arguments": {
-                "tool_name": tool_name,
-                "run_id": "<run_id returned by runPlan.start or runPlan.claimStep>",
-                "arguments": "<original arguments>",
-            },
-        }
-        return data
-    data["reason"] = "tool_not_available_in_current_bridge_scope"
     return data
 
 
@@ -1082,10 +1115,3 @@ def _bridge_tool_grant_policy(tool: dict[str, Any] | None) -> str | None:
         return None
     value = meta.get("grant_policy")
     return value if isinstance(value, str) and value else None
-
-
-def _grant_policy_is_local_admin(grant_policy: str | None) -> bool:
-    if grant_policy is None:
-        return False
-    normalized = grant_policy.strip().lower()
-    return normalized == "admin-only" or normalized.startswith("local-admin")

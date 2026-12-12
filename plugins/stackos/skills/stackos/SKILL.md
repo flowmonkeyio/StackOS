@@ -73,15 +73,18 @@ inside `tool_names` and `tool_name` on every host.
 - **Scope and grants.** Read `tool_statuses` and any `scope_requirement`.
   Schema visibility alone confers no authority. `unknown_tool` calls for
   name discovery. `local_admin_required` needs the operator/admin path.
-  For `run_plan_step_grant_required` check the existing plan, active step
-  and outer run ID. `not_granted_to_active_step` means the snapshot does
-  not cover the operation or arguments. Stay within the granted scope.
+  For `run_plan_step_grant_required` pass the existing outer run ID.
+  If no step is active, claim the intended ready step once when authorized.
+  `not_granted_to_active_step` means the snapshot does not cover the
+  operation or arguments. Stay within the granted scope.
 - **Missing replies.** Use compact results by default and follow targeted
   detail or pagination hints. After a timeout, `response_too_large` or an
   ambiguous write, inspect durable receipts and current state with retained
   IDs before retrying. A missing response can follow a successful mutation.
   Preserve the original intent and idempotency key on a safe retry. Never
-  repeat an effect merely to change the response shape.
+  repeat an effect merely to change the response shape. For an explicit
+  key conflict or unverifiable legacy reply, use `actionCall.get` or
+  `actionCall.query` with `dry_run=null`. Keep the original key and scope.
 
 For post-installation help, `guide.gettingStarted` with `response_mode=raw`
 is a global read available before binding. Answer from the returned guide

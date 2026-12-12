@@ -438,6 +438,21 @@ to raw inline output unless an explicit output policy says otherwise. Call
 is not a substitute for workflow memory, approval gates, artifacts, learnings,
 experiments, or decisions.
 
+On `action.run`, `action.execute`, `communication.send`, `communication.reply`
+and `communication.sendBatch`, an explicit `idempotency_key` binds a successful
+result to the parsed request and execution scope. Keep action, account, target,
+inputs, timing and dry-run choice identical. You can change `response_mode`
+to recover the original result. A new workflow step or claim is a different
+execution scope. StackOS checks current permissions before replay.
+
+`replay_identity_mismatch` means the request or scope changed.
+`replay_identity_unavailable` means a stored result lacks the evidence needed
+to check it, including older receipts. Both stop before another dispatch.
+Use `actionCall.get` with the original receipt ID or `actionCall.query` with
+`dry_run=null` to include simulations. Reconcile any provider receipt before
+considering a distinct authorized intent. Never rotate keys to recover a
+missing reply.
+
 When `action.validate` returns `valid=false`, correct all reported input
 paths together. A type mismatch can prevent connector checks and cost
 estimation until the payload matches its schema. A missing estimate does

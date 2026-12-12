@@ -238,6 +238,7 @@ def _denied_status(
     run_id: int | None,
     active_step_tools: set[str],
     grant_policy: str | None,
+    awaiting_claim: bool,
 ) -> dict[str, Any]:
     if name in _AGENT_ADMIN_GATED_TOOL_NAMES or _grant_policy_is_local_admin(grant_policy):
         return {
@@ -251,7 +252,19 @@ def _denied_status(
                 ),
             },
         }
-    if run_id is not None and active_step_tools and name not in active_step_tools:
+    if run_id is not None and awaiting_claim and name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES:
+        return {
+            "reason_code": "run_plan_step_grant_required",
+            "category": "run_plan_step",
+            "requires_active_step": True,
+            "repair": {
+                "hint": (
+                    "This run is started with no running step. Use runPlan.claimStep "
+                    "for the intended ready step and check its allowed_tools before retrying."
+                ),
+            },
+        }
+    if run_id is not None and not awaiting_claim and name not in active_step_tools:
         return {
             "reason_code": "not_granted_to_active_step",
             "category": "not_granted",
@@ -272,9 +285,9 @@ def _denied_status(
             "requires_active_step": True,
             "repair": {
                 "steps": [
-                    "Create or choose a run plan whose step grants this tool.",
-                    "Start the run plan and claim the intended step.",
-                    "Retry toolbox.describe/toolbox.call with run_id.",
+                    "Use the existing plan whose step grants this tool.",
+                    "Use runPlan.start only for a draft, then runPlan.claimStep for a ready step.",
+                    "Pass the existing outer run_id to refresh grants before retrying.",
                 ],
             },
         }
@@ -327,6 +340,7 @@ def _bridge_tool_statuses(
     allowed: set[str],
     run_id: int | None,
     active_step_tools: set[str],
+    awaiting_claim: bool,
     scope_hints: dict[str, dict[str, Any]] | None = None,
     runtime: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -383,6 +397,7 @@ def _bridge_tool_statuses(
                 name=name,
                 run_id=run_id,
                 active_step_tools=active_step_tools,
+                awaiting_claim=awaiting_claim,
                 grant_policy=grant_policy,
             )
         )
@@ -441,6 +456,7 @@ def _bridge_toolbox_describe(
     arguments: dict[str, Any],
     run_id: int | None,
     allowed_by_run: dict[int, set[str]],
+    awaiting_claim: bool = False,
     injected_fields: set[str] | frozenset[str] | None = None,
     global_session: bool = False,
     scope_hints: dict[str, dict[str, Any]] | None = None,
@@ -469,13 +485,14 @@ def _bridge_toolbox_describe(
     active_step_tool_set = allowed_by_run.get(run_id, set()) if run_id is not None else set()
     controller_tools = sorted(active_step_tool_set & _AGENT_STEP_GATED_TOOL_NAMES)
     step_granted_tools = sorted(active_step_tool_set - _AGENT_STEP_GATED_TOOL_NAMES)
-    active_step_tools = sorted(active_step_tool_set)
+    active_step_tools = [] if awaiting_claim else sorted(active_step_tool_set)
     statuses = _bridge_tool_statuses(
         catalog=catalog,
         requested=requested,
         allowed=allowed,
         run_id=run_id,
         active_step_tools=active_step_tool_set,
+        awaiting_claim=awaiting_claim,
         scope_hints=scope_hints,
         runtime=runtime,
     )

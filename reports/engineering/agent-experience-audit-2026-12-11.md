@@ -46,6 +46,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | --- | --- |
 | Startup suggested further setup and ordinary discovery repeated the same metadata. | Reuse the binding, give global calls explicit project guidance, deduplicate names and avoid reloading an already fresh catalog on a miss. Exact discovery keeps input constraints, access requirements and read/write hints. Explicit diagnostics refresh the full schema. |
 | Run discovery offered dual-use tools without the active grant. Direct setup attempts could also be sent through unnecessary run resolution. | Derive availability from the shared scope decision. Preserve direct use outside workflows. Route granted browser operations through the toolbox with outer run authority. Test both sides and keep the same read/write diagnosis on hosts using underscores. |
+| The first explicit workspace read and a global project read duplicated matching lookups. Grant errors treated an unclaimed step as an active step with no grants. | Reuse a matching authoritative read within the request. Keep distinct scope checks. Use the observed running step to distinguish claim guidance from a missing grant. |
 | Grouped discovery counted zero rows. Action receipts and account connections appeared under system. | Count the names in groups, default bridge discovery to MCP, group lifecycle calls under actions and accounts and connections under auth. Preserve explicit surface filters and host naming conventions. |
 | The generic field filter changed example arguments for 99 operations. Thirty-one MCP operations lacked examples. | All 229 now have examples. All 270 MCP registry examples and the embedded input examples validated. Compact examples match their registered arguments. An oversized example list has an explicit raw recovery request. Response modes use a single policy-specific selector. |
 | Catalog and enum reads returned empty objects. Some workflow roles resolved but could not be found in filtered lists. | Added bounded catalog summaries, specific recovery calls, complete enum values and effective-template lookup. Filtered discovery now includes three previously missing agent matches and four skill matches. Checked 52 agent and five skill presets and all 518 recommended operation references. |
@@ -56,6 +57,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | The full opt-in action inventory repeated setup directions until the bridge rejected the reply. | Compact results above 50 rows share identical visibility and setup decisions through `exposures[exposure_ref]`. All 424 rows matched the raw decisions, order, risk and availability. Smaller searches keep inline decisions. Raw clients keep full rows. |
 | Incomplete and wrongly typed inputs could trigger connector exceptions. | Check payload structure before calling validators that assume typed fields. Keep independent context and account issues. Test missing invoice dates and malformed values across action families without any provider call. |
 | Compact action reads hid availability, provider scope, compatibility and replay state. | Keep the policy decision, scope and repair fields. Fit complete small schemas in the first call and mark larger schemas with a raw recovery request. Distinguish action-owner reuse from dispatcher replay. A mocked repeat produced one provider write. |
+| Five mismatched retries returned an earlier success. One simulated request to dispatch received a dry-run result. | Bind the dispatcher receipt for explicitly keyed action and communication calls to the parsed request and execution scope. An exact retry can change response mode. A changed request or an older receipt without proof returns a conflict with inspection guidance before another dispatch. |
 | Large pages skipped resources, obscured messages or exceeded the bridge ceiling. | Cursor after the last visible resource. Apply project and message filters before selecting the latest history. Preserve requested fields. Page durable receipts in sealed order. A 1,000-item fixture returned 20 pages of 50 once each, all below 34 KB. Cross-job cursors failed. |
 | Routing policy, ingress diagnostics, request leases, money and budget totals, and sitemap results lost decision fields. | Preserve the relevant typed fields and warn on omissions. Test both permitted and denied destinations. Normal delivery stays on the raw-only communication tools. Browser listing uses one reconciled inventory. |
 
@@ -68,7 +70,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | `tracker.get` exact description | 10,015 | 4,688 |
 | Median compact `action.describe` data | 2,609 | 2,563 |
 | Largest compact `action.describe` data | 21,438 | 5,955 |
-| Shipped StackOS skill | 37,685 | 28,187 |
+| Shipped StackOS skill | 37,685 | 28,400 |
 
 Sizes use UTF-8 JSON with compact separators for the structured result of one exact name per request with bound project injection, or the action's compact data object from an isolated SQLite catalog. They exclude the MCP text mirror. The skill uses file bytes. The 59.8% aggregate reduction in exact discovery measures serialized volume. Token use depends on the host and tokenizer. Complete policies and handoffs can increase individual responses.
 
@@ -85,7 +87,7 @@ A synthetic global session used an existing isolated project, exact discovery, v
 | Simulation | Agent requests | Daemon requests | Response bytes including text mirror and newline | Ungranted send advertised as allowed |
 | --- | ---: | ---: | ---: | --- |
 | `1112c1cc` | 12 | 31 | 126,501 | Yes |
-| Candidate | 11 | 29 | 59,439 | No |
+| Candidate | 11 | 29 | 59,325 | No |
 
 An isolated `action.validate` repository sweep exercised 1,149 cases. For every shipped action, pass an empty object (424). Then supply wrongly typed containers for required fields (333) and for all declared fields except authentication and secret fields (392). These are distinct checks and can overlap. Before correction, 18 cases across 12 actions raised exceptions. After correction, one empty input validated and the other 1,148 cases returned structured issues, preserving the complete invalid result through compact shaping. The largest simulated MCP response was 50,649 bytes. No provider was contacted. Connector diagnostics for malformed types can now be replaced by a precise schema `type_mismatch` with its field path.
 
