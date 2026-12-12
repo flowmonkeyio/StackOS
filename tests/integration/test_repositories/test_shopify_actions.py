@@ -525,8 +525,22 @@ def test_shopify_connector_rejects_unbounded_analytics_inputs(
         credential_ref=credential_ref,
     )
 
+    out_of_range = repo.validate(
+        project_id=project_id,
+        action_ref="shopify.inventory_risk_report",
+        input_json={"days_of_stock_threshold": 3651},
+        credential_ref=credential_ref,
+    )
     assert any(item.code == "validation_error" for item in bad_compare.issues)
-    assert any(item.code == "validation_error" for item in bad_risk_threshold.issues)
+    assert not bad_risk_threshold.valid and bad_risk_threshold.estimated_cost_cents is None
+    assert [(i.path, i.code, i.message) for i in bad_risk_threshold.issues] == [
+        ("$.days_of_stock_threshold", "type_mismatch", "expected integer, got string")
+    ]
+    assert not out_of_range.valid
+    assert any(
+        item.code == "validation_error" and "between 1 and 3650" in item.message
+        for item in out_of_range.issues
+    )
 
 
 def _inventory_item_edge(sku: str, available: int, product_title: str) -> dict[str, object]:

@@ -2843,7 +2843,8 @@ def test_stripe_dispute_reads_are_scoped_and_exclude_evidence(
         ("stripe.disputes.retrieve", {"dispute_ref": "du_raw"}, "safe_ref_required"),
         ("stripe.invoices.list", {"created_gte": 200, "created_lte": 100}, "range"),
         ("stripe.invoices.list", {"correlation_key": "customer@example.test"}, "format"),
-        ("stripe.invoices.list", {"created_gte": True}, "range"),
+        ("stripe.invoices.list", {"created_gte": -1}, "range"),
+        ("stripe.invoices.list", {"created_gte": True}, "type_mismatch"),
         (
             "stripe.invoices.finalize",
             {"invoice_ref": "provider-object:a", "auto_advance": True},
@@ -2864,7 +2865,13 @@ def test_stripe_recovery_inputs_reject_ambiguous_or_unsafe_selectors(
         input_json=payload,
         idempotency_key="validation-fixture",
     )
+    assert not result.valid
     assert expected_code in {item.code for item in result.issues}
+    if expected_code == "type_mismatch":
+        assert [(i.path, i.message) for i in result.issues if i.code == expected_code] == [
+            ("$.created_gte", "expected integer, got boolean")
+        ]
+        assert result.estimated_cost_cents is None
 
 
 def test_stripe_post_normalization_failure_preserves_unknown_outcome(
