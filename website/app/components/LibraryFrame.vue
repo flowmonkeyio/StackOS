@@ -98,6 +98,7 @@ const breadcrumbs = computed(() => {
   padding: 7px 11px;
   color: var(--ink-soft);
   font-size: 13px;
+  line-height: 18px;
   font-weight: 650;
   text-decoration: none;
   border-radius: 8px;

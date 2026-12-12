@@ -1,3 +1,4 @@
+import process from 'node:process'
 import { integrationConsolidations, providerIntegrationPath } from './shared/utils/integrationRoutePolicy'
 
 function requiredPublicEnv(name: string) {
@@ -87,7 +88,6 @@ export default defineNuxtConfig({
             'Connect your tools once. Let AI agents run real business work through local, credential-safe workflows with durable state and audit.',
         },
         { name: 'theme-color', content: '#090b10' },
-        { property: 'og:type', content: 'website' },
         { property: 'og:title', content: 'The local operating layer for AI agents | StackOS' },
         {
           property: 'og:description',

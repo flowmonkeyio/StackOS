@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Handle, Position } from '@vue-flow/core'
+import { Handle, Position } from '@xyflow/vue'
 
 import type { ProductFlowStep } from '~/data/workflows'
 

@@ -4,7 +4,7 @@ The public-facing StackOS business website. It is intentionally isolated from
 the operational Vue/Vite console in `../ui`.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile --strict-peer-dependencies
 pnpm dev
 pnpm typecheck
 pnpm build

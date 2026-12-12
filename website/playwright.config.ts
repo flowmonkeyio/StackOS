@@ -24,7 +24,10 @@ export default defineConfig({
   webServer: {
     command: 'pnpm dev --host 127.0.0.1 --port 3004',
     url: 'http://127.0.0.1:3004',
-    reuseExistingServer: true,
+    env: {
+      NUXT_PUBLIC_GA_MEASUREMENT_ID: process.env.NUXT_PUBLIC_GA_MEASUREMENT_ID || 'G-TEST000001',
+    },
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 })

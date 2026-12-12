@@ -33,10 +33,9 @@ export function useSiteSeo(options: SiteSeoOptions) {
     articleModifiedTime: options.updatedAt,
   })
 
-  defineOgImageComponent('StackOS' as any, {
+  defineOgImage('StackOS', {
     title: subjectTitle,
     description: options.description,
-    colorMode: 'dark',
   })
 
   return { canonical, subjectTitle, socialTitle }

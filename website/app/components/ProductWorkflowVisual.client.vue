@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import { Background } from '@vue-flow/background'
-import { VueFlow, type Edge, type Node } from '@vue-flow/core'
-import '@vue-flow/core/dist/style.css'
-import '@vue-flow/core/dist/theme-default.css'
+import { Background, VueFlow, type Edge, type Node } from '@xyflow/vue'
+import '@xyflow/vue/dist/style.css'
 
 import { productWorkflows, type FlowStatus, type ProductFlowStep } from '~/data/workflows'
 
@@ -84,7 +82,7 @@ const flowSteps = computed<ProductFlowStep[]>(() => [
   })),
 ])
 
-const nodes = computed<Node[]>(() =>
+const nodes = computed<Node<ProductFlowStep>[]>(() =>
   flowSteps.value.map((step, index) => ({
     id: step.id,
     type: 'stackos',
@@ -220,7 +218,7 @@ onBeforeUnmount(() => {
             :key="`${activeWorkflow.key}-${isNarrow}`"
             :nodes="nodes"
             :edges="edges"
-            :fit-view-on-init="true"
+            fit-view
             :fit-view-options="{ padding: 0.08 }"
             :min-zoom="0.3"
             :max-zoom="1.1"
@@ -231,7 +229,7 @@ onBeforeUnmount(() => {
             :pan-on-scroll="false"
             class="product-flow"
           >
-            <Background pattern-color="#293040" :gap="26" :size="1" />
+            <Background color="#293040" :gap="26" :size="1" />
             <template #node-stackos="nodeProps">
               <FlowNode :data="nodeProps.data" :vertical="isNarrow" />
             </template>

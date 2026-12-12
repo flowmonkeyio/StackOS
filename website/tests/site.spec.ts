@@ -28,6 +28,8 @@ test('communicates the product and completes the core evaluation flow', async ({
   await expect(page.getByRole('heading', { name: 'A repeatable month-end review' })).toBeVisible()
   await page.getByRole('button', { name: 'Replay ↻' }).click()
   const workflow = page.locator('#workflow')
+  await expect(workflow.locator('.vue-flow__node .flow-node')).toHaveCount(7)
+  await expect(workflow.locator('.vue-flow__edge-path')).toHaveCount(6)
   await expect(workflow.getByText('Understanding your request', { exact: true })).toBeVisible()
   await expect(workflow.getByText('Plan ready for review', { exact: true })).toBeVisible({ timeout: 3_000 })
   await expect(workflow.getByText('Step 1 of 5 is moving', { exact: true })).toBeVisible({ timeout: 3_000 })
@@ -597,7 +599,9 @@ test('generated visuals use one readable type system in cards and article heroes
 })
 
 test('GA4 remains unloaded until analytics consent is granted', async ({ page, context }) => {
+  const measurementId = process.env.NUXT_PUBLIC_GA_MEASUREMENT_ID || 'G-TEST000001'
   await context.clearCookies()
+  await page.route(/google-analytics\.com\/g\/collect/, route => route.fulfill({ status: 204 }))
   await page.goto('/library')
 
   await expect(page.locator('script[src*="googletagmanager.com/gtag/js"]')).toHaveCount(0)
@@ -606,11 +610,11 @@ test('GA4 remains unloaded until analytics consent is granted', async ({ page, c
     { timeout: 15_000 },
   )
   await page.getByRole('button', { name: 'Allow analytics' }).click()
-  await expect(page.locator('script[src*="googletagmanager.com/gtag/js?id=G-KPZXCGXGG5"]')).toHaveCount(1)
+  await expect(page.locator(`script[src*="googletagmanager.com/gtag/js?id=${measurementId}"]`)).toHaveCount(1)
   await expect.poll(() => page.evaluate(() => typeof window.gtag)).toBe('function')
 
   const analyticsRequest = await collectionRequest
-  expect(new URL(analyticsRequest.url()).searchParams.get('tid')).toBe('G-KPZXCGXGG5')
+  expect(new URL(analyticsRequest.url()).searchParams.get('tid')).toBe(measurementId)
 
   const queuedCommandType = await page.evaluate(() => {
     window.gtag('event', 'stackos_analytics_test')

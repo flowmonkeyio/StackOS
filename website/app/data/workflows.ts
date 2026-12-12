@@ -1,7 +1,7 @@
 export type FlowTone = 'agent' | 'plan' | 'guard' | 'action' | 'evidence'
 export type FlowStatus = 'waiting' | 'active' | 'done'
 
-export interface ProductFlowStep {
+export type ProductFlowStep = {
   id: string
   eyebrow: string
   label: string
