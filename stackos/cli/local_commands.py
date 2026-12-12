@@ -61,6 +61,17 @@ def migrate() -> None:
 
 
 @app.command()
+def install_browser() -> None:
+    """Download, verify or repair Chromium in the daemon data directory."""
+    from stackos.install import ensure_browser_runtime
+
+    ok, message = ensure_browser_runtime(data_dir=Path(get_settings().data_dir))
+    typer.echo(f"==> Browser runtime: {message}", err=not ok)
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def install(
     skills_only: Annotated[
         bool,
@@ -203,12 +214,10 @@ def install(
         if migration_result.stamped_existing_schema:
             typer.echo("==> Database schema stamped at alembic head")
         typer.echo(f"==> Database schema ready: {settings.db_path}")
-        browser_ok, browser_message = installer.ensure_gstack_runtime(
-            data_dir=Path(settings.data_dir)
-        )
-        typer.echo(f"==> Browser runtime: {browser_message}")
-        if not browser_ok:
-            raise typer.Exit(code=1)
+        if installer.desktop_provisions_browser():
+            typer.echo("==> Browser runtime: StackOS will prepare the browser after startup.")
+        else:
+            install_browser()
 
     if do_browser_launcher:
         launcher_ok, launcher_message = installer.ensure_browser_launcher(settings=settings)

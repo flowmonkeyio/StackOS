@@ -12,13 +12,16 @@ from typing import Annotated, Any, Literal
 import typer
 
 from stackos import __milestone__, __version__
-from stackos.browser.runtime import (
-    BROWSER_PROVIDER,
-    gstack_executable_path,
+from stackos.browser.distribution import (
+    BROWSER_RUNTIME_REPAIR,
+    chromium_executable_path,
+    driver_ready,
+    verify_browser_runtime,
 )
+from stackos.browser.runtime import BROWSER_PROVIDER
 from stackos.config import Settings, get_settings, get_state_dir
 from stackos.install import _codex_mcp_line_is_bridge as _install_codex_mcp_line_is_bridge
-from stackos.install import verify_gstack_runtime
+from stackos.install import desktop_provisions_browser
 from stackos.integrations.telegram_tdlib.runtime import (
     TelegramTdlibRuntimeError,
     tdlib_runtime_root,
@@ -171,20 +174,15 @@ def _check_scheduler_jobs(settings: Settings) -> tuple[bool, int]:
 
 
 def _check_browser_runtime() -> tuple[bool, dict[str, object]]:
-    """Return gstack distribution readiness without paths or upstream state."""
-    path = gstack_executable_path()
-    runtime_ok, runtime_reason = verify_gstack_runtime()
-    ok = runtime_ok
+    """Return Chromium readiness without paths or upstream state."""
+    path = chromium_executable_path()
+    ok, runtime_reason = verify_browser_runtime()
     return ok, {
         "provider": BROWSER_PROVIDER,
-        "package_installed": runtime_ok,
+        "package_installed": driver_ready(),
         "browser_downloaded": ok,
         "browser_path_present": bool(path),
-        "repair": (
-            None
-            if ok
-            else f"{runtime_reason} Run `stackos install` or repair the packaged StackOS app."
-        ),
+        "repair": None if ok else f"{runtime_reason} {BROWSER_RUNTIME_REPAIR}",
     }
 
 
@@ -797,7 +795,7 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
     # DB without the seed, or seed was overwritten); we surface that as
     # the same exit-code 8 as a missing seed since the remediation is
     # identical (find the right seed or rotate).
-    def exit_code(hosts_ready: bool) -> int:
+    def exit_code(hosts_ready: bool, *, browser_required: bool = True) -> int:
         if seed_mode is None or not seed_ok or not credentials_ok:
             return 8
         if token_mode is None or not token_ok:
@@ -806,7 +804,7 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
             return 4
         if (
             not all(install_checks.values())
-            or not browser_ok
+            or (browser_required and not browser_ok)
             or not browser_launcher_ok
             or not hosts_ready
         ):
@@ -815,7 +813,9 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
 
     code = exit_code(mcp_registration_ready)
     installation_code = exit_code(
-        bool(mcp_host_infos) and all(host.get("installation_ok") is True for host in mcp_host_infos)
+        bool(mcp_host_infos)
+        and all(host.get("installation_ok") is True for host in mcp_host_infos),
+        browser_required=not desktop_provisions_browser(),
     )
 
     if json_output:
@@ -886,5 +886,5 @@ def _run_doctor(*, json_output: bool = False, installation: bool = False) -> Non
             )
 
     if installation and not json_output and code != installation_code:
-        typer.echo("  note: optional host attention does not prevent StackOS installation.")
+        typer.echo("  note: optional components need attention after installation.")
     _exit(installation_code if installation else code)

@@ -8,7 +8,7 @@ code paths in isolation so they stay green on platforms that lack
 
 from __future__ import annotations
 
-import io
+import fcntl
 import json
 import os
 import plistlib
@@ -16,8 +16,9 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import tarfile
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from stackos import claude_mcp
 from stackos import install as installer
 from stackos.auth_providers import AuthRepository
 from stackos.auth_providers.repository.telegram_application import TelegramApplicationRepository
+from stackos.browser import distribution
 from stackos.cli import app
 from stackos.config import Settings
 from stackos.crypto.aes_gcm import configure_seed_path
@@ -313,450 +315,248 @@ def test_doctor_reports_stale_stackos_plugin_skill_cache(sandbox: Path) -> None:
     assert "stackos install" in skill["repair"]
 
 
-def _write_gstack_runtime(root: Path) -> None:
-    """Write the smallest valid browser-runtime fixture without a browser process."""
-    bun = root / "bin" / "bun"
-    browse = root / "gstack" / "browse" / "dist" / "browse"
-    server = root / "gstack" / "browse" / "src" / "server.ts"
-    browser_dir = root / "browsers" / "chromium-1234"
-    browser_marker = browser_dir / "INSTALLATION_COMPLETE"
-    browser = (
-        browser_dir
-        / "chrome-mac-arm64"
-        / "Google Chrome for Testing.app"
-        / "Contents"
-        / "MacOS"
-        / "Google Chrome for Testing"
-    )
-    vendor_metadata = root / "gstack" / "node_modules" / "playwright-core" / "browsers.json"
-    for path in (bun, browse, server, browser_marker, browser, vendor_metadata):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("fixture", encoding="utf-8")
-    bun.chmod(0o755)
-    browse.chmod(0o755)
-    browser.chmod(0o755)
-    vendor_metadata.write_text(
-        json.dumps(
-            {"browsers": [{"name": "chromium", "revision": "1234", "installByDefault": True}]}
-        ),
-        encoding="utf-8",
-    )
-    (root / "gstack" / "LICENSE").write_text("MIT", encoding="utf-8")
-    (root / "gstack" / "NOTICE.md").write_text("notice", encoding="utf-8")
-    (root / "manifest.json").write_text(
-        json.dumps(installer._runtime_manifest()),
-        encoding="utf-8",
-    )
+@pytest.fixture
+def mac_browser_host(monkeypatch):
+    monkeypatch.setattr(installer.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(installer.platform, "machine", lambda: "arm64")
 
 
-def test_verify_gstack_runtime_accepts_complete_pinned_layout(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.fixture
+def chromium(tmp_path, monkeypatch, mac_browser_host):
+    """Real layout verification with synthetic binaries and fixture-specific checksums."""
+
+    def write(root):
+        for entry in (
+            distribution._EXECUTABLE,
+            distribution._FRAMEWORK,
+            Path("ffmpeg-1013/ffmpeg-mac"),
+        ):
+            path = root / entry
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fixture")
+            path.chmod(0o755)
+            (root / entry.parts[0] / "INSTALLATION_COMPLETE").touch()
+        (root / ".stackos-version").write_text(distribution.PLAYWRIGHT_VERSION)
+
+    reference = tmp_path / "reference"
+    write(reference)
+    for name in distribution._TREE_DIGESTS:
+        digest = distribution.browser_tree_digest(reference / name)
+        monkeypatch.setitem(distribution._TREE_DIGESTS, name, digest)
+    return write
+
+
+def test_packaged_browser_provisions_configured_data_only(tmp_path, monkeypatch, chromium):
+    package = tmp_path / "StackOS.app" / "Contents" / "Resources" / "stackos"
+    package.mkdir(parents=True)
+    monkeypatch.setattr(sys, "executable", str(package / ".venv" / "bin" / "python"))
+    assert installer.packaged_stackos_root() == package
+    assert not installer.ensure_browser_runtime(data_dir=package)[0]
+    assert not installer.ensure_browser_runtime(data_dir=package.parent)[0]
+    assert not list(package.iterdir())
+    data = tmp_path / "custom data"
+    assert not distribution.verify_browser_runtime(data_dir=data)[0]
+    assert not data.exists()
+    legacy = data / "browser-runtime"
+    legacy.mkdir(parents=True)
+    (legacy / "old-server").write_text("running")
+    profile = data / "browser-profiles" / "playwright-chromium" / "project-1" / "proof"
+    profile.mkdir(parents=True)
+    (profile / "cookie").write_text("retained")
+    built = []
+    monkeypatch.setenv("PLAYWRIGHT_DOWNLOAD_HOST", "https://ignored.invalid")
+    monkeypatch.setenv("PLAYWRIGHT_NODEJS_PATH", "/ambient/node")
+
+    def download(argv, *, cwd, env, timeout, capture_output, check):
+        assert argv == [
+            sys.executable,
+            "-P",
+            "-B",
+            "-m",
+            "playwright",
+            "install",
+            "--no-shell",
+            "chromium",
+        ]
+        assert capture_output and check and timeout > 0
+        assert "PLAYWRIGHT_DOWNLOAD_HOST" not in env and "PLAYWRIGHT_NODEJS_PATH" not in env
+        candidate = Path(env["PLAYWRIGHT_BROWSERS_PATH"])
+        assert candidate.parent == cwd and candidate.is_relative_to(data)
+        built.append(candidate)
+        ready, reason = distribution.verify_browser_runtime(data_dir=data)
+        assert not ready and "in progress" in reason
+        chromium(candidate)
+        (candidate / ".links").mkdir()
+
+    monkeypatch.setattr(installer.subprocess, "run", download)
+    for _ in range(2):
+        assert installer.ensure_browser_runtime(data_dir=data)[0]
+    assert len(built) == 1
+    assert distribution.verify_browser_runtime(data_dir=data)[0]
+    executable = distribution.chromium_executable_path(data)
+    assert executable and executable.is_relative_to(data)
+    assert not (distribution.browser_runtime_root(data) / ".links").exists()
+    assert (profile / "cookie").read_text() == "retained"
+    assert (legacy / "old-server").read_text() == "running"
+    assert not list(package.iterdir())
+
+
+@pytest.mark.parametrize("damage", ["marker", "browser", "framework", "version", "mode"])
+def test_browser_verification_is_read_only_and_rejects_incomplete_cache(tmp_path, chromium, damage):
+    root = distribution.browser_runtime_root(tmp_path)
+    chromium(root)
+    assert distribution.verify_browser_runtime(data_dir=tmp_path)[0]
+    if damage == "marker":
+        (root / "chromium-1259" / "INSTALLATION_COMPLETE").unlink()
+    elif damage == "browser":
+        (root / distribution._EXECUTABLE).unlink()
+    elif damage == "framework":
+        (root / distribution._FRAMEWORK).unlink()
+    elif damage == "version":
+        (root / ".stackos-version").write_text("outdated")
+    else:
+        (root / distribution._EXECUTABLE).chmod(0o600)
+    assert not distribution.verify_browser_runtime(data_dir=tmp_path)[0]
+    assert distribution.chromium_executable_path(tmp_path) is None
+    assert not (tmp_path / ".playwright-browsers.lock").exists()
+
+
+def test_driver_mismatch_fails_before_download(tmp_path, monkeypatch, mac_browser_host):
+    monkeypatch.setattr(distribution, "PLAYWRIGHT_VERSION", "0.0.0")
+    assert not distribution.driver_ready()
+    ok, reason = installer.ensure_browser_runtime(data_dir=tmp_path)
+    assert not ok and "driver" in reason
+    assert not list(tmp_path.iterdir())
+
+
+def test_unsupported_host_fails_before_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer.platform, "machine", lambda: "x86_64")
+    ok, reason = installer.ensure_browser_runtime(data_dir=tmp_path)
+    assert not ok and "macOS arm64" in reason
+    assert not list(tmp_path.iterdir())
+
+
+def test_browser_repair_keeps_known_corruption_unavailable_until_verified(
+    tmp_path, monkeypatch, chromium
+):
+    target = distribution.browser_runtime_root(tmp_path)
+    chromium(target)
+    (target / distribution._FRAMEWORK).write_bytes(b"damaged")
+
+    def offline(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, "download")
+
+    monkeypatch.setattr(installer, "_download_chromium", offline)
+    assert not installer.ensure_browser_runtime(data_dir=tmp_path)[0]
+    assert not distribution.verify_browser_runtime(data_dir=tmp_path)[0]
+    assert distribution.chromium_executable_path(tmp_path) is None
+    monkeypatch.setattr(installer, "_download_chromium", lambda path, **kw: chromium(path))
+    assert installer.ensure_browser_runtime(data_dir=tmp_path)[0]
+    assert distribution.chromium_executable_path(tmp_path) is not None
+
+
+@pytest.mark.parametrize("fail_on", ["backup", "activate", "rollback"])
+def test_browser_swap_never_deletes_last_good_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_on: str, mac_browser_host
 ) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-
-    ok, message = installer.verify_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is True
-    assert message == "gstack runtime verified."
-
-
-def test_verify_gstack_runtime_rejects_legacy_packaging(tmp_path: Path) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    manifest = json.loads((root / "manifest.json").read_text())
-    manifest.pop("packaging_revision", None)
-    (root / "manifest.json").write_text(json.dumps(manifest))
-
-    ok, _message = installer._verify_gstack_runtime_root(root)
-
-    assert ok is False
-
-
-@pytest.mark.parametrize(
-    "excluded",
-    [
-        "@anthropic-ai/claude-agent-sdk",
-        "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-        "onnxruntime-node/bin/napi-v6/linux",
-        "onnxruntime-node/bin/napi-v6/win32",
-    ],
-)
-def test_verify_gstack_runtime_rejects_unpruned_dependencies(tmp_path: Path, excluded: str) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    path = root / "gstack" / "node_modules" / excluded
-    path.mkdir(parents=True)
-
-    ok, _message = installer._verify_gstack_runtime_root(root)
-
-    assert ok is False
-    assert path.is_dir()  # Read-only verification never repairs the installed tree.
-
-
-@pytest.mark.parametrize("sdk_symlink", [False, True])
-def test_build_gstack_runtime_prunes_only_unused_dependencies_after_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sdk_symlink: bool
-) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    bun = tmp_path / "bun"
-    bun.write_text("fixture")
+    target = distribution.browser_runtime_root(tmp_path)
+    target.mkdir()
+    (target / "previous").write_text("last good")
     candidate = tmp_path / "candidate"
-    excluded = [
-        "@anthropic-ai/claude-agent-sdk",
-        "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-        "onnxruntime-node/bin/napi-v6/linux",
-        "onnxruntime-node/bin/napi-v6/win32",
-    ]
-    retained = [
-        "node_modules/@anthropic-ai/sdk/package.json",
-        "node_modules/.bin/anthropic-ai-sdk",
-        "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node",
-        "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.24.3.dylib",
-        "node_modules/@huggingface/transformers/package.json",
-        "node_modules/onnxruntime-web/package.json",
-        "node_modules/xterm/package.json",
-        "extension/manifest.json",
-        "extension/sidepanel.html",
-        "extension/sidepanel.js",
-        "extension/sidepanel.css",
-        "extension/lib/xterm.js",
-        "extension/lib/xterm.css",
-        "extension/lib/xterm-addon-fit.js",
-    ]
-    outside = tmp_path / "outside-sdk"
-    outside.mkdir()
-    (outside / "keep").write_text("outside staging")
-    stages: list[str] = []
+    candidate.mkdir()
+    replace = Path.replace
 
-    def run_build(argv: list[str], *, stage: str, **_kwargs: object) -> None:
-        stages.append(stage)
-        modules = candidate / "gstack" / "node_modules"
-        if stage == "gstack dependency installation":
-            assert argv[1:] == ["install", "--production", "--frozen-lockfile"]
-            for item in excluded:
-                path = modules / item
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if sdk_symlink and item == "@anthropic-ai/claude-agent-sdk":
-                    path.symlink_to(outside, target_is_directory=True)
-                else:
-                    path.mkdir()
-                    (path / "unused").write_text("remove")
-        else:
-            # Compilation and vendoring still have the complete locked install.
-            assert all((modules / item).is_dir() for item in excluded)
-        if stage == "gstack CLI compilation":
-            assert "--no-compile-autoload-dotenv" in argv
-            assert "--no-compile-autoload-bunfig" in argv
-            (candidate / "gstack" / "browse" / "dist").mkdir(parents=True)
-        if stage == "gstack browser asset installation":
-            _write_gstack_runtime(candidate)
-            for item in retained:
-                path = candidate / "gstack" / item
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(item)
+    def interrupted(path, destination):
+        failed = {
+            "backup": path == target,
+            "activate": path == candidate,
+            "rollback": path != target,
+        }
+        if failed[fail_on]:
+            raise OSError("simulated filesystem failure")
+        return replace(path, destination)
 
-    monkeypatch.setattr(installer, "_download_runtime_archive", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        installer,
-        "_sha256",
-        lambda path: (
-            installer.GSTACK_SOURCE_ARCHIVE_SHA256
-            if path.name == "gstack.tar.gz"
-            else installer.BUN_ARCHIVE_SHA256
-        ),
-    )
-    monkeypatch.setattr(installer, "_extract_gstack_source_archive", lambda *_a: None)
-    monkeypatch.setattr(installer, "_gstack_source_root", lambda _path: source)
-    monkeypatch.setattr(installer, "_extract_bun_archive", lambda *_a: bun)
-    monkeypatch.setattr(installer, "_run_gstack_build", run_build)
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "replace", interrupted)
+        with pytest.raises(OSError):
+            installer._install_browser_runtime_atomically(candidate, target)
+    if fail_on == "rollback":
 
-    installer._build_gstack_runtime(candidate, timeout_seconds=1)
+        def offline(*args, **kwargs):
+            raise OSError("offline")
 
-    assert len(stages) == 4
-    for item in excluded:
-        path = candidate / "gstack" / "node_modules" / item
-        assert not path.exists() and not path.is_symlink()
-    for item in retained:
-        assert (candidate / "gstack" / item).read_text() == item
-    assert (outside / "keep").read_text() == "outside staging"
-    assert installer._verify_gstack_runtime_root(candidate)[0] is True
-    assert json.loads((candidate / "manifest.json").read_text())["packaging_revision"] == 3
-    assert (candidate / "gstack" / "browse" / "dist" / ".version").read_text() == (
-        installer.GSTACK_REVISION + "\n"
-    )
+        monkeypatch.setattr(installer, "_download_chromium", offline)
+        assert not installer.ensure_browser_runtime(data_dir=tmp_path)[0]
+    assert (target / "previous").read_text() == "last good"
 
 
-def test_verify_gstack_runtime_rejects_missing_native_cli_without_repairing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    (root / "gstack" / "browse" / "dist" / "browse").unlink()
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
+def test_browser_install_serializes_and_rechecks_after_lock(tmp_path, monkeypatch, chromium):
+    ready = threading.Event()
+    contending = threading.Event()
+    lock = fcntl.flock
+    builds = []
 
-    ok, message = installer.verify_gstack_runtime(data_dir=tmp_path)
+    def observe(file, operation):
+        if operation == fcntl.LOCK_EX and ready.is_set():
+            contending.set()
+        return lock(file, operation)
 
-    assert ok is False
-    assert message == "gstack native CLI is missing."
-    assert root.is_dir()
+    def build(candidate, **kwargs):
+        builds.append(candidate)
+        ready.set()
+        assert contending.wait(5)
+        chromium(candidate)
 
-
-def test_verify_gstack_runtime_rejects_links_or_ffmpeg_without_upstream_chromium(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    browser = (
-        root
-        / "browsers"
-        / "chromium-1234"
-        / "chrome-mac-arm64"
-        / "Google Chrome for Testing.app"
-        / "Contents"
-        / "MacOS"
-        / "Google Chrome for Testing"
-    )
-    browser.unlink()
-    links = root / "browsers" / ".links"
-    links.mkdir()
-    (links / "install").write_text("/private/staged/playwright-core", encoding="utf-8")
-    ffmpeg = root / "browsers" / "ffmpeg-1011" / "ffmpeg-mac"
-    ffmpeg.parent.mkdir()
-    ffmpeg.write_text("fixture", encoding="utf-8")
-    ffmpeg.chmod(0o755)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-
-    ok, message = installer.verify_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is False
-    assert message == "gstack upstream Chromium executable is missing."
+    monkeypatch.setattr(fcntl, "flock", observe)
+    monkeypatch.setattr(installer, "_download_chromium", build)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(installer.ensure_browser_runtime, data_dir=tmp_path)
+        assert ready.wait(5)
+        second = pool.submit(installer.ensure_browser_runtime, data_dir=tmp_path)
+        assert first.result(timeout=10) == (True, "Managed Chromium installed.")
+        assert second.result(timeout=10) == (True, "Managed Chromium present.")
+    assert len(builds) == 1
 
 
-def test_ensure_gstack_runtime_hides_managed_runtime_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
+@pytest.mark.parametrize("failure", ["offline", "checksum", "timeout"])
+def test_install_browser_cli_recovers_without_touching_profiles(
+    sandbox, monkeypatch, failure, chromium
+):
+    data = sandbox / "custom data"
+    monkeypatch.setenv("STACKOS_DATA_DIR", str(data))
+    profile = data / "browser-profiles"
+    profile.mkdir(parents=True)
+    (profile / "marker").write_text("retained")
+    target = distribution.browser_runtime_root(data)
+    target.mkdir()
+    (target / "old").write_text("last good")
+    (data / ".playwright-browsers.lock").write_bytes(b"preparing")
+    staging = data / ".playwright-browsers.staging"
+    staging.mkdir()
+    (staging / "partial").touch()
+    assert "interrupted" in distribution.verify_browser_runtime(data_dir=data)[1]
+    assert (staging / "partial").exists()
 
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
+    def fail(candidate, **kwargs):
+        if failure == "offline":
+            raise subprocess.CalledProcessError(1, "download", stderr=b"private diagnostic")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("download", 1)
+        chromium(candidate)
+        (candidate / distribution._FRAMEWORK).write_bytes(b"tampered")
 
-    assert ok is True
-    assert message == "Managed gstack runtime present."
-    assert str(root) not in message
-
-
-def test_ensure_gstack_runtime_installs_pinned_distribution_atomically(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    calls: list[Path] = []
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-
-    def build(candidate: Path, **_kwargs: object) -> None:
-        calls.append(candidate)
-        _write_gstack_runtime(candidate)
-
-    monkeypatch.setattr(installer, "_build_gstack_runtime", build)
-
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is True
-    assert message == "Managed gstack runtime installed."
-    assert len(calls) == 1
-    assert root.is_dir()
-    assert (root / "manifest.json").is_file()
-    assert installer.GSTACK_SOURCE_ARCHIVE_SHA256 == (
-        "151b4c651b56beb3059ce2a3e9a9dcdf7ea3981380d104e62030f2e953432b69"
-    )
-    assert installer.BUN_ARCHIVE_SHA256 == (
-        "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
-    )
-
-
-def test_ensure_gstack_runtime_rebuilds_legacy_packaging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "browser-runtime"
-    _write_gstack_runtime(root)
-    manifest = json.loads((root / "manifest.json").read_text())
-    manifest.pop("packaging_revision", None)
-    (root / "manifest.json").write_text(json.dumps(manifest))
-    (root / "previous-runtime").write_text("old packaging")
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-    monkeypatch.setattr(
-        installer, "_build_gstack_runtime", lambda path, **_kw: _write_gstack_runtime(path)
-    )
-
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is True
-    assert message == "Managed gstack runtime installed."
-    assert not (root / "previous-runtime").exists()
-    assert installer._verify_gstack_runtime_root(root)[0] is True
-
-
-def test_ensure_gstack_runtime_preserves_existing_tree_on_unsafe_pruning_parent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "browser-runtime"
-    root.mkdir()
-    sentinel = root / "previous-runtime"
-    sentinel.write_text("keep")
-    outside = tmp_path / "outside" / "claude-agent-sdk"
-    outside.mkdir(parents=True)
-    (outside / "keep").write_text("outside staging")
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-
-    def build(candidate: Path, **_kwargs: object) -> None:
-        _write_gstack_runtime(candidate)
-        (candidate / "gstack" / "node_modules" / "@anthropic-ai").symlink_to(
-            outside.parent, target_is_directory=True
-        )
-        installer._prune_gstack_dependencies(candidate)
-
-    monkeypatch.setattr(installer, "_build_gstack_runtime", build)
-
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is False
-    assert "gstack dependency pruning" in message
-    assert str(tmp_path) not in message
-    assert sentinel.read_text() == "keep"
-    assert (outside / "keep").read_text() == "outside staging"
-
-
-def test_ensure_gstack_runtime_preserves_existing_runtime_when_candidate_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    root.mkdir(parents=True)
-    sentinel = root / "previous-runtime"
-    sentinel.write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-    monkeypatch.setattr(
-        installer,
-        "_build_gstack_runtime",
-        lambda candidate, **_kwargs: (candidate / "incomplete").write_text("bad", encoding="utf-8"),
-    )
-
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is False
-    assert "runtime" in message
-    assert sentinel.read_text(encoding="utf-8") == "keep"
-
-
-def test_ensure_gstack_runtime_reports_safe_stage_for_acquisition_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = tmp_path / "browser-runtime"
-    monkeypatch.setattr(installer, "packaged_stackos_root", lambda: None)
-    monkeypatch.setattr(installer, "gstack_runtime_root", lambda _data_dir=None: root)
-
-    def fail_build(_candidate: Path, **_kwargs: object) -> None:
-        raise installer._GstackRuntimeInstallError(
-            "gstack source extraction",
-            "archive contains an unsafe member; refresh the pinned runtime and retry.",
-        )
-
-    monkeypatch.setattr(installer, "_build_gstack_runtime", fail_build)
-
-    ok, message = installer.ensure_gstack_runtime(data_dir=tmp_path)
-
-    assert ok is False
-    assert message == (
-        "gstack runtime install failed during gstack source extraction: "
-        "archive contains an unsafe member; refresh the pinned runtime and retry."
-    )
-    assert str(tmp_path) not in message
-
-
-def test_extract_gstack_source_rejects_path_traversal(tmp_path: Path) -> None:
-    archive = tmp_path / "gstack.tar.gz"
-    with tarfile.open(archive, "w:gz") as output:
-        entry = tarfile.TarInfo("../outside")
-        entry.size = 0
-        output.addfile(entry)
-
-    with pytest.raises(RuntimeError, match="unsafe member"):
-        installer._extract_gstack_source_archive(archive, tmp_path / "extracted")
-
-
-def test_extract_gstack_source_preserves_internal_connect_chrome_symlink(tmp_path: Path) -> None:
-    """The pinned upstream source links connect-chrome to its sibling launcher."""
-    archive = tmp_path / "gstack.tar.gz"
-    root = "gstack-6c3cf1baac93a794d37065da8b95340e14305126"
-    with tarfile.open(archive, "w:gz") as output:
-        directory = tarfile.TarInfo(root)
-        directory.type = tarfile.DIRTYPE
-        output.addfile(directory)
-        launcher = tarfile.TarInfo(f"{root}/open-gstack-browser")
-        launcher.type = tarfile.DIRTYPE
-        output.addfile(launcher)
-        skill = tarfile.TarInfo(f"{root}/open-gstack-browser/SKILL.md")
-        skill.size = len(b"launcher")
-        output.addfile(skill, io.BytesIO(b"launcher"))
-        connect = tarfile.TarInfo(f"{root}/connect-chrome")
-        connect.type = tarfile.SYMTYPE
-        connect.linkname = "open-gstack-browser"
-        output.addfile(connect)
-
-    destination = tmp_path / "extracted"
-    installer._extract_gstack_source_archive(archive, destination)
-
-    link = destination / root / "connect-chrome"
-    assert link.is_symlink()
-    assert (link / "SKILL.md").read_bytes() == b"launcher"
-
-
-def test_extract_gstack_source_rejects_escaping_symlink(tmp_path: Path) -> None:
-    archive = tmp_path / "gstack.tar.gz"
-    with tarfile.open(archive, "w:gz") as output:
-        link = tarfile.TarInfo("gstack/connect-chrome")
-        link.type = tarfile.SYMTYPE
-        link.linkname = "../../outside"
-        output.addfile(link)
-
-    with pytest.raises(RuntimeError, match="unsafe member"):
-        installer._extract_gstack_source_archive(archive, tmp_path / "extracted")
-
-
-def test_extract_bun_archive_rejects_path_traversal(tmp_path: Path) -> None:
-    archive = tmp_path / "bun.zip"
-    with zipfile.ZipFile(archive, "w") as output:
-        output.writestr("../bun", "not a runtime")
-
-    with pytest.raises(RuntimeError, match="unsafe member"):
-        installer._extract_bun_archive(archive, tmp_path / "extracted")
-
-
-def test_playwright_build_link_metadata_is_removed_before_runtime_relocation(
-    tmp_path: Path,
-) -> None:
-    browsers = tmp_path / "browsers"
-    links = browsers / ".links"
-    links.mkdir(parents=True)
-    (links / "install").write_text("/private/build/playwright-core", encoding="utf-8")
-
-    installer._remove_playwright_build_links(browsers)
-
-    assert not links.exists()
+    monkeypatch.setattr(installer, "_download_chromium", fail)
+    result = CliRunner().invoke(app, ["install-browser"])
+    assert result.exit_code == 1
+    assert ("checksum" if failure == "checksum" else "download failed") in result.output
+    assert "private diagnostic" not in result.output
+    assert "failed" in distribution.verify_browser_runtime(data_dir=data)[1]
+    assert not staging.exists()
+    assert (target / "old").read_text() == "last good"
+    monkeypatch.setattr(installer, "_download_chromium", lambda path, **kw: chromium(path))
+    assert CliRunner().invoke(app, ["install-browser"]).exit_code == 0
+    assert distribution.verify_browser_runtime(data_dir=data)[0]
+    assert (profile / "marker").read_text() == "retained"
 
 
 def test_doctor_browser_runtime_hides_existing_browser_path(
@@ -764,34 +564,36 @@ def test_doctor_browser_runtime_hides_existing_browser_path(
 ) -> None:
     monkeypatch.setattr(
         doctor_cli,
-        "gstack_executable_path",
-        lambda **_kwargs: Path("/private/stackos/browser-runtime/gstack/browse/dist/browse"),
+        "chromium_executable_path",
+        lambda **_kwargs: Path("/private/stackos/playwright-browsers/chromium"),
     )
-    monkeypatch.setattr(doctor_cli, "verify_gstack_runtime", lambda: (True, "verified"))
+    monkeypatch.setattr(doctor_cli, "verify_browser_runtime", lambda: (True, "verified"))
 
     ok, details = doctor_cli._check_browser_runtime()
 
     assert ok is True
     assert details["browser_downloaded"] is True
     assert details["browser_path_present"] is True
-    assert details["provider"] == "gstack"
+    assert details["provider"] == "playwright"
     assert "executable_path" not in details
 
 
 def test_doctor_browser_runtime_reports_missing_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor_cli, "gstack_executable_path", lambda **_kwargs: None)
+    monkeypatch.setattr(doctor_cli, "driver_ready", lambda: True)
+    monkeypatch.setattr(doctor_cli, "chromium_executable_path", lambda **_kwargs: None)
     monkeypatch.setattr(
         doctor_cli,
-        "verify_gstack_runtime",
-        lambda: (False, "gstack bundle missing"),
+        "verify_browser_runtime",
+        lambda: (False, "Chromium missing"),
     )
 
     ok, details = doctor_cli._check_browser_runtime()
 
     assert ok is False
+    assert details["package_installed"] is True
     assert details["browser_path_present"] is False
     assert details["browser_downloaded"] is False
-    assert "gstack bundle missing" in str(details["repair"])
+    assert "Chromium missing" in str(details["repair"])
     assert "/private" not in str(details)
 
 
@@ -1137,7 +939,7 @@ def test_cli_install_default_installs_plugin_and_skill_mirrors(
 ) -> None:
     monkeypatch.setattr(
         installer,
-        "ensure_gstack_runtime",
+        "ensure_browser_runtime",
         lambda **_kwargs: (True, "browser ok"),
     )
     monkeypatch.setattr(
@@ -1340,7 +1142,7 @@ def test_cli_install_fails_closed_when_browser_launcher_path_is_foreign(
     sandbox: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(installer, "ensure_gstack_runtime", lambda **_kwargs: (True, "browser ok"))
+    monkeypatch.setattr(installer, "ensure_browser_runtime", lambda **_kwargs: (True, "browser ok"))
     monkeypatch.setattr(installer, "repair_mcp_hosts", lambda home: (True, ["mcp ok"]))
     monkeypatch.setattr(installer, "copy_skills", lambda runtime, home: (home / runtime, 1))
     monkeypatch.setattr(
@@ -1381,7 +1183,7 @@ def test_cli_install_preserves_seed_and_token_on_rerun(
 ) -> None:
     monkeypatch.setattr(
         installer,
-        "ensure_gstack_runtime",
+        "ensure_browser_runtime",
         lambda **_kwargs: (True, "browser ok"),
     )
     monkeypatch.setattr(
@@ -1534,7 +1336,7 @@ def install_postflight(sandbox: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("XDG_CONFIG_HOME", str(sandbox / ".config"))
         monkeypatch.setenv("GROK_HOME", str(sandbox / ".grok"))
         monkeypatch.delenv("STACKOS_PACKAGED_CLI", raising=False)
-        monkeypatch.setattr(installer, "ensure_gstack_runtime", lambda **kw: (True, "fixture"))
+        monkeypatch.setattr(installer, "ensure_browser_runtime", lambda **kw: (True, "fixture"))
         monkeypatch.setattr(doctor_cli, "_check_browser_runtime", lambda: (True, {}))
         monkeypatch.setattr(doctor_cli, "_check_telegram_tdlib_runtime", lambda s: (True, {}))
         monkeypatch.setattr(doctor_cli, "_check_scheduler_jobs", lambda s: (True, 4))
@@ -1856,6 +1658,28 @@ def test_managed_install_postflight_and_named_recovery(
             assert desktop.returncode == 0, desktop.stdout + desktop.stderr
 
 
+def test_packaged_install_does_not_block_on_browser(sandbox, install_postflight, monkeypatch):
+    shim = sandbox / "bin" / "stackos.browser"
+    shim.parent.mkdir()
+    shim.write_text("#!/bin/sh\nexit 0\n")
+    shim.chmod(0o755)
+    monkeypatch.setenv("STACKOS_PACKAGED_CLI", str(sandbox / "bin" / "stackos"))
+    monkeypatch.setattr(installer, "ensure_browser_runtime", lambda **kw: pytest.fail("download"))
+    monkeypatch.setattr(
+        doctor_cli, "_check_browser_runtime", lambda: (False, {"repair": "retry browser"})
+    )
+    result = CliRunner().invoke(app, ["install"])
+    assert result.exit_code == 0, result.output
+    report = CliRunner().invoke(app, ["doctor", "--json"])
+    assert report.exit_code == 9
+    diagnosis = json.loads(report.stdout)
+    assert diagnosis["checks"]["browser_runtime_ready"] is False
+    assert diagnosis["installation"] == {"ok": True, "code": 0}
+    monkeypatch.setattr(doctor_cli, "_check_browser_launcher", lambda *a: (False, {}))
+    report = CliRunner().invoke(app, ["doctor", "--json"])
+    assert json.loads(report.stdout)["installation"] == {"ok": False, "code": 9}
+
+
 @pytest.mark.parametrize(
     "failure",
     ["register_failed", "registered_stale", "registered_unsafe", "bootstrap", "runtime", "seed"],
@@ -1871,7 +1695,7 @@ def test_normal_install_retains_owned_and_bootstrap_failures(
         states["codex"] = failure
     elif failure == "bootstrap":
         monkeypatch.setattr(
-            installer, "ensure_gstack_runtime", lambda **kw: (False, "bootstrap failed")
+            installer, "ensure_browser_runtime", lambda **kw: (False, "bootstrap failed")
         )
     elif failure == "runtime":
         monkeypatch.setattr(
@@ -2142,7 +1966,7 @@ def test_cli_install_tolerates_daemon_down_doctor(
 ) -> None:
     monkeypatch.setattr(
         installer,
-        "ensure_gstack_runtime",
+        "ensure_browser_runtime",
         lambda **_kwargs: (True, "browser ok"),
     )
     monkeypatch.setattr(
@@ -2170,7 +1994,7 @@ def test_cli_install_preserves_blocking_doctor_failures(
 ) -> None:
     monkeypatch.setattr(
         installer,
-        "ensure_gstack_runtime",
+        "ensure_browser_runtime",
         lambda **_kwargs: (True, "browser ok"),
     )
     monkeypatch.setattr(
@@ -2217,7 +2041,7 @@ def test_cli_install_launchd_force_overwrites_plist(
     monkeypatch.setattr(installer, "detect_mode", lambda: "package")
     monkeypatch.setattr(
         installer,
-        "ensure_gstack_runtime",
+        "ensure_browser_runtime",
         lambda **_kwargs: (True, "browser ok"),
     )
     monkeypatch.setattr(installer, "copy_skills", lambda runtime, home: (home / runtime, 1))

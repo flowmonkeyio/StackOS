@@ -26,7 +26,7 @@ Public surface:
 from __future__ import annotations
 
 import contextlib
-import hashlib
+import fcntl
 import json
 import os
 import platform
@@ -35,22 +35,20 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
-import urllib.request
-import uuid
-import zipfile
 from collections.abc import Iterable
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Literal
 
-from stackos.browser.runtime import (
-    GSTACK_RUNTIME_DIRNAME,
-    gstack_runtime_root,
-    packaged_stackos_root,
+from stackos.browser.distribution import (
+    PLAYWRIGHT_VERSION,
+    browser_runtime_root,
+    driver_ready,
+    verify_runtime_at,
 )
+from stackos.browser.runtime import packaged_stackos_root
 from stackos.config import Settings
 
 InstallMode = Literal["clone", "pipx"]
@@ -59,42 +57,6 @@ InstallMode = Literal["clone", "pipx"]
 MCP_SERVER_NAME = "stackos"
 BROWSER_LAUNCHER_NAME = "stackos.browser"
 BROWSER_LAUNCHER_MANAGED_HEADER = "# StackOS managed browser launcher v1\n"
-GSTACK_VERSION = "1.91.242.0"
-GSTACK_REVISION = "6c3cf1baac93a794d37065da8b95340e14305126"
-GSTACK_SOURCE_ARCHIVE_URL = f"https://github.com/garrytan/gstack/archive/{GSTACK_REVISION}.tar.gz"
-GSTACK_SOURCE_ARCHIVE_SHA256 = "151b4c651b56beb3059ce2a3e9a9dcdf7ea3981380d104e62030f2e953432b69"
-BUN_VERSION = "1.4.4"
-BUN_ARCHIVE_URL = (
-    f"https://github.com/oven-sh/bun/releases/download/bun-v{BUN_VERSION}/bun-darwin-aarch64.zip"
-)
-BUN_ARCHIVE_SHA256 = "c240d7f0ccb90c263a849fcdb09b7ee62630d921348ed6aafda86b9d577bc510"
-GSTACK_PLAYWRIGHT_VERSION = "1.62.1"
-GSTACK_RUNTIME_MANIFEST_SCHEMA = 1
-GSTACK_PACKAGING_REVISION = 3
-# These pinned dev/test packages and foreign ONNX binaries are not used by
-# gstack's darwin/arm64 runtime. Keep Darwin ONNX, Transformers and sidebar assets.
-_GSTACK_EXCLUDED_DEPENDENCIES = (
-    "@anthropic-ai/claude-agent-sdk",
-    "@anthropic-ai/claude-agent-sdk-darwin-arm64",
-    "onnxruntime-node/bin/napi-v6/linux",
-    "onnxruntime-node/bin/napi-v6/win32",
-)
-_UPSTREAM_CHROMIUM_EXECUTABLE = (
-    Path("chrome-mac-arm64")
-    / "Google Chrome for Testing.app"
-    / "Contents"
-    / "MacOS"
-    / "Google Chrome for Testing"
-)
-
-
-class _GstackRuntimeInstallError(RuntimeError):
-    """A safe, stage-specific runtime acquisition failure for CLI users."""
-
-    def __init__(self, stage: str, reason: str) -> None:
-        super().__init__(reason)
-        self.stage = stage
-        self.reason = reason
 
 
 # ---------------------------------------------------------------------------
@@ -287,516 +249,137 @@ def remove_browser_launcher(*, home: Path | None = None) -> tuple[bool, str]:
     return True, "managed browser launcher removed"
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _remove_path(path: Path) -> None:
-    if path.is_dir():
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
 
 
-def _download_runtime_archive(
-    url: str,
-    destination: Path,
-    *,
-    stage: str,
-    timeout_seconds: int,
-) -> None:
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "StackOS gstack runtime installer"},
-    )
-    try:
-        with (
-            urllib.request.urlopen(request, timeout=timeout_seconds) as response,
-            destination.open("wb") as out,
-        ):
-            shutil.copyfileobj(response, out)
-    except Exception as exc:
-        raise _GstackRuntimeInstallError(
-            stage,
-            "download failed; check network access and run `stackos install` again.",
-        ) from exc
+def desktop_provisions_browser() -> bool:
+    """The packaged launcher schedules the download after daemon readiness."""
+    return bool(os.environ.get("STACKOS_PACKAGED_CLI")) or packaged_stackos_root() is not None
 
 
-def _safe_archive_destination(destination: Path, member_name: str) -> Path:
-    if not member_name or Path(member_name).is_absolute():
-        raise ValueError("unsafe archive member")
-    candidate = destination / member_name
-    try:
-        candidate.resolve().relative_to(destination.resolve())
-    except ValueError as exc:
-        raise ValueError("unsafe archive member") from exc
-    return candidate
-
-
-def _safe_archive_symlink_destination(destination: Path, member_name: str, link_name: str) -> Path:
-    if not link_name or Path(link_name).is_absolute():
-        raise ValueError("unsafe archive member")
-    member_path = _safe_archive_destination(destination, member_name)
-    link_target = member_path.parent / link_name
-    try:
-        link_target.resolve().relative_to(destination.resolve())
-    except ValueError as exc:
-        raise ValueError("unsafe archive member") from exc
-    return link_target
-
-
-def _extract_gstack_source_archive(archive: Path, destination: Path) -> None:
-    """Extract source while retaining only symlinks whose archive target is internal."""
-    destination.mkdir(parents=True, exist_ok=True)
-    try:
-        with tarfile.open(archive, "r:gz") as source:
-            members = source.getmembers()
-            root = destination.resolve()
-            archive_paths: set[str] = set()
-            for member in members:
-                target = _safe_archive_destination(destination, member.name)
-                archive_paths.add(target.resolve().relative_to(root).as_posix())
-                if not (member.isdir() or member.isreg() or member.issym()):
-                    raise ValueError("unsafe archive member")
-            for member in members:
-                if not member.issym():
-                    continue
-                link_target = _safe_archive_symlink_destination(
-                    destination,
-                    member.name,
-                    member.linkname,
-                )
-                if link_target.resolve().relative_to(root).as_posix() not in archive_paths:
-                    raise ValueError("unsafe archive member")
-            for member in members:
-                if not member.isdir():
-                    continue
-                target = _safe_archive_destination(destination, member.name)
-                target.mkdir(parents=True, exist_ok=True)
-            for member in members:
-                if not member.isreg():
-                    continue
-                target = _safe_archive_destination(destination, member.name)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                source_file = source.extractfile(member)
-                if source_file is None:
-                    raise _GstackRuntimeInstallError(
-                        "gstack source extraction",
-                        "archive could not be read; run `stackos install` again.",
-                    )
-                with source_file, target.open("wb") as output:
-                    shutil.copyfileobj(source_file, output)
-                os.chmod(target, member.mode & 0o777)
-            for member in members:
-                if not member.issym():
-                    continue
-                target = _safe_archive_destination(destination, member.name)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.symlink_to(member.linkname)
-    except _GstackRuntimeInstallError:
-        raise
-    except ValueError as exc:
-        raise _GstackRuntimeInstallError(
-            "gstack source extraction",
-            "archive contains an unsafe member; refresh the pinned runtime and retry.",
-        ) from exc
-    except (OSError, tarfile.TarError) as exc:
-        raise _GstackRuntimeInstallError(
-            "gstack source extraction",
-            "archive could not be extracted; run `stackos install` again.",
-        ) from exc
-
-
-def _extract_bun_archive(archive: Path, destination: Path) -> Path:
-    """Extract the official Bun zip and return its executable, rejecting unsafe entries."""
-    destination.mkdir(parents=True, exist_ok=True)
-    try:
-        with zipfile.ZipFile(archive) as source:
-            members = source.infolist()
-            for member in members:
-                _safe_archive_destination(destination, member.filename)
-                mode = member.external_attr >> 16
-                if mode and (mode & 0o170000) == 0o120000:
-                    raise ValueError("unsafe archive member")
-            for member in members:
-                target = _safe_archive_destination(destination, member.filename)
-                if member.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with source.open(member) as source_file, target.open("wb") as output:
-                    shutil.copyfileobj(source_file, output)
-                mode = member.external_attr >> 16
-                if mode:
-                    os.chmod(target, mode & 0o777)
-    except ValueError as exc:
-        raise _GstackRuntimeInstallError(
-            "Bun archive extraction",
-            "archive contains an unsafe member; refresh the pinned runtime and retry.",
-        ) from exc
-    except (OSError, zipfile.BadZipFile) as exc:
-        raise _GstackRuntimeInstallError(
-            "Bun archive extraction",
-            "archive could not be extracted; run `stackos install` again.",
-        ) from exc
-    bun = destination / "bun-darwin-aarch64" / "bun"
-    if not bun.is_file():
-        raise _GstackRuntimeInstallError(
-            "Bun archive extraction",
-            "archive layout is incomplete; refresh the pinned runtime and retry.",
-        )
-    return bun
-
-
-def _gstack_source_root(extracted: Path) -> Path:
-    roots = [child for child in extracted.iterdir() if child.is_dir()]
-    if len(roots) != 1 or not (roots[0] / "package.json").is_file():
-        raise _GstackRuntimeInstallError(
-            "gstack source extraction",
-            "archive layout is incomplete; refresh the pinned runtime and retry.",
-        )
-    return roots[0]
-
-
-def _remove_playwright_build_links(browsers: Path) -> None:
-    """Drop Playwright's build-directory registration, which cannot survive relocation."""
-    links = browsers / ".links"
-    try:
-        if links.is_symlink() or links.is_file():
-            links.unlink()
-        elif links.is_dir():
-            shutil.rmtree(links)
-    except OSError as exc:
-        raise _GstackRuntimeInstallError(
-            "gstack browser asset finalization",
-            "could not remove build-only browser registration metadata; retry `stackos install`.",
-        ) from exc
-
-
-def _run_gstack_build(
-    args: list[str],
-    *,
-    stage: str,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_seconds: int,
-) -> None:
-    try:
-        result = subprocess.run(
-            args,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            check=False,
-        )
-    except Exception as exc:
-        raise _GstackRuntimeInstallError(
-            stage,
-            "command could not start; run `stackos install` again.",
-        ) from exc
-    if result.returncode != 0:
-        detail = result.stderr or result.stdout
-        raise _GstackRuntimeInstallError(
-            stage,
-            f"command exited {result.returncode}; {_safe_process_output(detail)}",
-        )
-
-
-def _runtime_manifest() -> dict[str, object]:
-    return {
-        "schema_version": GSTACK_RUNTIME_MANIFEST_SCHEMA,
-        "packaging_revision": GSTACK_PACKAGING_REVISION,
-        "provider": "gstack",
-        "gstack_revision": GSTACK_REVISION,
-        "gstack_version": GSTACK_VERSION,
-        "gstack_source_archive_sha256": GSTACK_SOURCE_ARCHIVE_SHA256,
-        "bun_version": BUN_VERSION,
-        "bun_archive_sha256": BUN_ARCHIVE_SHA256,
-        "playwright_version": GSTACK_PLAYWRIGHT_VERSION,
+def _download_chromium(candidate: Path, *, timeout_seconds: int) -> None:
+    """Use the installed Playwright driver and its own pinned Chromium metadata."""
+    allowed = {
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "TMPDIR",
+        "LANG",
+        "PYTHONHOME",
     }
-
-
-def _upstream_chromium_executable(root: Path) -> tuple[Path | None, str | None]:
-    """Locate Chromium using gstack's installed Playwright metadata, not a StackOS pin."""
-    metadata_path = root / "gstack" / "node_modules" / "playwright-core" / "browsers.json"
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, "gstack upstream browser metadata is missing or invalid."
-    descriptors = metadata.get("browsers") if isinstance(metadata, dict) else None
-    if not isinstance(descriptors, list):
-        return None, "gstack upstream browser metadata is missing or invalid."
-    chromium = next(
-        (
-            descriptor
-            for descriptor in descriptors
-            if isinstance(descriptor, dict)
-            and descriptor.get("name") == "chromium"
-            and descriptor.get("installByDefault") is True
-        ),
-        None,
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    env.update(
+        HOME=str(candidate.parent),
+        PATH="/usr/bin:/bin:/usr/sbin:/sbin",
+        PYTHONNOUSERSITE="1",
+        PLAYWRIGHT_BROWSERS_PATH=str(candidate),
     )
-    revision = chromium.get("revision") if isinstance(chromium, dict) else None
-    if not isinstance(revision, str) or not revision.isdecimal():
-        return None, "gstack upstream Chromium metadata is missing or invalid."
-    browser_dir = root / "browsers" / f"chromium-{revision}"
-    executable = browser_dir / _UPSTREAM_CHROMIUM_EXECUTABLE
-    if not (browser_dir / "INSTALLATION_COMPLETE").is_file() or not executable.is_file():
-        return None, "gstack upstream Chromium executable is missing."
-    if not os.access(executable, os.X_OK):
-        return None, "gstack upstream Chromium executable is not executable."
-    return executable, None
-
-
-def _verify_gstack_runtime_root(root: Path) -> tuple[bool, str]:
-    if not root.is_dir():
-        return False, "gstack runtime is missing."
-    manifest_path = root / "manifest.json"
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False, "gstack runtime manifest is missing or invalid."
-    if manifest != _runtime_manifest():
-        return False, "gstack runtime manifest does not match StackOS's pinned runtime."
-    for relative_path in _GSTACK_EXCLUDED_DEPENDENCIES:
-        path = root / "gstack" / "node_modules" / relative_path
-        if path.exists() or path.is_symlink():
-            return (
-                False,
-                "gstack runtime contains dependencies excluded from this platform package.",
-            )
-    bun = root / "bin" / "bun"
-    if not bun.is_file() or not os.access(bun, os.X_OK):
-        return False, "gstack Bun runtime is missing."
-    cli = root / "gstack" / "browse" / "dist" / "browse"
-    if not cli.is_file() or not os.access(cli, os.X_OK):
-        return False, "gstack native CLI is missing."
-    if not (root / "gstack" / "browse" / "src" / "server.ts").is_file():
-        return False, "gstack native server is missing."
-    if not (root / "gstack" / "LICENSE").is_file() or not (root / "gstack" / "NOTICE.md").is_file():
-        return False, "gstack license notices are missing."
-    browsers = root / "browsers"
-    if not browsers.is_dir():
-        return False, "gstack browser assets are missing."
-    _chromium, chromium_reason = _upstream_chromium_executable(root)
-    if chromium_reason is not None:
-        return False, chromium_reason
-    return True, "gstack runtime verified."
-
-
-def verify_gstack_runtime(
-    *,
-    data_dir: Path | None = None,
-    runtime_root: Path | None = None,
-) -> tuple[bool, str]:
-    """Verify the immutable gstack distribution without downloading or changing it."""
-    root = (
-        Path(runtime_root) / GSTACK_RUNTIME_DIRNAME
-        if runtime_root is not None
-        else gstack_runtime_root(data_dir)
-    )
-    return _verify_gstack_runtime_root(root)
-
-
-def _prune_gstack_dependencies(candidate: Path) -> None:
-    """Remove only known unused dependencies from the completed staging tree."""
-    try:
-        staging_root = candidate.resolve()
-        for relative_path in _GSTACK_EXCLUDED_DEPENDENCIES:
-            path = candidate / "gstack" / "node_modules" / relative_path
-            # A final symlink is unlinked; a parent symlink must never lead a
-            # recursive deletion outside the installer-owned staging tree.
-            if not path.parent.resolve().is_relative_to(staging_root):
-                raise OSError("dependency parent escapes staging")
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-            elif path.exists():
-                shutil.rmtree(path)
-    except OSError as exc:
-        raise _GstackRuntimeInstallError(
-            "gstack dependency pruning",
-            "could not prune the staged runtime; retry `stackos install`.",
-        ) from exc
-
-
-def _build_gstack_runtime(candidate: Path, *, timeout_seconds: int) -> None:
-    """Build the fixed upstream distribution in a staging directory only."""
-    source_archive = candidate.parent / "gstack.tar.gz"
-    bun_archive = candidate.parent / "bun.zip"
-    _download_runtime_archive(
-        GSTACK_SOURCE_ARCHIVE_URL,
-        source_archive,
-        stage="gstack source download",
-        timeout_seconds=timeout_seconds,
-    )
-    if _sha256(source_archive) != GSTACK_SOURCE_ARCHIVE_SHA256:
-        raise _GstackRuntimeInstallError(
-            "gstack source verification",
-            "checksum did not match the pinned runtime; retry `stackos install`.",
-        )
-    _download_runtime_archive(
-        BUN_ARCHIVE_URL,
-        bun_archive,
-        stage="Bun download",
-        timeout_seconds=timeout_seconds,
-    )
-    if _sha256(bun_archive) != BUN_ARCHIVE_SHA256:
-        raise _GstackRuntimeInstallError(
-            "Bun verification",
-            "checksum did not match the pinned runtime; retry `stackos install`.",
-        )
-
-    source_unpack = candidate.parent / "gstack-source"
-    bun_unpack = candidate.parent / "bun-source"
-    _extract_gstack_source_archive(source_archive, source_unpack)
-    source_root = _gstack_source_root(source_unpack)
-    try:
-        candidate.mkdir(parents=True, exist_ok=False)
-        shutil.copytree(source_root, candidate / "gstack", symlinks=True)
-    except OSError as exc:
-        raise _GstackRuntimeInstallError(
-            "gstack runtime staging",
-            "could not stage the verified source; retry `stackos install`.",
-        ) from exc
-    bundled_bun = _extract_bun_archive(bun_archive, bun_unpack)
-    bun = candidate / "bin" / "bun"
-    bun.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(bundled_bun, bun)
-    bun.chmod(0o755)
-    browsers = candidate / "browsers"
-    browsers.mkdir()
-    env = os.environ.copy()
-    env["PATH"] = f"{bun.parent}{os.pathsep}{env.get('PATH', '')}"
-    env["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
-    gstack_dir = candidate / "gstack"
-    _run_gstack_build(
-        [str(bun), "install", "--production", "--frozen-lockfile"],
-        stage="gstack dependency installation",
-        cwd=gstack_dir,
+    subprocess.run(
+        [sys.executable, "-P", "-B", "-m", "playwright", "install", "--no-shell", "chromium"],
+        cwd=candidate.parent,
         env=env,
-        timeout_seconds=timeout_seconds,
+        capture_output=True,
+        timeout=timeout_seconds,
+        check=True,
     )
-    _run_gstack_build(
-        [
-            str(bun),
-            "build",
-            "--compile",
-            "--no-compile-autoload-dotenv",
-            "--no-compile-autoload-bunfig",
-            "browse/src/cli.ts",
-            "--outfile",
-            "browse/dist/browse",
-        ],
-        stage="gstack CLI compilation",
-        cwd=gstack_dir,
-        env=env,
-        timeout_seconds=timeout_seconds,
-    )
-    _run_gstack_build(
-        [str(bun), "run", "vendor:xterm"],
-        stage="gstack browser asset preparation",
-        cwd=gstack_dir,
-        env=env,
-        timeout_seconds=timeout_seconds,
-    )
-    # The verified archive has no .git directory. Upstream's version script
-    # would write an empty marker; record the authenticated source revision.
-    (gstack_dir / "browse" / "dist" / ".version").write_text(
-        GSTACK_REVISION + "\n", encoding="utf-8"
-    )
-    _run_gstack_build(
-        [str(bun), "node_modules/playwright/cli.js", "install", "--no-shell", "chromium"],
-        stage="gstack browser asset installation",
-        cwd=gstack_dir,
-        env=env,
-        timeout_seconds=timeout_seconds,
-    )
-    _remove_playwright_build_links(browsers)
-    _prune_gstack_dependencies(candidate)
-    (candidate / "manifest.json").write_text(
-        json.dumps(_runtime_manifest(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    # Playwright's cache registration points at this build and is not relocatable.
+    _remove_path(candidate / ".links")
+    (candidate / ".stackos-version").write_text(PLAYWRIGHT_VERSION, encoding="utf-8")
 
 
-def _install_gstack_runtime_atomically(candidate: Path, target: Path) -> None:
-    """Replace only the runtime directory, preserving session profiles beside it."""
-    backup = target.with_name(f".{target.name}.previous-{uuid.uuid4().hex}")
-    moved_target = False
+def _install_browser_runtime_atomically(candidate: Path, target: Path) -> None:
+    """Called under the data-dir lock. Never discard a failed rollback."""
+    backup = target.with_name(f".{target.name}.previous")
+    if target.exists() or target.is_symlink():
+        target.replace(backup)
     try:
-        if target.exists():
-            target.replace(backup)
-            moved_target = True
         candidate.replace(target)
     except Exception:
-        _remove_path(target)
-        if moved_target and backup.exists():
+        if backup.exists() or backup.is_symlink():
             backup.replace(target)
         raise
-    finally:
+    _remove_path(backup)
+
+
+def _prepare_browser_runtime(target: Path, *, timeout_seconds: int) -> tuple[bool, str]:
+    # A killed process can leave the old runtime between the two renames.
+    backup = target.with_name(f".{target.name}.previous")
+    stage = target.with_name(f".{target.name}.staging")
+    _remove_path(stage)
+    if not target.exists() and backup.exists():
+        backup.replace(target)
+    if verify_runtime_at(target, deep=True)[0]:
         _remove_path(backup)
+        return True, "Managed Chromium present."
+    stage.mkdir(mode=0o700)
+    try:
+        # Use a unique child so an interrupted build cannot resume in a later attempt.
+        candidate = Path(tempfile.mkdtemp(dir=stage)) / target.name
+        _download_chromium(candidate, timeout_seconds=timeout_seconds)
+        candidate_ok, reason = verify_runtime_at(candidate, deep=True)
+        if not candidate_ok:
+            return False, reason
+        _install_browser_runtime_atomically(candidate, target)
+    finally:
+        _remove_path(stage)
+    return True, "Managed Chromium installed."
 
 
-def ensure_gstack_runtime(
+def ensure_browser_runtime(
     *,
     data_dir: Path | None = None,
-    runtime_root: Path | None = None,
     timeout_seconds: int = 900,
 ) -> tuple[bool, str]:
-    """Install or repair the pinned, self-contained gstack browser distribution."""
+    """Install or repair the pinned, self-contained Playwright browser distribution."""
     if platform.system() != "Darwin" or platform.machine() != "arm64":
-        return False, "gstack runtime is available only for macOS arm64."
-    if runtime_root is not None:
-        target = Path(runtime_root) / GSTACK_RUNTIME_DIRNAME
-        runtime_ok, _reason = verify_gstack_runtime(runtime_root=Path(runtime_root))
-        if runtime_ok:
-            return True, "Bundled gstack runtime present."
-        result_message = "Bundled gstack runtime installed."
-    elif packaged_stackos_root() is not None:
-        runtime_ok, _reason = verify_gstack_runtime(data_dir=data_dir)
-        if runtime_ok:
-            return True, "Bundled gstack runtime present."
-        return False, "Bundled gstack runtime is missing; repair the StackOS app installation."
-    else:
-        target = gstack_runtime_root(data_dir)
-        runtime_ok, _reason = verify_gstack_runtime(data_dir=data_dir)
-        if runtime_ok:
-            return True, "Managed gstack runtime present."
-        result_message = "Managed gstack runtime installed."
-
+        return False, "Chromium provisioning is available only for macOS arm64."
+    if not driver_ready():
+        return False, "The matching Playwright driver is missing. Repair the StackOS installation."
+    target = browser_runtime_root(data_dir)
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="stackos-gstack-", dir=target.parent) as stage_name:
-            candidate = Path(stage_name) / GSTACK_RUNTIME_DIRNAME
-            _build_gstack_runtime(candidate, timeout_seconds=timeout_seconds)
-            candidate_ok, candidate_reason = _verify_gstack_runtime_root(candidate)
-            if not candidate_ok:
-                return False, candidate_reason
-            _install_gstack_runtime_atomically(candidate, target)
-    except _GstackRuntimeInstallError as exc:
-        return False, f"gstack runtime install failed during {exc.stage}: {exc.reason}"
-    except Exception:
+        package = packaged_stackos_root()
+        if package and target.resolve().is_relative_to(package.parents[2]):
+            return False, "Choose a StackOS data directory outside the app package."
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Lock outside the swappable tree and recheck after a concurrent installer exits.
+        lock = target.with_name(f".{target.name}.lock")
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+b", buffering=0) as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False, "The browser installation lock is unsafe."
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.truncate(0)
+            stream.write(b"preparing")
+            ok = False
+            try:
+                ok, message = _prepare_browser_runtime(target, timeout_seconds=timeout_seconds)
+                return ok, message
+            finally:
+                stream.seek(0)
+                stream.truncate()
+                if not ok:
+                    stream.write(b"failed")
+    except (subprocess.SubprocessError, ImportError):
         return (
             False,
-            "gstack runtime install failed while staging the verified runtime; "
-            "run `stackos install` again.",
+            "Chromium download failed. Check network access and retry `stackos install-browser`.",
         )
-    return True, result_message
-
-
-def _safe_process_output(output: str) -> str:
-    if not output:
-        return "output=empty"
-    return (
-        f"output_sha256={hashlib.sha256(output.encode('utf-8')).hexdigest()}; "
-        f"output_length={len(output)}"
-    )
+    except OSError:
+        return (
+            False,
+            "Chromium installation failed during staging or activation. "
+            "Run `stackos install-browser` again.",
+        )
 
 
 def _bundled_assets_root() -> Traversable:
@@ -1420,7 +1003,7 @@ __all__ = [
     "copy_skills_to",
     "copy_stackos_skill_to",
     "detect_mode",
-    "ensure_gstack_runtime",
+    "ensure_browser_runtime",
     "register_mcp_claude",
     "register_mcp_codex",
     "register_plugin_marketplace",
@@ -1431,5 +1014,4 @@ __all__ = [
     "repair_mcp_hosts",
     "stackos_skill_is_current",
     "stackos_skill_is_owned",
-    "verify_gstack_runtime",
 ]
