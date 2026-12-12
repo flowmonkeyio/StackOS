@@ -2197,16 +2197,22 @@ task context/metadata or ticket `references_json` so `tracker.brief` gives the
 delivery agent enough chat context to continue without re-investigating.
 Implementation then proceeds through `engineering.tracked-delivery`.
 
-`tracker.brief` and `tracker.execute` include `workflow_handoff` for mirrored
-workflow tickets. That packet carries `run_plan_id`, `run_plan_step_id`,
+`tracker.brief`, `tracker.why` and `tracker.execute` read the same ticket.
+Only generated workflow step mirrors receive `workflow_handoff`. Attached
+children use `tracker.updateTicket` for status and evidence. Their plan and
+step IDs identify the parent phase, whose owner claims and records the step.
+`tracker.verify` reports unmet dependencies, blockers and missing criteria
+with the corresponding repair. It does not grant completion authority.
+
+For a generated mirror, the packet carries `run_plan_id`, `run_plan_step_id`,
 `run_id` when available, the template/step refs, and the intended operation
 sequence:
 
 ```text
-runPlan.get
--> runPlan.start when no run exists yet
--> runPlan.claimStep
--> toolbox.describe for granted step tools
+runPlan.getStep for missing step details, or runPlan.get for missing plan context
+-> runPlan.start for an authorized draft
+-> runPlan.claimStep for a ready pending step
+-> toolbox.describe for missing granted tool contracts
 -> runPlan.recordStep
 ```
 

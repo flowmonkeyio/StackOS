@@ -947,6 +947,63 @@ def test_tracker_brief_handoff_reflects_running_run_plan_step(
     assert "already running" in running_brief["data"]["suggested_next_actions"][0]
 
 
+def test_manual_child_brief_never_routes_to_its_workflow_step(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = seeded_project["data"]["id"]
+
+    def call(tool, **arguments):
+        return mcp_client.call_tool_structured(tool, {"project_id": project_id, **arguments})
+
+    plan = _workflow_step_plan_json()
+    plan["steps"][0]["success_criteria"] = ["Confirm the delivery"]
+    plan_id = call("runPlan.create", run_plan_json=plan)["data"]["id"]
+    parent = f"workflow-{plan_id}-deliver"
+    started = call("runPlan.start", run_plan_id=plan_id)
+    mcp_client.call_tool_structured(
+        "runPlan.claimStep",
+        {"run_plan_id": plan_id, "step_id": "deliver", "run_token": started["data"]["run_token"]},
+    )
+    mirror = call("tracker.brief", ticket_key=parent)["data"]
+    assert "runPlan.recordStep" in mirror["workflow_handoff"]["next_operations"]
+    assert "runPlan.claimStep" not in mirror["workflow_handoff"]["next_operations"]
+    checked = call("tracker.verify", ticket_key=parent)["data"]
+    assert checked["ready"]
+    assert checked["suggested_next_actions"] == mirror["suggested_next_actions"]
+    call(
+        "tracker.createTicket",
+        run_plan_id=plan_id,
+        step_id="deliver",
+        tickets_json=[
+            {"key": "child", "title": "Carry out work", "dependency_keys": [parent]},
+            {
+                "key": "dependent",
+                "title": "Check work",
+                "dependency_keys": ["child"],
+                "blocker_reason": "Missing fixture",
+            },
+        ],
+    )
+    for operation in ("tracker.brief", "tracker.why", "tracker.execute"):
+        for mode in ("raw", "compact"):
+            response = call(operation, ticket_key="child", response_mode=mode)
+            brief = response if mode == "raw" else response["data"]
+            assert brief["ticket"]["run_plan_id"] == plan_id
+            assert not brief.get("workflow_handoff")
+            actions = " ".join(brief["suggested_next_actions"])
+            assert "tracker.updateTicket" in actions
+            assert "runPlan." not in actions
+    blocked = call("tracker.verify", ticket_key="dependent")["data"]
+    assert not blocked["ready"]
+    assert any("child" in action for action in blocked["suggested_next_actions"])
+    assert any("definition_of_done_json" in a for a in blocked["suggested_next_actions"])
+    assert any("Missing fixture" in a for a in blocked["suggested_next_actions"])
+    pending = call("tracker.verify", ticket_key=parent)["data"]
+    assert not pending["ready"]
+    assert all("recordStep" not in a for a in pending["suggested_next_actions"])
+    assert all("outside" not in c["detail"] for c in pending["checks"] if c["passed"])
+
+
 def test_tracker_verify_flags_workflow_gate_children_that_bypass_delivery(
     mcp_client: MCPClient,
     seeded_project: dict,

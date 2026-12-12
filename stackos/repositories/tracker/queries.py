@@ -93,7 +93,10 @@ from stackos.repositories.tracker.utils import (
     _required_id,
     _utcnow,
 )
-from stackos.repositories.tracker.workflow import workflow_step_ticket_key
+from stackos.repositories.tracker.workflow import (
+    is_workflow_step_mirror_ticket,
+    workflow_step_ticket_key,
+)
 from stackos.repositories.tracker.workflow_graph_analysis import (
     bypassing_workflow_gate_children,
     dependency_path_exists,
@@ -608,8 +611,10 @@ class TrackerQueryMixin:
             self._s.get(TrackerTicket, dep.ticket_id)
             for dep in self._dependent_rows_for_ticket(ticket.id)
         ]
+        handoff = self._workflow_handoff(ticket)
+        summary = self._ticket_out(ticket)
         return TrackerBriefOut(
-            ticket=self._ticket_out(ticket),
+            ticket=summary,
             task=self._task_out(task),
             dependencies=self._ticket_out_many([item for item in dependencies if item is not None]),
             dependents=self._ticket_out_many([item for item in dependents if item is not None]),
@@ -620,8 +625,8 @@ class TrackerQueryMixin:
             links=[
                 TrackerLinkOut.model_validate(row) for row in self._link_rows_for_ticket(ticket.id)
             ],
-            workflow_handoff=self._workflow_handoff(ticket),
-            suggested_next_actions=self._suggest_next_actions(ticket),
+            workflow_handoff=handoff,
+            suggested_next_actions=self._suggest_next_actions(summary, handoff),
         )
 
     def verify(self, *, project_id: int, ticket_key: str) -> TrackerVerifyOut:
@@ -640,33 +645,50 @@ class TrackerQueryMixin:
                     "detail": self._terminal_reopen_detail(ticket),
                 }
             )
+        blockers = ticket.blocked_by
         checks.append(
             {
                 "key": "dependencies-complete",
-                "passed": not self._blocked_by_incomplete(ticket_row.tracker_id, ticket_row),
-                "detail": "All blocking dependencies are complete and activation edges are active.",
+                "passed": not blockers,
+                "detail": (
+                    f"Resolve these dependencies or activation edges: {', '.join(blockers)}."
+                    if blockers
+                    else "Blocking dependencies and activation edges are satisfied."
+                ),
             }
         )
         checks.append(
             {
                 "key": "definition-of-done-present",
                 "passed": bool(ticket.definition_of_done_json),
-                "detail": "Ticket has definition_of_done_json for verification.",
+                "detail": (
+                    "Ticket has verification criteria."
+                    if ticket.definition_of_done_json
+                    else "Supply definition_of_done_json before verification."
+                ),
             }
         )
         checks.append(
             {
                 "key": "no-open-blocker",
                 "passed": ticket.blocker_reason is None,
-                "detail": "Ticket has no explicit blocker_reason.",
+                "detail": (
+                    "Ticket has no explicit blocker."
+                    if ticket.blocker_reason is None
+                    else f"Resolve blocker_reason: {ticket.blocker_reason}."
+                ),
             }
         )
-        checks.extend(self._workflow_graph_checks(ticket_row))
+        for check in self._workflow_graph_checks(ticket_row):
+            # Graph details describe the repair only when the condition fails.
+            if check["passed"]:
+                check["detail"] = "Satisfied."
+            checks.append(check)
         return TrackerVerifyOut(
             ticket=ticket,
             ready=all(item["passed"] for item in checks),
             checks=checks,
-            suggested_next_actions=self._suggest_next_actions_raw(ticket, checks),
+            suggested_next_actions=self._suggest_next_actions_raw(brief, checks),
         )
 
     def _workflow_graph_checks(self, ticket: TrackerTicket) -> list[dict[str, Any]]:
@@ -1924,86 +1946,64 @@ class TrackerQueryMixin:
             counts[status.value] = counts.get(status.value, 0) + 1
         return counts
 
-    def _suggest_next_actions(self, ticket: TrackerTicket) -> list[str]:
+    def _suggest_next_actions(
+        self, ticket: TrackerTicketOut, handoff: TrackerWorkflowHandoffOut | None
+    ) -> list[str]:
         checks = []
         if ticket.status == TrackerItemStatus.COMPLETE:
             return ["Review dependent tickets or start the next ready item."]
         if ticket.status in TERMINAL_TRACKER_STATUSES:
             return [self._terminal_reopen_detail(ticket)]
-        blockers = self._blocked_by_incomplete(ticket.tracker_id, ticket)
-        if blockers:
-            checks.append(f"Complete dependencies first: {', '.join(blockers)}.")
+        if ticket.blocked_by:
+            checks.append(
+                f"Resolve dependencies or activation edges for {', '.join(ticket.blocked_by)}."
+            )
         if ticket.blocker_reason:
             checks.append(f"Resolve blocker_reason: {ticket.blocker_reason}.")
-        handoff = self._workflow_handoff(ticket)
         if handoff is not None and not checks:
             step_ref = handoff.step_id or str(ticket.run_plan_step_id or ticket.key)
             if "runPlan.claimStep" in handoff.next_operations:
                 checks.append(
-                    "Workflow ticket: inspect runPlan.get, claim the matching step "
-                    f"{step_ref!r}, use the active step's allowed tools, then record "
-                    "the step with runPlan.recordStep."
+                    f"Use runPlan.claimStep for {step_ref!r} when ready. Follow its active "
+                    "grants and record the result with runPlan.recordStep."
                 )
             elif "runPlan.recordStep" in handoff.next_operations:
                 checks.append(
-                    "Workflow ticket: the matching run-plan step is already running; "
-                    "continue with its active grants, then record the step with "
-                    "runPlan.recordStep."
+                    "The matching step is already running. Follow its grants and record the "
+                    "result with runPlan.recordStep after completing the required work."
                 )
             else:
-                checks.append("Workflow ticket: inspect the run plan before changing state.")
+                checks.append("Inspect the current run plan before changing state.")
         if not checks:
-            checks.append("Claim or continue the ticket, then update status/outcome when done.")
+            checks.append(
+                "Use tracker.updateTicket for this ticket's status, outcome and evidence."
+                + (
+                    " The workflow owner controls the parent step."
+                    if ticket.run_plan_step_id
+                    else ""
+                )
+            )
         return checks
 
     def _workflow_handoff(self, ticket: TrackerTicket) -> TrackerWorkflowHandoffOut | None:
-        source = dict(ticket.source_json or {})
-        run_plan_id = ticket.run_plan_id or source.get("run_plan_id")
-        if run_plan_id is None:
+        # Attached work shares the phase IDs. Only the generated mirror owns navigation.
+        if not self._is_workflow_step_mirror_ticket(ticket):
             return None
-        try:
-            run_plan_id_int = int(run_plan_id)
-        except (TypeError, ValueError):
+        step = self._s.get(RunPlanStep, ticket.run_plan_step_id)
+        if step is None or not is_workflow_step_mirror_ticket(ticket, step):
             return None
-        step_id = source.get("step_id")
-        if not isinstance(step_id, str) or not step_id:
-            step_id = None
-        run_plan_key = source.get("run_plan_key")
-        if not isinstance(run_plan_key, str) or not run_plan_key:
-            run_plan_key = None
-        template_key = source.get("template_key")
-        if not isinstance(template_key, str) or not template_key:
-            template_key = None
-        plan = self._s.get(RunPlan, run_plan_id_int)
-        step: RunPlanStep | None = None
-        if ticket.run_plan_step_id is not None:
-            candidate_step = self._s.get(RunPlanStep, ticket.run_plan_step_id)
-            if candidate_step is not None and candidate_step.run_plan_id == run_plan_id_int:
-                step = candidate_step
-        if step is None and step_id is not None:
-            step = self._s.exec(
-                select(RunPlanStep).where(
-                    RunPlanStep.run_plan_id == run_plan_id_int,
-                    RunPlanStep.step_id == step_id,
-                )
-            ).first()
-        if step is not None and step_id is None:
-            step_id = step.step_id
-        if plan is not None:
-            if run_plan_key is None:
-                run_plan_key = plan.key
-            if template_key is None:
-                template_key = plan.template_key
-
+        plan = self._s.get(RunPlan, step.run_plan_id)
+        if plan is None:
+            return None
         next_operations = ["runPlan.get"]
         notes = [
             "The tracker ticket is a navigation mirror; run-plan grants remain "
             "authoritative for workflow execution.",
         ]
-        if plan is not None and plan.status == RunPlanStatus.DRAFT:
+        if plan.status == RunPlanStatus.DRAFT:
             next_operations.append("runPlan.start")
             notes.append("The run plan is still draft; start it before claiming a workflow step.")
-        elif plan is not None and plan.status in {
+        elif plan.status in {
             RunPlanStatus.COMPLETED,
             RunPlanStatus.FAILED,
             RunPlanStatus.ABORTED,
@@ -2018,18 +2018,18 @@ class TrackerQueryMixin:
                 f"The mirrored workflow ticket is {ticket.status.value}; inspect the run "
                 "plan before reopening or recovering workflow execution."
             )
-        elif step is not None and step.status == RunPlanStepStatus.PENDING:
+        elif step.status == RunPlanStepStatus.PENDING:
             next_operations.extend(["runPlan.claimStep", "toolbox.describe", "runPlan.recordStep"])
             notes.append(
                 "The run-plan step is pending; claim it to activate the frozen step grants."
             )
-        elif step is not None and step.status == RunPlanStepStatus.RUNNING:
+        elif step.status == RunPlanStepStatus.RUNNING:
             next_operations.extend(["toolbox.describe", "runPlan.recordStep"])
             notes.append(
                 "The run-plan step is already running; do not claim it again. Continue "
                 "with the active grants and record the step when finished."
             )
-        elif step is not None and step.status in {
+        elif step.status in {
             RunPlanStepStatus.SUCCESS,
             RunPlanStepStatus.FAILED,
             RunPlanStepStatus.SKIPPED,
@@ -2039,30 +2039,23 @@ class TrackerQueryMixin:
                 f"The run-plan step is {step.status.value}; inspect the plan before "
                 "choosing the next workflow action."
             )
-        else:
-            if ticket.run_id is None:
-                next_operations.append("runPlan.start")
-            next_operations.extend(["runPlan.claimStep", "toolbox.describe", "runPlan.recordStep"])
-            notes.append(
-                "Use the returned run_id/run_token from runPlan.start and the active "
-                "step grants from runPlan.claimStep before calling step-gated tools."
-            )
         return TrackerWorkflowHandoffOut(
-            run_plan_id=run_plan_id_int,
+            run_plan_id=step.run_plan_id,
             run_plan_step_id=ticket.run_plan_step_id,
             run_id=ticket.run_id,
-            step_id=step_id,
-            run_plan_key=run_plan_key,
-            template_key=template_key,
+            step_id=step.step_id,
+            run_plan_key=plan.key,
+            template_key=plan.template_key,
             next_operations=next_operations,
             notes=notes,
         )
 
     def _suggest_next_actions_raw(
         self,
-        ticket: TrackerTicketOut,
+        brief: TrackerBriefOut,
         checks: list[dict[str, Any]],
     ) -> list[str]:
+        ticket = brief.ticket
         if ticket.status == TrackerItemStatus.COMPLETE:
             return ["Ticket is already complete. Review dependent tickets or audit evidence."]
         if ticket.status in TERMINAL_TRACKER_STATUSES:
@@ -2071,7 +2064,9 @@ class TrackerQueryMixin:
             ]
         failed = [item for item in checks if not item["passed"]]
         if not failed:
-            return ["Ticket is verification-ready. Mark complete after final human/agent review."]
+            if brief.workflow_handoff is not None:
+                return brief.suggested_next_actions
+            return ["After review, record completion and evidence with tracker.updateTicket."]
         return [str(item["detail"]) for item in failed]
 
     def _terminal_reopen_detail(self, ticket: TrackerTicket | TrackerTicketOut) -> str:

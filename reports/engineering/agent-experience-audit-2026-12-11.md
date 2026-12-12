@@ -52,6 +52,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | Claims and tracker reads dropped handoffs, acceptance details or dependency previews. | Preserve bounded step instructions, outputs, direct dependencies, approval and recovery context. Use an exact step read for missing detail. Preserve tracker execution and dry-run dependency evidence. Full revision pages now expose a cursor. |
 | A lossy resource schema preview could omit constraints or make a valid record look invalid. | Preserve a complete schema or an explicit read for recovery. The reference census covered 74 schemas, 70 complete and four with recovery. |
 | Three workflow labels disagreed with their actions. | [GTM follow-up 0.1.1](../../plugins/gtm/workflows/customer-follow-up.yaml) identifies optional note and task writes as CRM operations. [SEO website analysis 0.6.2](../../plugins/seo/workflows/website-analysis.yaml) identifies scraping as a read and makes its paid credits explicit. Optionality, approvals and budget controls are unchanged. Existing plans keep their frozen versions and may report drift. The catalog comparison now finds zero provider, capability or risk mismatches. |
+| Attached children were told to record a parent step. Failed verification checks asserted that their conditions passed. | Only generated mirrors get step instructions. All three brief readers direct attached children to tracker updates. Verification reuses the ticket’s blocker list and reports actual unmet prerequisites, missing criteria and open blockers. |
 | The full opt-in action inventory repeated setup directions until the bridge rejected the reply. | Compact results above 50 rows share identical visibility and setup decisions through `exposures[exposure_ref]`. All 424 rows matched the raw decisions, order, risk and availability. Smaller searches keep inline decisions. Raw clients keep full rows. |
 | Incomplete and wrongly typed inputs could trigger connector exceptions. | Check payload structure before calling validators that assume typed fields. Keep independent context and account issues. Test missing invoice dates and malformed values across action families without any provider call. |
 | Compact action reads hid availability, provider scope, compatibility and replay state. | Keep the policy decision, scope and repair fields. Fit complete small schemas in the first call and mark larger schemas with a raw recovery request. Distinguish action-owner reuse from dispatcher replay. A mocked repeat produced one provider write. |
@@ -67,7 +68,7 @@ As of December 11, [Codex MCP guidance](https://developers.openai.com/codex/mcp/
 | `tracker.get` exact description | 10,015 | 4,688 |
 | Median compact `action.describe` data | 2,609 | 2,563 |
 | Largest compact `action.describe` data | 21,438 | 5,955 |
-| Shipped StackOS skill | 37,685 | 27,921 |
+| Shipped StackOS skill | 37,685 | 28,187 |
 
 Sizes use UTF-8 JSON with compact separators for the structured result of one exact name per request with bound project injection, or the action's compact data object from an isolated SQLite catalog. They exclude the MCP text mirror. The skill uses file bytes. The 59.8% aggregate reduction in exact discovery measures serialized volume. Token use depends on the host and tokenizer. Complete policies and handoffs can increase individual responses.
 

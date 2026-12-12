@@ -348,6 +348,11 @@ generic artifact operations only when authorized.
 
 ## Tracker ownership
 
+Use compact `tracker.brief` for navigation. For assignment, execution or
+review, request `tracker.brief` with `ticket_key` and `response_mode=raw`
+directly to get the full criteria, constraints and evidence. `tracker.why`
+and `tracker.execute` read the same brief.
+
 For independent tasks use `tracker.updateTask`. When tickets exist, prefer
 `tracker.updateTicket` and let StackOS aggregate status. Ticket evidence
 does not transfer automatically. Check `task_rollup` and
