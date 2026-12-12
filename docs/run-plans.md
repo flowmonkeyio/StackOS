@@ -22,11 +22,14 @@ granted actions, and recording results.
 3. Draft a concrete plan from the template or an agent-authored object.
 4. Validate it with `runPlan.validate` using `workflow_key` for a template-derived run.
 5. Create it with `runPlan.create` after reviewing errors and warnings.
-6. Start it with `runPlan.start` and keep the returned `run_token`.
-7. Claim and record steps through run-plan controller tools using that
-   `run_token`.
-8. Inspect execution through `runPlan.get`, `runPlan.checkConsistency`,
-   `run.get`, and `run.list`.
+6. Start once with `runPlan.start` and retain the returned `run_id`.
+7. For controller and granted operations, pass `run_id` beside `arguments`
+   in `toolbox.call`. Direct daemon callers pass `run_token` from startup.
+   Use the compact `runPlan.claimStep` response for execution. Complete all
+   granted writes before `runPlan.recordStep`.
+8. For missing detail inspect `runPlan.getStep` by plan and step ID.
+   Use `runPlan.get` for plan-level inputs and `runPlan.checkConsistency`
+   for reconciliation. Re-read durable state after interruptions.
 
 The exact `operator_authorization` field in plan metadata (including step
 metadata) may record a nonsecret operator instruction. Workflow template root

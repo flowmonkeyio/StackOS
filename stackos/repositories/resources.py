@@ -13,9 +13,10 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from sqlalchemy import select as sa_select
 from sqlmodel import Session, col, select
+from sqlmodel.sql.expression import Select
 
 from stackos.artifacts import redact_secrets
 from stackos.db.models import (
@@ -211,17 +212,14 @@ class ResourceRepository:
         record, resource, plugin = row
         return self._record_out(record, resource, plugin)
 
-    def query_records(
+    def _record_statement(
         self,
         *,
         project_id: int,
-        plugin_slug: str | None = None,
-        resource_key: str | None = None,
-        limit: int | None = None,
-        after_id: int | None = None,
-    ) -> Page[ResourceRecordOut]:
+        plugin_slug: str | None,
+        resource_key: str | None,
+    ) -> Select[tuple[ResourceRecord, Resource, Plugin]]:
         self._sync_catalog()
-        n = _normalise_limit(limit)
         filters: list[Any] = [col(ResourceRecord.project_id) == project_id]
         disabled_plugin_ids = self._disabled_plugin_ids(project_id)
         if disabled_plugin_ids:
@@ -231,20 +229,28 @@ class ResourceRepository:
         if resource_key is not None:
             filters.append(col(Resource.key) == resource_key)
 
-        count_stmt = (
-            sa_select(func.count())
-            .select_from(ResourceRecord)
-            .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
-            .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
-            .where(*filters)
-        )
-        total = _scalar_count(self._s, count_stmt)
-
-        stmt = (
+        return (
             select(ResourceRecord, Resource, Plugin)
             .join(Resource, col(ResourceRecord.resource_id) == col(Resource.id))
             .join(Plugin, col(Resource.plugin_id) == col(Plugin.id))
             .where(*filters)
+        )
+
+    def query_records(
+        self,
+        *,
+        project_id: int,
+        plugin_slug: str | None = None,
+        resource_key: str | None = None,
+        limit: int | None = None,
+        after_id: int | None = None,
+    ) -> Page[ResourceRecordOut]:
+        n = _normalise_limit(limit)
+        stmt = self._record_statement(
+            project_id=project_id, plugin_slug=plugin_slug, resource_key=resource_key
+        )
+        total = _scalar_count(
+            self._s, stmt.with_only_columns(func.count(), maintain_column_froms=True)
         )
         if after_id is not None:
             stmt = stmt.where(col(ResourceRecord.id) > after_id)
@@ -258,6 +264,40 @@ class ResourceRepository:
             next_cursor=next_cursor,
             total_estimate=total,
         )
+
+    def latest_records(
+        self,
+        *,
+        project_id: int,
+        plugin_slug: str,
+        resource_key: str,
+        exact_fields: dict[tuple[str, ...], str | None],
+        before_id: int | None,
+        limit: int,
+    ) -> list[ResourceRecordOut]:
+        """Return the newest matching records in ascending ID order.
+
+        Each tuple names interchangeable top-level JSON fields. The caller
+        selects those keys. Omitted values impose no condition.
+        """
+        n = _normalise_limit(limit)
+        stmt = self._record_statement(
+            project_id=project_id, plugin_slug=plugin_slug, resource_key=resource_key
+        )
+        if before_id is not None:
+            stmt = stmt.where(col(ResourceRecord.id) < before_id)
+        for keys, value in exact_fields.items():
+            if value is not None:
+                matches = [
+                    func.json_extract(col(ResourceRecord.data_json), f"$.{key}") == value
+                    for key in keys
+                ]
+                stmt = stmt.where(or_(False, *matches))
+        rows = self._s.exec(stmt.order_by(col(ResourceRecord.id).desc()).limit(n)).all()
+        return [
+            self._record_out(record, resource, plugin)
+            for record, resource, plugin in reversed(rows)
+        ]
 
     def query(
         self,

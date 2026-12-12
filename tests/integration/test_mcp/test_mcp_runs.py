@@ -36,6 +36,9 @@ def test_run_heartbeat_updates_timestamp(mcp_client: MCPClient, seeded_project: 
     rid = env["data"]["run_id"]
     hb = mcp_client.call_tool_structured("run.heartbeat", {"run_id": rid})
     assert hb["data"]["id"] == rid
+    assert hb["data"]["heartbeat_at"]
+    current = mcp_client.call_tool_structured("run.get", {"run_id": rid})
+    assert current["data"]["heartbeat_at"] == hb["data"]["heartbeat_at"]
 
 
 def test_run_abort_cascades(mcp_client: MCPClient, seeded_project: dict) -> None:

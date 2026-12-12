@@ -10,6 +10,9 @@ from typing import Any
 
 from stackos import __version__
 
+from .catalog import _bridge_canonical_call
+from .constants import _TOOLBOX_CALL_TOOL, _TOOLBOX_DESCRIBE_TOOL
+
 _PROTOCOL_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion"
 _CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 _CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
@@ -28,28 +31,45 @@ _PROTOCOL_FAILURE_REASONS = frozenset(
 BRIDGE_MAX_RESPONSE_BYTES = 512 * 1024
 
 
-def bounded_stdio_response(text: str, *, request_payload: object, read_only: bool = False) -> str:
+def bounded_stdio_response(
+    text: str,
+    *,
+    request_payload: object,
+    runtime: str | None = None,
+    tool_catalog: dict[str, dict[str, Any]] | None = None,
+) -> str:
     """Guard the final escaped/duplicated wire envelope; never replay execution."""
     size = len(text.encode("utf-8")) + (not text.endswith("\n"))
     if size <= BRIDGE_MAX_RESPONSE_BYTES:
         return text
-    payload = request_payload if isinstance(request_payload, dict) else {}
+    payload = _bridge_canonical_call(
+        request_payload if isinstance(request_payload, dict) else {}, runtime
+    )
     args = _bridge_tool_call_arguments(payload)
-    tool_name = _bridge_tool_call_name(payload)
-    if tool_name == "toolbox.call":
-        tool_name = args.get("tool_name")
+    method = payload.get("method")
+    tool_name = _bridge_tool_call_name(payload) if method == "tools/call" else None
+    if tool_name == _TOOLBOX_CALL_TOOL:
+        nested_name = args.get("tool_name")
+        tool_name = nested_name if isinstance(nested_name, str) else None
         nested_args = args.get("arguments")
         args = nested_args if isinstance(nested_args, dict) else {}
-    method = payload.get("method")
-    safe_read = read_only or method in {
-        "ping",
-        "initialize",
-        "tools/list",
-        "resources/read",
-        "resources/list",
-        "prompts/list",
-        "prompts/get",
-    }
+    spec = tool_catalog.get(tool_name, {}) if tool_catalog and tool_name else {}
+    annotations = spec.get("annotations", {})
+    read_only = isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+    safe_read = (
+        read_only
+        or tool_name == _TOOLBOX_DESCRIBE_TOOL
+        or method
+        in {
+            "ping",
+            "initialize",
+            "tools/list",
+            "resources/read",
+            "resources/list",
+            "prompts/list",
+            "prompts/get",
+        }
+    )
     repair = {
         "reason": "response_too_large",
         "actual_bytes": size,
@@ -70,6 +90,28 @@ def bounded_stdio_response(text: str, *, request_payload: object, read_only: boo
             "task_key, include_graph=false. Follow page.next_cursor. For one oversized field "
             "use detail_field, detail_max_bytes (4..16384), then "
             "detail_offset_bytes/detail_sha256; do not treat a partial read as complete."
+        )
+    elif tool_name in {"agentPreset.resolveForWorkflow", "skillPreset.resolveForWorkflow"}:
+        repair["hint"] = (
+            "Keep the same workflow and project. Use compact resolution once, then follow "
+            "preset_recovery for incomplete roles using agentPreset.describe or "
+            "skillPreset.describe with the selected key and response_mode=raw."
+        )
+    elif tool_name == "actionCall.items":
+        repair["hint"] = (
+            "Keep action_call_id and after_id. Reduce limit and use response_mode=compact. "
+            "Follow next_cursor as after_id. Do not resubmit the action."
+        )
+    elif tool_name in {"catalog.list", "catalog.describe"}:
+        repair["hint"] = (
+            "Use catalog.list or catalog.describe in compact mode. For action inventory "
+            "use action.list with plugin_slug and include_unavailable_integrations=true."
+        )
+    elif tool_name == "action.list":
+        repair["hint"] = (
+            "Narrow action.list by provider_key or plugin_slug. Add query, capability_key "
+            "or executable as needed. Reserve include_unavailable_integrations=true for "
+            "a scoped setup search. For a known action_ref use action.describe directly."
         )
     correlation = {
         key: args[key]

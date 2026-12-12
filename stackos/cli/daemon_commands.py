@@ -884,18 +884,11 @@ def mcp_bridge(
                         out = bridge_failure_response(request_id, diagnostic)
 
                 if out:
-                    params = payload.get("params", {}) if isinstance(payload, dict) else {}
-                    target = params.get("name") if isinstance(params, dict) else None
-                    if target == "toolbox.call":
-                        call_args = params.get("arguments", {})
-                        target = call_args.get("tool_name") if isinstance(call_args, dict) else None
-                    spec = proxy.tool_catalog.get(target, {}) if isinstance(target, str) else {}
-                    annotations = spec.get("annotations", {})
                     out = bounded_stdio_response(
                         out,
                         request_payload=payload,
-                        read_only=isinstance(annotations, dict)
-                        and annotations.get("readOnlyHint") is True,
+                        runtime=runtime,
+                        tool_catalog=getattr(proxy, "tool_catalog", None),
                     )
                     phase = "response_write"
                     lifecycle.stage(phase)

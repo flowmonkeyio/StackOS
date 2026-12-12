@@ -110,6 +110,7 @@ class SkillPresetLoader:
         repo_root: str | None = None,
         plugin_slug: str | None = None,
         workflow_key: str | None = None,
+        workflow_refs: frozenset[str] = frozenset(),
         include_shadowed: bool = False,
     ) -> SkillPresetListOut:
         candidates = self._load_candidates(repo_root=repo_root, plugin_slug=plugin_slug)
@@ -120,6 +121,7 @@ class SkillPresetLoader:
                 for item in resolved
                 if workflow_key in item.summary.applies_to_workflows
                 or not item.summary.applies_to_workflows
+                or item.summary.key in workflow_refs
             ]
         return SkillPresetListOut(
             presets=[item.summary for item in resolved],

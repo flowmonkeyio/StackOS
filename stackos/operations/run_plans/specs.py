@@ -150,8 +150,8 @@ def operation_specs() -> list[OperationSpec]:
             handler=run_plan_start,
             surfaces=_surfaces("runPlan.start", "run-plans start"),
             purpose=(
-                "Use this to begin execution. The returned run_token is the only value an "
-                "agent should pass to run-plan step tools; it is not a credential secret."
+                "Begin execution once. Use the returned run_id beside arguments in "
+                "toolbox.call for controller and granted step tools. The bridge supplies run_token."
             ),
             when_to_use=(
                 "A draft plan is approved enough to execute.",
@@ -487,11 +487,12 @@ def operation_specs() -> list[OperationSpec]:
                 "state and activate its frozen tool grants."
             ),
             when_to_use=(
-                "The agent has a run_token and is ready to execute the next step.",
+                "The next step is ready. Inspect an existing claim with runPlan.getStep.",
                 "A specific step_id should be claimed after its dependencies are complete.",
             ),
             prerequisites=(
-                "Pass run_token from runPlan.start.",
+                "Bridge callers pass run_id beside arguments in toolbox.call. "
+                "Direct daemon callers pass run_token from runPlan.start.",
                 "Pass run_plan_id and optionally step_id.",
                 "The plan must be started and any referenced approval gates must be satisfied.",
             ),
@@ -518,7 +519,8 @@ def operation_specs() -> list[OperationSpec]:
             handler=run_plan_record_step,
             surfaces=_surfaces("runPlan.recordStep", "run-plans record-step"),
             purpose=(
-                "Use this when the current step is done or blocked. Recording the final "
+                "Record after all granted work and evidence writes for this step. "
+                "Use blocked status when the step cannot proceed. Recording the final "
                 "terminal step closes the plan and linked run audit row."
             ),
             when_to_use=(
@@ -528,7 +530,8 @@ def operation_specs() -> list[OperationSpec]:
                 "A controller must persist structured step output for future context retrieval.",
             ),
             prerequisites=(
-                "Pass run_token from runPlan.start.",
+                "Bridge callers pass run_id beside arguments in toolbox.call. "
+                "Direct daemon callers pass run_token from runPlan.start.",
                 "Pass run_plan_id, step_id, and status success, failed, skipped, or blocked.",
                 "Before success or skipped, poll linked background actions with actionCall.get "
                 "until their stored status is terminal.",

@@ -7,7 +7,7 @@ from typing import Any
 
 from stackos.mcp.permissions import RUN_PLAN_CONTROLLER_SKILL
 
-from .catalog import _bridge_agent_tool_schema
+from .catalog import _bridge_agent_tool_schema, _bridge_public_name
 from .constants import (
     _AGENT_ADMIN_GATED_TOOL_NAMES,
     _AGENT_BASE_TOOLBOX_NAMES,
@@ -158,6 +158,9 @@ def _bridge_allowed_tool_names(
     allowed = set(_AGENT_BASE_TOOLBOX_NAMES)
     allowed.update(_bridge_direct_operation_tool_names(catalog))
     if run_id is not None:
+        # A direct-use operation can also require an explicit grant inside a run.
+        # Both discovery and dispatch must apply the same scoped decision.
+        allowed.difference_update(_AGENT_RUN_PLAN_GATED_TOOL_NAMES)
         allowed.update(allowed_by_run.get(run_id, set()))
     return allowed
 
@@ -299,6 +302,24 @@ def _denied_status(
     }
 
 
+def _unknown_tool_repair(*, runtime: str | None = None) -> dict[str, Any]:
+    return {
+        "hint": (
+            "Find the dotted operation name in the relevant group. Describe only "
+            "the selected names if their input or scope is unclear."
+        ),
+        "next_actions": [
+            {
+                "tool": _bridge_public_name(_TOOLBOX_CALL_TOOL, runtime),
+                "arguments": {
+                    "tool_name": "operation.list",
+                    "arguments": {"surface": "mcp", "mode": "grouped", "response_mode": "compact"},
+                },
+            }
+        ],
+    }
+
+
 def _bridge_tool_statuses(
     *,
     catalog: dict[str, dict[str, Any]],
@@ -306,6 +327,8 @@ def _bridge_tool_statuses(
     allowed: set[str],
     run_id: int | None,
     active_step_tools: set[str],
+    scope_hints: dict[str, dict[str, Any]] | None = None,
+    runtime: str | None = None,
 ) -> list[dict[str, Any]]:
     statuses: list[dict[str, Any]] = []
     for name in requested:
@@ -317,19 +340,19 @@ def _bridge_tool_statuses(
                     "exists": False,
                     "allowed": False,
                     "reason_code": "unknown_tool",
-                    "repair": {
-                        "hint": "Call operation.list with a query to find the exact tool name."
-                    },
+                    "repair": _unknown_tool_repair(runtime=runtime),
                 }
             )
             continue
         allowed_now = name in allowed
-        direct_visible = name in _AGENT_VISIBLE_TOOL_ORDER
+        requires_grant = run_id is not None and name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES
+        direct_visible = name in _AGENT_VISIBLE_TOOL_ORDER and not requires_grant
         row: dict[str, Any] = {
             "name": name,
             "exists": True,
             "allowed": allowed_now,
-            "call_via": "direct_or_toolbox.call" if direct_visible else "toolbox.call",
+            "call_via": ("direct_or_" if direct_visible else "")
+            + _bridge_public_name(_TOOLBOX_CALL_TOOL, runtime),
         }
         operation = _tool_operation_context(tool)
         if operation is not None:
@@ -340,12 +363,16 @@ def _bridge_tool_statuses(
             else None
         )
         if allowed_now:
+            if scope_hints and name in scope_hints:
+                row["scope_requirement"] = scope_hints[name]
             if name in _AGENT_STEP_GATED_TOOL_NAMES:
                 row["reason_code"] = "run_plan_controller"
                 row["category"] = "run_plan_controller"
             elif name in active_step_tools:
                 row["reason_code"] = "active_step_granted"
                 row["category"] = "run_plan_step"
+                if requires_grant:
+                    row["requires_run_id"] = True
             else:
                 row["reason_code"] = "available"
                 row["category"] = "setup"
@@ -363,6 +390,50 @@ def _bridge_tool_statuses(
     return statuses
 
 
+def _compact_exact_description(tools: list[dict[str, Any]], statuses: list[dict[str, Any]]) -> None:
+    """Trim duplicate presentation from per-request clones, never the cached catalog."""
+    for tool in tools:
+        meta = tool.get("_meta")
+        if isinstance(meta, dict) and "operation_name" in meta:
+            # Status already carries the operation and its access and response policies.
+            for key in (
+                "operation_name",
+                "operation_category",
+                "grant_policy",
+                "secret_policy",
+                "purpose",
+                "response_policy",
+            ):
+                meta.pop(key, None)
+            if meta.get("streaming") is False:
+                meta.pop("streaming")
+            if not meta:
+                tool.pop("_meta")
+        if tool.get("outputSchema") == {"additionalProperties": True, "type": "object"}:
+            tool.pop("outputSchema")
+        annotations = tool.get("annotations")
+        if isinstance(annotations, dict) and annotations.get("title") == tool.get("name"):
+            annotations.pop("title", None)
+        schema = tool.get("inputSchema")
+        if not isinstance(schema, dict):
+            continue
+        for key, prop in schema.get("properties", {}).items():
+            if isinstance(prop, dict) and prop.get("title") == key.replace("_", " ").title():
+                prop.pop("title")
+    for status in statuses:
+        operation = status.get("operation")
+        if not isinstance(operation, dict):
+            continue
+        operation.pop("describe_arguments", None)
+        if status.get("allowed"):
+            operation.pop("summary", None)
+        policy = operation.get("response_policy")
+        if isinstance(policy, dict):
+            operation["response_policy"] = {
+                k: v for k, v in policy.items() if k != "compact_notes" and v is not None
+            }
+
+
 def _bridge_toolbox_describe(
     request_id: object,
     *,
@@ -372,17 +443,19 @@ def _bridge_toolbox_describe(
     allowed_by_run: dict[int, set[str]],
     injected_fields: set[str] | frozenset[str] | None = None,
     global_session: bool = False,
+    scope_hints: dict[str, dict[str, Any]] | None = None,
+    runtime: str | None = None,
 ) -> str:
     allowed = _bridge_allowed_tool_names(run_id, allowed_by_run, catalog=catalog)
     requested_raw = arguments.get("tool_names")
-    requested: list[str]
-    broad_schema_request = arguments.get("include_schemas") is True and not isinstance(
-        requested_raw, list
+    requested = list(
+        dict.fromkeys(
+            name
+            for name in (requested_raw if isinstance(requested_raw, list) else [])
+            if isinstance(name, str) and name.strip()
+        )
     )
-    if isinstance(requested_raw, list):
-        requested = [name for name in requested_raw if isinstance(name, str) and name]
-    else:
-        requested = []
+    broad_schema_request = arguments.get("include_schemas") is True and not requested
 
     described = [
         _bridge_agent_tool_schema(
@@ -393,16 +466,37 @@ def _bridge_toolbox_describe(
     ]
     denied = [name for name in requested if name in catalog and name not in allowed]
     unknown = [name for name in requested if name not in catalog]
-    available_tool_names = sorted(name for name in allowed if name in catalog)
     active_step_tool_set = allowed_by_run.get(run_id, set()) if run_id is not None else set()
     controller_tools = sorted(active_step_tool_set & _AGENT_STEP_GATED_TOOL_NAMES)
     step_granted_tools = sorted(active_step_tool_set - _AGENT_STEP_GATED_TOOL_NAMES)
     active_step_tools = sorted(active_step_tool_set)
-    setup_count = len(
-        (_AGENT_SETUP_TOOLBOX_NAMES | _bridge_direct_operation_tool_names(catalog)) & set(catalog)
+    statuses = _bridge_tool_statuses(
+        catalog=catalog,
+        requested=requested,
+        allowed=allowed,
+        run_id=run_id,
+        active_step_tools=active_step_tool_set,
+        scope_hints=scope_hints,
+        runtime=runtime,
     )
+    detail: dict[str, Any] = {
+        "described_tools": described,
+        "denied_tool_names": denied,
+        "unknown_tool_names": unknown,
+        "tool_statuses": statuses,
+    }
+    if requested and arguments.get("include_schemas") is not True:
+        _compact_exact_description(described, statuses)
+        if run_id is not None:
+            detail.update(
+                active_step_tool_names=active_step_tools,
+                run_plan_controller_tool_names=controller_tools,
+                step_granted_tool_names=step_granted_tools,
+            )
+        return _bridge_tool_result(request_id, detail, is_error=False)
+
     direct_visible = [
-        name
+        _bridge_public_name(name, runtime)
         for name in (
             *_AGENT_VISIBLE_TOOL_ORDER,
             _TOOLBOX_DESCRIBE_TOOL,
@@ -410,40 +504,28 @@ def _bridge_toolbox_describe(
         )
         if name in catalog or name in {_TOOLBOX_DESCRIBE_TOOL, _TOOLBOX_CALL_TOOL}
     ]
+    repair = _unknown_tool_repair(runtime=runtime)
     discovery = {
         "normal_flow": (
-            "If you know exact hidden operation/tool names, pass them in tool_names. "
-            "If you need discovery, call operation.list through toolbox.call with grouped "
-            "compact output, then describe only the exact names you intend to use."
+            repair["hint"]
+            if not requested or unknown
+            else "Reuse these input schemas. Check each status for scope or grant requirements."
         ),
-        "next_calls": [
-            {
-                "tool": "toolbox.call",
-                "arguments": {
-                    "tool_name": "operation.list",
-                    "arguments": {
-                        "surface": "mcp",
-                        "mode": "grouped",
-                        "response_mode": "compact",
-                    },
-                },
-            },
-            {
-                "tool": "toolbox.describe",
-                "arguments": {"tool_names": ["tracker.status"]},
-            },
-        ],
-        "diagnostics": (
-            "Use include_schemas=true only for debugging; it can return a large schema dump."
-        ),
+        "next_calls": repair["next_actions"] if not requested or unknown else [],
     }
+    usage = (
+        "Global session. Supply arguments.project_id for each scoped call and project_id "
+        "on run-scoped discovery."
+        if global_session
+        else "Bound workspaces inject project_id. Follow any scope_requirement before calling."
+    )
     if broad_schema_request:
         payload = {
             "visible_tool_names": direct_visible,
             "active_step_tool_names": active_step_tools,
             "run_plan_controller_tool_names": controller_tools,
             "step_granted_tool_names": step_granted_tools,
-            "available_tool_count": len(available_tool_names),
+            "available_tool_count": len(allowed.intersection(catalog)),
             "described_tools": [],
             "error": {
                 "code": "broad_schema_dump_requires_tool_names",
@@ -454,12 +536,6 @@ def _bridge_toolbox_describe(
                 ),
                 "next_actions": discovery["next_calls"],
             },
-            "discovery": discovery,
-            "usage": (
-                "Use workspace.startSession to bind the current workspace, then use "
-                "toolbox.describe/toolbox.call for setup helpers, workflow tools, and active "
-                "run-plan step grants. Pass run_id when working inside a run plan."
-            ),
         }
         return _bridge_tool_result(request_id, payload, is_error=True)
     payload = {
@@ -467,31 +543,22 @@ def _bridge_toolbox_describe(
         "active_step_tool_names": active_step_tools,
         "run_plan_controller_tool_names": controller_tools,
         "step_granted_tool_names": step_granted_tools,
-        "available_tool_count": len(available_tool_names),
-        "tool_categories": {
+        "available_tool_count": len(allowed.intersection(catalog)),
+        **detail,
+        "discovery": discovery,
+        "usage": usage,
+    }
+    if requested:  # Explicit diagnostics retain the full category breakdown.
+        payload["tool_categories"] = {
             "direct_visible": direct_visible,
-            "setup_toolbox_count": setup_count,
+            "setup_toolbox_count": len(
+                (_AGENT_SETUP_TOOLBOX_NAMES | _bridge_direct_operation_tool_names(catalog))
+                & set(catalog)
+            ),
             "active_step": active_step_tools,
             "operation_backed": _bridge_operation_backed_names(
                 catalog=catalog,
                 names={tool["name"] for tool in described if isinstance(tool.get("name"), str)},
             ),
-        },
-        "described_tools": described,
-        "denied_tool_names": denied,
-        "unknown_tool_names": unknown,
-        "tool_statuses": _bridge_tool_statuses(
-            catalog=catalog,
-            requested=requested,
-            allowed=allowed,
-            run_id=run_id,
-            active_step_tools=active_step_tool_set,
-        ),
-        "discovery": discovery,
-        "usage": (
-            "Use workspace.startSession to bind the current workspace, then use "
-            "toolbox.describe/toolbox.call for setup helpers, workflow tools, and active "
-            "run-plan step grants. Pass run_id when working inside a run plan."
-        ),
-    }
+        }
     return _bridge_tool_result(request_id, payload, is_error=False)

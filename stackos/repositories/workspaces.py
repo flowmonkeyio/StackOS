@@ -724,7 +724,7 @@ class WorkspaceRepository:
                             "project_scoped_tools_usable": selected,
                             "auto_bootstrap": False,
                         },
-                        "next_step": _connected_next_step(project_id),
+                        "next_step": _connected_next_step(project_id, global_session=True),
                     }
                 ),
                 project_id=project_id,

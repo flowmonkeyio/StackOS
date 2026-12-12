@@ -235,8 +235,13 @@ effect or replace its receipt with an inferred outcome. Unknown effects still
 require reconciliation before retry. The final local read is not an atomic
 cross-process fence: a concurrent control can still arrive after that read.
 
-Inspect a sealed job with `actionCall.items`; `actionCall.pause` and
-`actionCall.resume` control future claims; observed pause, cancellation and expiry
+Inspect a sealed job with `actionCall.items`. Compact reads default to 50
+items. Pass `next_cursor` as `after_id` until empty. Read raw detail with the
+same page bounds and a `limit` of 1 to 200. An unpaged raw request returns
+the full job and can exceed the bridge limit. The item order is sealed, while
+status and eligibility can change between pages.
+
+`actionCall.pause` and `actionCall.resume` control future claims. Observed pause, cancellation and expiry
 also stop claimed work that has not entered its connector. `actionCall.cancel` cancels
 remaining pending or safely deferred items. An in-flight provider effect cannot be recalled by those
 controls. Item results preserve partial success, final provider IDs, deferral
@@ -433,8 +438,14 @@ to raw inline output unless an explicit output policy says otherwise. Call
 is not a substitute for workflow memory, approval gates, artifacts, learnings,
 experiments, or decisions.
 
-`action.validate` forwards the caller's top-level `idempotency_key` to the
-connector validator, separately from `input_json`. Supply the candidate key
+When `action.validate` returns `valid=false`, correct all reported input
+paths together. A type mismatch can prevent connector checks and cost
+estimation until the payload matches its schema. A missing estimate does
+not mean zero cost. Reuse the current contract and revalidate the corrected
+request before any authorized dispatch.
+
+`action.validate` passes the caller's top-level `idempotency_key` to the
+connector validator when invoked, separately from `input_json`. Supply the candidate key
 when the connector requires one, such as a Stripe POST action. Validation does
 not derive or reserve a key, decrypt provider or payload secrets, execute the
 connector, or create an `action_calls` row. The same key can be validated

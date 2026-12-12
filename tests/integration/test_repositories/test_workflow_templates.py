@@ -1152,7 +1152,7 @@ def test_website_seo_analysis_has_public_fallback_and_evidence_contract(
         plugin_slug="seo",
     )
     spec = described.spec
-    assert spec.version == "0.6.1"
+    assert spec.version == "0.6.2"
 
     assert [step.id for step in spec.steps] == [
         "scope-audit",
@@ -1170,6 +1170,14 @@ def test_website_seo_analysis_has_public_fallback_and_evidence_contract(
     assert actions["public_web_read"].optional is False
     assert actions["public_sitemap_fetch"].action == "utils.sitemap.fetch"
     assert actions["public_sitemap_fetch"].optional is False
+    scrape = actions["public_web_scrape"]
+    utils = next(plugin for plugin in BUILTIN_PLUGIN_MANIFESTS if plugin.slug == "utils")
+    native = next(action for action in utils.actions if f"utils.{action.key}" == scrape.action)
+    assert scrape.provider == scrape.auth_ref == native.provider == "firecrawl"
+    assert scrape.risk_level == native.risk_level == "read"
+    assert native.config["budget_kind"] == "firecrawl" and native.config["enforce_budget"]
+    assert "paid" in scrape.description.lower() and "budget" in scrape.description.lower()
+    assert actions["public_web_map"].risk_level == "cost"
     assert all(
         actions[key].optional
         for key in actions

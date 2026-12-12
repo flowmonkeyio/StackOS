@@ -1113,6 +1113,61 @@ def test_provider_neutral_communication_setup_resolves_targets_and_context(
     assert denied_invoker["allowed"] is False
     assert denied_invoker["denial_reason"] == "invoker_not_allowed"
 
+    for actor, expected in (("support", allowed), ("analytics", denied)):
+        compact = mcp_client.call_tool_structured(
+            "communicationTarget.resolve",
+            {
+                "project_id": project_id,
+                "key": "internal-support",
+                "profile_ref": f"communication-profile:{actor}",
+                "source_surface_ref": "telegram-chat:-1001",
+                "invoker_ref": "telegram-user:555",
+                "response_mode": "compact",
+            },
+        )["data"]
+        for key in (
+            "allowed",
+            "denial_reason",
+            "policy_profile_ref",
+            "notes",
+            "action_input_defaults",
+        ):
+            assert compact[key] == expected[key]
+        assert compact["target"]["target_ref"] == target["data"]["target_ref"]
+    for name, record, fields in (
+        (
+            "communicationSurface.list",
+            surface,
+            (
+                "ingest_enabled",
+                "send_enabled",
+                "agent_guidance",
+                "audience",
+                "data_scope",
+                "binding_state",
+                "binding_issues",
+            ),
+        ),
+        (
+            "communicationRoute.list",
+            route,
+            ("requires_approval", "target_refs", "allowed_profile_refs"),
+        ),
+        ("communicationMembership.list", membership, ("permissions", "scope_status", "roles")),
+    ):
+        compact_page = mcp_client.call_tool_structured(
+            name,
+            {"project_id": project_id, "response_mode": "compact"},
+        )
+        row = next(
+            item
+            for item in compact_page["items"]
+            if item["record_id"] == record["data"]["record_id"]
+        )
+        for key in fields:
+            assert row[key] == record["data"][key]
+        assert "metadata_json" not in row
+
     mcp_client.call_tool_structured(
         "communicationTarget.upsert",
         {
@@ -1242,6 +1297,19 @@ def test_provider_neutral_communication_setup_resolves_targets_and_context(
     ]
     rendered = json.dumps(context)
     assert "secret-body" not in rendered
+    page = mcp_client.call_tool_structured(
+        "communicationContext.query",
+        {
+            "project_id": project_id,
+            "surface_ref": "slack-channel:C123",
+            "thread_ref": "slack-thread:C123:1710000000.000100",
+            "limit": 10,
+            "fields": ["message_ref", "sender_ref", "text_preview"],
+            "response_mode": "compact",
+        },
+    )
+    for key in ("items", "history_source", "filters", "notes"):
+        assert page[key] == context[key]
 
     err = mcp_client.call_tool_error(
         "communicationContext.query",
@@ -2407,6 +2475,15 @@ def test_telegram_communication_seals_schedule_and_rejects_changed_intent(
         "actionCall.items",
         {"project_id": project_id, "action_call_id": call_id, "response_mode": "raw"},
     )
+    compact = mcp_client.call_tool_structured(
+        "actionCall.items", {"project_id": project_id, "action_call_id": call_id}
+    )
+    assert compact["action_call_id"] == call_id
+    assert compact["job"] == detail["job"]
+    assert compact["items"] == [
+        {key: value for key, value in item.items() if key != "input_json" and value is not None}
+        for item in detail["items"]
+    ]
     assert detail["job"]["state"] == "scheduled"
     assert detail["job"]["due_at"].startswith("2099-01-01T12:00:00")
     assert detail["job"]["expires_at"].startswith("2099-01-01T13:00:00")

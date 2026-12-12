@@ -85,8 +85,8 @@ def operation_specs() -> list[OperationSpec]:
                 cli=OperationSurface(enabled=True, command="actions list"),
             ),
             purpose=(
-                "Use this when an agent needs to discover currently usable action refs without "
-                "walking plugin manifests, broad catalog payloads, or disconnected provider noise."
+                "Find currently usable action refs by provider_key or plugin_slug. Add query, "
+                "capability_key or executable to narrow large results."
             ),
             when_to_use=(
                 (
@@ -95,9 +95,8 @@ def operation_specs() -> list[OperationSpec]:
                 ),
                 "A caller needs project-aware executable/blocked state for many actions at once.",
                 (
-                    "A setup/admin caller needs hidden disconnected or non-executable "
-                    "external-provider actions and can pass "
-                    "include_unavailable_integrations=true deliberately."
+                    "For setup, use include_unavailable_integrations=true with a scoped search. "
+                    "An unfiltered inventory can exceed the bridge response limit."
                 ),
             ),
             prerequisites=(
@@ -122,7 +121,8 @@ def operation_specs() -> list[OperationSpec]:
                 (
                     "Exposure state says whether the action is visible in normal discovery "
                     "or hidden until a provider integration is connected or the action "
-                    "becomes executable."
+                    "becomes executable. Above 50 compact results, use exposures[exposure_ref] "
+                    "for each action's visibility and setup instructions."
                 ),
             ),
             examples=(
@@ -133,6 +133,14 @@ def operation_specs() -> list[OperationSpec]:
                 OperationExample(
                     title="List communication Slack bot actions",
                     arguments={"plugin_slug": "communications", "provider_key": "slack-bot"},
+                ),
+                OperationExample(
+                    title="Inspect invoice actions before connecting Stripe",
+                    arguments={
+                        "provider_key": "stripe",
+                        "query": "invoice",
+                        "include_unavailable_integrations": True,
+                    },
                 ),
             ),
             mutating=False,
@@ -290,7 +298,11 @@ def operation_specs() -> list[OperationSpec]:
                 "A caller needs item-level progress, a deferred retry time, or an unknown receipt.",
             ),
             prerequisites=("Pass the owning action_call_id and project scope.",),
-            returns=("The durable job state and ordered item-level receipt records.",),
+            returns=(
+                "Items in sealed order. count covers this page and total_estimate the full job. "
+                "Use next_cursor as after_id on the same call until null. Compact defaults to "
+                "50 rows. Raw without limit or after_id returns the full list.",
+            ),
             examples=(
                 OperationExample(
                     title="Inspect durable delivery items",
@@ -537,7 +549,8 @@ def operation_specs() -> list[OperationSpec]:
                 "credentials, enforces provider/profile policy, and records action audit."
             ),
             when_to_use=(
-                "The user asked for one concrete action, such as sending one message.",
+                "The user requested a specific provider action. Prefer communication.send "
+                "or communication.reply for normal message delivery.",
                 "The work does not need a template, multi-step plan, artifacts, or learning loop.",
             ),
             prerequisites=(
@@ -558,7 +571,8 @@ def operation_specs() -> list[OperationSpec]:
                 "cannot be replayed, and actionCall.get retains only an audit receipt.",
             ),
             returns=(
-                "A redacted action-call audit id linked to the project.",
+                "The project action_call_id and replayed flag. A dispatcher cache hit "
+                "also carries top-level idempotency_replay.",
                 "MCP and REST calls return compact output metadata with file path, "
                 "schema_ref, schema_operation, checksum, and summaries. CLI calls return "
                 "the raw redacted operation payload by default.",
@@ -567,17 +581,11 @@ def operation_specs() -> list[OperationSpec]:
             ),
             examples=(
                 OperationExample(
-                    title="Send one Telegram message directly",
+                    title="Fetch one public sitemap directly",
                     arguments={
-                        "action_ref": "communications.telegram.message.send",
-                        "confirm_direct": True,
-                        "intent_summary": "User asked to send one status message.",
-                        "idempotency_key": "telegram-send-status-1",
-                        "input_json": {
-                            "profile_ref": "communication-profile:support",
-                            "surface_ref": "telegram-chat:123",
-                            "content": {"kind": "text", "text": "Done."},
-                        },
+                        "project_id": 1,
+                        "action_ref": "utils.sitemap.fetch",
+                        "input_json": {"urls": ["https://example.com/sitemap.xml"]},
                     },
                 ),
             ),

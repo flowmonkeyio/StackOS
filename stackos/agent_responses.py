@@ -11,6 +11,68 @@ from pydantic import BaseModel
 _TERMINAL_TRACKER_STATUSES = {"complete", "deferred", "aborted", "failed", "skipped"}
 
 
+def compact_catalog(value: dict[str, Any], *, inventory: bool = False) -> dict[str, Any]:
+    """Summarize plugin contributions without embedding manifests or action schemas."""
+    limit = 25
+    entries = _as_list(value.get("plugins"))
+    plugins = []
+    for entry in entries[:limit]:
+        item = _as_dict(entry)
+        plugin = _as_dict(item.get("plugin"))
+        summary = {
+            key: plugin.get(key) for key in ("slug", "name", "version", "enabled_for_project")
+        }
+        largest_truncated = 0
+        for field in ("capabilities", "providers", "resources", "actions"):
+            rows = _as_list(item.get(field))
+            size = 5 if inventory and field == "actions" else limit
+            summary[f"{field}_count"] = len(rows)
+            if field == "actions":
+                summary[field] = [
+                    {
+                        "action_ref": row.get("action_ref"),
+                        "provider_key": row.get("provider_key"),
+                        "capability_key": row.get("capability_key"),
+                        "risk_level": row.get("risk_level"),
+                        "status": _as_dict(row.get("availability")).get("status"),
+                    }
+                    for row in rows[:size]
+                    if isinstance(row, dict)
+                ]
+            else:
+                summary[field] = [row.get("key") for row in rows[:size] if isinstance(row, dict)]
+            if len(rows) > size:
+                summary[f"{field}_truncated"] = True
+                largest_truncated = max(largest_truncated, len(rows))
+        if largest_truncated:
+            slug = plugin.get("slug")
+            if largest_truncated <= limit:
+                summary["recovery"] = (
+                    f"Call catalog.describe with plugin_slug={slug!r} and response_mode=compact."
+                )
+            else:
+                # A raw per-plugin manifest can itself exceed the stdio wire limit.
+                owners = {
+                    "actions": "action.list with include_unavailable_integrations=true",
+                    "capabilities": "capability.list",
+                    "providers": "provider.list",
+                    "resources": "resource.query",
+                }
+                summary["recovery"] = (
+                    f"Use plugin_slug={slug!r} on "
+                    + ", ".join(v for k, v in owners.items() if summary.get(f"{k}_truncated"))
+                    + "."
+                )
+        plugins.append(summary)
+    out: dict[str, Any] = {"plugins": plugins, "plugins_count": len(entries)}
+    if len(entries) > limit:
+        out["plugins_truncated"] = True
+        out["plugins_recovery"] = (
+            "Use plugin.list to find a slug, then catalog.describe with that plugin_slug."
+        )
+    return out
+
+
 def compact_tracker_brief(value: Any) -> dict[str, Any]:
     data = _as_dict(value)
     ticket = _as_dict(data.get("ticket"))
@@ -226,6 +288,7 @@ def compact_tracker_changed(value: Any) -> dict[str, Any]:
         {
             "since_rev": _clean(data.get("since_rev")),
             "current_rev": _clean(data.get("current_rev")),
+            "next_cursor": _clean(data.get("next_cursor")),
             "changes": [
                 compact_tracker_history_item(item)
                 for item in _as_list(data.get("changes"))
@@ -287,6 +350,7 @@ def compact_tracker_task(value: Any) -> dict[str, Any]:
             "status",
             "priority_key",
             "lane_key",
+            "board_column",
             "owner",
             "task_type",
             "source_kind",
@@ -331,6 +395,7 @@ def compact_tracker_snapshot_task(value: Any) -> dict[str, Any]:
             "status",
             "priority_key",
             "lane_key",
+            "board_column",
             "owner",
             "task_type",
             "source_kind",
@@ -458,6 +523,22 @@ def _add_agent_stats(result: dict[str, Any], source: dict[str, Any]) -> None:
         summary = deepcopy({key: value for key, value in metrics.items() if key != "samples"})
         summary["samples_included"] = False
         summary["available_sample_count"] = len(_as_list(metrics.get("samples")))
+        coverage = _as_dict(summary.get("coverage"))
+        # With no attempts every field repeats the same empty denominator.
+        # Preserve the additive totals and make measured zero distinguishable.
+        if (
+            coverage.get("usage_status") == coverage.get("classification_status") == "empty"
+            and metrics.get("launch_attempts") == 0
+            and not metrics.get("samples")
+            and not metrics.get("last_execution")
+            and not source.get("active_execution")
+            and not duration.get("live")
+            and all(
+                row == {"status": "empty", "measured_attempts": 0, "unavailable_attempts": 0}
+                for row in _as_dict(coverage.get("fields")).values()
+            )
+        ):
+            coverage.pop("fields", None)
         result["agent_stats"] = summary
         arguments = {
             "task_key": source.get("task_key") or source.get("key"),
@@ -580,6 +661,7 @@ def _is_empty(value: Any) -> bool:
 
 
 __all__ = [
+    "compact_catalog",
     "compact_tracker_brief",
     "compact_tracker_changed",
     "compact_tracker_history_item",

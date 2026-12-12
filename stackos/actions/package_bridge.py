@@ -230,7 +230,11 @@ class PackageActionConnector:
                 # Saved aliases/defaults may not be available before auth resolution.
                 # The public manifest still validates the caller's reference fields.
                 prepared = None
-            if prepared is not None:
+            # Native validators can index required fields and expect typed data.
+            # Keep their more specific range, format and cross-field diagnostics.
+            if prepared is not None and not any(
+                issue.code in {"required", "type"} for issue in issues
+            ):
                 native = ConnectorRequest(
                     self.key,
                     request.action_key,

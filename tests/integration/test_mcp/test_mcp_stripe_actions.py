@@ -198,11 +198,6 @@ def test_payment_record_list_is_deferred_before_auth_or_http(
     described = described.get("data", described)
     assert described["availability"]["status"] == "deferred"
     assert described["availability"]["executable"] is False
-    if response_mode == "compact":
-        # Compact discovery keeps status; raw description owns the full contract.
-        described = mcp_client.call_tool_structured(
-            "action.describe", {**args, "response_mode": "raw"}
-        )
     reason = next(
         reason
         for reason in described["availability"]["reasons"]
@@ -212,6 +207,9 @@ def test_payment_record_list_is_deferred_before_auth_or_http(
     assert "Do not retry, change credentials, or guess a URL" in reason
     assert "known PaymentRecord ref" in reason
     assert "never create a replacement report" in reason
+    if response_mode == "compact":
+        assert "deferred_reason" not in described["manifest"]
+        assert "deferred_reason" not in described["availability"]
     validation = mcp_client.call_tool_structured("action.validate", {**args, "input_json": {}})
     validation = validation.get("data", validation)
     assert validation["valid"] is False
@@ -250,6 +248,8 @@ def test_payment_record_list_is_deferred_before_auth_or_http(
     assert len(full["items"]) == 39
     deferred = next(item for item in full["items"] if item["action_ref"] == action_ref)
     assert deferred["availability_status"] == "deferred"
+    assert reason in deferred["availability_reasons"]
+    assert full["filters"]["include_unavailable_integrations"] is True
     assert deferred["executable"] is False
     assert deferred["exposure"]["hidden_reason"] == "action_deferred"
     readiness = mcp_client.call_tool_structured(
@@ -845,6 +845,11 @@ def test_stripe_update_direct_uses_secret_refs_and_independent_readback(
     )
     written = mcp_client.call_tool_structured("action.run", args)["data"]
     assert written["status"] == "success"
+    assert written["replayed"] is False
+    # A stable intent is deduplicated by the action owner, even across request IDs.
+    replay = mcp_client.call_tool_structured("action.run", args)["data"]
+    assert replay["action_call_id"] == written["action_call_id"]
+    assert replay["replayed"] is True
     saved = json.loads(Path(written["output"]["path"]).read_text(encoding="utf-8"))
     write_data = saved["response"]["output_json"]["data"]
     assert write_data[ref_field] == object_ref

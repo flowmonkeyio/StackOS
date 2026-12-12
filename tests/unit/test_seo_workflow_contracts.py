@@ -535,7 +535,7 @@ def test_generated_refresh_grants_cover_preflight_readback_and_index_replacement
 
 @pytest.mark.parametrize(
     ("name", "version"),
-    [("keyword-research", "0.2.1"), ("content-refresh", "0.2.1"), ("website-analysis", "0.6.1")],
+    [("keyword-research", "0.2.1"), ("content-refresh", "0.2.1"), ("website-analysis", "0.6.2")],
 )
 def test_templates_remain_valid_with_only_existing_native_action_refs(
     name: str, version: str

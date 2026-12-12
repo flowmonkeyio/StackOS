@@ -671,6 +671,24 @@ def _ownership_specs() -> list[OperationSpec]:
             True,
         ),
     ]
+    target = {"project_id": 1, "canonical_item_id": "ticket:1"}
+    assignment = {**target, "owner_ref": "review-7", "scope_digest": "a" * 64}
+    fence = {**assignment, "expected_epoch": 1, "expected_revision": 2}
+    examples = {
+        "run.ownerResolve": target,
+        "run.ownerGet": target,
+        "run.ownerAcquire": assignment,
+        "run.ownerCheckpoint": {**fence, "checkpoint_ref": "checkpoint:12"},
+        "run.ownerStop": {**fence, "reason_ref": "decision:14"},
+        "run.ownerReassign": {**fence, "new_owner_ref": "review-8"},
+        "run.ownerConsume": {**fence, "attempts_delta": 1, "evidence_ref": "artifact:12"},
+        "run.ownerRecordAttempt": {
+            **fence,
+            "attempt_run_id": 42,
+            "observation": "review_ready",
+            "evidence_ref": "artifact:15",
+        },
+    }
     return [
         operation_spec(
             name=name,
@@ -693,12 +711,17 @@ def _ownership_specs() -> list[OperationSpec]:
             else (),
             examples=(
                 OperationExample(
-                    title="Inspect one native work item",
-                    arguments={"project_id": 1, "canonical_item_id": "ticket:1"},
+                    title=summary,
+                    arguments=examples[name],
+                    notes=(
+                        "Illustrative values only. Use the authorized scope digest and assignment. "
+                        "For changes to an existing owner use the epoch and revision from "
+                        "run.ownerGet. Reconcile a conflict before trying another write."
+                    )
+                    if mutating
+                    else None,
                 ),
-            )
-            if not mutating
-            else (),
+            ),
         )
         for name, model, output, handler, summary, mutating in rows
     ]

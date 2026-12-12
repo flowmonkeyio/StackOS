@@ -1515,7 +1515,9 @@ def test_ftp_validation_rejects_control_characters_and_empty_batches(
     assert {item.code for item in browse.issues} >= {"format"}
     assert {item.code for item in upload.issues} >= {"required"}
     assert {item.code for item in delete_file.issues} >= {"format"}
-    assert {item.code for item in delete_directory.issues} >= {"type_error"}
+    assert [(item.path, item.code, item.message) for item in delete_directory.issues] == [
+        ("$.recursive", "type_mismatch", "expected boolean, got string")
+    ]
     assert {item.code for item in rename.issues} >= {"format"}
 
 

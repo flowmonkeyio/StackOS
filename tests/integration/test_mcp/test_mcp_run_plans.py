@@ -334,6 +334,20 @@ def test_claim_step_compact_response_includes_expectations_and_dependency_handof
         }
     ]
 
+    # A resumed agent must see the same recovery hint as the original claimant.
+    running = mcp_client.call_tool_structured("runPlan.get", {"run_plan_id": run_plan_id})
+    prior, current = running["data"]["steps"]
+    assert "result_json" not in prior
+    assert "direct_dependency_handoffs" not in prior
+    for field in (
+        "input_values_json",
+        "step_context_json",
+        "input_context_truncated",
+        "expected_outputs_json",
+        "direct_dependency_handoffs",
+    ):
+        assert current[field] == claimed[field]
+
     prior_step = mcp_client.call_tool_structured(
         "runPlan.getStep",
         {
@@ -348,6 +362,125 @@ def test_claim_step_compact_response_includes_expectations_and_dependency_handof
         "constraint": "prepare only",
         "details": "x" * 5000,
     }
+
+
+def test_running_step_preserves_bounded_instructions_and_nested_handoffs(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = seeded_project["data"]["id"]
+    dependencies = [f"source-{index}" for index in range(13)]
+    instructions = [f"Confirm entry {n}." for n in range(26)] + ["review " * 140 + "Stop."]
+    outputs = {"audit": {"checks": ["one", "two"], "coverage": {"guidance": "v" * 9000}}}
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "ops.review-sources",
+        "title": "Review sources",
+        "inputs": {"included": "visible", "unused": "outside the step"},
+        "steps": [
+            *[{"id": dep, "title": dep} for dep in dependencies],
+            {
+                "id": "review",
+                "title": "Review",
+                "depends_on": dependencies,
+                "input_refs": ["included"],
+                "instructions": instructions,
+                "success_criteria": ["verified " * 100],
+                "expected_outputs": outputs,
+                "metadata": {"internal_note": "outside the step"},
+            },
+        ],
+    }
+    created = mcp_client.call_tool_structured(
+        "runPlan.create", {"project_id": project_id, "run_plan_json": plan}
+    )
+    target = {"run_plan_id": created["data"]["id"]}
+    started = mcp_client.call_tool_structured("runPlan.start", {**target, "project_id": project_id})
+    run = {**target, "run_token": started["data"]["run_token"]}
+    for dep in dependencies:
+        mcp_client.call_tool_structured("runPlan.claimStep", {**run, "step_id": dep})
+        mcp_client.call_tool_structured(
+            "runPlan.recordStep",
+            {
+                **run,
+                "step_id": dep,
+                "status": "success",
+                "result_json": {"evidence": {"observations": [dep, "checked"]}},
+            },
+        )
+    claimed = mcp_client.call_tool_structured("runPlan.claimStep", {**run, "step_id": "review"})
+    current = mcp_client.call_tool_structured("runPlan.getStep", {**target, "step_id": "review"})
+    inventory = mcp_client.call_tool_structured("runPlan.get", target)["data"]["steps"]
+    for packet in (claimed["data"], current["data"], inventory[-1]):
+        assert packet["instructions_json"] == instructions
+        assert not packet.get("instructions_json_truncated")
+        assert packet["success_criteria_json"] == plan["steps"][-1]["success_criteria"]
+        assert packet["expected_outputs_json"] == outputs
+        assert packet["input_values_json"] == {"included": "visible"}
+        assert "outside the step" not in str(packet)
+        assert len(packet["direct_dependency_handoffs"]) == 12
+        assert packet["direct_dependency_handoffs"][0]["result_json"] == {
+            "evidence": {"observations": [dependencies[0], "checked"]}
+        }
+        assert packet["direct_dependency_handoffs_truncated"] is True
+        recovery = packet["direct_dependency_handoffs_recovery"]
+        assert "runPlan.getStep" in recovery
+        assert f"run_plan_id={target['run_plan_id']}" in recovery
+        assert f"step_id={dependencies[-1]!r}" in recovery
+        assert "response_mode=raw" in recovery
+    missing = mcp_client.call_tool_structured(
+        "runPlan.getStep", {**target, "step_id": dependencies[-1], "response_mode": "raw"}
+    )
+    assert missing["result_json"]["evidence"]["observations"] == [dependencies[-1], "checked"]
+
+
+def test_compact_oversized_step_identifies_exact_recovery_targets(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = seeded_project["data"]["id"]
+    oversized = "x" * 16000 + "end of contract"
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "ops.review-large-contract",
+        "title": "Review",
+        "inputs": {"brief": oversized},
+        "steps": [
+            {
+                "id": "check",
+                "title": "Check",
+                "input_refs": ["brief"],
+                "instructions": [oversized],
+                "expected_outputs": {"report": {"guidance": oversized}},
+            }
+        ],
+    }
+    created = mcp_client.call_tool_structured(
+        "runPlan.create", {"project_id": project_id, "run_plan_json": plan}
+    )
+    target = {"run_plan_id": created["data"]["id"]}
+    started = mcp_client.call_tool_structured("runPlan.start", {**target, "project_id": project_id})
+    args = {**target, "step_id": "check"}
+    claimed = mcp_client.call_tool_structured(
+        "runPlan.claimStep", {**args, "run_token": started["data"]["run_token"]}
+    )
+    current = mcp_client.call_tool_structured("runPlan.getStep", args)
+    nested = mcp_client.call_tool_structured("runPlan.get", target)["data"]["steps"][0]
+    for packet in (claimed["data"], current["data"], nested):
+        assert "end of contract" not in str(packet)
+        assert packet["instructions_json_truncated"] is True
+        assert packet["expected_outputs_json_truncated"] is True
+        assert packet["input_context_truncated"] is True
+        recovery = packet["step_contract_recovery"]
+        assert packet["expected_outputs_json"]["recovery"] == recovery
+        assert "runPlan.getStep" in recovery and "step_id='check'" in recovery
+        assert "runPlan.get with" in packet["input_context_recovery"]
+        for hint in (recovery, packet["input_context_recovery"]):
+            assert f"run_plan_id={target['run_plan_id']}" in hint
+            assert "response_mode=raw" in hint
+    full_step = mcp_client.call_tool_structured("runPlan.getStep", {**args, "response_mode": "raw"})
+    full_plan = mcp_client.call_tool_structured("runPlan.get", {**target, "response_mode": "raw"})
+    assert full_step["instructions_json"] == [oversized]
+    assert full_step["expected_outputs_json"] == plan["steps"][0]["expected_outputs"]
+    assert full_plan["inputs_json"]["brief"] == oversized
 
 
 @pytest.mark.parametrize("response_mode", [None, "compact", "raw"])
@@ -1299,7 +1432,7 @@ def test_website_seo_analysis_strict_validation_and_create_preserve_grants(
     assert validation["valid"] is True
     assert validation["warnings"] == []
     assert created["data"]["template_key"] == "seo.website-analysis"
-    assert fetched["template_snapshot_json"]["version"] == "0.6.1"
+    assert fetched["template_snapshot_json"]["version"] == "0.6.2"
     assert fetched["status"] == "draft"
     assert all(step["instructions_json"] for step in fetched["steps"])
     assert all(step["success_criteria_json"] for step in fetched["steps"])

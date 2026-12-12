@@ -32,14 +32,15 @@ from stackos.mcp.tool_registry import (
 _log = get_logger(__name__)
 
 STACKOS_MCP_INSTRUCTIONS = (
-    "StackOS MCP server — local tool runtime for projects, plugins, "
-    "workflow templates, run plans, resources, actions, and audit. "
-    "Agent bridge sessions bind a workspace first, then inject the current "
-    "`project_id` into project-scoped toolbox calls; omit injected fields unless "
-    "an exact described schema asks for them. Direct daemon, REST, and CLI calls "
-    "still require explicit project scope. Mutating tools return "
-    "`{data, run_id, project_id}`; reads return bare data. Pass `run_token` from "
-    "`runPlan.start` to execute granted run-plan steps."
+    "StackOS agent bridge — use workspace.startSession once for a selected folder. "
+    "Bound sessions inject the current `project_id`, so omit injected fields. "
+    "For global work start with global_session=true and pass project_id on each "
+    "scoped call (inside arguments for toolbox.call). Use workspace.resolve for "
+    "diagnostics. Find unknown names with operation.list (surface=mcp, mode=grouped) "
+    "through toolbox.call. Describe related exact names together and reuse their schemas. "
+    "For step grants pass outer run_id. The bridge resolves run_token. "
+    "Direct daemon clients supply their own scope and required tokens. "
+    "Inspect returned status, refs and recovery hints before any retry."
 )
 
 

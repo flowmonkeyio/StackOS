@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import MCPInput
 from stackos.mcp.streaming import ProgressEmitter
+from stackos.operations.preset_discovery import workflow_preset_refs
 from stackos.operations.spec import (
     OperationExample,
     OperationSpec,
@@ -216,13 +217,20 @@ def resolve_skill_preset_requirements(
 
 async def skill_preset_list(
     inp: SkillPresetListInput,
-    _ctx: MCPContext,
+    ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> SkillPresetListOut:
     return SkillPresetLoader().list_presets(
         repo_root=inp.repo_root,
         plugin_slug=inp.plugin_slug,
         workflow_key=inp.workflow_key,
+        workflow_refs=workflow_preset_refs(
+            ctx,
+            kind="skill",
+            workflow_key=inp.workflow_key,
+            project_id=inp.project_id,
+            repo_root=inp.repo_root,
+        ),
         include_shadowed=inp.include_shadowed,
     )
 
@@ -295,7 +303,8 @@ def operation_specs() -> list[OperationSpec]:
             ),
             when_to_use=(
                 "A caller is setting up or adapting main-agent workflow guidance.",
-                "A caller needs skill presets filtered to one workflow template.",
+                "Filter by workflow_key for template references, applicable and global presets. "
+                "plugin_slug filters the preset owner.",
             ),
             prerequisites=("Treat returned presets as generic project-adapted contracts.",),
             returns=(

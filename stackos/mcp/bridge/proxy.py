@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any, cast
 
 from .catalog import (
+    _bridge_canonical_call,
     _bridge_filter_tool_list_response,
+    _bridge_public_name,
     _bridge_tool_accepts_project_id,
     _bridge_tool_catalog,
 )
 from .constants import (
     _AGENT_ADMIN_GATED_TOOL_NAMES,
+    _AGENT_BASE_TOOLBOX_NAMES,
     _AGENT_RUN_PLAN_GATED_TOOL_NAMES,
     _AGENT_STEP_GATED_TOOL_NAMES,
     _AGENT_VISIBLE_TOOL_NAMES,
@@ -47,6 +50,7 @@ from .toolbox import (
     _bridge_cache_step_context,
     _bridge_structured_content,
     _bridge_toolbox_describe,
+    _unknown_tool_repair,
 )
 from .workspace import (
     _bridge_scope_visibility_error,
@@ -62,6 +66,14 @@ _WORKSPACE_SCOPE_UPDATING_TOOL_NAMES = frozenset(
         "workspace.startSession",
     }
 )
+
+
+class _InvalidRunContext(ValueError):
+    """A bridge-defined validation code. Daemon exceptions stay private."""
+
+    def __init__(self, issue: str) -> None:
+        super().__init__(issue)
+        self.issue = issue
 
 
 class AgentBridgeProxy:
@@ -175,7 +187,7 @@ class AgentBridgeProxy:
         if payload.get("method") == "tools/list":
             self._ensure_workspace_scope(client)
             out = self.request_daemon(client, line)
-            self.tool_catalog = _bridge_tool_catalog(out) or self.tool_catalog
+            self.tool_catalog = _bridge_tool_catalog(out)
             return _bridge_filter_tool_list_response(
                 out,
                 scoped_project_id=self.scoped_project_id,
@@ -186,25 +198,27 @@ class AgentBridgeProxy:
         if payload.get("method") != "tools/call":
             return self.request_daemon(client, line)
 
+        payload = _bridge_canonical_call(payload, self.runtime)
         tool_name = _bridge_tool_call_name(payload)
-        if self.runtime == "antigravity" and tool_name is not None:
-            aliases = {
-                name.replace(".", "_"): name
-                for name in _AGENT_VISIBLE_TOOL_NAMES | _TOOLBOX_TOOL_NAMES
-            }
-            if canonical_name := aliases.get(tool_name):
-                tool_name = canonical_name
-                payload = {**payload, "params": {**payload["params"], "name": tool_name}}
         arguments = _bridge_tool_call_arguments(payload)
-        self._ensure_workspace_scope(client)
-        if tool_name == "workspace.startSession":
+        # Reconcile a previously observed binding before setup, once per request.
+        # A cold lookup below already reads the current binding.
+        if self.workspace_scope_checked and (
+            tool_name == "workspace.startSession"
+            or (
+                tool_name == _TOOLBOX_CALL_TOOL
+                and arguments.get("tool_name") in ("workspace.bootstrap", "workspace.connect")
+            )
+        ):
             self._refresh_workspace_scope(client)
+        self._ensure_workspace_scope(client)
         if tool_name == _TOOLBOX_DESCRIBE_TOOL:
             return self._handle_toolbox_describe(client, request_id, arguments)
         if tool_name == _TOOLBOX_CALL_TOOL:
             return self._handle_toolbox_call(client, request_id, arguments)
         if tool_name in _AGENT_VISIBLE_TOOL_NAMES:
-            self._ensure_tool_catalog(client)
+            if catalog_error := self._ensure_tool_catalog(client, request_id):
+                return catalog_error
             response_mode = _bridge_response_mode(arguments)
             visibility_error = self._scope_visibility_error(tool_name, arguments)
             if visibility_error is not None:
@@ -262,24 +276,12 @@ class AgentBridgeProxy:
                 response_text=out,
                 response_mode=response_mode,
             )
-        self._ensure_tool_catalog(client)
+        if catalog_error := self._ensure_tool_catalog(
+            client, request_id, refresh=tool_name not in self.tool_catalog
+        ):
+            return catalog_error
         if tool_name not in self.tool_catalog:
-            self._ensure_tool_catalog(client, refresh=True)
-        if tool_name not in self.tool_catalog:
-            return _bridge_call_error(
-                request_id,
-                -32601,
-                "Unknown StackOS tool.",
-                {
-                    "reason": "unknown_tool",
-                    "tool": tool_name,
-                    "hint": (
-                        "Discover supported names with toolbox.call operation.list, mode=grouped "
-                        "and response_mode=compact; then describe exact names. "
-                        "Do not repeat an invented tool name."
-                    ),
-                },
-            )
+            return self._unknown_tool_error(request_id, tool_name)
         return _bridge_call_error(
             request_id,
             -32007,
@@ -293,12 +295,39 @@ class AgentBridgeProxy:
             },
         )
 
-    def _ensure_tool_catalog(self, client: Any, *, refresh: bool = False) -> None:
+    def _unknown_tool_error(self, request_id: object, tool_name: str | None) -> str:
+        repair = _unknown_tool_repair(runtime=self.runtime)
+        return _bridge_call_error(
+            request_id,
+            -32601,
+            f"Unknown StackOS tool {tool_name!r}.",
+            {
+                "reason": "unknown_tool",
+                "tool": tool_name,
+                "hint": repair["hint"],
+                "repair": repair,
+            },
+        )
+
+    def _ensure_tool_catalog(
+        self, client: Any, request_id: object, *, refresh: bool = False
+    ) -> str | None:
         if self.tool_catalog and not refresh:
-            return
-        self.tool_catalog = (
-            _bridge_tool_catalog(self.request_daemon(client, self._tool_list_body()))
-            or self.tool_catalog
+            return None
+        self.tool_catalog = _bridge_tool_catalog(
+            self.request_daemon(client, self._tool_list_body())
+        )
+        if self.tool_catalog:
+            return None
+        return _bridge_call_error(
+            request_id,
+            -32007,
+            "StackOS tool catalog unavailable.",
+            {
+                "reason": "tool_catalog_unavailable",
+                "side_effect": "not_started",
+                "hint": "Check the daemon and retry discovery. No operation was dispatched.",
+            },
         )
 
     def _ensure_workspace_scope(self, client: Any) -> None:
@@ -601,12 +630,22 @@ class AgentBridgeProxy:
         *,
         run_plan_id: int | None = None,
         project_id: int | None = None,
-    ) -> int | None:
+    ) -> tuple[int | None, dict[str, Any] | None]:
         project_id = project_id if project_id is not None else self.scoped_project_id
         if run_id is not None:
             self._clear_run_context(run_id)
         if project_id is None:
-            return None
+            return None, {
+                "reason": "run_context_unavailable",
+                "context_issue": "project_required",
+                "hint": "Select the existing project for this run before requesting grants.",
+            }
+        if run_id is None and run_plan_id is None:
+            return None, {
+                "reason": "run_context_unavailable",
+                "context_issue": "run_id_required",
+                "hint": "Pass the active run_id at the top level of toolbox.call.",
+            }
 
         def read(name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             out = self.request_daemon(
@@ -630,19 +669,19 @@ class AgentBridgeProxy:
             if run_plan_id is not None:
                 plan_response, plan = read("runPlan.get", {"run_plan_id": run_plan_id})
                 if plan.get("id") != run_plan_id or plan.get("project_id") != project_id:
-                    raise ValueError("Wrong plan owner")
+                    raise _InvalidRunContext("run_plan_mismatch")
                 plan_run_id = _bridge_as_int(plan.get("run_id"))
                 if run_id is not None and plan_run_id != run_id:
-                    raise ValueError("Wrong run/plan pair")
+                    raise _InvalidRunContext("run_plan_mismatch")
                 run_id = plan_run_id
             if run_id is None:
-                return None
+                raise _InvalidRunContext("plan_not_started")
             self._clear_run_context(run_id)
             run_response, run = read("run.get", {"run_id": run_id})
             if run.get("id") != run_id or run.get("project_id") != project_id:
-                raise ValueError("Wrong run owner")
+                raise _InvalidRunContext("run_plan_mismatch")
             if run.get("status") != "running":
-                raise ValueError("Run is not running")
+                raise _InvalidRunContext("run_not_running")
             metadata = run.get("metadata_json")
             actual_plan_id = (
                 _bridge_as_int(metadata.get("run_plan_id")) if isinstance(metadata, dict) else None
@@ -651,22 +690,24 @@ class AgentBridgeProxy:
                 _, listing = read("runPlan.list", {"run_id": run_id})
                 items = listing.get("items")
                 if not isinstance(items, list) or len(items) != 1:
-                    raise ValueError("No unique run plan")
+                    raise _InvalidRunContext("no_unique_run_plan")
                 actual_plan_id = _bridge_as_int(items[0].get("id"))
             if actual_plan_id is None or (
                 run_plan_id is not None and actual_plan_id != run_plan_id
             ):
-                raise ValueError("Wrong controller plan")
+                raise _InvalidRunContext("run_plan_mismatch")
             if plan is None:
                 plan_response, plan = read("runPlan.get", {"run_plan_id": actual_plan_id})
             if (
                 plan.get("id") != actual_plan_id
                 or plan.get("project_id") != project_id
                 or plan.get("run_id") != run_id
-                or not isinstance(plan.get("steps"), list)
-                or plan.get("status") != "started"
             ):
-                raise ValueError("Invalid current plan")
+                raise _InvalidRunContext("run_plan_mismatch")
+            if plan.get("status") != "started":
+                raise _InvalidRunContext("plan_not_started")
+            if not isinstance(plan.get("steps"), list):
+                raise _InvalidRunContext("invalid_step_grants")
             running = [
                 step
                 for step in plan["steps"]
@@ -675,7 +716,7 @@ class AgentBridgeProxy:
             if len(running) > 1 or any(
                 not isinstance(step.get("allowed_tools"), list) for step in running
             ):
-                raise ValueError("Invalid current step grants")
+                raise _InvalidRunContext("invalid_step_grants")
             _bridge_cache_controller_run_context(
                 run_response,
                 allowed_by_run=self.allowed_by_run,
@@ -683,7 +724,7 @@ class AgentBridgeProxy:
                 plans_by_run=self.plans_by_run,
             )
             if run_id not in self.tokens_by_run:
-                raise ValueError("No verified controller token")
+                raise _InvalidRunContext("controller_unavailable")
             assert plan_response is not None
             _bridge_cache_step_context(
                 plan_response,
@@ -692,18 +733,46 @@ class AgentBridgeProxy:
                 plans_by_run=self.plans_by_run,
             )
             self.projects_by_run[run_id] = project_id
-            return run_id
+            return run_id, None
         except Exception as exc:
             if run_id is not None:
                 self._clear_run_context(run_id)
-            emit_bridge_diagnostic(
+            diagnostic = emit_bridge_diagnostic(
                 phase="run_context",
                 started_at=started_at,
                 original=exc,
                 log_path=self.diagnostic_log_path,
                 attempt_id=self.attempt_id,
             )
-            return None
+            # Only suggest a read of the caller's original target. A failed refresh
+            # provides no authority to start a replacement or select another project.
+            public_call = _bridge_public_name(_TOOLBOX_CALL_TOOL, self.runtime)
+            target = "runPlan.get" if run_plan_id is not None else "run.get"
+            field = "run_plan_id" if run_plan_id is not None else "run_id"
+            target_args = {field: run_plan_id if run_plan_id is not None else run_id}
+            if self.global_session:
+                target_args["project_id"] = project_id
+            repair = {
+                "hint": (
+                    f"Check the project and read the existing record with {target}. "
+                    f"Put {field} inside {public_call} arguments and omit the outer run_id."
+                ),
+                "next_actions": [
+                    {
+                        "tool": public_call,
+                        "arguments": {"tool_name": target, "arguments": target_args},
+                    }
+                ],
+            }
+            return None, {
+                "reason": "run_context_unavailable",
+                "context_issue": (
+                    exc.issue if isinstance(exc, _InvalidRunContext) else "lookup_failed"
+                ),
+                "diagnostic_id": diagnostic["diagnostic_id"],
+                "persistence": diagnostic["persistence"],
+                "repair": repair,
+            }
 
     def _handle_toolbox_describe(
         self,
@@ -717,15 +786,13 @@ class AgentBridgeProxy:
             and isinstance(requested_raw, list)
             and bool(requested_raw)
         )
-        self._ensure_tool_catalog(client, refresh=exact_schema_request)
-        if (
-            not exact_schema_request
-            and isinstance(requested_raw, list)
-            and any(
-                isinstance(name, str) and name not in self.tool_catalog for name in requested_raw
-            )
+        missing = isinstance(requested_raw, list) and any(
+            isinstance(name, str) and name not in self.tool_catalog for name in requested_raw
+        )
+        if catalog_error := self._ensure_tool_catalog(
+            client, request_id, refresh=exact_schema_request or missing
         ):
-            self._ensure_tool_catalog(client, refresh=True)
+            return catalog_error
         run_id = _bridge_as_int(arguments.get("run_id"))
         run_plan_id = _bridge_as_int(arguments.get("run_plan_id"))
         project_id = arguments.get("project_id", self.scoped_project_id)
@@ -746,7 +813,7 @@ class AgentBridgeProxy:
                 return _bridge_call_error(
                     request_id, -32007, "Run discovery requires project scope.", error
                 )
-            run_id = self._refresh_run_context(
+            run_id, failure = self._refresh_run_context(
                 client,
                 run_id,
                 run_plan_id=run_plan_id,
@@ -757,8 +824,19 @@ class AgentBridgeProxy:
                     request_id,
                     -32007,
                     "Run context could not be verified.",
-                    {"reason": "run_context_unavailable"},
+                    failure,
                 )
+        scope_hints = {}
+        if isinstance(requested_raw, list):
+            for name in requested_raw:
+                if isinstance(name, str) and name in self.tool_catalog:
+                    # Reflect the same preconditions as an invocation with no supplied
+                    # project. Discovery itself never selects a project or consumes grants.
+                    requirement = self._scope_visibility_error(name, {})
+                    if requirement is not None:
+                        scope_hints[name] = {
+                            key: value for key, value in requirement.items() if key != "tool"
+                        }
         return _bridge_toolbox_describe(
             request_id,
             catalog=self.tool_catalog,
@@ -767,6 +845,8 @@ class AgentBridgeProxy:
             allowed_by_run=self.allowed_by_run,
             injected_fields=self._injected_fields(),
             global_session=self.global_session is True,
+            scope_hints=scope_hints,
+            runtime=self.runtime,
         )
 
     def _handle_toolbox_call(
@@ -775,7 +855,6 @@ class AgentBridgeProxy:
         request_id: object,
         arguments: dict[str, Any],
     ) -> str:
-        self._ensure_tool_catalog(client)
         target_name = arguments.get("tool_name")
         target_args = arguments.get("arguments")
         if not isinstance(target_name, str) or not target_name:
@@ -790,12 +869,12 @@ class AgentBridgeProxy:
             return _bridge_call_error(
                 request_id, -32602, "toolbox.call arguments must be an object."
             )
-        if target_name in {"workspace.bootstrap", "workspace.connect"}:
-            self._refresh_workspace_scope(client)
+        if catalog_error := self._ensure_tool_catalog(
+            client, request_id, refresh=target_name not in self.tool_catalog
+        ):
+            return catalog_error
         if target_name not in self.tool_catalog:
-            self._ensure_tool_catalog(client, refresh=True)
-        if target_name not in self.tool_catalog:
-            return _bridge_call_error(request_id, -32601, f"Unknown StackOS tool {target_name!r}.")
+            return self._unknown_tool_error(request_id, target_name)
         # Refuse administrative operations without obtaining run authority.
         if _grant_policy_is_local_admin(
             _bridge_tool_grant_policy(self.tool_catalog.get(target_name))
@@ -848,28 +927,43 @@ class AgentBridgeProxy:
             )
         run_id = run_id if run_id is not None else inner_run_id
         run_plan_id = None if direct_target else _bridge_as_int(target_args.get("run_plan_id"))
-        refresh_required = run_id is not None or target_name in (
-            _AGENT_RUN_PLAN_GATED_TOOL_NAMES | _AGENT_STEP_GATED_TOOL_NAMES
+        # A dual-use tool may run directly only without any supplied run scope.
+        # Malformed IDs and orphaned tokens must not fall through to direct authority.
+        scope_fields = {"run_id", "run_plan_id", "run_token"}
+        unscoped_direct = (
+            target_name in _AGENT_BASE_TOOLBOX_NAMES
+            and scope_fields.isdisjoint(arguments)
+            and scope_fields.isdisjoint(target_args)
+        )
+        refresh_required = (
+            run_id is not None
+            or target_name in _AGENT_STEP_GATED_TOOL_NAMES
+            or (target_name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES and not unscoped_direct)
         )
         if refresh_required:
-            run_id = self._refresh_run_context(
+            run_id, failure = self._refresh_run_context(
                 client,
                 run_id,
                 run_plan_id=run_plan_id,
                 project_id=project_id,
             )
             if run_id is None or self.projects_by_run.get(run_id) != project_id:
+                data = failure or {"reason": "run_context_unavailable"}
+                if data.get("context_issue") == "run_id_required":
+                    data = (
+                        _toolbox_call_denial_repair(
+                            tool_name=target_name,
+                            run_id=None,
+                            allowed_by_run=self.allowed_by_run,
+                            catalog=self.tool_catalog,
+                        )
+                        | data
+                    )
                 return _bridge_call_error(
                     request_id,
                     -32007,
                     "Run context could not be verified.",
-                    _toolbox_call_denial_repair(
-                        tool_name=target_name,
-                        run_id=None,
-                        allowed_by_run=self.allowed_by_run,
-                        catalog=self.tool_catalog,
-                    )
-                    | {"reason": "run_context_unavailable"},
+                    {"tool": target_name, **data},
                 )
             supplied_token = scoped_args.get("run_token")
             if supplied_token is not None and supplied_token != self.tokens_by_run.get(run_id):
@@ -880,12 +974,7 @@ class AgentBridgeProxy:
                     {"reason": "run_scope_mismatch"},
                 )
         allowed = _bridge_allowed_tool_names(run_id, self.allowed_by_run, catalog=self.tool_catalog)
-        active = self.allowed_by_run.get(run_id, set()) if run_id is not None else set()
-        if target_name not in allowed or (
-            run_id is not None
-            and target_name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES
-            and target_name not in active
-        ):
+        if target_name not in allowed:
             return _bridge_call_error(
                 request_id,
                 -32007,
@@ -904,7 +993,8 @@ class AgentBridgeProxy:
             arguments=scoped_args,
             response_mode=response_mode,
         )
-        if run_id is not None and target_name in active and "run_token" not in forwarded_args:
+        active = self.allowed_by_run.get(run_id, set()) if run_id is not None else set()
+        if run_id is not None and target_name in active:
             forwarded_args["run_token"] = self.tokens_by_run[run_id]
         out = self.request_daemon(
             client,

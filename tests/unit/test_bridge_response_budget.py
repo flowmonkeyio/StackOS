@@ -10,6 +10,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from stackos.config import Settings
 from stackos.mcp.bridge.protocol import BRIDGE_MAX_RESPONSE_BYTES, bounded_stdio_response
 
+READ_CATALOG = {
+    name: {"annotations": {"readOnlyHint": True}}
+    for name in ("tracker.get", "action.list", "agentPreset.resolveForWorkflow")
+}
+
 
 def test_final_wire_boundary_counts_unicode_escape_and_newline():
     request = {
@@ -28,11 +33,41 @@ def test_final_wire_boundary_counts_unicode_escape_and_newline():
     )
     assert bounded_stdio_response(exact, request_payload=request) == exact
     large = exact.replace('"value": "x', '"value": "😀')
-    reply = json.loads(bounded_stdio_response(large, request_payload=request, read_only=True))
+    reply = json.loads(
+        bounded_stdio_response(large, request_payload=request, tool_catalog=READ_CATALOG)
+    )
     repair = reply["result"]["structuredContent"]
     assert repair["actual_bytes"] == len(large.encode()) + 1
     assert repair["execution_may_have_occurred"] is False
     assert "detail_field" in repair["hint"]
+
+
+def test_oversized_action_inventory_suggests_supported_filters_without_replaying():
+    request = {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "toolbox.call",
+            "arguments": {
+                "tool_name": "action.list",
+                "arguments": {"include_unavailable_integrations": True, "query": "private-search"},
+            },
+        },
+    }
+    large = json.dumps({"jsonrpc": "2.0", "id": 8, "result": {"items": ["x" * 600_000]}})
+    reply = json.loads(
+        bounded_stdio_response(large, request_payload=request, tool_catalog=READ_CATALOG)
+    )
+    repair = reply["result"]["structuredContent"]
+    assert repair["tool_name"] == "action.list"
+    assert repair["reason"] == "response_too_large"
+    assert repair["execution_may_have_occurred"] is repair["auto_retry"] is False
+    assert "private-search" not in str(repair)
+    assert "provider_key" in repair["hint"] and "plugin_slug" in repair["hint"]
+    assert "query" in repair["hint"] and "action.describe" in repair["hint"]
+    assert "include_unavailable_integrations" in repair["hint"]
+    assert "cursor" not in repair["hint"]
 
 
 def test_oversized_error_preserves_safe_request_correlation_and_no_replay():
@@ -130,3 +165,30 @@ def test_oversized_reply_keeps_real_bridge_usable_without_replay(tmp_path, monke
     assert error["auto_retry"] is False
     assert replies[2]["result"]["structuredContent"] == {"ok": True}
     assert calls == ["ping", "fixture/mutate", "ping"]
+
+
+def test_oversized_preset_resolution_directs_to_individual_roles():
+    request = {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+            "name": "toolbox.call",
+            "arguments": {
+                "tool_name": "agentPreset.resolveForWorkflow",
+                "arguments": {
+                    "workflow_key": "engineering.tracked-delivery",
+                    "response_mode": "raw",
+                },
+            },
+        },
+    }
+    large = json.dumps(
+        {"jsonrpc": "2.0", "id": 9, "result": {"data": "x" * BRIDGE_MAX_RESPONSE_BYTES}}
+    )
+    repair = json.loads(
+        bounded_stdio_response(large, request_payload=request, tool_catalog=READ_CATALOG)
+    )["result"]["structuredContent"]
+    assert "compact" in repair["hint"]
+    assert "agentPreset.describe" in repair["hint"] and "skillPreset.describe" in repair["hint"]
+    assert not repair["execution_may_have_occurred"]

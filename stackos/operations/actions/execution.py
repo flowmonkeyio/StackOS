@@ -443,6 +443,7 @@ def _action_run_out(execution: ActionExecutionOut, *, verbose: bool) -> ActionRu
         credential_ref=execution.credential_ref,
         cost_cents=execution.cost_cents,
         dry_run=execution.dry_run,
+        replayed=execution.replayed,
         compact=action_operations._compact_action_output(
             provider_key=call.provider_key,
             operation=call.operation,

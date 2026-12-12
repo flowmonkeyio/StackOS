@@ -348,16 +348,26 @@ class DurableActionMixin:
         *,
         project_id: int,
         job_id: int,
+        limit: int | None = None,
+        after_id: int | None = None,
     ) -> list[DurableActionItemOut]:
         job = self._job(project_id=project_id, job_id=job_id)
-        return [
-            self._item_out(item)
-            for item in self._s.exec(
-                select(DurableActionItem)
-                .where(col(DurableActionItem.job_id) == _required_id(job.id))
-                .order_by(col(DurableActionItem.ordinal))
-            ).all()
-        ]
+        in_job = col(DurableActionItem.job_id) == _required_id(job.id)
+        stmt = select(DurableActionItem).where(in_job).order_by(col(DurableActionItem.ordinal))
+        if after_id is not None:
+            # IDs are public cursors. Only the immutable ordinal within this
+            # job determines position, independent of current delivery state.
+            ordinal = self._s.exec(
+                select(DurableActionItem.ordinal).where(
+                    in_job, col(DurableActionItem.id) == after_id
+                )
+            ).first()
+            if ordinal is None:
+                raise ValidationError("after_id must identify an item of this action call")
+            stmt = stmt.where(col(DurableActionItem.ordinal) > ordinal)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+        return [self._item_out(item) for item in self._s.exec(stmt).all()]
 
     def list_dispatchable_durable_action_jobs(
         self,

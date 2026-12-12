@@ -179,6 +179,12 @@ def test_hubspot_workflows_select_only_the_capabilities_the_job_needs(
     } == {"bulk"}
 
     followup = _described(loader, "gtm.customer-follow-up")
+    assert followup.spec.version == "0.1.1"
+    for contract in followup.spec.action_contracts:
+        action = manifest_actions[contract.action]
+        assert contract.capability == action.capability
+        assert contract.risk_level == action.risk_level == "write"
+        assert contract.optional and contract.approval_ref == "crm_activity_review"
     followup_auth = next(item for item in followup.spec.auth_requirements if not item.optional)
     assert set(followup_auth.scopes) == {
         "crm.objects.contacts.read",

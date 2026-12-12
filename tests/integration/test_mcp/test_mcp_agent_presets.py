@@ -8,6 +8,66 @@ from .conftest import MCPClient
 
 
 @pytest.mark.parametrize(
+    "operation,key,kind",
+    [
+        ("skillPreset.list", "stackos.sdlc.delivery-orchestrator", "skill_type"),
+        ("agentPreset.list", "stackos.sdlc.delivery", "role_class"),
+    ],
+)
+def test_default_preset_listing_keeps_workflow_candidates(
+    mcp_client: MCPClient, operation: str, key: str, kind: str
+) -> None:
+    request = {"workflow_key": "engineering.tracked-delivery"}
+    compact = mcp_client.call_tool_structured(operation, request)["data"]
+    raw = mcp_client.call_tool_structured(operation, {**request, "response_mode": "raw"})
+    assert compact["presets_count"] == len(raw["presets"]) > 0
+    assert compact["presets_truncated"] is False
+    assert compact["include_shadowed"] is False
+    candidate = next(item for item in compact["presets"] if item["key"] == key)
+    source = next(item for item in raw["presets"] if item["key"] == key)
+    for field in (kind, "version", "source", "plugin_slug", "applies_to_workflows"):
+        assert candidate[field] == source[field]
+    assert candidate["adaptation_required"] is True
+
+
+def test_default_preset_inventory_reports_limits_and_precedence(mcp_client: MCPClient) -> None:
+    listing = mcp_client.call_tool_structured("agentPreset.list", {"include_shadowed": True})
+    compact = listing["data"]
+    assert compact["include_shadowed"] is True
+    assert all("precedence" in item for item in compact["presets"])
+    assert compact["presets_count"] > len(compact["presets"])
+    assert compact["presets_truncated"] is True
+    assert "agentPreset.list" in compact["presets_recovery"]
+    assert "response_mode=raw" in compact["presets_recovery"]
+
+
+def test_default_workflow_resolution_marks_incomplete_preset_instructions(
+    mcp_client: MCPClient,
+) -> None:
+    resolved = mcp_client.call_tool_structured(
+        "agentPreset.resolveForWorkflow", {"workflow_key": "engineering.tracked-delivery"}
+    )["data"]
+    agents = resolved["required_agents"] + resolved["recommended_agents"]
+    planning = next(item for item in agents if item["preset"]["key"] == "stackos.sdlc.planning")
+    skill = resolved["required_skill_presets"][0]
+    for packet, tool in ((planning, "agentPreset.describe"), (skill, "skillPreset.describe")):
+        key = packet["preset"]["key"]
+        description = mcp_client.call_tool_structured(tool, {"key": key})["data"]
+        for bounded in (packet, description):
+            assert bounded["preset_truncated"] is True
+            assert tool in bounded["preset_recovery"]
+            assert key in bounded["preset_recovery"]
+            assert "response_mode=raw" in bounded["preset_recovery"]
+        full = mcp_client.call_tool_structured(tool, {"key": key, "response_mode": "raw"})
+        assert "preset_truncated" not in full
+        if packet is planning:
+            assert packet["project_adaptation"] != full["project_adaptation"]
+        else:
+            contract = full["preset"]["preset"]["operating_contract"]
+            assert len(packet["preset"]["must_do"]) < len(contract["must_do"])
+
+
+@pytest.mark.parametrize(
     "operation,arguments,groups",
     [
         ("agentPreset.describe", {"key": "stackos.sdlc.delivery"}, []),

@@ -34,6 +34,9 @@ def test_compact_workflow_describe_preserves_experience_and_public_contract(
         )
     )
 
+    assert "response_mode=raw" in described["detail"]
+    assert described["spec"]["steps"]
+    assert all("instructions" not in step for step in described["spec"]["steps"])
     assert described["spec"]["experience"]["problem"]
     assert described["spec"]["experience"]["operator_path"]
     assert described["spec"]["experience"]["safe_stopping_points"]
@@ -101,6 +104,17 @@ outputs:
     )
 
     listing_data = listing
+    compact_listing = _operation_data(
+        mcp_client.call_tool_structured(
+            "workflowTemplate.list",
+            {"repo_root": str(tmp_path), "include_shadowed": True},
+        )
+    )
+    assert compact_listing["templates_count"] == len(listing_data["templates"])
+    assert not compact_listing["templates_truncated"]
+    for brief, full in zip(compact_listing["templates"], listing_data["templates"], strict=True):
+        for field in ("key", "precedence", "shadowed_by"):
+            assert brief.get(field) == full.get(field)
     sources = {
         item["source"]
         for item in listing_data["templates"]

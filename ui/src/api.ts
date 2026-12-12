@@ -1951,11 +1951,34 @@ export interface components {
         ActionCallDurableItemsOut: {
             /** Action Call Id */
             action_call_id: number;
-            /** Count */
+            /**
+             * After Id
+             * @default null
+             */
+            after_id: number | null;
+            /**
+             * Count
+             * @description Number of items in this page.
+             */
             count: number;
             /** Items */
             items: components["schemas"]["DurableActionItemOut"][];
             job: components["schemas"]["DurableActionJobOut"];
+            /**
+             * Limit
+             * @default null
+             */
+            limit: number | null;
+            /**
+             * Next Cursor
+             * @default null
+             */
+            next_cursor: number | null;
+            /**
+             * Total Estimate
+             * @description Exact sealed item count for the entire job.
+             */
+            total_estimate: number;
         };
         /**
          * ActionCallGetInput
@@ -2076,6 +2099,12 @@ export interface components {
             /** Action Call Id */
             action_call_id: number;
             /**
+             * After Id
+             * @description Pass next_cursor from the previous page for this same action_call_id.
+             * @default null
+             */
+            after_id: number | null;
+            /**
              * Expected Etag
              * @default null
              */
@@ -2085,6 +2114,12 @@ export interface components {
              * @default null
              */
             idempotency_key: string | null;
+            /**
+             * Limit
+             * @description Compact defaults to 50. Raw without limit or after_id returns all items.
+             * @default null
+             */
+            limit: number | null;
             /**
              * Project Id
              * @default null

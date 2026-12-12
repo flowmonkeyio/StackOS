@@ -77,7 +77,16 @@ class LearningQueryInput(MCPInput):
 
 
 class LearningCreateInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"project_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "statement": "The import skipped records when two rows shared a timestamp.",
+                "evidence_json": {"artifact_id": 12},
+            }
+        },
+    )
 
     project_id: int
     statement: str
@@ -95,7 +104,10 @@ class LearningCreateInput(MCPInput):
 
 
 class LearningUpdateInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"learning_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"example": {"project_id": 1, "learning_id": 1, "tags": ["pagination"]}},
+    )
 
     project_id: int
     learning_id: int
@@ -123,7 +135,15 @@ class ExperimentQueryInput(MCPInput):
 
 
 class ExperimentCreateInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"project_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "hypothesis": "A stable tie-breaker eliminates skipped records during pagination.",
+            }
+        },
+    )
 
     project_id: int
     hypothesis: str
@@ -140,7 +160,16 @@ class ExperimentCreateInput(MCPInput):
 
 
 class ExperimentObservationInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"experiment_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "experiment_id": 1,
+                "metrics_json": {"expected_records": 100, "missing_records": 0},
+            }
+        },
+    )
 
     project_id: int
     experiment_id: int
@@ -153,7 +182,16 @@ class ExperimentObservationInput(MCPInput):
 
 
 class ExperimentDecisionInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"experiment_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "experiment_id": 1,
+                "decision": "Keep the tie-breaker and test the next import with a larger dataset.",
+            }
+        },
+    )
 
     project_id: int
     experiment_id: int
@@ -182,7 +220,16 @@ class DecisionQueryInput(MCPInput):
 
 
 class DecisionRecordInput(MCPInput):
-    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"project_id": 1}})
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "decision": "Use a stable ID to break timestamp ties.",
+                "rationale": "Page boundaries must preserve every record.",
+            }
+        },
+    )
 
     project_id: int
     decision: str

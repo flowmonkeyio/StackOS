@@ -107,28 +107,20 @@ should render configuration and run state generically.
 
 ## Agent Operating Loop
 
-The normal MCP path is intentionally compact:
-
-1. Start with `workspace.startSession`. It creates or reuses the local
-   workspace binding and returns the workspace-bound project, setup state, and
-   UI links.
-2. Use `toolbox.describe` and `toolbox.call` for project operations such as
-   `workflowTemplate.list`, `agentPreset.list`, `readiness.check`,
-   `tracker.status`, `runPlan.create`, and `action.run`.
-3. Choose a workflow template when the work should follow a reusable contract,
-   then create and start a run plan. Step-scoped grants control write access to
-   actions, resources, artifacts, decisions, and evidence.
-4. Use tracker tasks and tickets for durable planning and delivery state. Agents
-   create dependencies, update status atomically, and record completion evidence
-   instead of leaving work only in chat.
-5. Resolve agent presets for the selected workflow, then adapt those generic
-   role contracts to the project stack, local rules, docs, skills, and signoff
-   expectations before using them as host-side agents.
-
-First-run and ongoing sessions use the same entrypoint. On first run,
-`workspace.startSession` bootstraps the binding. In ongoing work, it simply
-resolves the existing project and agents call only the scoped tools needed for
-the current task.
+1. Use `workspace.startSession` once for the chosen folder. For a global
+   task, declare `global_session=true` at startup and pass the selected
+   `project_id` on every scoped call. Use `workspace.resolve` for diagnostics.
+2. Use known contracts directly. Discover unknown names with grouped
+   `operation.list`. Batch exact names in `toolbox.describe` when input or
+   access is unclear. Invoke one operation through `toolbox.call`.
+3. Select a workflow by outcome. For authorized workflow work, read the effective
+   template in raw mode and resolve the project guidance and adapted roles
+   before validating, creating or starting a run plan.
+4. Claim each step once. Pass the returned run ID beside `arguments` in
+   `toolbox.call` for controller and granted tools. Finish the step's writes
+   before recording its result. Inspect stored receipts before any retry.
+5. Workflow tasks mirror run plans automatically. Use `tracker.*` to maintain
+   independent work, dependencies, status and completion evidence.
 
 ## Agent And Automation Access
 
@@ -140,7 +132,7 @@ Workspace binding resolves which StackOS project the current MCP bridge session
 may access. It does not grant filesystem access to the repository. Reading or
 editing repo files is a separate host-agent capability outside StackOS.
 
-Agents should inspect operation/action descriptions before calling tools.
+Reuse current contracts within the selected scope.
 Scripts can use the CLI or REST operation endpoint for the same execution path.
 Provider/vendor calls go through plugin actions: `action.run` for one explicit
 direct call, or `action.execute` from a granted run-plan step. Provider-neutral

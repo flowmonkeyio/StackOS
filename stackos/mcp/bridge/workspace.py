@@ -207,6 +207,7 @@ def _bridge_scope_visibility_error(
             "tool": tool_name,
             "reason": "workspace_scope_failed",
             "detail": workspace_scope_error,
+            "hint": "Check the bridge diagnostic and retry workspace.resolve before proceeding.",
         }
     if scoped_project_id is not None:
         return None
@@ -221,7 +222,8 @@ def _bridge_scope_visibility_error(
             "tool": tool_name,
             "reason": "session_required",
             "hint": (
-                "Call workspace.startSession first; declare global_session=true for a global chat."
+                "Call workspace.startSession for the chosen folder. For a known global chat, "
+                "pass global_session=true on first startup."
             ),
         }
     if global_session is False and tool_name in {"workspace.bootstrap", "workspace.connect"}:
@@ -230,7 +232,7 @@ def _bridge_scope_visibility_error(
         return {
             "tool": tool_name,
             "reason": "workspace_binding_required",
-            "hint": "Start or connect this workspace before using project-scoped tools.",
+            "hint": "Bind the chosen folder with workspace.startSession or workspace.connect.",
         }
     if tool_name == "workspace.bootstrap" and any(
         arguments.get(key) for key in ("project_name", "project_slug", "workspace_alias")
@@ -242,6 +244,14 @@ def _bridge_scope_visibility_error(
             return {
                 "tool": tool_name,
                 "reason": "project_required",
-                "hint": "Pass a positive project_id explicitly for this global task call.",
+                "hint": (
+                    "Pass an existing positive project_id on each global call, inside arguments "
+                    "for toolbox.call or at the top level for direct tools and run discovery."
+                    + (
+                        " For new setup, supply explicit project metadata or workspace_alias."
+                        if tool_name == "workspace.bootstrap"
+                        else ""
+                    )
+                ),
             }
     return None

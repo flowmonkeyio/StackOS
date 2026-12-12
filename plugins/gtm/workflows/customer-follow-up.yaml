@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: gtm.customer-follow-up
 name: GTM Customer Follow-Up
-version: 0.1.0
+version: 0.1.1
 description: Send one approved HubSpot transactional customer follow-up through communication.send and optionally record the related CRM activity.
 domain: gtm
 owner:
@@ -182,7 +182,7 @@ auth_requirements:
 action_contracts:
   - key: hubspot_note_create
     action: hubspot.crm.notes.create
-    capability: outbound-operations
+    capability: crm-operations
     provider: hubspot
     risk_level: write
     auth_ref: hubspot
@@ -190,7 +190,7 @@ action_contracts:
     optional: true
   - key: hubspot_task_create
     action: hubspot.crm.tasks.create
-    capability: outbound-operations
+    capability: crm-operations
     provider: hubspot
     risk_level: write
     auth_ref: hubspot

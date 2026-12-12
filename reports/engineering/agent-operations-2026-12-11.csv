@@ -1,0 +1,274 @@
+operation,category,surfaces,bridge_path_or_denial,grant_policy,default_mode,examples_before,examples_after,altered_examples_before,altered_examples_after,describe_bytes_before,describe_bytes_after
+account.application.status,auth,rest,non-MCP,local-admin-auth-read,compact,0,0,0,0,,
+account.authorization.cancel,auth,rest,non-MCP,local-admin-auth-write,compact,1,1,1,0,,
+account.authorization.status,auth,rest,non-MCP,local-admin-auth-read,compact,1,1,0,0,,
+account.authorization.submit,auth,rest,non-MCP,local-admin-auth-write,compact,1,1,1,0,,
+account.create,auth,rest,non-MCP,local-admin-auth-write,compact,1,1,0,0,,
+account.get,auth,rest,non-MCP,local-admin-auth-read,compact,1,1,0,0,,
+account.list,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4435,1378
+account.revoke,auth,mcp rest cli,local_admin_required,local-admin-auth-write,compact,1,1,0,0,2572,820
+account.session.connect,auth,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4455,1504
+account.session.disconnect,auth,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4503,1516
+account.session.status,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4453,1493
+account.start,auth,mcp rest cli,local_admin_required,local-admin-auth-write,compact,1,1,1,0,2555,804
+account.test,auth,mcp rest cli,toolbox,direct-setup-write,compact,2,2,0,0,4280,1411
+account.update,auth,rest,non-MCP,local-admin-auth-write,compact,1,1,0,0,,
+action.describe,actions,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4599,1591
+action.execute,actions,mcp rest cli,run_plan_step_grant_required,run-plan-step-action-ref,compact,1,1,1,0,2946,869
+action.list,actions,mcp rest cli,toolbox,direct-read,compact,2,3,1,0,5172,2014
+action.run,actions,mcp rest cli,toolbox,direct-action-policy,compact,1,1,1,0,8564,4236
+action.validate,actions,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,5464,2346
+actionCall.cancel,actions,mcp rest cli,toolbox,direct-action-policy,compact,1,1,0,0,4867,1533
+actionCall.get,actions,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4426,1403
+actionCall.items,actions,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4796,1765
+actionCall.pause,actions,mcp rest cli,toolbox,direct-action-policy,compact,1,1,0,0,4835,1499
+actionCall.query,actions,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,6049,2779
+actionCall.resume,actions,mcp rest cli,toolbox,direct-action-policy,compact,1,1,1,0,5113,1745
+actionCall.retry,actions,mcp rest cli,toolbox,direct-action-policy,compact,1,1,1,0,5375,1890
+agentPreset.describe,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4670,1690
+agentPreset.list,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4738,1704
+agentPreset.resolveForWorkflow,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,5001,1858
+agentRequest.claim,agents,mcp rest cli,toolbox,direct-work-queue-write,compact,1,1,0,0,4531,1527
+agentRequest.complete,agents,mcp rest cli,toolbox,direct-claim-token-write,compact,1,1,0,0,4906,2007
+agentRequest.create,agents,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,0,0,2665,910
+agentRequest.get,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4183,1323
+agentRequest.ignore,agents,mcp rest cli,toolbox,direct-claim-token-write,compact,1,1,1,0,4651,1711
+agentRequest.linkRunPlan,agents,mcp rest cli,toolbox,direct-claim-token-write,compact,1,1,0,0,4612,1603
+agentRequest.list,agents,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,5389,2281
+agentRequest.prepareRunPlan,agents,mcp rest cli,toolbox,direct-work-queue-write,compact,1,1,1,0,6154,2754
+agentRequest.release,agents,mcp rest cli,toolbox,direct-claim-token-write,compact,1,1,0,0,4394,1513
+artifact.archive,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,0,0,2639,887
+artifact.create,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,0,0,2710,959
+artifact.get,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4191,1352
+artifact.query,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4834,1841
+artifact.read,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4690,1572
+artifact.supersede,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,0,0,2655,901
+artifact.update,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,1,0,2649,898
+auth.callback,auth,rest,non-MCP,public-oauth-callback,compact,0,0,0,0,,
+backup.configure,system,rest cli,non-MCP,local-admin-backup-write,raw,0,0,0,0,,
+backup.create,system,rest cli,non-MCP,local-admin-backup-write,raw,0,0,0,0,,
+backup.status,system,rest cli,non-MCP,local-admin-backup-read,raw,0,0,0,0,,
+browser.profile.create,browser,mcp rest cli,direct,direct-browser-control-or-run-plan-step-grant,compact,0,1,0,0,4525,1690
+browser.profile.list,browser,mcp rest cli,direct,direct-read,compact,0,1,0,0,4065,1369
+browser.runtime.status,browser,mcp rest cli,direct,direct-read,compact,0,1,0,0,4149,1383
+browser.session.list,browser,mcp rest cli,direct,direct-read,compact,0,1,0,0,4125,1367
+browser.session.start,browser,mcp rest cli,direct,direct-browser-control-or-run-plan-step-grant,compact,0,1,0,0,4722,1860
+browser.session.status,browser,mcp rest cli,direct,direct-read,compact,0,1,0,0,4266,1436
+browser.session.stop,browser,mcp rest cli,direct,direct-browser-control-or-run-plan-step-grant,compact,0,1,0,0,4344,1530
+budget.list,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4090,1254
+budget.queryProject,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4185,1321
+budget.set,auth,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4393,1527
+budget.update,auth,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4406,1528
+capability.describe,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4123,1305
+capability.list,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4226,1370
+catalog.describe,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4245,1373
+catalog.list,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4123,1280
+communication.reply,communications,mcp rest cli,toolbox,direct-communication-send,raw,1,1,1,0,9819,6507
+communication.send,communications,mcp rest cli,toolbox,direct-communication-send,raw,1,1,1,0,10696,7328
+communication.sendBatch,communications,mcp rest cli,toolbox,direct-communication-send,raw,1,1,1,0,10769,7632
+communicationContact.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4508,1569
+communicationContact.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,5181,2031
+communicationContext.query,communications,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,5476,2354
+communicationMembership.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4763,1757
+communicationMembership.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,1,0,5442,2204
+communicationProfile.accountUsage,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4400,1376
+communicationProfile.get,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4219,1327
+communicationProfile.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4376,1443
+communicationProfile.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,2,2,1,0,9068,5634
+communicationRoute.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4619,1662
+communicationRoute.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,5213,2047
+communicationSurface.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4538,1575
+communicationSurface.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,6602,3260
+communicationTarget.list,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4502,1578
+communicationTarget.resolve,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4872,1794
+communicationTarget.upsert,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,5625,2365
+connection.attach,auth,mcp rest cli,local_admin_required,local-admin-auth-write,compact,1,1,0,0,2509,754
+connection.detach,auth,mcp rest cli,local_admin_required,local-admin-auth-write,compact,1,1,0,0,2514,759
+connection.list,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4525,1511
+context.query,resources,mcp rest cli,toolbox,direct-read-or-run-plan-step-grant,compact,2,2,1,0,5150,2034
+context.snapshot,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2601,849
+context.timeline,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4499,1603
+cost.queryAll,auth,mcp rest cli,toolbox,local-admin-read,compact,1,1,1,0,4088,1298
+cost.queryProject,auth,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4291,1424
+decision.query,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4662,1731
+decision.record,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2605,854
+desktop.availability,system,rest,non-MCP,local-admin-write,raw,1,1,0,0,,
+executionContext.artifact.list,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,4650,1676
+executionContext.artifact.read,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,4732,1718
+executionContext.create,actions,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,1,0,7020,3402
+executionContext.discover,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,5391,2119
+executionContext.get,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,4289,1401
+executionContext.link,actions,mcp rest cli,toolbox,direct-tracker-write,compact,0,1,0,0,5191,2107
+executionContext.list,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,5287,2100
+executionContext.resolve,actions,mcp rest cli,toolbox,direct-read,compact,0,1,0,0,4635,1570
+executionContext.unlink,actions,mcp rest cli,toolbox,direct-tracker-write,compact,0,1,0,0,5144,2100
+executionContext.update,actions,mcp rest cli,toolbox,direct-tracker-write,compact,0,1,0,0,4523,1613
+experiment.create,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2616,863
+experiment.query,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4663,1749
+experiment.recordDecision,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2634,873
+experiment.recordObservation,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2644,880
+finance.evidence.read,system,rest cli,non-MCP,local-admin-console-read,raw,0,0,0,0,,
+finance.query,system,rest cli,non-MCP,local-admin-console-read,compact,0,0,0,0,,
+finance.record.commit,system,rest cli,non-MCP,local-admin-console-write,compact,0,0,0,0,,
+finance.record.get,system,rest cli,non-MCP,local-admin-console-read,compact,0,0,0,0,,
+finance.record.preview,system,rest cli,non-MCP,local-admin-console-read,compact,0,0,0,0,,
+finance.report.render,system,rest cli,non-MCP,local-admin-console-read,raw,0,0,0,0,,
+finance.status,system,rest cli,non-MCP,local-admin-console-write,compact,1,1,0,0,,
+guide.gettingStarted,setup,mcp rest cli,toolbox,direct-read,raw,1,1,0,0,4347,1343
+hostMcp.addAccount,system,rest,non-MCP,local-admin-console-write,raw,1,1,0,0,,
+hostMcp.adoptAccount,system,rest,non-MCP,local-admin-console-write,raw,1,1,0,0,,
+hostMcp.cancelAccountEnrollment,system,rest,non-MCP,local-admin-console-write,raw,1,1,0,0,,
+hostMcp.completeAccountEnrollment,system,rest,non-MCP,local-admin-console-write,raw,1,1,0,0,,
+hostMcp.listAccounts,system,rest,non-MCP,local-admin-console-read,raw,1,1,0,0,,
+hostMcp.refreshAccount,system,rest,non-MCP,local-admin-console-write,raw,1,1,0,0,,
+hostMcp.selectAccount,system,rest,non-MCP,local-admin-console-write,raw,1,1,1,0,,
+hostMcp.status,system,mcp rest cli,local_admin_required,local-admin-read,raw,1,1,0,0,2475,875
+hostMcp.subscriptions,system,rest,non-MCP,local-admin-console-read,raw,1,1,0,0,,
+ingressEndpoint.configure,communications,mcp rest cli,toolbox,direct-setup-write,compact,2,2,1,0,5055,1895
+ingressEndpoint.confirmManualUpdate,communications,rest cli,non-MCP,local-admin-auth-write,compact,1,1,0,0,,
+ingressEndpoint.refresh,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4575,1563
+ingressEndpoint.routes,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4225,1363
+ingressEndpoint.status,communications,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4211,1347
+ingressEndpoint.sync,communications,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4288,1359
+integration.list,setup,mcp rest cli,toolbox,direct-read,compact,3,3,1,0,5021,1890
+learning.create,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2597,846
+learning.query,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4737,1822
+learning.update,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,0,1,0,0,2600,849
+localAgentChat.createMessage,agents,mcp rest cli,toolbox,direct-work-queue-write,compact,2,2,1,0,5664,2444
+maintenance.finishUpgrade,system,rest cli,non-MCP,local-admin-maintenance,compact,1,1,1,0,,
+maintenance.prepareUpgrade,system,rest cli,non-MCP,local-admin-maintenance,compact,1,1,1,0,,
+maintenance.upgradeStatus,system,rest cli,non-MCP,local-admin-maintenance,compact,1,1,0,0,,
+meta.enums,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,3977,1195
+operation.describe,operations,mcp rest cli,toolbox,direct-read,compact,2,2,1,0,4656,1636
+operation.list,operations,mcp rest cli,toolbox,direct-read,compact,3,3,1,0,5139,2128
+pattern.delete,resources,mcp rest cli,toolbox,direct-write,compact,1,1,1,0,3947,1196
+pattern.get,resources,mcp rest cli,toolbox,direct-read,raw,1,1,0,0,4276,1376
+pattern.list,resources,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4559,1597
+pattern.upsert,resources,mcp rest cli,toolbox,direct-write,compact,1,1,1,0,4328,1480
+plugin.disable,catalog,mcp rest cli,local_admin_required,local-admin-plugin-write,compact,1,1,0,0,2495,745
+plugin.enable,catalog,mcp rest cli,local_admin_required,local-admin-plugin-write,compact,1,1,0,0,2483,734
+plugin.list,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4130,1297
+project.create,setup,mcp rest cli,toolbox,direct-setup-write,compact,1,1,1,0,4662,1719
+project.delete,setup,mcp rest cli,toolbox,direct-setup-write,compact,1,1,1,0,4303,1841
+project.get,setup,mcp rest cli,toolbox,direct-setup-read,compact,1,1,1,0,4297,1447
+project.list,setup,mcp rest cli,toolbox,direct-setup-read,compact,1,1,1,0,4367,1368
+project.move,setup,mcp rest cli,toolbox,direct-setup-write,compact,2,2,1,0,4416,1568
+project.portfolio,setup,mcp rest cli,local_admin_required,local-admin-read,compact,1,1,1,0,2561,794
+project.reconcileFileOwnership,setup,rest cli,non-MCP,local-admin-project-write,compact,1,1,1,0,,
+project.update,setup,mcp rest cli,toolbox,direct-setup-write,compact,2,2,1,0,4488,1513
+projectAgent.create,agents,rest,non-MCP,local-admin-console-write,raw,1,1,1,0,,
+projectAgent.get,agents,rest,non-MCP,local-admin-console-read,compact,1,1,1,0,,
+projectAgent.list,agents,rest,non-MCP,local-admin-console-read,compact,1,1,1,0,,
+projectAgent.update,agents,rest,non-MCP,local-admin-console-write,raw,1,1,1,0,,
+projectSetup.answer,project,rest,non-MCP,local-admin-console-write,compact,1,1,1,0,,
+projectSetup.cancel,project,rest,non-MCP,local-admin-console-write,compact,2,2,1,0,,
+projectSetup.continue,project,rest,non-MCP,local-admin-console-write,compact,1,1,1,0,,
+projectSetup.get,project,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4357,1809
+projectSetup.report,project,mcp,toolbox,direct-setup-write,compact,1,1,1,0,21067,18569
+projectSetup.setReminders,project,rest cli,non-MCP,local-admin-console-write,compact,1,1,1,0,,
+projectSetup.start,project,mcp rest,toolbox,direct-setup-write,compact,1,1,1,0,5285,2896
+provider.describe,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4139,1299
+provider.list,catalog,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4223,1361
+readiness.check,setup,mcp rest cli,toolbox,direct-read,compact,2,2,0,0,4802,1843
+resource.get,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4409,1529
+resource.query,resources,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4543,1613
+resource.upsert,resources,mcp rest cli,run_plan_step_grant_required,run-plan-step-grant,compact,1,1,1,0,2602,851
+run.abort,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,4278,1494
+run.children,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4213,1397
+run.cost,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4174,1387
+run.finish,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,0,0,4644,1854
+run.get,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4135,1338
+run.heartbeat,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,0,0,4245,1447
+run.insertStep,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,0,1,0,0,4613,1731
+run.list,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4848,2023
+run.listStepCalls,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4279,1447
+run.listSteps,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4176,1385
+run.ownerAcquire,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2535,833
+run.ownerCheckpoint,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2543,838
+run.ownerConsume,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2553,851
+run.ownerGet,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4145,1387
+run.ownerReassign,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2558,855
+run.ownerRecordAttempt,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2570,862
+run.ownerResolve,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4275,1467
+run.ownerStop,workflow,mcp rest cli,run_plan_step_grant_required,run-plan-step-item-grant,compact,0,1,0,0,2532,833
+run.recordStepCall,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,0,1,0,0,4928,1972
+run.start,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,5110,2196
+runPlan.abort,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,4931,1654
+runPlan.checkConsistency,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4465,1429
+runPlan.claimStep,workflow,mcp rest cli,run_plan_controller_requires_run,run-plan-controller,compact,1,1,0,0,2559,806
+runPlan.create,workflow,mcp rest cli,toolbox,direct-bootstrap-write,compact,2,2,1,0,5693,2482
+runPlan.get,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4328,1374
+runPlan.getStep,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4436,1458
+runPlan.list,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4998,1956
+runPlan.recordStep,workflow,mcp rest cli,run_plan_controller_requires_run,run-plan-controller,compact,1,1,1,0,2499,759
+runPlan.recover,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,5411,2227
+runPlan.reopen,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,4857,1690
+runPlan.start,workflow,mcp rest cli,toolbox,direct-bootstrap-write,compact,1,1,0,0,4247,1343
+runPlan.update,workflow,mcp rest cli,toolbox,direct-run-audit-write,compact,1,1,1,0,5375,2191
+runPlan.validate,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,5406,2227
+schedule.list,system,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4052,1240
+schedule.remove,system,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4213,1392
+schedule.runs,system,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4391,1506
+schedule.set,system,mcp rest cli,toolbox,direct-setup-write,compact,1,1,1,0,5905,2984
+schedule.toggle,system,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4253,1416
+schema.get,operations,mcp rest cli,toolbox,direct-read,raw,1,1,0,0,4186,1426
+secret.set,actions,mcp,toolbox,direct-secret-write,compact,1,1,1,0,4280,1508
+sitemap.fetch,system,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4673,1649
+skillPreset.describe,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4683,1703
+skillPreset.list,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4700,1706
+skillPreset.resolveForWorkflow,agents,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4911,1812
+toolProfile.resolve,auth,mcp rest cli,toolbox,direct-read,compact,2,2,0,0,5184,1866
+tracker.activeTasks,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4128,1453
+tracker.activeTasksAll,tracker,mcp rest cli,local_admin_required,local-admin-read,compact,1,1,0,0,2475,760
+tracker.agentStats,tracker,mcp rest cli,toolbox,direct-read,compact,2,2,1,0,5445,1933
+tracker.agentStatsAll,tracker,mcp rest cli,local_admin_required,local-admin-read,compact,4,4,1,0,2551,745
+tracker.blockers,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,3904,1323
+tracker.brief,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,3997,1388
+tracker.changed,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4677,1819
+tracker.configureDelivery,tracker,rest,non-MCP,local-admin-console-write,raw,3,3,1,0,,
+tracker.createTask,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,1,0,7097,3866
+tracker.createTicket,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,2,2,1,0,10477,6311
+tracker.deliveryCapacity,tracker,rest cli,non-MCP,local-admin-console-read,compact,1,1,0,0,,
+tracker.execute,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4043,1374
+tracker.get,tracker,mcp rest cli,toolbox,direct-read,compact,5,5,1,0,10015,4688
+tracker.history,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4112,1461
+tracker.linkRunPlan,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,0,0,4444,1532
+tracker.next,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4170,1491
+tracker.patch,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,1,0,4404,1556
+tracker.pick,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,1,0,4322,1461
+tracker.placeTask,tracker,mcp rest cli,toolbox,direct-tracker-write,raw,1,1,1,0,4604,2185
+tracker.rejectTask,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,2,2,1,0,5145,1927
+tracker.release,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,0,0,4307,1499
+tracker.reopen,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,2,2,1,0,5774,2529
+tracker.reorderTask,tracker,mcp rest cli,toolbox,direct-tracker-write,raw,1,1,1,0,4709,2267
+tracker.search,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4049,1401
+tracker.setDeliveryCapacity,tracker,rest cli,non-MCP,local-admin-console-write,compact,1,1,1,0,,
+tracker.startDelivery,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,4,4,1,0,12777,8710
+tracker.status,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,3927,1312
+tracker.taskActivity,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,4119,1507
+tracker.taskResults,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4366,1657
+tracker.ticketCounts,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,3926,1351
+tracker.ticketCountsAll,tracker,mcp rest cli,local_admin_required,local-admin-read,compact,1,1,1,0,2475,768
+tracker.updateTask,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,1,1,1,0,5346,2434
+tracker.updateTaskContent,tracker,rest cli,non-MCP,local-admin-console-write,raw,1,1,1,0,,
+tracker.updateTaskPriority,tracker,mcp rest cli,toolbox,direct-tracker-write,raw,1,1,1,0,4520,2171
+tracker.updateTicket,tracker,mcp rest cli,toolbox,direct-tracker-write,compact,4,4,1,0,9522,5334
+tracker.verify,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4017,1376
+tracker.why,tracker,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4014,1377
+workflowExtension.delete,workflow,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4501,1458
+workflowExtension.get,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4474,1437
+workflowExtension.list,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4269,1283
+workflowExtension.upsert,workflow,mcp rest cli,toolbox,direct-setup-write,compact,2,2,1,0,7296,3687
+workflowExtension.validate,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,1,0,6889,3438
+workflowTemplate.authoringGuide,workflow,mcp rest cli,toolbox,direct-read,compact,2,2,1,0,4432,1219
+workflowTemplate.describe,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4896,1902
+workflowTemplate.fork,workflow,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4875,1773
+workflowTemplate.list,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,4529,1543
+workflowTemplate.save,workflow,mcp rest cli,toolbox,direct-setup-write,compact,1,1,1,0,5005,1794
+workflowTemplate.validate,workflow,mcp rest cli,toolbox,direct-read,compact,1,1,0,0,5335,2149
+workspace.bootstrap,setup,mcp rest cli,toolbox,direct-setup-write,compact,3,3,1,0,6280,2469
+workspace.connect,setup,mcp rest cli,toolbox,direct-setup-write,compact,3,3,0,0,5642,2200
+workspace.listBindings,setup,mcp rest cli,toolbox,direct-setup-read,compact,1,1,0,0,4372,1373
+workspace.resolve,setup,mcp rest cli,direct,direct-setup-read,compact,1,1,1,0,4765,1565
+workspace.startSession,setup,mcp rest cli,direct,direct-setup-write,compact,2,2,1,0,6221,2319
+workspace.updateProfile,setup,mcp rest cli,toolbox,direct-setup-write,compact,1,1,0,0,4929,1809

@@ -1041,12 +1041,14 @@ class TrackerQueryMixin:
         stmt = select(TrackerRevision).where(TrackerRevision.tracker_id == tracker.id)
         if since_rev is not None:
             stmt = stmt.where(TrackerRevision.rev > since_rev)
-        stmt = stmt.order_by(col(TrackerRevision.rev).asc()).limit(max(1, min(limit, 200)))
+        page_size = max(1, min(limit, 200))
+        stmt = stmt.order_by(col(TrackerRevision.rev).asc()).limit(page_size + 1)
         rows = list(self._s.exec(stmt))
         return TrackerChangedOut(
             since_rev=since_rev,
             current_rev=tracker.rev,
-            changes=[TrackerHistoryOut.model_validate(row) for row in rows],
+            next_cursor=rows[page_size - 1].rev if len(rows) > page_size else None,
+            changes=[TrackerHistoryOut.model_validate(row) for row in rows[:page_size]],
         )
 
     def search(

@@ -90,7 +90,14 @@ def operation_specs():
             input_model=CatalogListInput,
             output_model=CatalogOut,
             handler=_catalog_list,
-            purpose="Use this for compact discovery of plugin resources, actions, and templates.",
+            purpose=(
+                "Discover plugin capabilities, providers, resources and actions. "
+                "Use workflowTemplate.list for workflow templates."
+            ),
+            returns=(
+                "Compact mode lists up to 25 plugins, with counts, capability/provider/resource "
+                "keys and up to five action summaries each. Follow recovery hints when truncated.",
+            ),
             examples=(OperationExample(title="Read catalog", arguments={"project_id": 1}),),
             mutating=False,
             grant_policy="direct-read",
@@ -101,7 +108,15 @@ def operation_specs():
             input_model=CatalogDescribeInput,
             output_model=CatalogOut,
             handler=_catalog_describe,
-            purpose="Use this when an agent needs one plugin's actions/resources/templates.",
+            purpose=(
+                "Inspect one plugin's contribution keys and action status. "
+                "Use workflowTemplate.list with plugin_slug for workflow templates."
+            ),
+            returns=(
+                "Compact mode returns up to 25 items per category with complete counts. "
+                "Use action.list with plugin_slug for larger inventories and action.describe "
+                "for one schema. Raw manifests may exceed the bridge size limit.",
+            ),
             examples=(
                 OperationExample(
                     title="Describe plugin catalog",
@@ -172,6 +187,7 @@ def operation_specs():
             output_model=EnumLookupResponse,
             handler=_meta_enums,
             purpose="Use this when an agent needs allowed status values or transitions.",
+            returns=("The complete enum lists and legal state transitions in compact and raw.",),
             examples=(OperationExample(title="Read enums", arguments={}),),
             mutating=False,
             grant_policy="direct-read",

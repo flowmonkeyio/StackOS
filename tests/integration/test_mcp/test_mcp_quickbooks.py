@@ -104,6 +104,34 @@ def audit(mcp, project, action, status):
     return response.json()["items"][0]
 
 
+def test_invoice_validation_distinguishes_missing_inputs_from_reversed_dates(
+    mcp_client, seeded_project, httpx_mock
+):
+    def validate(payload):
+        return mcp_client.call_tool_structured(
+            "action.validate",
+            {
+                "project_id": seeded_project["data"]["id"],
+                "action_ref": INVOICES,
+                "input_json": payload,
+                "response_mode": "raw",
+            },
+        )
+
+    missing = validate({})
+    assert not missing["valid"] and missing["connector_registered"]
+    assert {f"$.{key}" for key in PAGE} <= {
+        issue["path"] for issue in missing["issues"] if issue["code"] == "required"
+    }
+    assert any(issue["code"] == "credential_required" for issue in missing["issues"])
+    reversed_dates = validate({**PAGE, "txn_date_to": "2025-12-31"})
+    assert any(
+        issue["path"] == "$.txn_date_from" and "ordered" in issue["message"]
+        for issue in reversed_dates["issues"]
+    )
+    assert not httpx_mock.get_requests()
+
+
 @pytest.mark.parametrize("method", ["oauth2_token", "oauth2_authorization_code"])
 @pytest.mark.parametrize("action", [COMPANY, INVOICES])
 @pytest.mark.parametrize("granted", [False, True])

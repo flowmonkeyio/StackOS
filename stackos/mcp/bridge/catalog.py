@@ -11,7 +11,33 @@ from .constants import (
     _AGENT_VISIBLE_TOOL_ORDER,
     _TOOLBOX_CALL_TOOL,
     _TOOLBOX_DESCRIBE_TOOL,
+    _TOOLBOX_TOOL_NAMES,
 )
+
+
+def _bridge_public_name(name: str, runtime: str | None) -> str:
+    """Only the outer MCP name is host-specific. Nested operation names stay canonical."""
+    return name.replace(".", "_") if runtime == "antigravity" else name
+
+
+_ANTIGRAVITY_PUBLIC_NAMES = {
+    _bridge_public_name(name, "antigravity"): name
+    for name in (*_AGENT_VISIBLE_TOOL_ORDER, *_TOOLBOX_TOOL_NAMES)
+}
+
+
+def _bridge_canonical_call(payload: dict[str, Any], runtime: str | None) -> dict[str, Any]:
+    """Decode only advertised outer aliases, leaving hidden and nested names untouched."""
+    if runtime != "antigravity" or payload.get("method") != "tools/call":
+        return payload
+    params = payload.get("params")
+    if (
+        isinstance(params, dict)
+        and isinstance(name := params.get("name"), str)
+        and (canonical := _ANTIGRAVITY_PUBLIC_NAMES.get(name))
+    ):
+        return {**payload, "params": {**params, "name": canonical}}
+    return payload
 
 
 def _bridge_toolbox_specs() -> list[dict[str, Any]]:
@@ -22,9 +48,9 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
             "name": _TOOLBOX_DESCRIBE_TOOL,
             "annotations": {"readOnlyHint": True, "idempotentHint": True},
             "description": (
-                "Describe StackOS daemon tools available through the bridge for the current "
-                "workspace, setup context, workflow, or run-plan step. Use this before "
-                "toolbox.call instead of loading the full daemon tool surface."
+                "Get input schemas and access requirements for exact operation names in "
+                "tool_names. Group related names in one call. Reuse a current description. "
+                "If names are unknown, call operation.list with surface=mcp and mode=grouped."
             ),
             "inputSchema": {
                 "type": "object",
@@ -32,7 +58,7 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
                     "tool_names": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional exact daemon tool names to describe.",
+                        "description": "Exact dotted names. Omit for discovery help.",
                     },
                     "run_id": {
                         "type": "integer",
@@ -46,9 +72,9 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
                     "include_schemas": {
                         "type": "boolean",
                         "description": (
-                            "Diagnostics only. When true, tool_names must contain exact tool "
-                            "names. Broad schema dumps are rejected; use operation.list grouped "
-                            "compact discovery first."
+                            "Diagnostics only. Refresh the catalog after a daemon change. "
+                            "tool_names must contain exact tool names. Broad schema dumps "
+                            "are rejected. Exact descriptions already include schemas."
                         ),
                         "default": False,
                     },
@@ -62,10 +88,10 @@ def _bridge_toolbox_specs() -> list[dict[str, Any]]:
             "name": _TOOLBOX_CALL_TOOL,
             "annotations": {"readOnlyHint": False, "idempotentHint": False},
             "description": (
-                "Call one daemon tool by name through the scoped StackOS toolbox. The bridge "
-                "permits setup/workflow tools and the active run-plan step's allowed tools; "
-                "pass run_id so the bridge can refresh grants and inject the run token when "
-                "available."
+                "Call one dotted StackOS operation with its arguments. Bound sessions inject "
+                "project_id. Global sessions require arguments.project_id for scoped calls. "
+                "For execution grants pass outer run_id so the bridge can refresh authority "
+                "and inject the run token. Keep read target IDs inside arguments."
             ),
             "inputSchema": {
                 "type": "object",
@@ -149,9 +175,15 @@ def _bridge_filter_tool_list_response(
     if runtime == "antigravity":
         # Antigravity's function-name validator rejects dots in public MCP names.
         for tool in filtered:
-            tool["name"] = tool["name"].replace(".", "_")
+            tool["name"] = _bridge_public_name(tool["name"], runtime)
     result["tools"] = filtered
     return json.dumps(envelope, default=str)
+
+
+def _schema_examples(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    examples = schema.get("examples")
+    items = [schema.get("example"), *(examples if isinstance(examples, list) else [])]
+    return [sample for sample in items if isinstance(sample, dict)]
 
 
 def _bridge_agent_tool_schema(
@@ -161,15 +193,42 @@ def _bridge_agent_tool_schema(
     global_session: bool = False,
 ) -> dict[str, Any]:
     clone = _bridge_relax_injected_schema(tool, injected_fields=injected_fields)
+    name = clone.get("name")
+    if name in {
+        "workspace.startSession",
+        "workspace.resolve",
+        "workspace.bootstrap",
+        "workspace.connect",
+    }:
+        # Host paths and git anchors in direct-daemon examples are never agent inputs.
+        schema = clone.get("inputSchema", {})
+        bound = "project_id" in injected_fields
+        if name == "workspace.connect" and not bound:
+            schema["example"] = {"project_id": 1, "workspace_alias": "acme"}
+        elif name == "workspace.bootstrap" and not bound:
+            schema["example"] = {"project_name": "Acme"}
+        elif name == "workspace.startSession" and global_session:
+            schema["example"] = {"global_session": True}
+        elif name == "workspace.resolve" and global_session:
+            schema["example"] = {"workspace_alias": "acme"}
+        else:
+            schema["example"] = {}
     if global_session:
         from .constants import _AGENT_GLOBAL_DISCOVERY_TOOL_NAMES
 
         schema = clone.get("inputSchema", {})
-        if (
-            "project_id" in schema.get("properties", {})
-            and clone.get("name") not in _AGENT_GLOBAL_DISCOVERY_TOOL_NAMES
+        if "project_id" in schema.get("properties", {}) and (
+            name not in _AGENT_GLOBAL_DISCOVERY_TOOL_NAMES or name == "workspace.connect"
         ):
             schema["required"] = sorted(set(schema.get("required", [])) | {"project_id"})
+            # Global samples require explicit scope even for a daemon-optional field.
+            for sample in _schema_examples(schema):
+                sample.setdefault("project_id", 1)
+    if clone.get("name") == "operation.list":
+        surface = clone.get("inputSchema", {}).get("properties", {}).get("surface")
+        if isinstance(surface, dict):
+            surface["default"] = "mcp"
+            surface["description"] = "Bridge defaults to MCP. Set null for all surfaces."
     if clone.get("name") == "integration.list":
         schema = clone.get("inputSchema")
         properties = schema.get("properties") if isinstance(schema, dict) else None
@@ -204,6 +263,10 @@ def _bridge_relax_injected_schema(
     present = injected_fields & set(properties)
     if not present:
         return clone
+    # An example project id can contradict the binding or invite a scope denial.
+    for sample in _schema_examples(schema):
+        for key in present:
+            sample.pop(key, None)
     required = schema.get("required")
     if isinstance(required, list):
         schema["required"] = [item for item in required if item not in present]

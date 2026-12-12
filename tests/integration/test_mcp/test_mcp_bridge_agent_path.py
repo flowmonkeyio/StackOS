@@ -1550,6 +1550,10 @@ def test_global_scope_direct_browser_and_describe_require_explicit_project(
         )
         rows = _operation_data(_structured(result))["items"]
         assert len(rows) == 1 and rows[0]["project_id"] == project
+        via_toolbox = _toolbox_call(
+            proxy, client, "browser.profile.list", {"project_id": project, "response_mode": "raw"}
+        )
+        assert _operation_data(_structured(via_toolbox))["items"] == rows
     other_proxy, other_client = _bridge(mcp_client)
     _initialize(other_proxy, other_client)
     _tool_call(
@@ -2093,6 +2097,7 @@ def test_bridge_discovers_hidden_operations_with_compact_grouped_list(
     assert "tracker.status" in names
     assert "runPlan.create" in names
     assert "action.execute" in names
+    assert data["count"] == len(names) > 0
     assert all(group["count"] == len(group["operation_names"]) for group in groups)
     assert "inputSchema" not in json.dumps(data)
 
@@ -3518,12 +3523,13 @@ def test_bridge_exposes_run_plan_granted_generic_tool_after_claim(
                     "title": "Bridge resource write",
                     "grants": {
                         "mcp_tool_grants": [
+                            {"step_id": "write", "tool": "browser.profile.list"},
                             {
                                 "step_id": "write",
                                 "tool": "resource.upsert",
                                 "plugin_slug": "core",
                                 "resource_key": "learning",
-                            }
+                            },
                         ]
                     },
                     "steps": [{"id": "write", "title": "Write resource"}],
@@ -3574,10 +3580,31 @@ def test_bridge_exposes_run_plan_granted_generic_tool_after_claim(
             proxy,
             client,
             "toolbox.describe",
-            {"project_id": project_id, "run_id": run_id, "tool_names": ["resource.upsert"]},
+            {
+                "project_id": project_id,
+                "run_id": run_id,
+                "tool_names": ["resource.upsert", "browser.profile.list"],
+            },
             request_id="describe-after-claim",
         )
     )
+    route = after_claim["tool_statuses"][1]
+    assert route["call_via"] == "toolbox.call" and route["requires_run_id"]
+    for name, allowed in (("browser.profile.list", True), ("browser.profile.create", False)):
+        attempt = _tool_call(
+            proxy,
+            client,
+            route["call_via"],
+            {
+                "run_id": run_id,
+                "tool_name": name,
+                "arguments": {"project_id": project_id}
+                | ({} if allowed else {"profile_key": "not-granted"}),
+            },
+        )
+        assert bool(attempt["result"].get("isError")) is not allowed
+    profiles = _tool_call(proxy, client, "browser.profile.list", {"project_id": project_id})
+    assert _operation_data(_structured(profiles))["items"] == []
     written = _structured(
         _tool_call(
             proxy,
@@ -3599,7 +3626,10 @@ def test_bridge_exposes_run_plan_granted_generic_tool_after_claim(
     )
 
     assert before_claim["denied_tool_names"] == ["resource.upsert"]
-    assert [tool["name"] for tool in after_claim["described_tools"]] == ["resource.upsert"]
+    assert [tool["name"] for tool in after_claim["described_tools"]] == [
+        "resource.upsert",
+        "browser.profile.list",
+    ]
     assert written["data"]["data_json"] == {"body": "bridge injected run token"}
 
 

@@ -183,6 +183,7 @@ def test_host_data_validation_is_independent_of_credential_ref_without_dispatch(
     bridge, implementation = fixture_bridge
     assert bridge.validate(request(credential_ref=None)) == []
     assert bridge.validate(request(input_json={"object_ref": "host-saved-ref"}))
+    assert implementation.validations == 1
     assert implementation.calls == []
 
 

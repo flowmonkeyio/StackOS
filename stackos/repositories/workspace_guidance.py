@@ -233,18 +233,25 @@ def _connect_required_next_step(
     }
 
 
-def _connected_next_step(project_id: int | None) -> dict[str, Any]:
+def _connected_next_step(project_id: int | None, *, global_session: bool = False) -> dict[str, Any]:
+    scope = (
+        "Reuse this global session. Pass project_id on every scoped call, inside arguments "
+        "for toolbox.call. No default project."
+        if global_session
+        else "Reuse this session. The bridge supplies the bound project_id."
+    )
     guidance = [
-        "Shared Patterns are optional recommendations: when relevant, search bounded "
-        "summaries with pattern.list, then read selected entries with pattern.get via "
-        "toolbox.call. Available without a project; no startup catalog scan or automatic "
-        "application. Project/operator rules and current repository choices take precedence."
+        f"{scope} Use operation.list for unknown names and toolbox.describe for missing inputs. "
+        "Optional shared patterns via toolbox.call are available without a project. "
+        "Search pattern.list when relevant, then read selected entries with pattern.get. "
+        "Use no startup catalog scan or automatic adoption. Project and operator rules prevail."
     ]
     if project_id is None:
         return {
             "status": "project_selection_required",
             "why": "Choose an explicit project for each task; no last-used project is selected.",
-            "recommended_tools": ["project.list", "workspace.startSession", "workspace.bootstrap"],
+            "recommended_tools": ["project.list"],
+            "call_via": "toolbox.call",
             "guidance": guidance,
         }
     return {
@@ -256,7 +263,6 @@ def _connected_next_step(project_id: int | None) -> dict[str, Any]:
             "readiness.check",
             "agentPreset.list",
             "tracker.status",
-            "connection.list",
         ],
         "ui_paths": _ui_paths(project_id),
         "guidance": guidance,

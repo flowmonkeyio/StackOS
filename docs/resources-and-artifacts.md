@@ -22,6 +22,13 @@ screens. `resource.upsert` validates the redacted `data_json` against the
 declared JSON Schema before persistence and returns bounded issue paths when
 the payload is invalid.
 
+Compact `resource.get` and `resource.query` preserve complete schemas through
+4 KiB. When `schema_json_truncated` is true, treat the schema as a preview.
+Follow `schema_recovery` for a raw `resource.get` with the same plugin, resource
+key and project before validating a record. A global caller supplies the original
+`project_id`. Use `next_cursor` as the exclusive `after_id` for the next page
+of records with the same filters.
+
 Project records live in `resource_records`:
 
 - `project_id`: the project context the record belongs to.

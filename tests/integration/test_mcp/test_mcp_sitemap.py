@@ -53,17 +53,14 @@ def _stub_sitemap_helper(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sitemap_fetch_returns_entries_and_errors(mcp_client: MCPClient) -> None:
-    payload = mcp_client.call_tool_structured(
-        "sitemap.fetch",
-        {
-            "urls": [
-                "https://good.example/sitemap.xml",
-                "https://broken.example/sitemap.xml",
-            ],
-            "max_entries": 200,
-            "response_mode": "raw",
-        },
-    )
+    request = {
+        "urls": [
+            "https://good.example/sitemap.xml",
+            "https://broken.example/sitemap.xml",
+        ],
+        "max_entries": 200,
+    }
+    payload = mcp_client.call_tool_structured("sitemap.fetch", {**request, "response_mode": "raw"})
     assert len(payload["entries"]) == 1
     assert payload["entries"][0]["url"].endswith("/post-1")
     assert payload["entries"][0]["lastmod"] == "2026-02-01"
@@ -71,6 +68,35 @@ def test_sitemap_fetch_returns_entries_and_errors(mcp_client: MCPClient) -> None
     assert len(payload["errors"]) == 1
     assert payload["errors"][0]["url"] == "https://broken.example/sitemap.xml"
     assert payload["errors"][0]["error"] == "HTTP 404"
+    compact = mcp_client.call_tool_structured("sitemap.fetch", request)["data"]
+    assert compact == {**payload, "entries_count": 1, "errors_count": 1}
+
+
+def test_sitemap_compact_bounds_complete_rows_and_keeps_partial_failures(
+    mcp_client: MCPClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def large_result(*args, **kwargs):
+        return SitemapFetchResult(
+            entries=[SitemapEntry(url=f"https://good.example/{index}") for index in range(26)],
+            errors=[
+                SitemapFetchError(url="https://broken.example/", error="HTTP 404"),
+                SitemapFetchError(url="https://long.example/" + "x" * 10000, error="HTTP 503"),
+            ],
+        )
+
+    monkeypatch.setattr("stackos.mcp.tools.sitemap.fetch_sitemap_entries", large_result)
+    request = {"urls": ["https://good.example/index.xml"]}
+    compact = mcp_client.call_tool_structured("sitemap.fetch", request)["data"]
+    assert len(compact["entries"]) == 25
+    assert compact["entries_count"] == 26
+    assert compact["entries_truncated"] is True
+    assert compact["errors"] == [{"url": "https://broken.example/", "error": "HTTP 404"}]
+    assert compact["errors_count"] == 2
+    assert compact["errors_truncated"] is True
+    assert "response_mode=raw" in compact["recovery"]
+    raw = mcp_client.call_tool_structured("sitemap.fetch", {**request, "response_mode": "raw"})
+    assert compact["entries"] == raw["entries"][:25]
+    assert len(raw["entries"]) == 26 and len(raw["errors"]) == 2
 
 
 def test_sitemap_fetch_rejects_empty_url_list(mcp_client: MCPClient) -> None:

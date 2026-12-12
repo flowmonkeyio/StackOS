@@ -6,6 +6,7 @@ import copy
 from typing import Any, cast
 
 from stackos.agent_responses import (
+    compact_catalog,
     compact_tracker_brief,
     compact_tracker_changed,
     compact_tracker_history_page,
@@ -17,9 +18,43 @@ from stackos.agent_responses import (
     compact_tracker_ticket,
     compact_tracker_verify,
 )
+from stackos.operations.action_lifecycle_responses import compact_durable_item
+from stackos.operations.discovery_responses import (
+    _compact_action_description,
+    _compact_action_list,
+    _compact_execution_context_resolution,
+    _compact_operation_description,
+    _compact_operation_list,
+    _compact_resource_definition,
+)
+from stackos.operations.handoff_responses import compact_ingress, compact_request_handoff
+from stackos.operations.read_projections import compact_budget_list, compact_cost, compact_sitemap
+from stackos.operations.response_fields import (
+    _MAX_COMPACT_LIST_ITEMS,
+    _REF_FIELD_SUFFIXES,
+    _SCALAR_KEEP_FIELDS,
+    _URL_FIELD_SUFFIXES,
+    _compact_mapping,
+    _compact_text,
+    _compact_value,
+    _compact_with_fields,
+)
+from stackos.operations.run_plan_responses import _compact_run_plan
 from stackos.operations.spec import OperationSpec, ResponseMode
+from stackos.operations.workflow_responses import (
+    _compact_adaptation,
+    _compact_agent_preset_resolution,
+    _compact_preset_list,
+    _compact_skill_preset_resolution,
+    _compact_workflow_authoring_guide,
+    _compact_workflow_extension,
+    _compact_workflow_extension_list,
+    _compact_workflow_template_describe,
+    _compact_workflow_template_list,
+    _mark_preset_truncation,
+)
 from stackos.repositories.base import ValidationError
-from stackos.repositories.run_plan_views import bounded_handoff_result, bounded_step_payload
+from stackos.repositories.run_plan_views import bounded_handoff_result
 
 _MODE_ALIASES: dict[str, ResponseMode] = {
     "compact": "compact",
@@ -29,9 +64,6 @@ _MODE_ALIASES: dict[str, ResponseMode] = {
     "ack": "ack",
 }
 
-_MAX_COMPACT_LIST_ITEMS = 25
-_MAX_COMPACT_STRING_CHARS = 800
-_MAX_SCHEMA_DESCRIPTION_CHARS = 240
 _TERMINAL_TRACKER_STATUSES = {"complete", "deferred", "aborted", "failed", "skipped"}
 _CONTEXT_PAGE_OPERATIONS = {
     "context.query",
@@ -40,377 +72,6 @@ _CONTEXT_PAGE_OPERATIONS = {
     "experiment.query",
     "decision.query",
 }
-
-_REF_FIELD_SUFFIXES = ("_id", "_ids", "_key", "_keys", "_ref", "_refs", "_token")
-_URL_FIELD_SUFFIXES = ("_url", "_urls")
-_SCALAR_KEEP_FIELDS = frozenset(
-    {
-        "id",
-        "index",
-        "key",
-        "title",
-        "name",
-        "description",
-        "domain",
-        "version",
-        "schema_version",
-        "schema_ref",
-        "schema_operation",
-        "tool",
-        "reason",
-        "role",
-        "role_class",
-        "requirement",
-        "label",
-        "type",
-        "required",
-        "optional",
-        "required_when",
-        "recommended_tool",
-        "approver",
-        "agent_type",
-        "skill_type",
-        "generic_preset",
-        "adaptation_required",
-        "do_not_use_verbatim",
-        "instruction",
-        "required_agent_action",
-        "ok",
-        "valid",
-        "status",
-        "board_column",
-        "state",
-        "phase",
-        "availability_status",
-        "created",
-        "updated",
-        "update_mode",
-        "deleted",
-        "connected",
-        "dry_run",
-        "driver",
-        "error",
-        "count",
-        "bytes",
-        "sha256",
-        "path",
-        "uri",
-        "json_path",
-        "max_bytes",
-        "content_available",
-        "content_truncated",
-        "content_type",
-        "mime_type",
-        "size_bytes",
-        "hidden_count",
-        "created_count",
-        "updated_count",
-        "deleted_count",
-        "dependency_count",
-        "warning_count",
-        "error_count",
-        "connected_count",
-        "issue_count",
-        "ready_count",
-        "exposed_action_count",
-        "executable_action_count",
-        "hidden_action_count",
-        "total_action_count",
-        "required_action_count",
-        "optional_action_count",
-        "credential_count",
-        "connected_credential_count",
-        "rev",
-        "etag",
-        "run_id",
-        "run_plan_id",
-        "step_id",
-        "next_step_id",
-        "template_key",
-        "workflow_key",
-        "provider_key",
-        "project_name",
-        "project_slug",
-        "action",
-        "action_ref",
-        "action_call_id",
-        "message_ref",
-        "message",
-        "mission",
-        "read_instructions",
-        "operation",
-        "thread_ref",
-        "target_ref",
-        "surface_ref",
-        "actor_ref",
-        "credential_ref",
-        "record_id",
-        "record_key",
-        "resource_key",
-        "resource",
-        "capability",
-        "auth_ref",
-        "approval_ref",
-        "plugin_slug",
-        "public_base_url",
-        "artifact_id",
-        "artifact_ref",
-        "learning_id",
-        "category",
-        "code",
-        "binding_was_created",
-        "binding_id",
-        "binding_kind",
-        "body_preview",
-        "cron_expr",
-        "enabled",
-        "grant_policy",
-        "kind",
-        "monthly_budget_usd",
-        "task_key",
-        "ticket_key",
-        "parent_ticket_key",
-        "project_was_created",
-        "read_only",
-        "ready",
-        "structurally_ready",
-        "context_status",
-        "required_providers_ready",
-        "execution_ready",
-        "route_group",
-        "prerequisite_count",
-        "mutating",
-        "executable",
-        "visible_by_default",
-        "hidden_reason",
-        "external_provider",
-        "requires_integration",
-        "requires_credential",
-        "allows_credential",
-        "exposure_state",
-        "risk_level",
-        "auth_type",
-        "auth_method_key",
-        "credential_state",
-        "budget_state",
-        "budget_kind",
-        "remaining_usd",
-        "secret_policy",
-        "severity",
-        "slug",
-        "source",
-        "source_kind",
-        "source_provider",
-        "setup",
-        "summary",
-        "used_usd",
-        "auto_bootstrap",
-        "global_session",
-        "claimed_by",
-        "daemon_reached",
-        "check_source",
-        "framework",
-        "git_remote_url",
-        "last_known_root",
-        "needs_connect",
-        "normalized_repo_name",
-        "position",
-        "project_scoped_tools_usable",
-        "project_identity_required",
-        "project_identity_guidance",
-        "project_extension_enabled",
-        "profile_complete",
-        "purpose",
-        "repairable",
-        "repo_fingerprint",
-        "runtime",
-        "thread_id",
-        "workspace_binding_id",
-        "workspace_alias",
-        "workspace_bound",
-        "call_via",
-        "base_url",
-        "display_name",
-        "provider_account_id",
-        "profile_key",
-        "setup_required",
-        "connector_registered",
-        "execution_available",
-        "payload_format",
-        "interactive",
-        "input_context_truncated",
-        "content_omitted",
-    }
-)
-_LIST_KEEP_FIELDS = frozenset(
-    {
-        "allowed_tools",
-        "accounts",
-        "action_refs_json",
-        "actions",
-        "action_contracts",
-        "agent_requirements",
-        "applies_to_steps",
-        "applies_to_workflows",
-        "approval_gates",
-        "approval_refs",
-        "approval_refs_json",
-        "attachment_refs",
-        "auth_methods",
-        "auth_requirements",
-        "capability_requirements",
-        "changed_fields",
-        "cleared_fields",
-        "cli_argv",
-        "commands",
-        "consistency_issues",
-        "connections",
-        "context_requirements",
-        "context_refs",
-        "context_refs_json",
-        "default_input_keys",
-        "dependency_keys",
-        "depends_on",
-        "depends_on_json",
-        "errors",
-        "examples",
-        "file_refs",
-        "fields",
-        "guidance",
-        "handoff_inputs",
-        "handoff_outputs",
-        "handoff_notes",
-        "input_refs",
-        "input_refs_json",
-        "inputs",
-        "instructions_json",
-        "learning_hooks",
-        "message_refs",
-        "mention_patterns",
-        "missing",
-        "must_do",
-        "must_not_do",
-        "issues",
-        "next_operations",
-        "optional_agents",
-        "optional_skill_presets",
-        "output_refs",
-        "output_refs_json",
-        "outputs",
-        "policies",
-        "providers",
-        "prerequisites",
-        "profile_missing",
-        "preserved_fields",
-        "project_name",
-        "project_slug",
-        "prompt_assembly_order",
-        "policy_refs_json",
-        "provider_results",
-        "recommended_agents",
-        "recommended_skill_presets",
-        "recommended_tools",
-        "required_agents",
-        "required_context_refs",
-        "required_input_keys",
-        "required_outputs",
-        "required_skill_presets",
-        "resource_refs",
-        "resource_refs_json",
-        "resource_contracts",
-        "responsibilities",
-        "returns",
-        "route_groups",
-        "routes",
-        "safe_stopping_points",
-        "scopes",
-        "selected_context_keys",
-        "self_check",
-        "setup_guidance",
-        "skill_requirements",
-        "skill_preset_requirements",
-        "steps",
-        "success_criteria",
-        "success_criteria_json",
-        "template_override_keys",
-        "ticket_keys",
-        "unresolved_requirements",
-        "unresolved_skill_preset_requirements",
-        "warnings",
-        "when_not_to_use",
-        "when_to_use",
-        "workflow_roles",
-    }
-)
-_MAPPING_KEEP_FIELDS = frozenset(
-    {
-        "access",
-        "access_policy",
-        "account",
-        "arguments",
-        "artifact",
-        "availability",
-        "credential",
-        "execution_context",
-        "handoff_policy",
-        "identity",
-        "manifest",
-        "next_action",
-        "next_step",
-        "operating_contract",
-        "preset",
-        "project_adaptation",
-        "prompt_contract",
-        "provider",
-        "provider_setup",
-        "project_extension",
-        "recommended_arguments",
-        "response_policy",
-        "send_policy",
-        "setup_state",
-        "spec",
-        "surfaces",
-        "template",
-        "tool_profile",
-        "trigger",
-        "trigger_policy",
-        "ui_health",
-    }
-)
-_SCHEMA_FIELD_NAMES = frozenset(
-    {
-        "input_schema",
-        "input_schema_json",
-        "output_schema",
-        "output_schema_json",
-        "schema",
-        "schema_json",
-    }
-)
-_CONTENT_OMIT_FIELDS = frozenset({"content"})
-_VERBATIM_KEEP_FIELDS = frozenset(
-    {
-        "action_execution_guidance",
-        "workflow_contract",
-        "binding",
-        "candidate_workspaces",
-        "candidate_projects",
-        "content_model_json",
-        "direct_dependency_handoffs",
-        "experience",
-        "extension",
-        "expected_outputs_json",
-        "input_values_json",
-        "project",
-        "public",
-        "repo_hints",
-        "step_context_json",
-        "exposure",
-        "provenance",
-        "setup",
-        "ui_urls",
-    }
-)
 
 
 def resolve_response_mode(
@@ -639,6 +300,10 @@ def _ack_payload(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any]
 def _compact_page(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any]:
     if spec.name == "operation.list":
         return _compact_operation_list(payload)
+    if spec.name == "action.list":
+        return _compact_action_list(payload)
+    if spec.name == "budget.list":
+        return compact_budget_list(payload)
     items = payload.get("items")
     compact_items = (
         [_compact_data(spec.name, item) for item in items] if isinstance(items, list) else []
@@ -669,6 +334,28 @@ def _compact_page(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any
             out[key] = (
                 copy.deepcopy(payload[key]) if key == "next_calls" else _compact_value(payload[key])
             )
+    if spec.name == "communicationContext.query":
+        # The history owner already bounds pages and selects only requested public fields.
+        for key in ("history_source", "notes", "filters"):
+            if key in payload:
+                out[key] = copy.deepcopy(payload[key])
+    if spec.name == "actionCall.items":
+        out["action_call_id"] = payload["action_call_id"]
+        out["job"] = copy.deepcopy(payload["job"])
+        page_args = {
+            key: payload[key] for key in ("limit", "after_id") if payload.get(key) is not None
+        }
+        out.update(page_args)
+        if any(item.get("receipt_details_omitted") for item in compact_items):
+            out["receipt_recovery"] = {
+                "operation": "actionCall.items",
+                "arguments": {
+                    "project_id": payload["job"]["project_id"],
+                    "action_call_id": payload["action_call_id"],
+                    **page_args,
+                    "response_mode": "raw",
+                },
+            }
     return out
 
 
@@ -695,6 +382,16 @@ def _compact_resource_record(record: dict[str, Any]) -> dict[str, Any]:
     data_json = record.get("data_json")
     if isinstance(data_json, (dict, list)):
         out["data_json"] = _compact_context_field(data_json)
+        if out["data_json"] != data_json:
+            out["data_json_truncated"] = True
+            out["data_json_recovery"] = {
+                "tool_name": "resource.get",
+                "arguments": {
+                    "project_id": record["project_id"],
+                    "record_id": record["id"],
+                    "response_mode": "raw",
+                },
+            }
     for key in ("created_at", "updated_at"):
         if key in record:
             out[key] = _compact_text(record[key])
@@ -706,7 +403,7 @@ def _compact_resource_get(data: dict[str, Any]) -> dict[str, Any]:
     resource = data.get("resource")
     record = data.get("record")
     if isinstance(resource, dict):
-        out["resource"] = _compact_mapping(resource)
+        out["resource"] = _compact_resource_definition(resource)
     if isinstance(record, dict):
         out["record"] = _compact_resource_record(record)
     return out
@@ -718,7 +415,7 @@ def _compact_resource_query(data: dict[str, Any]) -> dict[str, Any]:
     raw_records = data.get("records")
     records = raw_records if isinstance(raw_records, list) else []
     compact_resources = [
-        _compact_mapping(item)
+        _compact_resource_definition(item)
         for item in resources[:_MAX_COMPACT_LIST_ITEMS]
         if isinstance(item, dict)
     ]
@@ -731,87 +428,120 @@ def _compact_resource_query(data: dict[str, Any]) -> dict[str, Any]:
         "resources": compact_resources,
         "resources_count": len(resources),
         "records": compact_records,
-        "records_count": len(records),
+        "records_count": len(compact_records),
         "total_estimate": data.get("total_estimate", len(records)),
         "next_cursor": data.get("next_cursor"),
     }
     if len(resources) > _MAX_COMPACT_LIST_ITEMS:
         out["resources_truncated"] = True
+        out["resources_recovery"] = (
+            "Repeat resource.query with response_mode=raw for all matching resource schemas."
+        )
     if len(records) > _MAX_COMPACT_LIST_ITEMS:
+        # after_id is exclusive. The repository cursor can skip unseen rows
+        # or be null on a final page larger than the compact response.
+        out["next_cursor"] = compact_records[-1]["id"]
         out["records_truncated"] = True
     return out
-
-
-def _compact_operation_list(payload: dict[str, Any]) -> dict[str, Any]:
-    items = payload.get("items")
-    item_list = items if isinstance(items, list) else []
-    compact_items = [
-        _compact_operation_summary(item)
-        for item in item_list
-        if isinstance(item, dict) and isinstance(item.get("name"), str)
-    ]
-    out: dict[str, Any] = {
-        "ok": True,
-        "operation": "operation.list",
-        "status": "success",
-        "count": len(compact_items),
-        "items": compact_items,
-    }
-    groups = payload.get("groups")
-    if isinstance(groups, list):
-        out["groups"] = [
-            _compact_operation_group(item) for item in groups if isinstance(item, dict)
-        ]
-    return out
-
-
-def _compact_operation_group(value: dict[str, Any]) -> dict[str, Any]:
-    names = value.get("operation_names")
-    return {
-        "category": _compact_value(value.get("category")),
-        "count": _compact_value(value.get("count")),
-        "operation_names": [name for name in names if isinstance(name, str)]
-        if isinstance(names, list)
-        else [],
-    }
-
-
-def _compact_operation_summary(item: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "name": item.get("name"),
-        "category": item.get("category"),
-        "summary": item.get("summary"),
-        "read_only": item.get("read_only"),
-        "mutating": item.get("mutating"),
-        "grant_policy": item.get("grant_policy"),
-        "idempotency_policy": item.get("idempotency_policy", "dispatcher"),
-        "secret_policy": item.get("secret_policy"),
-    }
-    surfaces = item.get("surfaces")
-    if isinstance(surfaces, dict):
-        out["surfaces"] = [
-            name
-            for name, surface in surfaces.items()
-            if isinstance(name, str)
-            and isinstance(surface, dict)
-            and surface.get("enabled") is True
-        ]
-    policy = item.get("response_policy")
-    if isinstance(policy, dict):
-        compact_policy: dict[str, Any] = {
-            "default_mode": policy.get("default_mode"),
-            "allowed_modes": policy.get("allowed_modes"),
-            "ack_safe": policy.get("ack_safe"),
-        }
-        if policy.get("raw_only_reason"):
-            compact_policy["raw_only_reason"] = policy.get("raw_only_reason")
-        out["response_policy"] = compact_policy
-    return {key: value for key, value in out.items() if value is not None}
 
 
 def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"value": data}
+    if operation_name in {
+        "ingressEndpoint.status",
+        "ingressEndpoint.routes",
+        "ingressEndpoint.refresh",
+        "ingressEndpoint.sync",
+    }:
+        return compact_ingress(data, max_items=_MAX_COMPACT_LIST_ITEMS)
+    if operation_name in {"agentRequest.claim", "agentRequest.prepareRunPlan"}:
+        return compact_request_handoff(data, compact_text=_compact_text)
+    if operation_name in {"cost.queryProject", "cost.queryAll", "run.cost"}:
+        return compact_cost(data)
+    if operation_name == "budget.queryProject":
+        return copy.deepcopy(data)
+    if operation_name == "sitemap.fetch":
+        return compact_sitemap(data)
+    if operation_name in {"catalog.list", "catalog.describe"}:
+        return compact_catalog(data, inventory=operation_name == "catalog.list")
+    if operation_name == "meta.enums":
+        # The static lookup is already bounded. Every state and transition matters.
+        return copy.deepcopy(data)
+    if operation_name == "operation.describe":
+        return _compact_operation_description(data)
+    if operation_name == "plugin.list":
+        return _compact_with_fields(data, "enabled_for_project")
+    if operation_name in {"project.get", "project.list"}:
+        return _compact_with_fields(
+            data, "is_active", "project_folder_status", "project_folder_issue"
+        )
+    if operation_name in {"run.get", "run.list", "run.children", "run.heartbeat"}:
+        return _compact_with_fields(data, "heartbeat_at", "last_step", "last_step_at", "ended_at")
+    if operation_name in {"run.listSteps", "run.listStepCalls"}:
+        return _compact_with_fields(
+            data, "step_index", "skill_name", "mcp_tool", "duration_ms", "cost_cents"
+        )
+    if operation_name in {
+        "executionContext.discover",
+        "executionContext.get",
+        "executionContext.list",
+    }:
+        out = _compact_with_fields(
+            data,
+            "credential_locked",
+            "provider_context_locked_fields_json",
+            "artifact_count",
+            "artifact_namespace",
+        )
+        if operation_name == "executionContext.get":
+            for key in (
+                "provider_context_json",
+                "output_policy_json",
+                "request_budget_json",
+                "links",
+            ):
+                if data.get(key):
+                    out[key] = copy.deepcopy(data[key])
+        return out
+    if operation_name in {"communicationContext.query", "communicationProfile.accountUsage"}:
+        return copy.deepcopy(data)
+    if operation_name == "communicationTarget.resolve":
+        # Keep the actual permit/deny decision and resolved defaults once.
+        out = copy.deepcopy(data)
+        target = out.get("target")
+        if isinstance(target, dict):
+            target.pop("metadata_json", None)
+            target.pop("action_input_defaults", None)
+        return out
+    if operation_name in {
+        "communicationSurface.list",
+        "communicationRoute.list",
+        "communicationMembership.list",
+        "communicationRoute.upsert",
+        "communicationMembership.upsert",
+        "communicationTarget.list",
+        "communicationContact.list",
+        "communicationProfile.get",
+    }:
+        # Preserve complete scope, approval, and binding evidence, excluding free-form metadata.
+        return {k: copy.deepcopy(v) for k, v in data.items() if k != "metadata_json"}
+    if operation_name in {
+        "communicationProfile.list",
+        "communicationProfile.upsert",
+        "communicationSurface.upsert",
+    }:
+        out = _compact_mapping(data)
+        for key in (
+            "binding_status",
+            "binding_state",
+            "binding_issues",
+            "ingest_enabled",
+            "send_enabled",
+        ):
+            if key in data:
+                out[key] = copy.deepcopy(data[key])
+        return out
     if operation_name == "tracker.startDelivery":
         out = _compact_mapping(data)
         if data.get("review_replacement"):
@@ -907,6 +637,20 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
             for key, value in data.items()
             if key not in {"native_cli", "metadata_json"}
         }
+    if operation_name == "action.describe":
+        return _compact_action_description(data)
+    if operation_name == "executionContext.resolve":
+        return _compact_execution_context_resolution(data)
+    if operation_name == "actionCall.items":
+        return compact_durable_item(data)
+    if operation_name in {
+        "actionCall.pause",
+        "actionCall.resume",
+        "actionCall.retry",
+        "actionCall.cancel",
+    }:
+        # DurableActionJobOut is the bounded state, pacing and eligibility receipt.
+        return copy.deepcopy(data)
     if operation_name == "actionCall.query":
         fields = {
             "id",
@@ -961,7 +705,7 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
         return compact_tracker_status(data)
     if operation_name in {"tracker.next", "tracker.blockers"}:
         return compact_tracker_next(data)
-    if operation_name in {"tracker.brief", "tracker.why"}:
+    if operation_name in {"tracker.brief", "tracker.why", "tracker.execute"}:
         return compact_tracker_brief(data)
     if operation_name == "tracker.verify":
         return compact_tracker_verify(data)
@@ -995,13 +739,14 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
         # workflow resolution, rather than the generic nested-field allowlist.
         if "project_adaptation" in data:
             out["project_adaptation"] = _compact_adaptation(data["project_adaptation"])
+        _mark_preset_truncation(data, out, operation_name)
         return out
     if operation_name == "agentPreset.resolveForWorkflow":
         return _compact_agent_preset_resolution(data)
     if operation_name == "skillPreset.resolveForWorkflow":
         return _compact_skill_preset_resolution(data)
-    if operation_name == "agentPreset.list":
-        return _compact_agent_preset_list(data)
+    if operation_name in {"agentPreset.list", "skillPreset.list"}:
+        return _compact_preset_list(operation_name, data)
     if operation_name == "workflowExtension.list":
         return _compact_workflow_extension_list(data)
     if operation_name.startswith("workflowExtension."):
@@ -1116,8 +861,18 @@ def _compact_action_call_get(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _compact_tracker_mutation(data: dict[str, Any]) -> dict[str, Any]:
+def _compact_tracker_result(data: dict[str, Any]) -> dict[str, Any]:
     out = _compact_mapping(data)
+    preview = data.get("dependency_preview")
+    if isinstance(preview, dict):
+        # A valid dry run needs the complete typed key diff, including removals
+        # and warnings beyond the generic list preview.
+        out["dependency_preview"] = copy.deepcopy(preview)
+    return out
+
+
+def _compact_tracker_mutation(data: dict[str, Any]) -> dict[str, Any]:
+    out = _compact_tracker_result(data)
     task = data.get("task")
     if isinstance(task, dict):
         out["task"] = compact_tracker_task(task)
@@ -1145,7 +900,9 @@ def _compact_tracker_mutation(data: dict[str, Any]) -> dict[str, Any]:
     results = data.get("results")
     if isinstance(results, list):
         out["result_count"] = len(results)
-        out["results"] = [_compact_mapping(item) for item in results if isinstance(item, dict)]
+        out["results"] = [
+            _compact_tracker_result(item) for item in results if isinstance(item, dict)
+        ]
     tracker = data.get("tracker")
     if isinstance(tracker, dict):
         out["tracker"] = _compact_mapping(tracker)
@@ -1177,556 +934,6 @@ def _compact_tracker_task_rollup(task: Any, ticket: Any) -> dict[str, Any]:
         for key, value in out.items()
         if value is not None and value != "" and value != [] and value != {}
     }
-
-
-def _compact_run_plan_step(step: dict[str, Any]) -> dict[str, Any]:
-    keys: tuple[str, ...] = (
-        "id",
-        "step_id",
-        "title",
-        "status",
-        "position",
-        "claimed_by",
-        "run_id",
-        "claimed_at",
-        "started_at",
-        "completed_at",
-        "depends_on",
-        "depends_on_json",
-        "context_refs",
-        "context_refs_json",
-        "resource_refs",
-        "resource_refs_json",
-        "action_refs",
-        "action_refs_json",
-        "output_refs",
-        "output_refs_json",
-        "allowed_tools",
-    )
-    if step.get("status") == "running":
-        keys += (
-            "purpose",
-            "input_refs_json",
-            "policy_refs_json",
-            "approval_refs_json",
-            "instructions_json",
-            "success_criteria_json",
-            "expected_outputs_json",
-            "direct_dependency_handoffs",
-            "action_execution_guidance",
-        )
-    out = {key: _compact_value(step[key]) for key in keys if step.get(key) is not None}
-    out.update(_compact_approval_context(step))
-    return out
-
-
-def _compact_approval_context(data: dict[str, Any]) -> dict[str, Any]:
-    approvals = data.get("approval_requests")
-    if not isinstance(approvals, list):
-        return {}
-    if data.get("step_id") is not None:
-        recovery = (
-            f"Call runPlan.getStep with run_plan_id={data['run_plan_id']}, "
-            f"step_id={data['step_id']!r}, and response_mode=raw for complete approval records."
-        )
-    else:
-        recovery = (
-            f"Call runPlan.get with run_plan_id={data.get('id')}, "
-            "and response_mode=raw for complete approval records."
-        )
-    bounded, truncated = bounded_step_payload({"approval_requests": approvals}, recovery=recovery)
-    if not truncated:
-        return bounded or {}
-    return {
-        "approval_request_count": len(approvals),
-        "approval_requests_truncated": True,
-        "approval_requests_recovery": recovery,
-    }
-
-
-def _compact_run_plan_steps(steps: list[Any]) -> list[dict[str, Any]]:
-    return [_compact_run_plan_step(step) for step in steps if isinstance(step, dict)]
-
-
-def _compact_run_plan(data: dict[str, Any]) -> dict[str, Any]:
-    out = _compact_mapping(data)
-    if "cancellation" in data:
-        out["cancellation"] = data["cancellation"]
-    if data.get("id") is not None and data.get("key") is not None:
-        out["run_plan_id"] = data.get("id")
-        out["run_plan_key"] = data.get("key")
-    plan = data.get("plan")
-    if isinstance(plan, dict):
-        out["plan"] = _compact_mapping(plan)
-        out["plan"].update(_compact_approval_context(plan))
-        out["run_plan_id"] = plan.get("id")
-        out["run_plan_key"] = plan.get("key")
-        steps = plan.get("steps")
-        if isinstance(steps, list):
-            running = [
-                step for step in steps if isinstance(step, dict) and step.get("status") == "running"
-            ]
-            out["step_count"] = len(steps)
-            out["plan"]["step_count"] = len(steps)
-            out["plan"]["steps"] = _compact_run_plan_steps(steps)
-            if running:
-                out["running_step_ids"] = [step.get("step_id") for step in running]
-    run = data.get("run")
-    if isinstance(run, dict):
-        out["run"] = _compact_mapping(run)
-    steps = data.get("steps")
-    if isinstance(steps, list):
-        out["step_count"] = len(steps)
-        out["steps"] = _compact_run_plan_steps(steps)
-    out.update(_compact_approval_context(data))
-    return out
-
-
-def _compact_workflow_extension(data: dict[str, Any]) -> dict[str, Any]:
-    out = _compact_mapping(data)
-    for source, target in (
-        ("input_defaults_json", "default_input_keys"),
-        ("selected_context_json", "selected_context_keys"),
-        ("template_overrides_json", "template_override_keys"),
-    ):
-        value = data.get(source)
-        if isinstance(value, dict):
-            out[target] = sorted(str(key) for key in value)
-    required = data.get("required_input_keys_json")
-    if isinstance(required, list):
-        out["required_input_keys"] = [str(item) for item in required if isinstance(item, str)]
-    return out
-
-
-def _compact_workflow_extension_list(data: dict[str, Any]) -> dict[str, Any]:
-    extensions = data.get("extensions")
-    extension_items = extensions if isinstance(extensions, list) else []
-    out = _compact_mapping(data)
-    out["extensions"] = [
-        _compact_workflow_extension(item) if isinstance(item, dict) else _compact_value(item)
-        for item in extension_items[:_MAX_COMPACT_LIST_ITEMS]
-    ]
-    out["extensions_count"] = len(extension_items)
-    if len(extension_items) > _MAX_COMPACT_LIST_ITEMS:
-        out["extensions_truncated"] = True
-    return out
-
-
-def _compact_workflow_template_list(data: dict[str, Any]) -> dict[str, Any]:
-    templates = data.get("templates")
-    template_items = templates if isinstance(templates, list) else []
-    return {
-        "templates": [
-            _compact_mapping(item) if isinstance(item, dict) else _compact_value(item)
-            for item in template_items[:_MAX_COMPACT_LIST_ITEMS]
-        ],
-        "templates_count": len(template_items),
-        "templates_truncated": len(template_items) > _MAX_COMPACT_LIST_ITEMS,
-        "include_shadowed": bool(data.get("include_shadowed")),
-    }
-
-
-def _compact_workflow_template_describe(data: dict[str, Any]) -> dict[str, Any]:
-    out = _compact_mapping(data)
-    spec = data.get("spec")
-    if isinstance(spec, dict):
-        compact_spec = out.get("spec")
-        if isinstance(compact_spec, dict) and isinstance(spec.get("metadata_json"), dict):
-            compact_spec["metadata_json"] = copy.deepcopy(spec["metadata_json"])
-    return out
-
-
-def _compact_workflow_authoring_guide(data: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "schema_version",
-        "source_of_truth_operation",
-        "title",
-        "summary",
-        "audience",
-        "response_guidance",
-        "intent_modes",
-        "principles",
-        "workflow_setup_protocol",
-        "agent_materialization_policy",
-        "prerequisite_persistence_policy",
-        "setup_completion_contract",
-        "canonical_operations",
-    )
-    out = {key: _compact_value(data[key]) for key in keys if key in data}
-    method = data.get("project_setup_method")
-    if isinstance(method, dict):
-        # Prompt consumers must fetch the complete instructions, never a clipped prompt.
-        out["project_setup_method"] = {
-            "version": method.get("version"),
-            "modes": list(method.get("mode_prompts", {})),
-            "guidance_ref": {
-                "tool_name": "workflowTemplate.authoringGuide",
-                "arguments": {"response_mode": "raw"},
-            },
-        }
-    return out
-
-
-def _compact_agent_preset_list(data: dict[str, Any]) -> dict[str, Any]:
-    presets = data.get("presets")
-    preset_items = presets if isinstance(presets, list) else []
-    return {
-        "presets": [
-            _compact_mapping(item) if isinstance(item, dict) else _compact_value(item)
-            for item in preset_items[:_MAX_COMPACT_LIST_ITEMS]
-        ],
-        "presets_count": len(preset_items),
-        "presets_truncated": len(preset_items) > _MAX_COMPACT_LIST_ITEMS,
-        "include_shadowed": bool(data.get("include_shadowed")),
-    }
-
-
-def _compact_agent_preset_resolution(data: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    workflow = data.get("workflow")
-    if isinstance(workflow, dict):
-        out["workflow"] = _compact_mapping(workflow)
-    skill_requirements = _mapping_items(data.get("skill_requirements"))
-    out["skill_requirements"] = [_compact_mapping(item) for item in skill_requirements]
-    out["skill_requirements_count"] = len(skill_requirements)
-    for key in ("required_agents", "recommended_agents", "optional_agents"):
-        items = _mapping_items(data.get(key))
-        out[key] = [_compact_resolved_agent(item) for item in items]
-        out[f"{key}_count"] = len(items)
-    for key in (
-        "required_skill_presets",
-        "recommended_skill_presets",
-        "optional_skill_presets",
-    ):
-        items = _mapping_items(data.get(key))
-        out[key] = [_compact_resolved_skill_preset(item) for item in items]
-        out[f"{key}_count"] = len(items)
-    for key in ("unresolved_requirements", "unresolved_skill_preset_requirements"):
-        items = _mapping_items(data.get(key))
-        out[key] = [_compact_mapping(item) for item in items]
-        out[f"{key}_count"] = len(items)
-    guidance = _string_items(data.get("setup_guidance"))
-    out["setup_guidance"] = guidance[:_MAX_COMPACT_LIST_ITEMS]
-    out["setup_guidance_count"] = len(guidance)
-    if len(guidance) > _MAX_COMPACT_LIST_ITEMS:
-        out["setup_guidance_truncated"] = True
-    return out
-
-
-def _compact_skill_preset_resolution(data: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    workflow = data.get("workflow")
-    if isinstance(workflow, dict):
-        out["workflow"] = _compact_mapping(workflow)
-    for key in (
-        "required_skill_presets",
-        "recommended_skill_presets",
-        "optional_skill_presets",
-    ):
-        items = _mapping_items(data.get(key))
-        out[key] = [_compact_resolved_skill_preset(item) for item in items]
-        out[f"{key}_count"] = len(items)
-    unresolved = _mapping_items(data.get("unresolved_skill_preset_requirements"))
-    out["unresolved_skill_preset_requirements"] = [_compact_mapping(item) for item in unresolved]
-    out["unresolved_skill_preset_requirements_count"] = len(unresolved)
-    guidance = _string_items(data.get("setup_guidance"))
-    out["setup_guidance"] = guidance[:_MAX_COMPACT_LIST_ITEMS]
-    out["setup_guidance_count"] = len(guidance)
-    if len(guidance) > _MAX_COMPACT_LIST_ITEMS:
-        out["setup_guidance_truncated"] = True
-    return out
-
-
-def _compact_resolved_agent(item: dict[str, Any]) -> dict[str, Any]:
-    loaded = _safe_dict(item.get("preset"))
-    summary = _safe_dict(loaded.get("summary"))
-    spec = _safe_dict(loaded.get("preset"))
-    contract = _safe_dict(spec.get("prompt_contract"))
-    preset = {
-        key: summary.get(key)
-        for key in (
-            "key",
-            "name",
-            "version",
-            "role",
-            "role_class",
-            "source",
-            "plugin_slug",
-            "generic_preset",
-            "adaptation_required",
-        )
-        if summary.get(key) is not None
-    }
-    for key in (
-        "mission",
-        "responsibilities",
-        "must_do",
-        "must_not_do",
-        "handoff_inputs",
-        "handoff_outputs",
-        "success_criteria",
-        "self_check",
-    ):
-        if contract.get(key) is not None:
-            preset[key] = _compact_value(contract.get(key))
-    tools = _string_items(spec.get("recommended_tools"))
-    preset["recommended_tools"] = tools[:_MAX_COMPACT_LIST_ITEMS]
-    preset["recommended_tools_count"] = len(tools)
-    if len(tools) > _MAX_COMPACT_LIST_ITEMS:
-        preset["recommended_tools_truncated"] = True
-    return {
-        "role": item.get("role"),
-        "requirement": item.get("requirement"),
-        "purpose": item.get("purpose"),
-        "applies_to_steps": _string_items(item.get("applies_to_steps")),
-        "handoff_notes": _string_items(item.get("handoff_notes")),
-        "preset": preset,
-        "project_adaptation": _compact_adaptation(item.get("project_adaptation")),
-    }
-
-
-def _compact_resolved_skill_preset(item: dict[str, Any]) -> dict[str, Any]:
-    loaded = _safe_dict(item.get("preset"))
-    summary = _safe_dict(loaded.get("summary"))
-    spec = _safe_dict(loaded.get("preset"))
-    contract = _safe_dict(spec.get("operating_contract"))
-    preset = {
-        key: summary.get(key)
-        for key in (
-            "key",
-            "name",
-            "version",
-            "skill_type",
-            "source",
-            "plugin_slug",
-            "generic_preset",
-            "adaptation_required",
-        )
-        if summary.get(key) is not None
-    }
-    for key in (
-        "mission",
-        "responsibilities",
-        "must_do",
-        "must_not_do",
-        "required_outputs",
-        "success_criteria",
-        "self_check",
-    ):
-        if contract.get(key) is not None:
-            preset[key] = _compact_value(contract.get(key))
-    tools = _string_items(spec.get("recommended_tools"))
-    preset["recommended_tools"] = tools[:_MAX_COMPACT_LIST_ITEMS]
-    preset["recommended_tools_count"] = len(tools)
-    if len(tools) > _MAX_COMPACT_LIST_ITEMS:
-        preset["recommended_tools_truncated"] = True
-    return {
-        "requirement": item.get("requirement"),
-        "purpose": item.get("purpose"),
-        "applies_to_steps": _string_items(item.get("applies_to_steps")),
-        "setup_notes": _string_items(item.get("setup_notes")),
-        "preset": preset,
-        "project_adaptation": _compact_adaptation(item.get("project_adaptation")),
-    }
-
-
-def _compact_adaptation(value: Any) -> dict[str, Any]:
-    adaptation = _safe_dict(value)
-    out = {
-        key: _compact_value(adaptation.get(key))
-        for key in (
-            "generic_preset",
-            "adaptation_required",
-            "do_not_use_verbatim",
-            "adaptation_status",
-            "instruction",
-            "required_agent_action",
-            "prompt_assembly_order",
-        )
-        if adaptation.get(key) is not None
-    }
-    for key in ("required_context_refs", "conditional_context_refs"):
-        if adaptation.get(key) is not None:
-            out[key] = [
-                {
-                    field: _compact_value(reference[field])
-                    for field in ("ref", "purpose", "required", "when")
-                    if reference.get(field) is not None
-                }
-                for reference in _mapping_items(adaptation[key])[:_MAX_COMPACT_LIST_ITEMS]
-            ]
-    return out
-
-
-def _mapping_items(value: Any) -> list[dict[str, Any]]:
-    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-
-
-def _string_items(value: Any) -> list[str]:
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
-
-
-def _safe_dict(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
-
-
-def _compact_text(value: Any, *, limit: int = _MAX_COMPACT_STRING_CHARS) -> Any:
-    if isinstance(value, str) and len(value) > limit:
-        return f"{value[:limit]}..."
-    return value
-
-
-_SCHEMA_FRAGMENT_KEYS = (
-    "title",
-    "type",
-    "format",
-    "const",
-    "pattern",
-    "minLength",
-    "maxLength",
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "minItems",
-    "maxItems",
-    "uniqueItems",
-    "minProperties",
-    "maxProperties",
-)
-_MAX_COMPACT_SCHEMA_DEPTH = 3
-
-
-def _compact_schema(value: Any, *, include_properties: bool = True) -> dict[str, Any]:
-    return _compact_schema_fragment(
-        value,
-        include_properties=include_properties,
-        depth=0,
-    )
-
-
-def _compact_schema_fragment(
-    value: Any,
-    *,
-    include_properties: bool,
-    depth: int,
-) -> dict[str, Any]:
-    schema = _safe_dict(value)
-    if not schema:
-        return {}
-    out: dict[str, Any] = {
-        key: schema.get(key) for key in _SCHEMA_FRAGMENT_KEYS if schema.get(key) is not None
-    }
-    description = schema.get("description")
-    if isinstance(description, str):
-        out["description"] = _compact_text(
-            description,
-            limit=_MAX_SCHEMA_DESCRIPTION_CHARS,
-        )
-    default = schema.get("default")
-    if isinstance(default, str | int | float | bool):
-        out["default"] = _compact_text(default)
-    enum = schema.get("enum")
-    if isinstance(enum, list):
-        out["enum"] = enum[:_MAX_COMPACT_LIST_ITEMS]
-        out["enum_count"] = len(enum)
-        if len(enum) > _MAX_COMPACT_LIST_ITEMS:
-            out["enum_truncated"] = True
-    required = schema.get("required")
-    if isinstance(required, list):
-        out["required"] = [str(item) for item in required if isinstance(item, str)]
-
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        names = [str(key) for key in properties]
-        out["property_count"] = len(names)
-        if include_properties and depth < _MAX_COMPACT_SCHEMA_DEPTH:
-            out["properties"] = {
-                key: _compact_schema_fragment(
-                    properties.get(key),
-                    include_properties=True,
-                    depth=depth + 1,
-                )
-                for key in names[:_MAX_COMPACT_LIST_ITEMS]
-            }
-        else:
-            out["property_names"] = names[:_MAX_COMPACT_LIST_ITEMS]
-        if len(names) > _MAX_COMPACT_LIST_ITEMS:
-            out["properties_truncated"] = True
-
-    items = schema.get("items")
-    if isinstance(items, dict):
-        out["items"] = _compact_schema_fragment(
-            items,
-            include_properties=include_properties,
-            depth=depth + 1,
-        )
-
-    for union_key in ("anyOf", "oneOf"):
-        raw_union = schema.get(union_key)
-        if not isinstance(raw_union, list):
-            continue
-        out[union_key] = [
-            _compact_schema_fragment(
-                option,
-                include_properties=include_properties,
-                depth=depth + 1,
-            )
-            for option in raw_union[:_MAX_COMPACT_LIST_ITEMS]
-            if isinstance(option, dict)
-        ]
-        if len(raw_union) > _MAX_COMPACT_LIST_ITEMS:
-            out[f"{union_key}_truncated"] = True
-
-    additional_properties = schema.get("additionalProperties")
-    if isinstance(additional_properties, bool):
-        out["additionalProperties"] = additional_properties
-    defs = schema.get("$defs")
-    if isinstance(defs, dict):
-        out["definition_count"] = len(defs)
-    return {key: item for key, item in out.items() if item not in (None, {}, [])}
-
-
-def _compact_mapping(value: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, item in value.items():
-        if key in _CONTENT_OMIT_FIELDS:
-            out[f"{key}_omitted"] = True
-            continue
-        if key in _SCHEMA_FIELD_NAMES:
-            out[key] = _compact_schema(item) if isinstance(item, dict) else _compact_value(item)
-            continue
-        if key in _VERBATIM_KEEP_FIELDS:
-            out[key] = copy.deepcopy(item)
-            continue
-        if key in _MAPPING_KEEP_FIELDS and isinstance(item, dict):
-            out[key] = _compact_mapping(item)
-            continue
-        if (
-            key in _SCALAR_KEEP_FIELDS
-            or key.endswith(_REF_FIELD_SUFFIXES)
-            or key.endswith(_URL_FIELD_SUFFIXES)
-        ):
-            out[key] = _compact_value(item)
-            continue
-        if key in _LIST_KEEP_FIELDS:
-            out[key] = _compact_value(item)
-            if isinstance(item, list):
-                out[f"{key}_count"] = len(item)
-                if len(item) > _MAX_COMPACT_LIST_ITEMS:
-                    out[f"{key}_truncated"] = True
-            continue
-        if key in {"errors", "warnings"}:
-            out[key] = _compact_value(item)
-    return out
-
-
-def _compact_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return _compact_mapping(value)
-    if isinstance(value, list):
-        return [_compact_value(item) for item in value[:_MAX_COMPACT_LIST_ITEMS]]
-    return _compact_text(value)
 
 
 def _ids_and_refs(value: dict[str, Any]) -> dict[str, Any]:

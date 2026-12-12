@@ -33,13 +33,9 @@ Use a workflow template and run plan when the task has any of these traits:
 - repeated operational cadence, such as SEO reviews or media buying checks
 - a need to grant specific write tools to a specific step
 
-Use `toolbox.call` for `action.run` when the user asked for one concrete action:
-
-- send one Telegram message
-- poll the current bot updates during setup
-- send one SMTP test email
-- run one diagnostic provider call
-- fetch one no-auth utility result
+Use `communication.send` or `communication.reply` through `toolbox.call` for
+ordinary authorized delivery. Use `action.run` for a single explicitly
+provider-specific request, such as an SMTP diagnostic or a utility lookup.
 
 When unsure, prefer a run plan. Direct action is for simple execution, not a
 shortcut around workflow memory or approval.
@@ -427,23 +423,37 @@ owns any authorized durable source refs.
 ```text
 agent intent
 -> operation.list with surface=mcp, mode=grouped, response_mode=compact when operation names are not clear
--> operation.describe / action.list / action.describe when the contract is not already clear
+-> toolbox.describe for missing input contracts, action.describe for a selected action_ref
 -> integration.list when project integration inventory or hidden-action counts are needed
 -> readiness.check when a selected workflow/action may need provider setup
 -> agentPreset.resolveForWorkflow when setting up workflow-specific roles
 -> workflow template or agent-authored run plan
 -> runPlan.validate/create/start
 -> tracker.brief or tracker.next for bounded work context
--> runPlan.claimStep
--> step-granted tools through toolbox.call
--> action.execute for provider actions
--> runPlan.recordStep
--> resources/artifacts/learnings/experiments/decisions as needed
+-> runPlan.claimStep once, keeping the compact running step and allowed_tools
+-> step-granted tools through toolbox.call, including action.execute for provider actions
+-> granted resources/artifacts/learnings/experiments/decisions as needed
+-> runPlan.recordStep after finishing the step's writes
 ```
 
 `action.execute` remains run-plan-step gated. The active step and frozen grant
-snapshot must both allow the exact `action_ref`. It returns the full redacted
-action execution shape because workflow steps usually need complete audit data.
+snapshot must both allow the exact `action_ref`. Pass `run_id` beside
+`arguments` to `toolbox.call` for controller and granted calls. The bridge
+supplies `run_token`. Direct daemon callers supply their own token. Keep the
+plan ID and step ID inside `arguments` where the schema requires them.
+Inspect `runPlan.getStep` for a missing handoff before attempting a new claim.
+When discovering browser tools for a running step, follow the returned toolbox
+route with the outer `run_id` so the bridge can check current grants. Keep
+direct browser calls for ordinary use outside the workflow.
+
+Use the compact `agentPreset.resolveForWorkflow` packet for role selection.
+If a contract is incomplete, follow `preset_recovery` using the selected key
+and same project scope. Raw `agentPreset.describe` and `skillPreset.describe`
+read one contract at a time. A combined raw engineering packet exceeds the
+stdio limit.
+The MCP and REST defaults return a compact receipt with a file reference for
+external output. Raw mode expands the receipt. Use the referenced output or
+`actionCall.get` to check an uncertain result before considering a retry.
 
 `tracker.*` operations are not a replacement for run-plan grants. They provide
 work state, dependency readiness, and verification context. The step still
@@ -495,7 +505,7 @@ concrete workflow/action.
 
 ```text
 agent receives one explicit user request
--> operation.describe / action.list / action.describe when the contract is not already clear
+-> toolbox.describe for missing input contracts, action.describe for a selected action_ref
 -> toolbox.call(readiness.check) for the selected action when setup is uncertain
 -> toolbox.call(toolProfile.resolve) when provider/auth/profile selection is needed
 -> toolbox.call(secret.set) once when a non-auth string payload value is sensitive
@@ -535,7 +545,10 @@ profile, the daemon-held `credential_ref` to use, `ready`, `missing`, and
 `next_action`. It does not select business strategy or action payloads.
 
 Agents may pass `intent_id` or `idempotency_key` when they need stable retry
-semantics. If neither is supplied, StackOS derives a request-scoped
+semantics. Keep arguments and intent summary stable for the same intent.
+`replayed` marks reuse by the action owner. Top-level `idempotency_replay`
+identifies a cached dispatcher receipt, which still describes the original
+execution. Count the action-call ID once. If neither key is supplied, StackOS derives a request-scoped
 idempotency key so the agent does not have to invent dedupe strings for ordinary
 single calls. Workflow `action.execute` derives a stable key from the active
 run, step, action, input, and credential when the plan did not provide one.
@@ -783,8 +796,10 @@ missing capability.
 
 When a tool is operation-backed, `toolbox.describe` includes the operation name,
 category, grant policy, and a pointer to `operation.describe`. Agents should ask
-for exact tool names and escalate to `operation.describe` only when they need
-the full schema or examples.
+for missing contracts together and reuse the result within the same scope.
+`include_schemas=true` refreshes stale catalog metadata and includes diagnostics.
+Use `operation.describe` for examples and prerequisites, or its raw mode for
+complete daemon schemas. A new step requires its own grants.
 
 ## Design Review
 

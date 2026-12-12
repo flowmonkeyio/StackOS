@@ -113,6 +113,39 @@ def test_action_describe_and_validate_are_read_only_discovery_tools(
     assert validation["issues"] == []
 
 
+@pytest.mark.parametrize(
+    "action,field",
+    [
+        ("utils.ftp.file.download", "conflict_policy"),
+        ("utils.s3.path.rename", "conflict_policy"),
+        ("gtm.hubspot.transactional.single_email.send", "marketing_contact_state"),
+        ("branding.evidence.capture", "evidence_type"),
+        ("utils.byteplus.video.generate", "mode"),
+        ("utils.cloudflare.zones.list", "status"),
+    ],
+)
+def test_wrong_field_types_return_action_issues_without_estimating_or_dispatching(
+    mcp_client, seeded_project, httpx_mock, action, field
+):
+    result = _call_tool_raw(
+        mcp_client,
+        "action.validate",
+        {
+            "project_id": seeded_project["data"]["id"],
+            "action_ref": action,
+            "input_json": {field: []},
+            "response_mode": "raw",
+        },
+    )
+    assert not result["valid"] and result["connector_registered"]
+    assert any(
+        issue["path"] == f"$.{field}" and issue["code"] == "type_mismatch"
+        for issue in result["issues"]
+    )
+    assert result.get("estimated_cost_cents") is None
+    assert not httpx_mock.get_requests()
+
+
 def test_action_call_get_is_project_scoped_and_returns_running_or_terminal_state(
     mcp_client: MCPClient,
     mcp_settings: Settings,
@@ -3850,6 +3883,7 @@ def test_action_execute_firecrawl_grant_uses_generic_connector(
     assert data["output_json"] == {"data": {"markdown": "# Hello"}}
     assert data["action_call"]["provider_key"] == "firecrawl"
     assert data["action_call"]["connector_key"] == "firecrawl"
+    assert data["action_call"]["cost_cents"] == data["cost_cents"] > 0
     assert "credential_id" not in rendered
     assert "fc-key" not in rendered
     assert len(native_calls) == 1

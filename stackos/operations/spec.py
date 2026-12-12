@@ -235,6 +235,9 @@ class OperationListOut(BaseModel):
 
 _OPERATION_CATEGORY_PREFIXES: tuple[tuple[str, str], ...] = (
     ("action.", "actions"),
+    ("actionCall.", "actions"),
+    ("account.", "auth"),
+    ("connection.", "auth"),
     ("agentPreset.", "agents"),
     ("agentRequest.", "agents"),
     ("skillPreset.", "agents"),
@@ -349,25 +352,31 @@ def _input_schema_for_response_policy(
     response_mode = properties.get("response_mode")
     if not isinstance(response_mode, dict):
         return schema
-    response_mode["enum"] = _response_mode_schema_values(policy)
-    response_mode["default"] = policy.default_mode
-    response_mode["description"] = (
-        "Agent response shape for this operation. compact returns next-call-sufficient "
-        "refs, raw returns the full redacted payload, and ack returns a minimal success "
-        "envelope when the operation is ack-safe. standard and verbose alias raw."
-    )
+    apply_response_mode_schema(response_mode, policy.allowed_modes, policy.default_mode)
     return schema
 
 
-def _response_mode_schema_values(policy: OperationResponsePolicy) -> list[str]:
+def apply_response_mode_schema(
+    field_schema: dict[str, Any], allowed_modes: tuple[str, ...] | list[str], default_mode: str
+) -> None:
+    """Publish one policy-specific selector on daemon and operation schemas."""
+    # The inherited optional field includes every mode, even disallowed ack.
+    # Omission selects the default. The explicit enum already excludes null.
     values: list[str] = []
-    if "compact" in policy.allowed_modes:
+    if "compact" in allowed_modes:
         values.append("compact")
-    if "raw" in policy.allowed_modes:
+    if "raw" in allowed_modes:
         values.extend(["raw", "standard", "verbose"])
-    if "ack" in policy.allowed_modes:
+    if "ack" in allowed_modes:
         values.append("ack")
-    return values
+    if not values:
+        return
+    field_schema.pop("anyOf", None)
+    field_schema.update(type="string", enum=values, default=default_mode)
+    field_schema["description"] = (
+        "standard aliases raw. verbose adds diagnostics where supported."
+        + (" ack returns a minimal success receipt." if "ack" in values else "")
+    )
 
 
 def _schema_for(model: Any) -> dict[str, Any]:

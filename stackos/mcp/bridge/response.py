@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from stackos.agent_responses import compact_catalog
 from stackos.provider_setup import build_provider_setup
 
 from .catalog import _bridge_tool_accepts_field
@@ -47,6 +48,8 @@ def _bridge_forward_arguments(
         and "include_unavailable" not in forwarded
     ):
         forwarded["include_unavailable"] = False
+    if tool_name == "operation.list" and _bridge_tool_accepts_field(catalog, tool_name, "surface"):
+        forwarded.setdefault("surface", "mcp")
     return forwarded
 
 
@@ -508,42 +511,4 @@ def _bridge_compact_action_describe(structured: dict[str, Any]) -> dict[str, Any
 
 
 def _bridge_compact_catalog_describe(structured: dict[str, Any]) -> dict[str, Any]:
-    plugins = []
-    raw_plugins = structured.get("plugins")
-    plugin_items: list[Any] = raw_plugins if isinstance(raw_plugins, list) else []
-    for item in plugin_items:
-        if not isinstance(item, dict):
-            continue
-        plugin = _bridge_dict(item.get("plugin"))
-        raw_actions = item.get("actions")
-        raw_resources = item.get("resources")
-        raw_providers = item.get("providers")
-        actions: list[Any] = raw_actions if isinstance(raw_actions, list) else []
-        resources: list[Any] = raw_resources if isinstance(raw_resources, list) else []
-        providers: list[Any] = raw_providers if isinstance(raw_providers, list) else []
-        plugins.append(
-            {
-                "slug": plugin.get("slug"),
-                "name": plugin.get("name"),
-                "version": plugin.get("version"),
-                "enabled_for_project": plugin.get("enabled_for_project"),
-                "providers": [
-                    provider.get("key") for provider in providers if isinstance(provider, dict)
-                ],
-                "actions": [
-                    {
-                        "action_ref": action_item.get("action_ref"),
-                        "risk_level": action_item.get("risk_level"),
-                        "provider_key": action_item.get("provider_key"),
-                        "status": _bridge_dict(action_item.get("availability")).get("status"),
-                    }
-                    for action in actions
-                    if isinstance(action, dict)
-                    for action_item in [_bridge_dict(action)]
-                ],
-                "resources": [
-                    resource.get("key") for resource in resources if isinstance(resource, dict)
-                ],
-            }
-        )
-    return {"plugins": plugins}
+    return compact_catalog(structured)

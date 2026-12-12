@@ -6,6 +6,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -737,6 +738,7 @@ def test_bridge_toolbox_describes_setup_and_current_step_tools_only() -> None:
         catalog=catalog,
         arguments={
             "run_id": 7,
+            "include_schemas": True,
             "tool_names": [
                 "account.start",
                 "integration.test",
@@ -849,10 +851,7 @@ def test_bridge_toolbox_describe_without_names_returns_discovery_recipe() -> Non
             },
         },
     }
-    assert payload["discovery"]["next_calls"][1] == {
-        "tool": "toolbox.describe",
-        "arguments": {"tool_names": ["tracker.status"]},
-    }
+    assert len(payload["discovery"]["next_calls"]) == 1
     assert "inputSchema" not in json.dumps(payload)
 
 
@@ -2019,6 +2018,8 @@ def test_bridge_proxy_denied_run_plan_tool_returns_repair_steps() -> None:
 
     assert envelope["result"]["isError"] is True
     assert data["reason"] == "run_context_unavailable"
+    assert data["context_issue"] == "run_id_required"
+    assert "diagnostic_id" not in data
     assert "runPlan.start" in data["repair"]["steps"][1]
     assert "run_id" in data["repair"]["retry_arguments"]
 
@@ -2124,9 +2125,19 @@ def test_bridge_proxy_refreshes_step_context_from_raw_list_fallback() -> None:
     assert all(call["arguments"].get("response_mode") == "raw" for call in internal_calls)
 
 
-def test_bridge_proxy_refreshes_stale_toolbox_catalog_once() -> None:
+def test_bridge_proxy_reuses_catalog_and_refreshes_only_a_cached_miss() -> None:
     proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
     client = _RefreshingCatalogClient()
+    cold = {
+        "jsonrpc": "2.0",
+        "id": 102,
+        "method": "tools/call",
+        "params": {"name": "toolbox.describe", "arguments": {"tool_names": ["missing.op"]}},
+    }
+    result = _structured(proxy.handle(client, payload=cold, line=json.dumps(cold), request_id=102))
+    assert result["unknown_tool_names"] == ["missing.op"]
+    assert client.tool_list_calls == 1
+    assert "budget.set" in proxy.tool_catalog
     payload = {
         "jsonrpc": "2.0",
         "id": 103,
@@ -2206,23 +2217,151 @@ def test_bridge_proxy_rejects_hidden_direct_tool_calls() -> None:
     assert client.calls == []
 
 
-def test_bridge_proxy_unknown_direct_tool_is_not_a_hidden_operation() -> None:
-    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
-    client = _FakeClient()
+def _proxy_request(
+    proxy: AgentBridgeProxy, client: _FakeClient, name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
     payload = {
         "jsonrpc": "2.0",
         "id": 101,
         "method": "tools/call",
-        "params": {"name": "noop", "arguments": {}},
+        "params": {"name": name, "arguments": arguments},
     }
-    result = json.loads(
+    return json.loads(
         proxy.handle(client, payload=payload, line=json.dumps(payload), request_id=101)
     )["result"]
+
+
+@pytest.mark.parametrize(
+    "runtime,public_call", [("codex", "toolbox.call"), ("antigravity", "toolbox_call")]
+)
+def test_bridge_proxy_unknown_tool_has_same_repair_on_both_paths(
+    runtime: str, public_call: str
+) -> None:
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={}, runtime=runtime)
+    client = _FakeClient()
+    direct = _proxy_request(proxy, client, "noop", {})
+    result = _proxy_request(proxy, client, public_call, {"tool_name": "noop", "arguments": {}})
+    assert direct["structuredContent"] == result["structuredContent"]
     assert result["isError"] is True
     assert result["structuredContent"]["code"] == -32601
     assert result["structuredContent"]["data"]["reason"] == "unknown_tool"
+    next_call = result["structuredContent"]["data"]["repair"]["next_actions"][0]
+    assert next_call["tool"] == public_call
+    assert next_call["arguments"]["tool_name"] == "operation.list"
+    assert next_call["arguments"]["arguments"]["mode"] == "grouped"
+    assert next_call["arguments"]["arguments"]["response_mode"] == "compact"
     assert "hidden behind" not in result["structuredContent"]["message"]
     assert all(call["method"] == "tools/list" for call in client.calls)
+
+
+@pytest.mark.parametrize(
+    "global_session,project,expected",
+    [
+        (None, None, "session_required"),
+        (False, None, "workspace_binding_required"),
+        (None, None, "workspace_scope_failed"),
+        (True, None, "project_required"),
+        (False, 1, None),
+    ],
+)
+def test_describe_scope_requirements_match_actual_calls_without_extra_reads(
+    global_session: bool | None, project: int | None, expected: str | None
+) -> None:
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
+    proxy.global_session = global_session
+    proxy.scoped_project_id = project
+    if expected == "workspace_scope_failed":
+        proxy.workspace_scope_error = "workspace.resolve failed"
+    client = _FakeClient()
+    proxy.tool_catalog = {
+        "tracker.status": {
+            **_tool("tracker.status"),
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_id"],
+                "properties": {"project_id": {"type": "integer"}},
+            },
+        },
+        "operation.list": _tool("operation.list"),
+        "workspace.resolve": _tool("workspace.resolve"),
+        "resource.upsert": _tool("resource.upsert"),
+    }
+    discovery = _proxy_request(
+        proxy, client, "toolbox.describe", {"tool_names": list(proxy.tool_catalog)}
+    )["structuredContent"]
+    rows = {item["name"]: item for item in discovery["tool_statuses"]}
+    assert rows["tracker.status"]["allowed"]
+    assert any(tool["name"] == "tracker.status" for tool in discovery["described_tools"])
+    assert "scope_requirement" not in rows["workspace.resolve"]
+    assert "scope_requirement" not in rows["resource.upsert"]
+    if expected != "workspace_scope_failed":
+        assert "scope_requirement" not in rows["operation.list"]
+    assert client.calls == []
+    result = _proxy_request(
+        proxy, client, "toolbox.call", {"tool_name": "tracker.status", "arguments": {}}
+    )
+    if expected is None:
+        assert "scope_requirement" not in rows["tracker.status"]
+        assert client.calls[0]["params"]["arguments"]["project_id"] == project
+    else:
+        requirement = rows["tracker.status"]["scope_requirement"]
+        assert requirement["reason"] == expected == result["structuredContent"]["data"]["reason"]
+        assert requirement["hint"] == result["structuredContent"]["data"]["hint"]
+        assert client.calls == []
+
+
+@pytest.mark.parametrize("path", ["toolbox.describe", "toolbox.call"])
+@pytest.mark.parametrize(
+    "issue", ["run_not_running", "run_plan_mismatch", "lookup_failed", "plan_not_started"]
+)
+def test_failed_run_refresh_guides_read_only_repair_and_returns_safe_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, issue: str
+) -> None:
+    log = tmp_path / "bridge.log"
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={}, diagnostic_log_path=log)
+    proxy.scoped_project_id = 1
+    proxy.tool_catalog = {"resource.upsert": _tool("resource.upsert")}
+    proxy.allowed_by_run[9] = {"resource.upsert"}
+    proxy.tokens_by_run[9] = "SECRET"
+    client = _FakeClient()
+    by_plan = issue == "plan_not_started"
+    target = "runPlan.get" if by_plan else "run.get"
+    ids = {"run_plan_id": 3} if by_plan else {"run_id": 9}
+
+    def read(_client: object, body: str) -> str:
+        assert json.loads(body)["params"]["name"] == target
+        if issue == "lookup_failed":
+            raise RuntimeError("SECRET")
+        data = {
+            "id": 3 if by_plan else 9,
+            "project_id": 2 if issue == "run_plan_mismatch" else 1,
+            "status": "draft" if by_plan else "completed",
+            "client_session_id": "SECRET",
+        }
+        return json.dumps({"result": {"structuredContent": data}})
+
+    monkeypatch.setattr(proxy, "request_daemon", read)
+    if path == "toolbox.describe":
+        arguments = {"tool_names": ["resource.upsert"], **ids}
+    elif by_plan:
+        arguments = {"tool_name": "resource.upsert", "arguments": ids}
+    else:
+        arguments = {"tool_name": "resource.upsert", "arguments": {}, **ids}
+    result = _proxy_request(proxy, client, path, arguments)
+    assert result["isError"]
+    data = result["structuredContent"]["data"]
+    assert data["reason"] == "run_context_unavailable"
+    assert data["context_issue"] == issue
+    receipt = json.loads(log.read_text())
+    assert data["diagnostic_id"] == receipt["diagnostic_id"]
+    assert data["persistence"] == receipt["persistence"]
+    assert "SECRET" not in json.dumps(result) + log.read_text()
+    assert data["repair"]["next_actions"] == [
+        {"tool": "toolbox.call", "arguments": {"tool_name": target, "arguments": ids}}
+    ]
+    assert "runPlan.start" not in json.dumps(data)
+    if not by_plan:
+        assert 9 not in proxy.tokens_by_run and 9 not in proxy.allowed_by_run
 
 
 def test_global_scope_failed_refresh_discards_cached_authority(
@@ -2241,3 +2380,70 @@ def test_global_scope_failed_refresh_discards_cached_authority(
     proxy._refresh_run_context(object(), 9)
     assert 9 not in proxy.tokens_by_run
     assert 9 not in proxy.allowed_by_run
+
+
+def test_diagnostic_refresh_failure_invalidates_stale_discovery(monkeypatch):
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
+    proxy.tool_catalog = {"tracker.get": _tool("tracker.get")}
+    calls = []
+
+    def fail_fetch(client, body):
+        request = json.loads(body)
+        calls.append(request["method"])
+        return json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": {"code": -32603, "message": "internal details"},
+            }
+        )
+
+    monkeypatch.setattr(proxy, "request_daemon", fail_fetch)
+    client = _FakeClient()
+    for method, args in (
+        ("toolbox.describe", {"tool_names": ["tracker.get"], "include_schemas": True}),
+        ("toolbox.call", {"tool_name": "tracker.get", "arguments": {}}),
+    ):
+        reply = _proxy_request(proxy, client, method, args)
+        assert reply["isError"] and "internal details" not in str(reply)
+        failure = reply["structuredContent"]["data"]
+        assert failure["reason"] == "tool_catalog_unavailable"
+        assert failure["side_effect"] == "not_started"
+        assert not proxy.tool_catalog
+    assert calls == ["tools/list", "tools/list"]
+
+
+@pytest.mark.parametrize(
+    "operation", ["workspace.startSession", "workspace.bootstrap", "workspace.connect"]
+)
+def test_cold_workspace_setup_resolves_once_then_rechecks_binding(monkeypatch, operation):
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={}, cwd="/tmp/example")
+    client = _FakeClient()
+    calls = []
+
+    def daemon(client, body):
+        request = json.loads(body)
+        name = request["params"].get("name", request["method"])
+        calls.append(name)
+        if name == "tools/list":
+            result = {"tools": [_tool(operation)]}
+        else:
+            result = {
+                "structuredContent": {
+                    "project_id": 7,
+                    "needs_connect": False,
+                    "global_session": False,
+                },
+                "isError": False,
+            }
+        return json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+
+    monkeypatch.setattr(proxy, "request_daemon", daemon)
+    method, args = (
+        (operation, {})
+        if operation == "workspace.startSession"
+        else ("toolbox.call", {"tool_name": operation, "arguments": {}})
+    )
+    for _ in range(2):
+        assert not _proxy_request(proxy, client, method, args)["isError"]
+    assert calls == ["workspace.resolve", "tools/list", operation, "workspace.resolve", operation]

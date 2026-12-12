@@ -649,7 +649,10 @@ def operation_specs() -> list[OperationSpec]:
         ),
         OperationSpec(
             name="communicationTarget.resolve",
-            summary="Resolve one named communication target to an explicit provider action.",
+            summary=(
+                "Inspect target routing and policy without sending. "
+                "Use communication.send or communication.reply for delivery."
+            ),
             input_model=CommunicationTargetResolveInput,
             output_model=CommunicationTargetResolveOut,
             handler=communication_target_resolve,
@@ -658,9 +661,8 @@ def operation_specs() -> list[OperationSpec]:
                 "ops call communicationTarget.resolve",
             ),
             purpose=(
-                "Use this before sending across channels/providers. It applies static target "
-                "policy and returns the provider action ref/defaults for planning/debugging; "
-                "normal delivery should use communication.send or communication.reply."
+                "For diagnostics before sending, inspect static policy and routing defaults. "
+                "Delivery evaluates current permissions independently."
             ),
             when_to_use=(
                 "An agent wants to debug routing/policy for a target without sending.",
@@ -732,7 +734,10 @@ def operation_specs() -> list[OperationSpec]:
         ),
         OperationSpec(
             name="communicationContext.query",
-            summary="Query bounded stored communication history.",
+            summary=(
+                "Read the latest matching stored messages in chronological order. "
+                "Pass the oldest record_id as before_record_id to read earlier messages."
+            ),
             input_model=CommunicationContextQueryInput,
             output_model=CommunicationContextQueryOut,
             handler=communication_context_query,

@@ -7,6 +7,57 @@ from tests.helpers.plugin_catalog import assert_builtin_plugin_catalog
 from .conftest import MCPClient
 
 
+def test_default_catalog_lists_contributions_and_targets_full_plugin_detail(
+    mcp_client: MCPClient,
+) -> None:
+    inventory = mcp_client.call_tool_structured("catalog.list", {})["data"]
+    assert inventory["plugins_count"] >= len(inventory["plugins"]) > 0
+    summaries = {item["slug"]: item for item in inventory["plugins"]}
+    assert "engineering-evidence" in summaries["engineering"]["resources"]
+    assert "seo-content" in summaries["seo"]["capabilities"]
+    assert summaries["gtm"]["actions_truncated"] is True
+    assert len(summaries["gtm"]["actions"]) == 5
+    assert "plugin_slug='gtm'" in summaries["gtm"]["recovery"]
+    assert "action.list" in summaries["gtm"]["recovery"]
+    assert "response_mode=compact" in summaries["branding"]["recovery"]
+
+    request = {"plugin_slug": "gtm"}
+    detail = mcp_client.call_tool_structured("catalog.describe", request)["data"]
+    assert detail["plugins_count"] == 1
+    plugin = detail["plugins"][0]
+    assert plugin["slug"] == "gtm"
+    assert len(plugin["actions"]) == 25
+    assert plugin["actions_truncated"] is True
+    assert "action.list" in plugin["recovery"]
+    assert "include_unavailable_integrations=true" in plugin["recovery"]
+    scoped = mcp_client.call_tool_structured(
+        "action.list",
+        {**request, "include_unavailable_integrations": True},
+    )
+    assert len(scoped["items"]) == plugin["actions_count"]
+    raw = mcp_client.call_tool_structured("catalog.describe", {**request, "response_mode": "raw"})[
+        "plugins"
+    ][0]
+    assert len(raw["actions"]) == plugin["actions_count"] == summaries["gtm"]["actions_count"]
+    for group in ("providers", "resources", "capabilities"):
+        assert plugin[f"{group}_count"] == len(raw[group])
+        assert plugin[group] == [row["key"] for row in raw[group][:25]]
+    assert plugin["actions"] == [
+        {
+            "action_ref": action["action_ref"],
+            "provider_key": action["provider_key"],
+            "capability_key": action["capability_key"],
+            "risk_level": action["risk_level"],
+            "status": action["availability"]["status"],
+        }
+        for action in raw["actions"][:25]
+    ]
+    for result in (detail, inventory):
+        assert "manifest_json" not in str(result)
+        assert "config_json" not in str(result)
+        assert "schema_json" not in str(result)
+
+
 def test_plugin_catalog_read_tools_are_callable(mcp_client: MCPClient) -> None:
     plugins = mcp_client.call_tool_structured("plugin.list", {})["items"]
     assert_builtin_plugin_catalog(plugins)

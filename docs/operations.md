@@ -808,10 +808,14 @@ The discovery operations are OperationSpecs too. `operation.list` includes
 both discovery tools with the same schemas, examples, and guidance it returns
 for domain operations. Use `surface: "mcp"`, `mode: "grouped"`, and
 `response_mode: "compact"` when an agent only needs operation names by category
-instead of the full inventory. After that, call `toolbox.describe` with exact
-`tool_names` before invoking the selected operation. In workspace-bound bridge
-sessions, omit injected fields such as `project_id`; the bridge supplies the
-current workspace scope and refuses cross-project calls.
+when the operation name is unknown. The bridge defaults an omitted surface to
+`mcp`. Choose `rest`, `cli` or explicit `null` to inspect other surfaces or all of
+them. Discovery includes gated operations. Use `toolbox.describe` once for
+related exact `tool_names` whose contracts or availability are unclear.
+Default results carry the input schemas and per-tool access, grant, scope and
+response policies. `include_schemas=true` refreshes the catalog and adds full
+diagnostic metadata. Reuse current schemas while the catalog and scope match.
+Bound bridge sessions supply `project_id` and refuse cross-project calls.
 
 Directory resolution uses the actual root or the most specific containing
 directory binding. A supplied repository fingerprint cannot override that
@@ -851,19 +855,34 @@ context and is validated separately. Provider `*_json` payload IDs are opaque.
 For pending discovery, normal folder startup, named setup, and saved-ID adoption,
 see [the setup path](agent-operating-model.md#setup-path).
 
-For action discovery, `action.list` answers "what can I use now?" and hides
-disconnected, deferred, project-local, missing-connector, and otherwise
-non-executable external-provider actions by default. Pass
+A failed catalog lookup returns `tool_catalog_unavailable` before dispatch.
+Check daemon availability and repeat discovery after recovery. A failed refresh
+invalidates the cached schemas. During a run, a tool normally available for
+direct use may require a grant. Use the run-aware `toolbox.describe` result
+and preserve the outer `run_id` on granted toolbox calls.
+
+The `actions` group includes the `actionCall.*` receipt and lifecycle tools.
+Look in `auth` for `account.*` and `connection.*`. For a known action ref call
+`action.describe` directly. The compact description keeps each schema up to
+4 KiB complete. Follow `schema_recovery` for any required field listed in
+`partial_schemas`. For an unknown action, narrow `action.list` by provider,
+plugin or query. By default it hides disconnected, deferred, project-local,
+missing-connector and otherwise non-executable external-provider actions. Pass
 `include_unavailable_integrations=true` only for setup or deliberate catalog
-inspection. Use `integration.list` for compact provider readiness and hidden
-action counts, and `readiness.check` for one selected workflow/action.
+inspection. Compact searches up to 50 results include inline `exposure`. Larger
+lists keep the action refs, operation, risk and availability fields with a
+response-local `exposure_ref`. Read `exposures[exposure_ref]` in that reply for
+the complete visibility and setup decision. Use `action.describe` for a
+selected contract and scoped raw lists for full metadata. Use `integration.list`
+for compact provider readiness and hidden action counts, and `readiness.check`
+for one selected workflow/action.
 Generated provider actions use stable public refs in `action.list`; internal
 inventory storage keys and retired generated rows are audit history, not
 callable options. Search indexes action metadata, input/output schema fields,
 category/tags, paths, and operation ids so agents can discover actions from
 business intent before fetching one detailed schema.
 
-Each description includes:
+The full `operation.describe` contract includes the following fields.
 
 - enabled surfaces: `mcp`, `rest`, `cli`
 - grant policy, for example `run-plan-step-action-ref`
@@ -916,6 +935,15 @@ returned payload.
 - `raw`/`standard`/`verbose`: full redacted daemon payload.
 - `ack`: minimal success envelope for safe internal writes only.
 
+`workflowTemplate.list` includes up to 64 summaries and reports truncation.
+Use compact `workflowTemplate.describe` for selection. For setup, planning or
+execution request `response_mode=raw` directly with the same project, source
+and template key. The compact preview omits step instructions and output
+schemas. A claimed step has its own executable contract. Follow any recovery
+hint on that step before acting on missing instructions or handoffs.
+
+Filtered `agentPreset.list` and `skillPreset.list` include requirements from
+the effective workflow as well as explicitly applicable and global presets.
 Compact `agentPreset.describe` and `skillPreset.describe` responses use the
 same adaptation projection as workflow preset resolution. The top-level
 `project_adaptation` packet retains bounded adaptation instructions and source
@@ -986,8 +1014,11 @@ callable contract per StackOS primitive. The agent bridge advertises
 `workspace.startSession`, `workspace.resolve`, `toolbox.describe`,
 `toolbox.call`, and local full-control `browser.*` tools. Use
 `operation.list` and `operation.describe` through the toolbox for purpose,
-prerequisites, return notes, examples, and schemas. Use `toolbox.describe` for
-exact hidden setup and step-granted tools before calling them.
+prerequisites, return notes, examples, and schemas. Compact `operation.describe`
+summarizes schemas and keeps complete example arguments or a raw recovery call.
+For exact inputs and current access use `toolbox.describe`. For step authority
+pass `run_id` alongside `arguments` in `toolbox.call`. The bridge supplies the
+controller token and checks current grants.
 
 The operation registry remains agent accessible through MCP, REST and CLI.
 `GET /api/v1/operations` and `GET /api/v1/operations/{operation_name}` retain
@@ -2116,7 +2147,9 @@ validates ref syntax and target policy, deduplicates the list, and seals it with
 the content into a durable ActionCall. It does not make per-recipient Telegram
 reachability calls before accepting the job. Each leased item resolves its peer
 and records Telegram's send result, including an inaccessible-peer failure.
-Poll `actionCall.get`, inspect `actionCall.items`, and use
+Poll `actionCall.get` at the indicated interval. For durable receipts pass each
+`actionCall.items` `next_cursor` back as `after_id`. The page count covers the
+returned items, while `job.item_count` covers the sealed job. Use
 `actionCall.pause/resume/cancel/retry` for lifecycle controls. Workflow calls require
 a `communication.sendBatch` grant naming the exact target.
 

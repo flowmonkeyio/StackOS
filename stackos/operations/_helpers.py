@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from stackos.mcp.contract import MCPInput
@@ -36,6 +37,13 @@ def operation_spec(
     response_policy: OperationResponsePolicy | None = None,
     browser_safe: bool = False,
 ) -> OperationSpec:
+    # Use the model's documented payload when the operation has no additional
+    # scenarios. Keep operation.describe and the advertised input in sync.
+    if not examples:
+        extra = input_model.model_config.get("json_schema_extra")
+        example = extra.get("example") if isinstance(extra, dict) else None
+        if isinstance(example, dict):
+            examples = (OperationExample(title=summary, arguments=deepcopy(example)),)
     return OperationSpec(
         name=name,
         summary=summary,

@@ -886,7 +886,8 @@ def operation_specs() -> list[OperationSpec]:
         ),
         _read_spec(
             name="tracker.changed",
-            summary="Read tracker changes after a known revision.",
+            summary="Read tracker changes. Pass next_cursor as since_rev until exhausted, "
+            "then retain current_rev.",
             input_model=TrackerChangedInput,
             output_model=TrackerChangedOut | TrackerNotificationChangesOut | dict[str, Any],
             handler=tracker_changed,

@@ -265,6 +265,47 @@ def _workflow_step_plan_json() -> dict:
     }
 
 
+@pytest.mark.parametrize("column", ["todo", "stopped"])
+def test_compact_task_views_keep_canonical_board_column(
+    mcp_client: MCPClient, seeded_project: dict, column: str
+) -> None:
+    from stackos.repositories.tracker import TrackerRepository
+    from tests.integration.test_repositories.test_tracker_board_membership import delivery
+
+    project_id = seeded_project["data"]["id"]
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        repo = TrackerRepository(session)
+        repo.create_task(
+            project_id=project_id,
+            key="sample",
+            title="Sample",
+            lane_key="implementation",
+            metadata_json=delivery("stopped") if column == "stopped" else None,
+        )
+        repo.create_ticket(project_id=project_id, task_key="sample", key="child", title="Child")
+    for operation, args in (
+        ("tracker.get", {"task_key": "sample", "include_graph": False}),
+        ("tracker.brief", {"ticket_key": "child"}),
+        ("tracker.search", {"query": "sample"}),
+    ):
+        scope = {"project_id": project_id, **args}
+        raw = mcp_client.call_tool_structured(operation, {**scope, "response_mode": "raw"})
+        compact = mcp_client.call_tool_structured(operation, scope)
+        raw = raw.get("data", raw)
+        compact = compact.get("data", compact)
+        original = raw["task"] if operation == "tracker.brief" else raw["tasks"][0]
+        task = compact["task"] if operation == "tracker.brief" else compact["tasks"][0]
+        assert task["board_column"] == original["board_column"] == column
+        assert task["lane_key"] == original["lane_key"] == "implementation"
+        if operation == "tracker.get":
+            stats = task["agent_stats"]
+            assert stats["coverage"]["usage_status"] == "empty"
+            assert "fields" not in stats["coverage"]
+            assert original["agent_stats"]["coverage"]["fields"]
+            assert stats["reported_usage"] == original["agent_stats"]["reported_usage"]
+            assert stats["launch_attempts"] == 0
+
+
 def test_tracker_mcp_metrics_match_task_ticket_and_project_scopes(
     mcp_client: MCPClient, seeded_project: dict
 ) -> None:
@@ -631,6 +672,22 @@ def test_tracker_mcp_vertical_slice(mcp_client: MCPClient, seeded_project: dict)
     )
     assert changed["data"]["changes"]
     assert "before_json" not in changed["data"]["changes"][0]
+    first = mcp_client.call_tool_structured(
+        "tracker.changed",
+        {"project_id": project_id, "since_rev": 0, "limit": 1},
+    )["data"]
+    assert first["next_cursor"] == first["changes"][0]["rev"] < first["current_rev"]
+    remaining = mcp_client.call_tool_structured(
+        "tracker.changed",
+        {
+            "project_id": project_id,
+            "since_rev": first["next_cursor"],
+            "limit": 200,
+            "response_mode": "raw",
+        },
+    )
+    assert remaining["changes"][0]["rev"] == changed["data"]["changes"][1]["rev"]
+    assert remaining["next_cursor"] is None
 
     searched = mcp_client.call_tool_structured(
         "tracker.search",
@@ -874,6 +931,16 @@ def test_tracker_brief_handoff_reflects_running_run_plan_step(
         {"project_id": project_id, "ticket_key": workflow_step_ticket_key},
     )
 
+    execution = mcp_client.call_tool_structured(
+        "tracker.execute",
+        {
+            "project_id": project_id,
+            "ticket_key": workflow_step_ticket_key,
+            "response_mode": "compact",
+        },
+    )
+    for field in ("workflow_handoff", "suggested_next_actions"):
+        assert execution["data"][field] == running_brief["data"][field]
     assert "runPlan.claimStep" in pending_brief["data"]["workflow_handoff"]["next_operations"]
     assert "runPlan.recordStep" in running_brief["data"]["workflow_handoff"]["next_operations"]
     assert "runPlan.claimStep" not in running_brief["data"]["workflow_handoff"]["next_operations"]
@@ -1122,18 +1189,16 @@ def test_tracker_mcp_create_get_update_accept_ticket_lists(
     ]
     assert imported["data"]["dependencies"][0]["depends_on_ticket_key"] == "mcp-ticket-list-schema"
 
-    preview = mcp_client.call_tool_structured(
-        "tracker.updateTicket",
-        {
-            "project_id": project_id,
-            "ticket_key": "mcp-ticket-list-ui",
-            "patch_json": {
-                "add_dependency_keys": ["mcp-ticket-list-docs"],
-                "remove_dependency_keys": ["mcp-ticket-list-schema"],
-            },
-            "dry_run": True,
-            "response_mode": "raw",
+    change = {
+        "ticket_key": "mcp-ticket-list-ui",
+        "patch_json": {
+            "add_dependency_keys": ["mcp-ticket-list-docs"],
+            "remove_dependency_keys": ["mcp-ticket-list-schema"],
         },
+    }
+    request = {"project_id": project_id, "dry_run": True}
+    preview = mcp_client.call_tool_structured(
+        "tracker.updateTicket", {**request, **change, "response_mode": "raw"}
     )
     assert preview["data"]["dry_run"] is True
     assert preview["data"]["valid"] is True
@@ -1141,6 +1206,28 @@ def test_tracker_mcp_create_get_update_accept_ticket_lists(
         "mcp-ticket-list-docs"
     ]
     assert preview["data"]["dependency_preview"]["removed_dependency_keys"] == [
+        "mcp-ticket-list-schema"
+    ]
+    expected = preview["data"]["dependency_preview"]
+    single = mcp_client.call_tool_structured("tracker.updateTicket", {**request, **change})["data"]
+    assert single["dependency_preview"] == expected
+    assert single["results"][0]["dependency_preview"] == expected
+    batch = mcp_client.call_tool_structured(
+        "tracker.updateTicket",
+        {
+            **request,
+            "updates_json": [
+                change,
+                {
+                    "ticket_key": "mcp-ticket-list-docs",
+                    "patch_json": {"add_dependency_keys": ["mcp-ticket-list-schema"]},
+                },
+            ],
+        },
+    )["data"]
+    assert batch["valid"] is True and batch["dry_run"] is True
+    assert batch["results"][0]["dependency_preview"] == expected
+    assert batch["results"][1]["dependency_preview"]["final_dependency_keys"] == [
         "mcp-ticket-list-schema"
     ]
 

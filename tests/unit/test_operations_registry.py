@@ -662,7 +662,13 @@ def test_operation_registry_filters_and_groups_operation_list() -> None:
 
     actions = registry.list_out(category="action")
     assert [item.category for item in actions.items] == ["actions"] * len(actions.items)
-    assert "action.list" in [item.name for item in actions.items]
+    assert {"action.list", "actionCall.get", "actionCall.items"} <= {
+        item.name for item in actions.items
+    }
+    auth = registry.list_out(category="auth", surface="mcp")
+    assert {"connection.list", "account.test", "toolProfile.resolve"} <= {
+        item.name for item in auth.items
+    }
     assert any(group.category == "actions" for group in actions.groups)
 
     queried = registry.list_out(query="workspace", mode="grouped")

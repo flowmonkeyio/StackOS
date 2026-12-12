@@ -41,8 +41,8 @@ The canonical workflow authoring guide is the StackOS operation
 `workflowTemplate.validate`. The guide first requires one explicit intent mode
 and returns the deterministic setup phases, agent materialization policy,
 prerequisite persistence policy, and completion evidence. Use its default
-compact response for mode selection and setup; request `response_mode=raw` once
-after selecting `author_project` or `publish_plugin`. Keep this page as a tested
+compact response for mode selection. For project setup, updates or authoring,
+request `response_mode=raw` once for the complete method and examples. Keep this page as a tested
 repo-local summary, not a competing authoring path.
 
 ## Complete Workflow Package

@@ -126,6 +126,19 @@ class CommunicationSendInput(MCPInput):
 
 
 class CommunicationSendBatchInput(CommunicationSendInput):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "project_id": 1,
+                "to": "subscribers",
+                "text": "An update is available.",
+                "recipients": ["telegram-user:123", "telegram-user:456"],
+                "intent_id": "update-42",
+                "dry_run": True,
+            }
+        },
+    )
+
     recipients: list[str] = Field(
         min_length=1,
         max_length=1000,

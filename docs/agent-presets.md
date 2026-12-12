@@ -95,11 +95,11 @@ domain agents, a new workflow template, or workflow execution. Repository-local
 StackOS preset overrides require an explicit checked-in override request.
 
 `recommended_tools` are StackOS operation references. Some hosts mount those
-operations as direct MCP tools, while the StackOS bridge may expose only
-`workspace.startSession`, `workspace.resolve`, `toolbox.describe`, and
-`toolbox.call`. Treat the operation refs as the intent-level tool list: call
-them directly only when the host exposes them, otherwise inspect the exact names
-with `toolbox.describe` and invoke them through `toolbox.call`.
+operations directly. The StackOS bridge exposes `workspace.startSession`,
+`workspace.resolve`, browser lifecycle tools, `toolbox.describe` and
+`toolbox.call`. Send other operations through `toolbox.call`. Batch missing
+input contracts by exact name in `toolbox.describe`. Preset recommendations
+confer no grants.
 
 Setup guidance must be scoped to the selected preset or workflow. Generic
 agent responses explain host adaptation, the toolbox boundary, tracker/run-plan

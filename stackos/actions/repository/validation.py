@@ -85,7 +85,8 @@ class ActionValidationMixin:
                 secret_ref=occurrence.secret_ref,
             )
         ]
-        issues.extend(self._validate_payload(manifest=manifest, payload=projected_payload))
+        payload_issues = self._validate_payload(manifest=manifest, payload=projected_payload)
+        issues.extend(payload_issues)
         issues.extend(runtime_context.issues)
         issues.extend(
             self._validate_provider_context(
@@ -117,8 +118,11 @@ class ActionValidationMixin:
                     credential_ref=runtime_context.credential_ref,
                     idempotency_key=idempotency_key,
                 )
-                issues.extend(connector.validate(request))
-                estimated_cost_cents = connector.estimate_cost_cents(request)
+                # Validators and estimators rely on the declared value types. Keep
+                # reporting independent setup issues and connector registration.
+                if not any(issue.code == "type_mismatch" for issue in payload_issues):
+                    issues.extend(connector.validate(request))
+                    estimated_cost_cents = connector.estimate_cost_cents(request)
             except NotFoundError:
                 issues.append(
                     ActionValidationIssue(

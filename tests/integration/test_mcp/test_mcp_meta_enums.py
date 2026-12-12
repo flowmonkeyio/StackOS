@@ -7,6 +7,8 @@ from .conftest import MCPClient
 
 def test_meta_enums_returns_core_payload(mcp_client: MCPClient) -> None:
     payload = mcp_client.call_tool_structured("meta.enums", {"response_mode": "raw"})
+    compact = mcp_client.call_tool_structured("meta.enums", {})
+    assert compact["data"] == payload
 
     assert {
         "runs_status",

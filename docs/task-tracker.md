@@ -2971,7 +2971,10 @@ a fresh traversal; there is no automatic infinite retry.
 Explicit compact pages retain every selected member. Legacy unpaged compact
 snapshots still summarize at most 12 tasks and 25 tickets and expose truncation.
 Compact usage retains authoritative totals, nullable/unknown coverage, review
-counts and actual execution identity. It omits historical `samples` and nested
+counts and actual execution identity. When coverage is explicitly empty with
+zero attempts and no live work or samples, repeated empty field breakdowns are
+omitted. Use `board_column` to distinguish Todo and Stopped even if their lane
+is identical. Compact usage omits historical `samples` and nested
 intervals, sets `samples_included=false`, and reports `available_sample_count`
 for the retained source series. `usage_detail` supplies an exact read. Compact
 search uses inventory fields instead of full goal/description/outcome bodies.
@@ -3005,6 +3008,8 @@ checks, compact history summaries, and suggested next actions. Use
 `response_mode="standard"` or `"verbose"` only when diagnostics need the full
 tracker rows with timestamps, metadata, definitions, and source payloads. Use
 `tracker.changed` when you know a previous revision and only need new context.
+For either projection pass each `next_cursor` as `since_rev`. Save `current_rev`
+only once the page has no continuation. Saving the head earlier skips revisions.
 
 Routine supervision starts with compact activity and `tracker.changed` from the
 last observed revision. Without a known revision, use a scoped current read to

@@ -4,6 +4,43 @@ from copy import deepcopy
 from stackos.agent_responses import compact_tracker_search, compact_tracker_snapshot
 
 
+def test_compact_empty_usage_drops_only_repeated_empty_field_coverage():
+    fields = {"total": {"measured_attempts": 0, "unavailable_attempts": 0, "status": "empty"}}
+    metrics = {
+        "launch_attempts": 0,
+        "samples": [],
+        "reported_usage": {"total": 0},
+        "coverage": {"usage_status": "empty", "classification_status": "empty", "fields": fields},
+    }
+    original = deepcopy(metrics)
+
+    def project(stats, **extra):
+        snapshot = {"tasks": [{"key": "owner", "agent_stats": stats, **extra}]}
+        return compact_tracker_snapshot(snapshot)["tasks"][0]["agent_stats"]
+
+    empty = project(metrics)
+    assert "fields" not in empty["coverage"]
+    assert empty["reported_usage"] == {"total": 0}
+    assert empty["available_sample_count"] == 0
+    assert metrics == original
+    for stats, extra in (
+        ({**metrics, "samples": [{"at": "now"}]}, {}),
+        ({**metrics, "last_execution": {"invocation_id": "last"}}, {}),
+        (metrics, {"active_execution": {"invocation_id": "live"}}),
+        (metrics, {"work_duration": {"live": [{"invocation_id": "live"}]}}),
+    ):
+        assert project(stats, **extra)["coverage"]["fields"] == fields
+    for status, total in (("complete", 0), ("unavailable", None)):
+        usage = {
+            "launch_attempts": 1,
+            "reported_usage": {"total": total},
+            "coverage": {"usage_status": status, "fields": {"total": {"status": status}}},
+        }
+        projected = project(usage)
+        assert projected["coverage"] == usage["coverage"]
+        assert projected["reported_usage"] == usage["reported_usage"]
+
+
 def test_compact_search_omits_nested_history_preserving_authoritative_usage():
     metrics = {
         "reported_usage": {"input": None, "output": 7, "total": None},

@@ -11,7 +11,7 @@ from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.mcp.permissions import active_run_plan_step
 from stackos.mcp.streaming import ProgressEmitter
-from stackos.repositories.base import NotFoundError, ValidationError
+from stackos.repositories.base import DEFAULT_PAGE_LIMIT, NotFoundError, ValidationError
 from stackos.workflows.run_plan_grants import parse_run_plan_mcp_tool_grants
 
 from .execution import _check_direct_action_policy, _ensure_action_contract_approval
@@ -32,12 +32,28 @@ async def action_call_items(
     project_id = _project_id(inp.project_id, ctx)
     repo = ActionRepository(ctx.session)
     job = _job_for_call(repo, project_id=project_id, action_call_id=inp.action_call_id)
-    items = repo.list_durable_action_items(project_id=project_id, job_id=job.id)
+    limit = inp.limit
+    if limit is None and (inp.after_id is not None or inp.response_mode in {None, "compact"}):
+        limit = DEFAULT_PAGE_LIMIT
+    items = repo.list_durable_action_items(
+        project_id=project_id,
+        job_id=job.id,
+        after_id=inp.after_id,
+        limit=limit + 1 if limit is not None else None,
+    )
+    next_cursor = None
+    if limit is not None and len(items) > limit:
+        items.pop()
+        next_cursor = items[-1].id
     return ActionCallDurableItemsOut(
         action_call_id=inp.action_call_id,
         job=job,
         items=items,
         count=len(items),
+        total_estimate=job.item_count,
+        next_cursor=next_cursor,
+        limit=limit,
+        after_id=inp.after_id,
     )
 
 

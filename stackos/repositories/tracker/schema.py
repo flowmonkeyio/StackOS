@@ -944,6 +944,7 @@ class TrackerHistoryOut(BaseModel):
 class TrackerChangedOut(BaseModel):
     since_rev: int | None
     current_rev: int
+    next_cursor: int | None = None
     changes: list[TrackerHistoryOut]
 
 

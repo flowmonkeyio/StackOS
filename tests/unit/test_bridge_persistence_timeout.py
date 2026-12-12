@@ -324,12 +324,17 @@ def test_internal_validation_failures_persist_and_clear_stale_grants(tmp_path):
     proxy.tokens_by_run[1] = "SECRET"
     with httpx.Client(transport=httpx.MockTransport(fail)) as client:
         error = proxy._validate_project(client, 14)
-        assert proxy._refresh_run_context(client, 1) is None
+        run_id, run_error = proxy._refresh_run_context(client, 1)
+        assert run_id is None
     receipts = [json.loads(line) for line in path.read_text().splitlines()]
     assert [receipt["phase"] for receipt in receipts] == ["project_validation", "run_context"]
     assert {receipt["attempt_id"] for receipt in receipts} == {proxy.attempt_id}
     assert all(receipt["persistence"]["status"] == "persisted" for receipt in receipts)
     assert error["diagnostic_id"] == receipts[0]["diagnostic_id"]
+    assert run_error["diagnostic_id"] == receipts[1]["diagnostic_id"]
+    assert run_error["persistence"] == receipts[1]["persistence"]
+    assert run_error["context_issue"] == "lookup_failed"
+    assert "SECRET" not in json.dumps(run_error)
     assert 1 not in proxy.allowed_by_run
     assert 1 not in proxy.tokens_by_run
     assert "SECRET" not in path.read_text()

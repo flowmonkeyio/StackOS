@@ -271,7 +271,10 @@ def operation_specs():
         ),
         operation_spec(
             name="workflowTemplate.describe",
-            summary="Describe one reusable workflow template without executing it.",
+            summary=(
+                "Preview one workflow. For setup or execution, request response_mode=raw "
+                "directly for the complete effective template."
+            ),
             input_model=WorkflowTemplateDescribeInput,
             output_model=LoadedWorkflowTemplate,
             handler=_template_describe,

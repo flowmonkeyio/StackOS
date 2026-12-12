@@ -104,25 +104,13 @@ def _operation_input_schema(spec: ToolSpec) -> dict[str, Any]:
     response_mode = properties.get("response_mode")
     if not isinstance(response_mode, dict):
         return schema
+    from stackos.operations.spec import apply_response_mode_schema
+
     allowed = policy.get("allowed_modes")
-    modes = _response_mode_schema_values(allowed if isinstance(allowed, list) else [])
-    if modes:
-        response_mode["enum"] = modes
     default_mode = policy.get("default_mode")
-    if isinstance(default_mode, str):
-        response_mode["default"] = default_mode
+    if isinstance(allowed, list) and isinstance(default_mode, str):
+        apply_response_mode_schema(response_mode, allowed, default_mode)
     return schema
-
-
-def _response_mode_schema_values(allowed_modes: list[Any]) -> list[str]:
-    values: list[str] = []
-    if "compact" in allowed_modes:
-        values.append("compact")
-    if "raw" in allowed_modes:
-        values.extend(["raw", "standard", "verbose"])
-    if "ack" in allowed_modes:
-        values.append("ack")
-    return values
 
 
 def _output_schema(model: Any) -> dict[str, Any]:

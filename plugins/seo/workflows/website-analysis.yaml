@@ -1,7 +1,7 @@
 schema_version: stackos.workflow-template.v1
 key: seo.website-analysis
 name: Website SEO Analysis
-version: 0.6.1
+version: 0.6.2
 description: Agency-style, evidence-led website mapping and SEO analysis that keeps one reviewed finding register, uses connected first-party and research tools when useful, and retains a public-site fallback.
 domain: seo
 owner:
@@ -278,7 +278,8 @@ action_contracts:
     action: utils.web.scrape
     capability: web-retrieval
     provider: firecrawl
-    risk_level: cost
+    risk_level: read
+    description: This read uses paid Firecrawl credits. Check the operator or project budget before scraping.
     auth_ref: firecrawl
     optional: true
   - key: gsc_sites

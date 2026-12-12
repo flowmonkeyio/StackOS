@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
+import jsonschema
 import yaml
+
+from stackos.mcp.bridge.catalog import _bridge_toolbox_specs
+from stackos.operations.registry import build_operation_registry
+from stackos.operations.responses import resolve_response_mode
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "stackos"
@@ -51,3 +57,36 @@ def test_plugin_exposes_only_root_stackos_skill() -> None:
     skill_dirs = sorted(path.name for path in (PLUGIN / "skills").iterdir() if path.is_dir())
 
     assert skill_dirs == ["stackos"]
+
+
+def test_plugin_skill_examples_match_bridge_and_operation_contracts() -> None:
+    skill = PLUGIN / "skills" / "stackos" / "SKILL.md"
+    text = skill.read_text()
+    examples = [json.loads(raw) for raw in re.findall(r"`(\{[^\n`]+\})`", text)]
+    schemas = {spec["name"]: spec["inputSchema"] for spec in _bridge_toolbox_specs()}
+    registry = build_operation_registry()
+
+    startup = next(item for item in examples if "global_session" in item)
+    registry.get("workspace.startSession").input_model.model_validate(startup)
+    selection = next(item for item in examples if "tool_names" in item)
+    jsonschema.validate(selection, schemas["toolbox.describe"])
+    assert len(set(selection["tool_names"])) > 1 and "include_schemas" not in selection
+    for name in selection["tool_names"]:
+        assert registry.get(name).surfaces.mcp.enabled
+
+    calls = {item["tool_name"]: item for item in examples if "tool_name" in item}
+    for name, call in calls.items():
+        jsonschema.validate(call, schemas["toolbox.call"])
+        spec = registry.get(name)
+        assert spec.surfaces.mcp.enabled
+        spec.input_model.model_validate(call["arguments"])
+        resolve_response_mode(spec, call["arguments"], surface="mcp")
+
+    assert calls["workflowTemplate.list"]["arguments"]["project_id"] == startup["project_id"]
+    assert calls["operation.list"]["arguments"]["mode"] == "grouped"
+    claim, read = calls["runPlan.claimStep"], calls["runPlan.getStep"]
+    assert claim["run_id"] > 0 and "run_token" not in claim["arguments"]
+    assert claim["arguments"]["response_mode"] == "compact"
+    assert "run_id" not in read and read["arguments"]["response_mode"] == "raw"
+    for key in ("run_plan_id", "step_id"):
+        assert read["arguments"][key] == claim["arguments"][key]

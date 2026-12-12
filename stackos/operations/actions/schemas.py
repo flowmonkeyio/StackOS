@@ -12,6 +12,7 @@ from stackos.actions.repository.durable import DurableActionItemOut, DurableActi
 from stackos.db.models import ActionCallStatus
 from stackos.mcp.contract import MCPInput
 from stackos.operations.spec import OperationResponsePolicy
+from stackos.repositories.base import MAX_PAGE_LIMIT
 
 ACTION_FILE_OUTPUT_RESPONSE_POLICY = OperationResponsePolicy(
     default_mode="compact",
@@ -275,16 +276,8 @@ class ActionRunInput(MCPInput):
         json_schema_extra={
             "example": {
                 "project_id": 1,
-                "action_ref": "communications.telegram.message.send",
-                "intent_summary": "User asked to send one Telegram test message.",
-                "confirm_direct": True,
-                "idempotency_key": "telegram-send-1",
-                "input_json": {
-                    "profile_ref": "communication-profile:support",
-                    "surface_ref": "telegram-chat:123",
-                    "content": {"kind": "text", "text": "Done."},
-                },
-                "context_ref": "ctx_provider_messaging",
+                "action_ref": "utils.sitemap.fetch",
+                "input_json": {"urls": ["https://example.com/sitemap.xml"]},
             }
         },
     )
@@ -388,7 +381,7 @@ class ActionCallGetOut(BaseModel):
     next_poll_after_ms: int | None = None
 
 
-class ActionCallItemsInput(MCPInput):
+class _ActionCallReferenceInput(MCPInput):
     model_config = ConfigDict(
         extra="forbid",
         json_schema_extra={"example": {"project_id": 1, "action_call_id": 42}},
@@ -398,7 +391,21 @@ class ActionCallItemsInput(MCPInput):
     action_call_id: int = Field(ge=1)
 
 
-class ActionCallControlInput(ActionCallItemsInput):
+class ActionCallItemsInput(_ActionCallReferenceInput):
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_PAGE_LIMIT,
+        description="Compact defaults to 50. Raw without limit or after_id returns all items.",
+    )
+    after_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Pass next_cursor from the previous page for this same action_call_id.",
+    )
+
+
+class ActionCallControlInput(_ActionCallReferenceInput):
     """Reference a durable ActionCall rather than an internal job identifier."""
 
 
@@ -448,7 +455,11 @@ class ActionCallDurableItemsOut(BaseModel):
     action_call_id: int
     job: DurableActionJobOut
     items: list[DurableActionItemOut]
-    count: int
+    count: int = Field(description="Number of items in this page.")
+    total_estimate: int = Field(description="Exact sealed item count for the entire job.")
+    next_cursor: int | None = None
+    limit: int | None = None
+    after_id: int | None = None
 
 
 class ActionRunOut(BaseModel):
@@ -462,6 +473,7 @@ class ActionRunOut(BaseModel):
     credential_ref: str | None = None
     cost_cents: int = 0
     dry_run: bool = False
+    replayed: bool = False
     compact: dict[str, Any] = Field(default_factory=dict)
     action_call: dict[str, Any] | None = None
     output_json: dict[str, Any] | None = None

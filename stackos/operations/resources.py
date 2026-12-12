@@ -78,8 +78,8 @@ def _run_step_prerequisites() -> tuple[str, ...]:
         "Requires a started run plan, a claimed running step, and an explicit "
         "mcp_tool_grants entry for this tool.",
         (
-            "Pass run_token through toolbox.call; the bridge injects it when the "
-            "run context is cached."
+            "Pass run_id beside arguments in toolbox.call. The bridge supplies run_token. "
+            "Direct daemon callers supply run_token from runPlan.start."
         ),
     )
 

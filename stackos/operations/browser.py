@@ -13,6 +13,7 @@ from stackos.browser.runtime import (
     safe_browser_key,
 )
 from stackos.config import get_settings
+from stackos.db.models import BrowserProfile, BrowserSession
 from stackos.mcp.context import MCPContext
 from stackos.mcp.contract import WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
@@ -60,11 +61,14 @@ def _native_session_args(
 
 async def _inspect_project_sessions(
     repo: BrowserRepository, ctx: MCPContext, project_id: int
-) -> dict[str, NativeSessionState]:
-    states = {}
+) -> list[tuple[BrowserSession, BrowserProfile, NativeSessionState]]:
+    # Keep the rows from this inventory. Reconciliation updates them in the same
+    # session. Sessions created during native inspection belong to the next list.
+    observed = []
+    runtime = get_browser_runtime()
     for item in repo.list_sessions(project_id=project_id).items:
         row, profile = repo.get_session(project_id=project_id, session_ref=item.session_ref)
-        states[row.session_ref] = await get_browser_runtime().inspect_session(
+        state = await runtime.inspect_session(
             **_native_session_args(
                 ctx=ctx,
                 project_id=project_id,
@@ -73,16 +77,19 @@ async def _inspect_project_sessions(
                 profile_key=profile.profile_key,
             )
         )
-    repo.reconcile_sessions(project_id=project_id, states=states)
-    return states
+        observed.append((row, profile, state))
+    repo.reconcile_sessions(
+        project_id=project_id, states={row.session_ref: state for row, _, state in observed}
+    )
+    return observed
 
 
 async def _browser_runtime_status(
     inp: BrowserRuntimeStatusInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> BrowserRuntimeStatusOut:
-    states = {}
+    observed = []
     if inp.project_id is not None:
-        states = await _inspect_project_sessions(
+        observed = await _inspect_project_sessions(
             BrowserRepository(ctx.session), ctx, inp.project_id
         )
     status = (
@@ -90,7 +97,7 @@ async def _browser_runtime_status(
         .status(data_dir=Path(_settings(ctx).data_dir))
         .to_dict(project_id=inp.project_id)
     )
-    status["live_session_refs"] = [ref for ref, state in states.items() if state.owned]
+    status["live_session_refs"] = [state.session_ref for _, _, state in observed if state.owned]
     return BrowserRuntimeStatusOut.model_validate(status)
 
 
@@ -192,17 +199,10 @@ async def _browser_session_list(
     inp: BrowserSessionListInput, ctx: MCPContext, _emit: ProgressEmitter
 ) -> Page[BrowserSessionOut]:
     repo = BrowserRepository(ctx.session)
-    states = await _inspect_project_sessions(repo, ctx, inp.project_id)
-    page = repo.list_sessions(project_id=inp.project_id)
+    observed = await _inspect_project_sessions(repo, ctx, inp.project_id)
     return Page(
-        items=[
-            repo.session_out(
-                *repo.get_session(project_id=inp.project_id, session_ref=item.session_ref),
-                state=states[item.session_ref],
-            )
-            for item in page.items
-        ],
-        total_estimate=page.total_estimate,
+        items=[repo.session_out(row, profile, state=state) for row, profile, state in observed],
+        total_estimate=len(observed),
     )
 
 
@@ -236,7 +236,8 @@ def operation_specs():
     definitions = (
         (
             "browser.runtime.status",
-            "Inspect installed gstack runtime readiness.",
+            "Diagnose gstack installation or startup failures. Skip this check for routine "
+            "session discovery.",
             BrowserRuntimeStatusInput,
             BrowserRuntimeStatusOut,
             _browser_runtime_status,
@@ -244,7 +245,8 @@ def operation_specs():
         ),
         (
             "browser.profile.create",
-            "Create or update a persistent browser profile.",
+            "Create or update a persistent profile by profile_key. Session start can create "
+            "a profile directly.",
             BrowserProfileCreateInput,
             WriteEnvelope[BrowserProfileOut],
             _browser_profile_create,
@@ -252,7 +254,8 @@ def operation_specs():
         ),
         (
             "browser.profile.list",
-            "List project browser profiles.",
+            "Find a saved project profile when its profile_ref or key is unknown. "
+            "Use browser.session.list to find running sessions.",
             BrowserProfileListInput,
             Page[BrowserProfileOut],
             _browser_profile_list,
@@ -260,7 +263,8 @@ def operation_specs():
         ),
         (
             "browser.session.start",
-            "Create or reuse a visible native gstack session.",
+            "Start or reuse a healthy visible gstack session by profile and session_key. "
+            "Keep its stable session_ref and cli_argv.",
             BrowserSessionStartInput,
             WriteEnvelope[BrowserSessionOut],
             _browser_session_start,
@@ -268,7 +272,8 @@ def operation_specs():
         ),
         (
             "browser.session.list",
-            "Discover project sessions from owned native state.",
+            "Find a session_ref and check project session health. Reuse a healthy session. "
+            "Follow repair hints for a busy profile.",
             BrowserSessionListInput,
             Page[BrowserSessionOut],
             _browser_session_list,
@@ -276,7 +281,7 @@ def operation_specs():
         ),
         (
             "browser.session.status",
-            "Inspect a session and obtain its native CLI context.",
+            "Check a known session_ref and get its native CLI context without listing sessions.",
             BrowserSessionRefInput,
             BrowserSessionOut,
             _browser_session_status,
@@ -284,7 +289,8 @@ def operation_specs():
         ),
         (
             "browser.session.stop",
-            "Stop a session and wait for native process retirement.",
+            "Stop a specific session_ref when reuse is no longer needed. "
+            "Waits for native process retirement.",
             BrowserSessionRefInput,
             WriteEnvelope[BrowserSessionOut],
             _browser_session_stop,

@@ -160,9 +160,9 @@ Project-local main-agent mappings:
   capabilities, idempotency, and audit. `communicationTarget.resolve` is a
   read-only planning/debug helper and provider actions through `action.run` are
   lower-level escape hatches for explicitly provider-specific work.
-  Direct sends support simple non-workflow requests. Workflow sends should pass
-  the run token and require an active step grant for `communication.send` with
-  explicit target refs.
+  Direct sends support simple non-workflow requests. Workflow sends require
+  an active step grant for `communication.send` with explicit target refs.
+  Pass `run_id` beside `arguments` in `toolbox.call`. The bridge supplies the token.
   Unsupported rich features or delivery options reject with model-readable
   repair context and no side effect; StackOS must not silently degrade buttons,
   attachments, privacy, threading, or notification semantics.
@@ -234,12 +234,13 @@ Project-local main-agent mappings:
   action authority.
 - The agent-facing MCP bridge exposes only `workspace.startSession`,
   `workspace.resolve`, browser lifecycle tools, `toolbox.describe`, and
-  `toolbox.call` directly. Project
-  setup, workflows, run plans, tracker, auth, resources, communications, and
-  actions are called through the scoped toolbox. Use `toolbox.describe` with
-  exact `tool_names`; do not request broad schemas. If operation names are not
-  clear, call `operation.list` through `toolbox.call` with `mode="grouped"` and
-  `response_mode="compact"`, then describe only the exact operations needed.
+  `toolbox.call` directly. Use the scoped toolbox for other operations. Reuse
+  the current session and schemas. For unknown names use `operation.list`
+  through `toolbox.call` with `mode="grouped"` and `response_mode="compact"`.
+  Batch missing contracts as exact `tool_names` in `toolbox.describe`. Reserve
+  `include_schemas=true` for refreshed diagnostics. For run grants pass outer
+  `run_id`, including browser operations granted to the step via `toolbox.call`.
+  Keep the operation's target IDs inside `arguments`.
 - Project workflow setup follows `workflowTemplate.authoringGuide`, not tracker
   prose. Select its intent mode before mutation: setup does not authorize a new
   template, plugin change or execution. Follow its canonical three-phase
