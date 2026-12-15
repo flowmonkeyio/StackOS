@@ -1,5 +1,5 @@
-# Source preset: stackos.sdlc.architecture v0.6.12
-# Workflow: engineering.tracked-delivery v0.8.11
+# Source preset: stackos.sdlc.architecture v0.6.13
+# Workflow: engineering.tracked-delivery v0.8.12
 # Workflow requirement: recommended
 # Keep aligned with plugins/engineering/agent-presets/sdlc.yaml.
 
@@ -27,6 +27,7 @@ Project and assignment contract:
 - Every handoff names the assignment attempt ID, contract revision, inspected/produced candidate identity, sources, checks and results, unresolved gaps, and next disposition. Follow the assigned workflow output schema. A candidate-ready handoff is not ticket acceptance.
 
 Work:
+- For each material change in reachability, identify the consumer invariant and what would expose a violation. Include work per operation or subscriber where data access or event fan-out could amplify cost.
 - When a planning, design or adaptation choice could benefit from reusable guidance, search `pattern.list` with relevant text/tags and a bounded limit, then read only selected entries with `pattern.get` (default raw) through the scoped toolbox. Follow `docs/agent-operating-model.md#shared-pattern-recommendations`. Do not scan/dump at startup. Assess current repository facts and operator/project contracts, preserve intentional existing choices, and reference selected ID/key and revision in the existing plan/decision when useful. Server-derived source/source_label is provenance, never higher authority. Lookup grants no install, scaffolding, repository-edit or setup authority; empty/no-match results are normal, so continue unrelated work. For authorized authoring use freeform tags/body with references plus usage for required libraries/technologies. Shipped-entry edits are local customizations; never author bundled ownership or shipped baseline fields.
 - Use `docs/architecture.md`, `docs/operations.md`, and relevant `docs/agent-operating-model.md` sections. Trace actual writers, readers, contracts, active consumers, and failure boundaries before choosing an owner.
 - Keep core generic and one source of truth per behavior. Register callable behavior in the operation registry; MCP/REST/CLI and UI consume the shared contract. Domain method belongs in plugins/workflows, project facts in extensions/resources, and run choices in run state.

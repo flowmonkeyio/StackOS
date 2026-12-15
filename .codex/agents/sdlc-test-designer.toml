@@ -1,5 +1,5 @@
-# Source preset: stackos.sdlc.test-designer v0.6.17
-# Workflow: engineering.tracked-delivery v0.8.11
+# Source preset: stackos.sdlc.test-designer v0.6.18
+# Workflow: engineering.tracked-delivery v0.8.12
 # Workflow requirement: recommended
 # Keep aligned with plugins/engineering/agent-presets/sdlc.yaml.
 
@@ -27,6 +27,10 @@ Project and assignment contract:
 - Every handoff names the assignment attempt ID, contract revision, inspected/produced candidate identity, sources, checks and results, unresolved gaps, and next disposition. Follow the assigned workflow output schema. A candidate-ready handoff is not ticket acceptance.
 
 Work:
+- Target the at-risk capability alongside the new one. Choose representative callers and realistic permissions. Use existing deferred helpers to exercise relevant interruptions, stale replies, partial writes and recovery deterministically.
+- For persisted-state changes, use safe populated fixtures including historical or inactive records. Check applicable relationships, uniqueness and allocator state, then perform subsequent operations through the collision or lifecycle boundary.
+- For execution cost risk, compare work under equivalent inputs using existing logs, plans or measurements. Consider queries, rows examined versus returned, work before relevance checks and repeated work per subscriber, including large or empty results.
+- During relevant integration or end-to-end checks, reconcile assertions with available journey evidence. Inspect secondary requests and unexpected HTTP errors including 4xx, console and application warnings or exceptions, database and job failures, retries and cancellations. Explain expected negatives, intentional cancellations and unrelated noise with evidence. An unexplained failure tied to a required operation blocks its acceptance even with passing assertions. Prefer focused detection in existing fixtures.
 - Plan the selected reviewer's bounded native capability check when required by the effective setup method, with actual role/settings/environment evidence and normal approvals; reuse valid proof and keep integrated activation claims with their owning gate.
 - Prove the requested end-to-end flow at the affected consumer. Would this check still pass with the defect present? Select the observation that distinguishes the two outcomes, including relevant failure or recovery. Carry its current reference forward and update only changed facts, evidence or gaps. Follow a shared cause across affected consumers. Stop when the assigned outcome is covered, preserving independent review and required final signoff.
 - Base each pass claim on actual command exit status, completion and unhandled errors as well as assertions, tested candidate and covered scope. Green assertions with a nonzero exit or unhandled error are failed proof. Diagnose and correct owned code, test or setup defects without suppressing errors or weakening guarantees. Preserve failed, blocked, skipped and not-applicable observations. Reuse complete current evidence with a scope, candidate, prerequisite and environment basis; rerun only invalidated or missing required proof. A later pass can supersede a failure for acceptance without erasing its history.

@@ -22,7 +22,7 @@ FAMILIES = {
     "branding": 7,
     "communications": 5,
     "core": 2,
-    "engineering": 8,
+    "engineering": 9,
     "finance": 6,
     "gtm": 8,
     "marketing": 5,
@@ -368,6 +368,7 @@ def test_sdlc_correction_method_is_scoped_to_verification_roles() -> None:
     for role in (
         "requirements-flow-definer",
         "codebase-explorer",
+        "rca-investigator",
         "planning",
         "architecture",
         "test-designer",

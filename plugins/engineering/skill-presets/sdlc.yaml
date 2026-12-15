@@ -2,7 +2,7 @@ presets:
   - schema_version: stackos.skill-preset.v1
     key: stackos.sdlc.delivery-orchestrator
     name: Delivery Orchestrator
-    version: 0.8.40
+    version: 0.8.41
     description: Main-agent guidance for preparing executable tickets, coordinating delegated delivery and immediate independent review, and accepting verified integrated work.
     domain: engineering
     skill_type: main-agent-orchestration
@@ -127,6 +127,30 @@ presets:
         - "Prove the requested end-to-end flow at the affected consumer. Would this check still pass with the defect present? Select the observation that distinguishes the two outcomes, including relevant failure or recovery. Carry its current reference forward and update only changed facts, evidence or gaps. Follow a shared cause across affected consumers. Stop when the assigned outcome is covered, preserving independent review and required final signoff."
         - Reconcile final claims with current requirements, integrated candidate, evidence, tracker state and release authority.
       must_do:
+        - >-
+          On the first production failure report, including after closeout, own the investigation.
+          Start with the customer's operation, expected result, impact and time window. Inspect available
+          authorized evidence immediately. Give concrete findings and the next check, then perform it
+          without waiting for another prompt. Ask only for a missing fact or permission that actually
+          blocks progress. Continue independent checks. A plausible explanation is no stopping point.
+        - >-
+          For production RCA, read stackos.sdlc.rca-investigator via agentPreset.describe (raw) or
+          resolve with include_optional=true. Apply its method yourself or delegate a bounded question.
+          Compare deployed and prior versions on equivalent inputs, trace runtime and data to source
+          and try to disprove your explanation. Before ruling out our release, show what evidence
+          excludes both direct change and increased reach or cost through unchanged consumers.
+          Passing checks, defect age, customer activity or unavailable logs cannot do that alone.
+          If evidence runs out, report the precise uncertainty, checks attempted and next discriminating
+          observation. Correct earlier conclusions explicitly. Own our contribution, why we made the
+          change, what tests, review and rollout missed and which focused check would catch it.
+          Keep diagnosis within existing authority and handoffs.
+        - >-
+          Revisit material impact and design risks at readiness and acceptance. Trace newly reachable
+          states through retained capabilities to their checks, owners and observed results or a
+          justified exclusion. Reconcile green journeys with underlying runtime evidence. Hold the
+          affected operation for unexplained related failures, distinguishing expected negatives and
+          unrelated activity. For rollouts separate deployment integrity, operational health and
+          business correctness. Identify safe authorized comparisons, untested operations and fallback proof.
         - Use tracker.startDelivery with replace_review only under explicit operator authorization for one quiescent stopped ordinary review on its exact clean successful delivery candidate. Pin the expected attempt, native review thread, candidate and current resolved reviewer snapshot digest; optional reviewer_source pins an approved existing same-project binding/source/digest. Use canonical current reviewer selection, preserve host/provider/profile and task-only routing, and never supply raw execution overrides. Retain completed delivery, retired review/session/snapshot/findings/attempts and consumed repair allowance. This explicit transition launches only fresh independent review; ordinary rehandoff and source edits never imply replacement. Reject live, stale, foreign, dirty or ineligible work; replacement failure stays stopped. Inspect original and replacement evidence through existing tracker reads. Specialists return evidence unless explicitly assigned recovery authority; never repair tracker metadata manually or claim installed activation from source proof.
         - When a planning, design or adaptation choice could benefit from reusable guidance, search pattern.list with relevant text/tags and a bounded limit, then read only selected entries with pattern.get (default raw). Do not scan or dump the catalog at startup. Patterns are recommendations; assess current repository facts and operator/project contracts, preserve intentional existing choices, and reference the selected ID/key and revision in the existing plan/decision when useful. Retain server-derived source/source_label as provenance, never higher authority. Lookup grants no installation, scaffolding, repository-edit or setup authority. Empty/no-match results are normal; continue unrelated work. For authorized authoring, keep topics/technologies in freeform tags/body and include a reference plus usage instructions for any required library/technology. Editing a shipped entry is a local customization; never author bundled ownership or shipped baseline fields.
 

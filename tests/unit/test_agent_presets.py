@@ -49,6 +49,10 @@ LOCAL_CODEX_AGENT_PRESETS = {
         "agents/sdlc-delivery-reviewer.toml",
         "stackos.sdlc.delivery-reviewer",
     ),
+    "sdlc_rca_investigator": (
+        "agents/sdlc-rca-investigator.toml",
+        "stackos.sdlc.rca-investigator",
+    ),
 }
 
 LOCAL_CODEX_BRANDING_AGENT_PRESETS = {
@@ -581,9 +585,10 @@ def test_agent_preset_loader_lists_bundled_roles() -> None:
     listing = AgentPresetLoader().list_presets()
     keys = {item.key for item in listing.presets}
 
-    assert len(keys) == 52
+    assert len(keys) == 53
     assert "stackos.sdlc.requirements-flow-definer" in keys
     assert "stackos.sdlc.codebase-explorer" in keys
+    assert "stackos.sdlc.rca-investigator" in keys
     assert "stackos.sdlc.planning" in keys
     assert "marketing.campaign.brief-analyst" in keys
     assert "marketing.campaign.creative-director" in keys
@@ -659,7 +664,7 @@ def test_bundled_agent_presets_explicitly_classify_role_execution_style() -> Non
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         bundles.extend(loaded.get("presets", []))
 
-    assert len(bundles) == 52
+    assert len(bundles) == 53
     assert all(item.get("role_class") in {"reasoning", "mechanical", "review"} for item in bundles)
     role_classes = {item["role_class"] for item in bundles}
     assert role_classes == {"reasoning", "mechanical", "review"}
@@ -854,7 +859,7 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
     delivery = loader.describe_preset(key="stackos.sdlc.delivery").preset
     reviewer = loader.describe_preset(key="stackos.sdlc.delivery-reviewer").preset
 
-    assert architecture.version == "0.6.12"
+    assert architecture.version == "0.6.13"
     architecture_text = " ".join(
         [
             *architecture.prompt_contract.responsibilities,
@@ -923,13 +928,14 @@ def test_sdlc_presets_require_project_patterns_and_one_brain_ownership() -> None
 def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -> None:
     loader = AgentPresetLoader()
     expected_versions = {
-        "requirements-flow-definer": "0.6.11",
-        "codebase-explorer": "0.6.11",
-        "planning": "0.7.33",
-        "architecture": "0.6.12",
-        "test-designer": "0.6.17",
-        "delivery": "0.7.32",
-        "delivery-reviewer": "0.6.34",
+        "requirements-flow-definer": "0.6.12",
+        "codebase-explorer": "0.6.12",
+        "planning": "0.7.34",
+        "architecture": "0.6.13",
+        "test-designer": "0.6.18",
+        "delivery": "0.7.33",
+        "delivery-reviewer": "0.6.35",
+        "rca-investigator": "0.1.0",
     }
     presets = {
         key: loader.describe_preset(key=f"stackos.sdlc.{key}").preset for key in expected_versions
@@ -1085,7 +1091,7 @@ def test_sdlc_delegation_contracts_cover_handoffs_and_independent_acceptance() -
     assert "antigravity and hermes" not in reviewer
     assert "no enforced read-only guarantee" in reviewer
     # A release assignment alone never grants workflow lifecycle writes.
-    assert loader.describe_preset(key="stackos.sdlc.release-ops").preset.version == "0.2.5"
+    assert loader.describe_preset(key="stackos.sdlc.release-ops").preset.version == "0.2.6"
     release = loader.describe_preset(key="stackos.sdlc.release-ops").preset
     release_policy = release.project_adaptation.required_agent_action
     assert "Route reopening closed work to its lifecycle owner" in release_policy
@@ -1240,6 +1246,7 @@ def test_sdlc_source_and_local_final_proof_contracts_stay_aligned() -> None:
     prefixes = {
         "requirements-flow-definer": ("Reconcile current scope and amendments",),
         "codebase-explorer": ("Compare carried requirement/design assumptions",),
+        "rca-investigator": ("Try to disprove", "Report concrete findings"),
         "architecture": ("Reconcile the selected design",),
         "planning": ("Assemble the current requirements,", "For each required cross-task input,"),
         "delivery": (

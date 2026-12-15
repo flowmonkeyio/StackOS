@@ -192,6 +192,9 @@ def test_all_engineering_roles_fit_one_full_resolution(
     record_testsuite_property("engineering_opt_in_wire_bytes", read.last_bytes)
     assert full == read(PRESETS, {**args, "include_contracts": True, "response_mode": "raw"})
     assert len(full["project_adaptations"]) == 2
+    (investigator,) = full["optional_agents"]
+    assert investigator["preset"]["summary"]["key"] == "stackos.sdlc.rca-investigator"
+    assert investigator["applies_to_steps"] == ["discover-impact"]
     _assert_contract_equality(raw, full)
 
 

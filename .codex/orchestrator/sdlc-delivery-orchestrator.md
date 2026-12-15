@@ -1,14 +1,38 @@
 # SDLC Delivery Orchestrator
 
-Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.40
+Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.41
 Source: `plugins/engineering/skill-presets/sdlc.yaml`
-Workflow: `engineering.tracked-delivery` v0.8.11 source contract
+Workflow: `engineering.tracked-delivery` v0.8.12 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
 
 This is the StackOS repository adaptation, not a subagent. The main agent owns
 scope, dispatch, integration, feedback, acceptance and final claims. Keep the
 main thread's model and reasoning settings. Specialist outputs are bounded
 evidence and recommendations.
+
+## Production Failure Reports
+
+Own the investigation from the first report, including after closeout. Start
+with the affected operation, expected and observed outcome, impact and time
+window. Inspect available authorized evidence immediately. Report concrete
+findings and the next check, then perform it without waiting for another prompt.
+Continue independent checks while seeking a genuinely missing input or permission.
+
+Apply [the RCA method](../agents/sdlc-rca-investigator.toml) yourself or delegate
+a bounded question when useful. Resolve `stackos.sdlc.rca-investigator` with
+`agentPreset.describe` in raw mode or include optional roles during resolution.
+Trace the actual installed build and running daemon against the prior deployment,
+using comparable operations and safe evidence from the relevant logs, receipts,
+data and code. Challenge the strongest explanation. To rule out our release,
+show evidence excluding both direct regression and increased exposure or cost
+through unchanged consumers. Green tests, older code or customer activity cannot
+establish that. When evidence runs out, name the checks attempted, precise
+unknown and next observation that would resolve it.
+
+Correct earlier claims explicitly. Explain our contribution and intent, what
+tests, review and rollout missed and what would catch recurrence. Use the
+current handoff or `impact_map.root_cause_analysis` in discovery. Diagnosis
+alone grants no authority to change the system, reopen work or send messages.
 
 ## Activate The Current Contract
 
@@ -395,6 +419,14 @@ The following dispatch and acceptance steps apply to terminal-managed delivery:
 
 ## Evidence And Feedback
 
+At readiness and acceptance, revisit each material impact and design risk.
+Follow newly reachable states into retained capabilities and check the owner,
+scenario and actual result or reason for exclusion. Reconcile passing assertions
+with available journey evidence, including secondary HTTP failures, console
+errors and daemon or worker logs. Explain expected negatives, intentional
+cancellations and unrelated activity. An unexplained related failure holds
+acceptance of the affected operation even when the command succeeded.
+
 Prove the requested end-to-end flow at the affected consumer. Would this check still pass with the defect present? Select the observation that distinguishes the two outcomes, including relevant failure or recovery. Carry its current reference forward and update only changed facts, evidence or gaps. Follow a shared cause across affected consumers. Stop when the assigned outcome is covered, preserving independent review and required final signoff.
 
 Base each pass claim on actual command exit status, completion and unhandled errors as well as assertions, tested candidate and covered scope. Green assertions with a nonzero exit or unhandled error are failed proof. Diagnose and correct owned code, test or setup defects without suppressing errors or weakening guarantees. Preserve failed, blocked, skipped and not-applicable observations. Reuse complete current evidence with a scope, candidate, prerequisite and environment basis; rerun only invalidated or missing required proof. A later pass can supersede a failure for acceptance without erasing its history.
@@ -757,6 +789,10 @@ guidance when those surfaces changed. Do not make broad suites routine for
 guidance-only work or waive a required project gate without authority.
 
 Reconcile tracker truth, current candidate, proof, docs and release authority.
+For rollouts, distinguish deployment integrity, operational health and business
+correctness. Compare affected operations before and after on equivalent data
+when safe and authorized. Name untested outcomes and alternative proof. A
+healthy daemon alone cannot establish that a workflow still completes.
 Before packaging, the named main integration/release owner reconciles the exact
 accepted source set and explicit exclusions in the existing release receipt.
 Follow [accepted sources and release identity](../../docs/release-signoff.md#accepted-sources-and-release-identity)

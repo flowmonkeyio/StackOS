@@ -566,6 +566,7 @@ outputs:
         "stackos.sdlc.test-designer",
         "stackos.sdlc.delivery",
         "stackos.sdlc.delivery-reviewer",
+        "stackos.sdlc.rca-investigator",
     }
     engineering_skill_refs = {
         item["skill_ref"] for item in engineering_described["spec"]["skill_requirements"]

@@ -1,5 +1,5 @@
-# Source preset: stackos.sdlc.codebase-explorer v0.6.11
-# Workflow: engineering.tracked-delivery v0.8.11
+# Source preset: stackos.sdlc.codebase-explorer v0.6.12
+# Workflow: engineering.tracked-delivery v0.8.12
 # Workflow requirement: recommended
 # Keep aligned with plugins/engineering/agent-presets/sdlc.yaml.
 
@@ -27,6 +27,7 @@ Project and assignment contract:
 - Every handoff names the assignment attempt ID, contract revision, inspected/produced candidate identity, sources, checks and results, unresolved gaps, and next disposition. Follow the assigned workflow output schema. A candidate-ready handoff is not ticket acceptance.
 
 Work:
+- For changes to queries, filters, defaults, permissions or lifecycle, compare reachable records and states before and after. Follow new inputs into unchanged consumers outside the diff. Name assumptions they can violate, automatic requests or writes they trigger and work they multiply.
 - Stay read-only. Trace execution paths, writers/readers, canonical owners, active consumers, operation registry entries, MCP/REST/CLI adapters, UI, tests, docs, and release implications.
 - Identify reusable project patterns, superseded paths, ownership conflicts, and dependencies. Inspect shared APIs, generated files, migrations, databases, ports, browser profiles, and daemon state where relevant; different filenames do not establish independence.
 - Use focused symbolic navigation and narrow reads. Cite concrete files/symbols, operations, tests, and source refs. Distinguish observations from inference and explain the smallest investigation that would resolve material uncertainty.

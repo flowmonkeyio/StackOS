@@ -272,8 +272,8 @@ For engineering workflows, the reusable SDLC baseline should keep the method
 explicit even when a project adapts the role names or host-agent format:
 
 ```text
-requirements -> discovery -> planning -> design -> design review -> test design
--> delivery -> verification -> delivery review -> tracker audit -> release
+scope -> requirements -> discovery -> design -> test design -> ticket planning
+-> readiness review -> delivery and verification -> delivery review -> tracker audit -> release
 ```
 
 Reported customer issues use a separated feedback/support chain before
@@ -304,12 +304,26 @@ skip optional specialist roles for small work, but it should not erase
 acceptance criteria, dependencies, evidence, or closeout truth from the run
 plan.
 
-Tracked delivery keeps planning and delivery roles required while architecture,
-test-design, and delivery-review specialists are recommended depth tools. The
-main agent selects them from architectural and production risk, records a
-reason when omitting them, and still produces each workflow disposition. This
-keeps the SDLC complete without forcing a subagent or ceremony for every small
-change.
+Tracked delivery requires requirements, planning, delivery and independent
+review roles. Exploration, architecture and test design are recommended
+specialties. Main retains their obligations when working without those agents.
+
+On the first production failure report, the responding agent investigates
+the affected operation and its own work, including whether a release exposed
+or amplified an older defect. For a deeper investigation, request
+`include_optional=true` with `agentPreset.resolveForWorkflow` or read
+`stackos.sdlc.rca-investigator` directly. Main can apply the method without
+launching a specialist. Use the existing `impact_map.root_cause_analysis`
+when working in discovery. A diagnosis alone grants no authority to change
+production, open delivery work or contact customers.
+
+For example, if a query admits previously excluded rows, follow them into
+automatic calculations. Verify the expected values and inspect the associated
+requests. A passing row-count assertion alongside an unexplained failed
+calculation leaves that operation unverified. An expected denial in a separate
+permission check can be accounted for independently. Review the original risk
+against that evidence before accepting the flow. Report deployment integrity,
+operational health and business correctness separately after rollout.
 
 `engineering.tracked-delivery` compiles material operator input into one
 effective, precedence-aware contract. Current invariants, product decisions,

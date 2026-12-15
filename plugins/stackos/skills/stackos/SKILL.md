@@ -231,6 +231,14 @@ enforced.
 
 ### Support and engineering
 
+On the first report of a production failure, start tracing the reported
+operation through available authorized evidence, including your own changes.
+Follow the incident guidance in `stackos.sdlc.delivery-orchestrator` even for
+a follow-up after delivery. A prior defect or passing tests cannot rule out
+release contribution. Continue without waiting for another prompt. For deeper
+investigation resolve `stackos.sdlc.rca-investigator` with
+`agentPreset.describe` in raw mode. Diagnosis grants no fix or send authority.
+
 Use `communications.customer-feedback-intake` for one route-approved canonical
 Slack thread with media and refs preserved. `support.issue-investigation`
 reads the full thread, asks bounded clarifications and posts an evidence-backed

@@ -271,6 +271,7 @@ def test_agent_preset_tools_are_callable(mcp_client: MCPClient) -> None:
     assert resolved["skill_requirements"][0]["skill_ref"] == "stackos:stackos"
     assert "Workflow templates are inert" in " ".join(resolved["setup_guidance"])
     assert engineering_resolved["workflow"]["key"] == "engineering.tracked-delivery"
+    assert engineering_resolved["optional_agents"] == []
     required_agent_keys = {
         agent["preset"]["summary"]["key"] for agent in engineering_resolved["required_agents"]
     }
@@ -364,13 +365,13 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         raw_recommended["stackos.sdlc.test-designer"]["preset"]["summary"]["version"]
         == compact_recommended["stackos.sdlc.test-designer"]["preset"]["version"]
-        == "0.6.17"
+        == "0.6.18"
     )
     expected_versions = {
-        "stackos.sdlc.requirements-flow-definer": "0.6.11",
-        "stackos.sdlc.planning": "0.7.33",
-        "stackos.sdlc.delivery": "0.7.32",
-        "stackos.sdlc.delivery-reviewer": "0.6.34",
+        "stackos.sdlc.requirements-flow-definer": "0.6.12",
+        "stackos.sdlc.planning": "0.7.34",
+        "stackos.sdlc.delivery": "0.7.33",
+        "stackos.sdlc.delivery-reviewer": "0.6.35",
     }
     assert set(actual) == set(expected) == set(expected_versions)
     for key, item in actual.items():
@@ -484,7 +485,7 @@ def test_engineering_compact_resolution_routes_to_current_delegation_contracts(
     assert (
         compact_skill["key"] == full_skill["summary"]["key"] == "stackos.sdlc.delivery-orchestrator"
     )
-    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.40"
+    assert compact_skill["version"] == full_skill["summary"]["version"] == "0.8.41"
     full_instructions = full_skill["preset"]["operating_contract"]["must_do"]
     # Skill lists are bounded navigation; raw retains the full contract.
     assert len(compact_skill["must_do"]) == 25

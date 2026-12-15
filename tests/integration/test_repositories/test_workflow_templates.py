@@ -455,6 +455,7 @@ def test_builtin_templates_can_be_listed_and_described(session: Session) -> None
         "stackos.sdlc.test-designer",
         "stackos.sdlc.delivery",
         "stackos.sdlc.delivery-reviewer",
+        "stackos.sdlc.rca-investigator",
     }
     engineering_skill_refs = {
         item.skill_ref for item in engineering_described.spec.skill_requirements
@@ -587,6 +588,7 @@ def test_builtin_templates_can_be_listed_and_described(session: Session) -> None
         "test-designer",
         "delivery",
         "delivery-reviewer",
+        "rca-investigator",
     ]
     assert [item.key for item in gtm_listing.templates] == [
         "gtm.account-research",
@@ -674,7 +676,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
         "audit-tracker",
         "release-closeout",
     ]
-    assert spec.version == "0.8.11"
+    assert spec.version == "0.8.12"
     assert [step.id for step in spec.steps] == expected_order
     assert spec.metadata_json["step_ids"] == expected_order
     assert spec.skill_preset_requirements[0].applies_to_steps == expected_order
@@ -726,7 +728,7 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     validation = validate_run_plan_obj(plan.model_dump(mode="json"))
     assert validation.valid, validation.errors
     assert validation.warnings == []
-    assert plan.template_version == "0.8.11"
+    assert plan.template_version == "0.8.12"
     assert [step.id for step in plan.steps] == expected_order
     assert {step.id: step.depends_on for step in plan.steps} == expected_dependencies
     derived_verify = next(step for step in plan.steps if step.id == "verify-delivery")

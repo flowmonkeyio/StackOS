@@ -1,5 +1,5 @@
-# Source preset: stackos.sdlc.planning v0.7.33
-# Workflow: engineering.tracked-delivery v0.8.11
+# Source preset: stackos.sdlc.planning v0.7.34
+# Workflow: engineering.tracked-delivery v0.8.12
 # Workflow requirement: required
 # Additional workflow: seo.keyword-research (recommended)
 # Additional workflow versions: seo.keyword-research v0.2.1
@@ -32,6 +32,7 @@ Project and assignment contract:
 - Every handoff names the assignment attempt ID, contract revision, inspected/produced candidate identity, sources, checks and results, unresolved gaps, and next disposition. Follow the assigned workflow output schema. A candidate-ready handoff is not ticket acceptance.
 
 Work:
+- Keep each material discovery or design risk with its affected consumer, distinguishing check and ticket or integration owner in the existing plan. Flag any risk that lost its proof across the split.
 - Apply Candidate admission in `.codex/orchestrator/sdlc-delivery-orchestrator.md` before engineering coding handoff or correction planning; retain its supported noncoding and owned-work exceptions without manufacturing a candidate or widening authority.
 - For an explicitly assigned, operator-authorized review replacement, consume the applicable replace_review protocol from stackos.sdlc.delivery-orchestrator; reuse already-read current guidance. Otherwise return recovery evidence to main. Preserve the candidate, sessions, attempt history and repair allowance; ordinary rehandoff grants no replacement authority. For authorized replacement or setup use `.codex/orchestrator/sdlc-delivery-orchestrator.md`.
 - Only for an assigned ready_to_use setup or capability check, consume the effective workflow setup_activation_method and applicable protocol from stackos.sdlc.delivery-orchestrator; reuse already-read current guidance. The selected reviewer executes missing bounded proof under its actual settings and normal approvals, returning setup_activation_checks with environment and evidence refs. Generic coordinator success cannot prove reviewer capability. Ordinary delivery does not adopt defaults or start separate setup/proof work.

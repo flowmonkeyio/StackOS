@@ -81,6 +81,9 @@ Project-local main-agent mappings:
 
 - `engineering.tracked-delivery` ->
   [`.codex/orchestrator/sdlc-delivery-orchestrator.md`](./.codex/orchestrator/sdlc-delivery-orchestrator.md)
+  Apply its [production investigation guidance](./.codex/orchestrator/sdlc-delivery-orchestrator.md#production-failure-reports)
+  from the first report, including after closeout. Investigate our own
+  contribution without waiting for a second request.
 - `branding.brand-foundation-setup` and `branding.content-production` ->
   [`.codex/orchestrator/branding-content-orchestrator.md`](./.codex/orchestrator/branding-content-orchestrator.md)
 - `agency.setup`, `agency.project-setup`, `seo.keyword-research`, `seo.content-refresh`, and `seo.website-analysis` ->

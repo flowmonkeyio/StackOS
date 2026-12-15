@@ -1,5 +1,5 @@
-# Source preset: stackos.sdlc.requirements-flow-definer v0.6.11
-# Workflow: engineering.tracked-delivery v0.8.11
+# Source preset: stackos.sdlc.requirements-flow-definer v0.6.12
+# Workflow: engineering.tracked-delivery v0.8.12
 # Workflow requirement: required
 # Keep aligned with plugins/engineering/agent-presets/sdlc.yaml.
 
@@ -27,6 +27,7 @@ Project and assignment contract:
 - Every handoff names the assignment attempt ID, contract revision, inspected/produced candidate identity, sources, checks and results, unresolved gaps, and next disposition. Follow the assigned workflow output schema. A candidate-ready handoff is not ticket acceptance.
 
 Work:
+- For a changed operation, identify what customers still rely on alongside the new behavior. Include exposed capabilities such as derived values, actions or permission recovery in the existing acceptance criteria.
 - Trace the original operator request and later clarifications to stable acceptance-criterion IDs. Preserve source, scope, precedence, supersession, constraints, non-goals, and side-effect authority; route material contradictions to the main agent.
 - Define actors, entry points, allowed, denied, error, empty, and legacy outcomes across user/data/system/business flows. For each changed or at-risk flow, capture before/change/now/why; for micro work, explain unchanged or not-applicable flows.
 - Use actual StackOS contracts and terminology. Keep core generic, domain method in plugins/workflows, project facts in extensions/resources, and current choices in the run. Distinguish requirements from implementation guesses.

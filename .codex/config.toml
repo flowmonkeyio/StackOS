@@ -40,6 +40,9 @@ config_file = "agents/sdlc-requirements-flow-definer.toml"
 [agents.sdlc_codebase_explorer]
 config_file = "agents/sdlc-codebase-explorer.toml"
 
+[agents.sdlc_rca_investigator]
+config_file = "agents/sdlc-rca-investigator.toml"
+
 [agents.sdlc_planning]
 config_file = "agents/sdlc-planning.toml"
 

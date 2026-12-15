@@ -356,6 +356,7 @@ The core support and engineering preset subset is deliberately small:
 | `support.workflow.delivery-handoff` | Converts a same-thread operator instruction and support conclusion into delivery-ready tracker work with durable chat refs. |
 | `stackos.sdlc.requirements-flow-definer` | Defines actors, flows, acceptance criteria, non-goals, and evidence expectations. |
 | `stackos.sdlc.codebase-explorer` | Maps real execution paths, ownership, downstream fallout, tests, and docs before changes. |
+| `stackos.sdlc.rca-investigator` | Optional read-only production investigation during impact discovery. Traces the reported operation across releases and explains cause, contribution, missed detection and prevention. |
 | `stackos.sdlc.planning` | Converts requirements, impact, design and proof into actionable ticket packets with ownership and dependencies. |
 | `stackos.sdlc.architecture` | Chooses and challenges the project-native design, canonical owner, contracts, rollout, and validation plan. |
 | `stackos.sdlc.test-designer` | Owns the full proof plan: TDD/red-first gates, automated checks, risk-appropriate manual proof, expected outcomes, and signoff evidence. |
