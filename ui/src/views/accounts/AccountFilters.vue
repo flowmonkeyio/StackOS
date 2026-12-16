@@ -32,7 +32,7 @@ const statuses = [
       </h2>
       <UiButton
         v-for="choice in [
-          { value: '', label: 'All', total: count },
+          { value: '', label: 'All accounts', total: count },
           { value: 'untested', label: 'Untested', total: untested },
           { value: 'attention', label: 'Needs attention', total: attention },
         ]"
@@ -108,18 +108,12 @@ const statuses = [
 .inventory-head .attention { background: var(--accent-bg); color: var(--accent); }
 .inventory-head .attention:is(:hover,[aria-pressed=true]) { background: var(--button); color: var(--on-button); }
 .filters { display: grid; grid-template-columns: 255px repeat(2, 162px); gap: 8px; }
-.directory-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: var(--space); }
 .status-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; background: var(--panel); border-radius: 24px; padding: 4px; }
 .status-filters button { font-size: 13px; min-height: 32px; padding-inline: 12px; }
 .status-filters button[aria-pressed=false] { color: var(--muted); }
 .status-filters button[aria-pressed=false]:hover { color: var(--text); }
 .status-filters button span { margin-left: 4px; font-variant-numeric: tabular-nums; }
-.service-search { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(154px, .65fr); gap: 8px; flex: 1 1 390px; max-width: 515px; }
-@container (max-width: 815px) {
-  .service-search { max-width: none; flex-basis: 100%; }
-}
 @container (max-width: 420px) {
-  .service-search { grid-template-columns: minmax(0, 1fr); }
   .status-filters { width: 100%; }
   .status-filters button { flex: auto; padding-inline: 7px; }
 }

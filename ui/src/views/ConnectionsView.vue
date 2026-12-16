@@ -53,7 +53,7 @@ const { projectId, changesProjectScope } = useProjectRouteScope(route)
 const accountAttachProjectId = computed<number | null>(() => projectId.value)
 const controller = useConnectionCredentials(projectId)
 const connections = proxyRefs(controller)
-const { authStatus, loading, busyAction, activeConnections, connectedConnections, openAddConnection, load: loadCredentials } = controller
+const { authStatus, loading, busyAction, serviceGroups, connectedConnections, openAddConnection, load: loadCredentials } = controller
 const editor = useAccountCredentials(accountAttachProjectId)
 const issues = computed(() => [
   { title: 'Could not load available Accounts', text: connections.accountsError, at: connections.accountsReadAt },
@@ -113,7 +113,7 @@ const subNavGroups = computed(() => [
   {
     label: 'Service setup',
     items: [
-      { key: 'services', label: 'Services', icon: 'plug', reserveCount: true, count: authStatus.value ? activeConnections.value.length : undefined },
+      { key: 'services', label: 'Services', icon: 'plug', reserveCount: true, count: authStatus.value ? serviceGroups.value.length : undefined },
     ],
   },
   {
@@ -186,11 +186,14 @@ async function load(): Promise<void> {
 async function refresh(event: MouseEvent) {
   const button = event.currentTarget
   const restoreFocus = button instanceof HTMLButtonElement && document.activeElement === button
+  const path = route.fullPath
+  const section = activeSection.value
   await load()
   await nextTick()
-  if (restoreFocus && !retired && button.isConnected && !button.disabled && document.activeElement === document.body) {
-    button.focus({ preventScroll: true })
-  }
+  if (!restoreFocus || retired || route.fullPath !== path || activeSection.value !== section || document.activeElement !== document.body) return
+  // A successful retry removes its callout. The selected tab stays next to it.
+  if (!button.isConnected) document.getElementById('cs-subnav-' + section)?.focus()
+  else if (!button.disabled) button.focus({ preventScroll: true })
 }
 
 async function loadCommunicationSetup(): Promise<void> {
@@ -351,7 +354,7 @@ onBeforeRouteUpdate((to) => {
         <UiButton
           size="sm"
           :loading="loading"
-          @click="load"
+          @click="refresh"
         >
           Retry
         </UiButton>

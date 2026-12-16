@@ -1308,6 +1308,10 @@ describe('AccountsView', () => {
       { global: { plugins: [router], stubs: { teleport: true } } },
     )
 
+    const cold = wrapper.get('section[aria-label="Accounts by service"] .ui-loading-state')
+    expect(cold.get('[role="status"]').attributes('aria-label')).toBe('Loading Accounts')
+    expect(cold.findAll('.ui-skeleton[data-shape="circle"]')).toHaveLength(5)
+    expect(cold.find('.service-grid').exists()).toBe(false)
     await vi.waitFor(() => expect(wrapper.text()).toContain('Accounts unavailable'))
     expect(wrapper.text()).not.toContain('No Accounts yet')
     expect(wrapper.text()).toContain('Retry')

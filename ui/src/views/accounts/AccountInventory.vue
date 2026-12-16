@@ -3,7 +3,7 @@ import { computed, nextTick, onUpdated, ref } from 'vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
 import {
-  UiButton, UiCallout, UiEmptyState, UiIcon, UiLoadingState,
+  UiButton, UiCallout, UiEmptyState, UiIcon, UiLoadingState, UiSkeleton,
 } from '@/components/ui'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
 import { useProjectsStore } from '@/stores/projects'
@@ -34,6 +34,7 @@ const categories = computed(() => categoryOptions(groups.value.flatMap(group => 
 const loaded = computed(() => props.connections ? !!props.connections.authStatus : props.editor.loaded)
 const busy = computed(() => props.connections?.loading ?? props.editor.loading)
 const unavailable = computed(() => !loaded.value && (props.connections?.authError ?? props.editor.accountsError))
+const cold = computed(() => !loaded.value && (busy.value || !unavailable.value))
 const available = computed(() => !props.editor.busyAction && (props.connections?.ready ?? props.editor.loaded))
 const messages = computed(() => ({ ...props.connections?.connectionMessages, ...props.editor.accountMessages }))
 
@@ -101,15 +102,84 @@ function feedback(row: AccountRow) {
   <section
     ref="inventory"
     class="inventory"
-    :class="{ directory: connections && rows.length && loaded }"
+    :class="{ directory: connections && (cold || (rows.length && loaded)) }"
     :aria-label="connections ? 'Services' : 'Accounts by service'"
   >
     <UiLoadingState
-      v-if="!loaded && (busy || !unavailable)"
+      v-if="cold"
+      :class="{ 'directory-loading': connections }"
       :label="connections ? 'Loading connections' : 'Loading Accounts'"
       shape="rows"
       size="lg"
-    />
+    >
+      <template
+        v-if="connections"
+        #default
+      >
+        <div
+          class="directory-head"
+          aria-hidden="true"
+        >
+          <div class="pending-filters" />
+          <div class="service-search">
+            <UiSkeleton
+              v-for="n in 2"
+              :key="n"
+              shape="block"
+              :height="39"
+            />
+          </div>
+        </div>
+        <div
+          class="service-grid"
+          aria-hidden="true"
+        >
+          <div
+            v-for="n in 8"
+            :key="n"
+            class="provider service-placeholder"
+          >
+            <div class="flex items-center gap-3">
+              <UiSkeleton
+                shape="block"
+                :width="44"
+                :height="44"
+              />
+              <UiSkeleton
+                class="flex-1"
+                :lines="2"
+              />
+              <UiSkeleton
+                shape="circle"
+                :width="34"
+                :height="34"
+              />
+            </div>
+            <div class="account-row">
+              <div class="connection-details">
+                <UiSkeleton
+                  class="identity min-h-11 justify-center"
+                  :lines="2"
+                />
+                <UiSkeleton
+                  class="status"
+                  :width="90"
+                  :height="24"
+                />
+                <UiSkeleton
+                  class="check-result"
+                  :width="76"
+                />
+                <UiSkeleton
+                  class="actions"
+                  :width="83"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </UiLoadingState>
     <UiEmptyState
       v-else-if="unavailable"
       :title="connections ? 'Services unavailable' : 'Accounts unavailable'"
@@ -386,6 +456,26 @@ function feedback(row: AccountRow) {
 .inventory { container-type: inline-size; border-radius: var(--radius); background: var(--panel); overflow-wrap: anywhere; }
 .inventory:not(.directory) { container-name: accounts; }
 .directory { background: transparent; }
+.directory-loading { padding: 0; gap: 0; }
+.directory-loading :deep([role=status]) { grid-area: 1/1; align-self: start; justify-self: start; z-index: 1; min-height: 40px; padding-inline: 16px; font-size: 13px; }
+.directory-head { grid-area: 1/1; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: var(--space); }
+.directory-head :deep(.service-search) { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(154px, .65fr); gap: 8px; flex: 1 1 390px; max-width: 515px; }
+.pending-filters { width: 360px; height: 40px; border-radius: 24px; background: var(--panel); }
+.service-placeholder .actions { height: 30px; }
+@media (max-width: 740px), (pointer: coarse) {
+  .pending-filters, .directory-loading :deep([role=status]) { min-height: 44px; }
+  .service-placeholder .actions { height: 36px; }
+}
+@container (max-width: 815px) {
+  .directory-head :deep(.service-search) { max-width: none; flex-basis: 100%; }
+}
+@container (max-width: 420px) {
+  .directory-head :deep(.service-search) { grid-template-columns: minmax(0, 1fr); }
+  .pending-filters { width: 100%; }
+}
+@container (max-width: 350px) {
+  .pending-filters, .directory-loading :deep([role=status]) { min-height: 82px; border-radius: var(--radius); }
+}
 .service-grid {
   --service-columns: repeat(auto-fit, minmax(min(100%, 294px), 1fr));
   display: grid; grid-template-columns: var(--service-columns); gap: var(--space);
