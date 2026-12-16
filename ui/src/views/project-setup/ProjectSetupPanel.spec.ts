@@ -9,7 +9,7 @@ import { ApiError, apiFetch } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import ProjectSetupView from './ProjectSetupView.vue'
 import { useProjectSetup } from './useProjectSetup'
-import { attemptFixture, setupFixture, setupHosts, workFixture } from './setupFixtures'
+import { attemptFixture, setupFixture, setupHosts, updateFixture, workFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 vi.mock('@/lib/client', async original => ({ ...await original<object>(), apiFetch: vi.fn() }))
@@ -67,7 +67,7 @@ describe('setup detail questions and recovery', () => {
     state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 1,
       launch_preferences: { host_key: 'codex', model: 'second-model' },
       current_attempt: attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus[status], question: { ...question, response_channel: SetupQuestionResponse_channel.existing_agent } }),
-      workflows: [workflow('fixture.first')],
+      workflows: [updateFixture('fixture.first', 'First workflow')],
     })
     const previousAttempt = state.current_attempt
     await panel()
@@ -78,10 +78,10 @@ describe('setup detail questions and recovery', () => {
     expect(wrapper!.find('[role="dialog"]').exists()).toBe(true)
     expect(state.current_attempt).toBe(previousAttempt)
     expect(writes()).toHaveLength(0)
-    const launch = button('Update workflows')
+    const launch = wrapper!.get('[role="dialog"]').findAll('button').find(item => item.text() === 'Update all (1)')!
     await Promise.all([launch.trigger('click'), launch.trigger('click')]); await flushPromises()
     expect(writes()).toHaveLength(1)
-    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', preferences: expect.objectContaining({ host_key: 'codex', model: 'second-model' }) }))
+    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', workflow_keys: ['fixture.first'], preferences: expect.objectContaining({ host_key: 'codex', model: 'second-model' }) }))
     expect(wrapper!.text()).toContain('Compatible local instructions kept.')
   })
   it.each(['failed', 'aborted', 'completed'] as const)('allows a fresh setup after quiescent %s tracked work', async runStatus => {
@@ -143,7 +143,9 @@ describe('setup detail questions and recovery', () => {
     expect(writes()).toHaveLength(0)
   })
   it('focuses the concrete question and sends the rendered identity once through the typed envelope', async () => {
+    state.workflows = [workflow('fixture.first'), workflow('fixture.second')]
     await panel()
+    expect(wrapper!.get('form').element.compareDocumentPosition(wrapper!.get('section[aria-label="Workflow setup results"]').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(document.activeElement?.tagName).toBe('TEXTAREA')
     expect(button('Send answer').attributes('disabled')).toBeDefined()
     await wrapper!.get('textarea').setValue('United Kingdom')

@@ -1,31 +1,51 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
-import type { SchemaMainAgentPreferences, SchemaProjectSetupOut, SchemaSetupAttempt, SchemaSetupWorkflowOut } from '@/api'
-import { UiButton, UiCallout, UiDialog, UiFormField, UiInput, UiSelect } from '@/components/ui'
-import StatusBadge from '@/components/StatusBadge.vue'
-import { resolveStatus } from '@/design/status'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId } from 'vue'
+import type { SchemaMainAgentPreferences, SchemaProjectSetupOut, SchemaSetupAttempt } from '@/api'
+import { UiButton, UiCallout, UiDialog, UiFormField, UiInput, UiLoadingState, UiSelect } from '@/components/ui'
+import { resolveAgentHostLogo } from '@/lib/stackos/agentIdentity'
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
 import { isDesktopShell } from '@/lib/desktop'
 import { useHomeAgentHostStatuses } from '@/views/home/useHomeAgentHostStatuses'
 import { executionAvailable, executionStatus, reasoningChoices as capabilityReasoningChoices, reasoningOptions as capabilityReasoningOptions, reconcileReasoning } from '@/components/domain/agentSelection'
-import { readProjectSetup, setupErrorMessage } from './useProjectSetup'
-import { setupActivationGaps, setupWorkflowStatus } from './viewModel'
+import { canStartSetup, readProjectSetup, setupErrorMessage } from './useProjectSetup'
+import { reviewUpdates, type SetupUpdate } from './viewModel'
+import SetupLaunchWorkflows from './SetupLaunchWorkflows.vue'
 
 const props = defineProps<{
   state: SchemaProjectSetupOut
   pending: boolean
   error: string | null
-  start: (preferences: SchemaMainAgentPreferences) => Promise<SchemaSetupAttempt | null>
+  start: (preferences: SchemaMainAgentPreferences, update?: SetupUpdate) => Promise<SchemaSetupAttempt | null>
+  updateKey?: string
+  updateAll?: boolean
+  stale?: boolean
 }>()
-const emit = defineEmits<{ close: []; started: [] }>()
+const emit = defineEmits<{ close: []; started: []; review: []; readFailure: [cause: unknown] }>()
 const { hostStatuses, loadHostStatuses } = useHomeAgentHostStatuses(isDesktopShell())
 const hosts = computed<DesktopMcpHostStatus[]>(() => hostStatuses.value.items)
 const loading = ref(true)
 const catalogError = ref<string | null>(null)
-const loadedDetails = ref<SchemaProjectSetupOut | null>(null)
-const details = computed(() => props.state.summary_only
-  ? (loadedDetails.value?.project_id === props.state.project_id ? loadedDetails.value : null)
-  : props.state)
+// Freeze the reviewed scope. Polling may invalidate it, never replace it.
+const initial = props.state
+const updating = !!props.updateKey || props.updateAll || initial.status === 'updates_available'
+const reviewed = shallowRef(initial.summary_only ? null : initial)
+const details = computed(() => {
+  if (reviewed.value?.project_id !== props.state.project_id) return null
+  return !updating && !props.state.summary_only ? props.state : reviewed.value
+})
+const selection = computed(() => updating && details.value ? reviewUpdates(details.value, props.updateKey) : null)
+const scopeError = computed(() => {
+  if (props.stale) return 'Setup could not be refreshed. Close this window and check again.'
+  if (!details.value || loading.value || props.pending) return null
+  if (!canStartSetup(props.state) || !canStartSetup(details.value)
+    || initial.binding_id !== props.state.binding_id || initial.binding_id !== details.value.binding_id
+    || (!updating && props.state.status === 'updates_available')) return 'Project setup changed. Close this window and check the current results.'
+  const update = selection.value
+  if (update && (!update.valid || (!props.state.summary_only && reviewUpdates(props.state, props.updateKey).identity !== update.identity))) {
+    return 'Available updates changed. Close this window and review the current results.'
+  }
+  return null
+})
 const saved = props.state.launch_preferences ?? {}
 const hostKey = ref(typeof saved.host_key === 'string' ? saved.host_key : '')
 const model = ref(typeof saved.model === 'string' ? saved.model : '')
@@ -41,6 +61,7 @@ let disposed = false
 onBeforeUnmount(() => { disposed = true })
 const supported = computed(() => hosts.value.filter(host => host.agent_execution?.sandboxes.includes('workspace-write')))
 const host = computed(() => supported.value.find(item => item.host_key === hostKey.value))
+const logo = computed(() => resolveAgentHostLogo(hostKey.value))
 const catalog = computed(() => host.value?.agent_execution)
 const usesCustomModel = computed(() => !!catalog.value?.custom_models && (
   customModel.value || !catalog.value.models.length
@@ -52,7 +73,7 @@ const reasoningOptions = computed(() => capabilityReasoningOptions(catalog.value
 const selectionError = computed(() => reasoning.value && !reasoningChoices.value.includes(reasoning.value)
   ? `Reasoning ${reasoning.value} is unavailable for this model. Choose a supported level or Agent default.` : null)
 const ready = computed(() => props.state.folder_status === 'available' && details.value?.folder_status === 'available'
-  && !catalogError.value && executionAvailable(host.value) && !selectionError.value
+  && !scopeError.value && !props.stale && !catalogError.value && executionAvailable(host.value) && !selectionError.value
   && (!usesCustomModel.value || !!model.value.trim())
   && (!catalog.value?.requires_provider_model || (provider.value.trim() && model.value.trim())))
 const hostOptions = computed(() => supported.value.map(item => ({ value: item.host_key, label: item.display_name || item.host_key, disabled: !executionAvailable(item) })))
@@ -74,18 +95,6 @@ function changeCustomModel(value: string | number | null): void {
   if (String(value ?? '') === model.value) return
   model.value = String(value ?? '')
   reasoning.value = reconcileReasoning(catalog.value, model.value, reasoning.value) ?? ''
-}
-function appliedVersions(successful: Record<string, unknown> | null): string {
-  const verification = successful?.verification
-  if (!verification || typeof verification !== 'object' || !('sources' in verification) || !Array.isArray(verification.sources)) return 'Not verified'
-  return verification.sources.map((source: { key?: string; version?: string | null }) => `${source.key ?? 'Guidance'}: ${source.version ?? 'Unversioned'}`).join(' · ')
-}
-function workflowName(workflow: SchemaSetupWorkflowOut): string {
-  const previous = workflow.successful?.verification as { sources?: { kind?: string; content?: { name?: string } }[] } | undefined
-  const previousSources = Array.isArray(previous?.sources) ? previous.sources : []
-  const source = workflow.available_sources?.find(source => source.kind === 'template')
-    ?? previousSources.find(source => source?.kind === 'template')
-  return typeof source?.content?.name === 'string' ? source.content.name : workflow.workflow_key
 }
 function changeHost(value: string | number | null): void {
   const next = String(value ?? '')
@@ -114,7 +123,7 @@ async function loadHosts(): Promise<void> {
     if (hostStatuses.value.kind === 'error') throw new Error(hostStatuses.value.message)
     if (preview) {
       if (preview.project_id !== projectId || preview.summary_only) throw new Error('Project setup details could not be loaded.')
-      loadedDetails.value = preview
+      if (initial.summary_only) reviewed.value = preview
     }
     // Initial host inheritance belongs to the launch resolver, not the user
     // change handler (which intentionally clears incompatible selections).
@@ -133,14 +142,18 @@ async function loadHosts(): Promise<void> {
     // to equal a fixed choice; only selecting a listed option leaves this mode.
     if (catalog.value?.custom_models && model.value && !catalog.value.models.includes(model.value)) customModel.value = true
   } catch (cause) {
-    if (!disposed) catalogError.value = setupErrorMessage(cause, 'Agent apps could not be checked.')
+    if (!disposed && projectId === props.state.project_id) {
+      emit('readFailure', cause)
+      catalogError.value = setupErrorMessage(cause, 'Agent apps could not be checked.')
+    }
   } finally { if (!disposed) loading.value = false }
 }
 onMounted(() => { void loadHosts() })
 async function submit(): Promise<void> {
   if (props.pending || !ready.value || loading.value) return
-  const result = await props.start({ host_key: hostKey.value, model: model.value.trim() || null,
-    model_reasoning_effort: reasoning.value || null, provider: provider.value.trim() || null, profile: profile.value.trim() || null })
+  const choices = { host_key: hostKey.value, model: model.value.trim() || null,
+    model_reasoning_effort: reasoning.value || null, provider: provider.value.trim() || null, profile: profile.value.trim() || null }
+  const result = selection.value ? await props.start(choices, selection.value) : await props.start(choices)
   if (!disposed && result) emit('started')
 }
 </script>
@@ -148,7 +161,7 @@ async function submit(): Promise<void> {
 <template>
   <UiDialog
     :model-value="true"
-    :title="state.status === 'updates_available' ? 'Update project workflows' : 'Set up this project'"
+    :title="updating ? updateKey ? 'Update workflow' : 'Update all workflows' : 'Set up this project'"
     size="lg"
     layout="detail"
     detail-height="720px"
@@ -157,7 +170,7 @@ async function submit(): Promise<void> {
     :hide-close="pending"
     @update:model-value="!pending && emit('close')"
   >
-    <div class="space-y-4">
+    <div class="space-y-4 [overflow-wrap:anywhere]">
       <UiCallout
         v-if="state.folder_status !== 'available'"
         tone="warning"
@@ -165,65 +178,18 @@ async function submit(): Promise<void> {
         The project folder is unavailable. Restore access, then return to Home and check again. Your setup history is retained.
       </UiCallout>
       <p class="text-fg-muted">
-        {{ state.status === 'updates_available' ? `${state.update_count} workflows have new setup guidance. Your agent will update and verify them.` : 'Your agent will prepare your workflows and verify they are ready to use.' }}
+        {{ updating ? 'Compare guidance and verify changes.' : 'Your agent will prepare your workflows and verify they are ready to use.' }}
       </p>
-      <div
-        v-if="details?.workflows?.length"
-        class="divide-y divide-border-subtle rounded-lg border border-default"
-      >
-        <div
-          v-for="workflow in details.workflows"
-          :key="workflow.workflow_key"
-          class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-        >
-          <span
-            class="min-w-0 flex-1 break-words"
-            :title="workflow.workflow_key"
-          >{{ workflowName(workflow) }}</span>
-          <StatusBadge
-            domain="projectSetup"
-            :status="setupWorkflowStatus(workflow)"
-          />
-          <p
-            v-if="workflow.diagnostic || setupActivationGaps(workflow).length || ['source_unavailable', 'failed', 'activation_pending', 'activation_blocked'].includes(setupWorkflowStatus(workflow))"
-            class="basis-full break-words text-fg-muted"
-          >
-            {{ workflow.diagnostic || resolveStatus('projectSetup', setupWorkflowStatus(workflow)).description }}
-            <span
-              v-for="gap in setupActivationGaps(workflow)"
-              :key="gap"
-              class="mt-1 block"
-            >{{ gap }}</span>
-          </p>
-        </div>
-      </div>
-      <details
-        v-if="details?.workflows?.length"
-        class="text-xs text-fg-muted"
-      >
-        <summary class="focus-ring cursor-pointer">
-          Version details
-        </summary>
-        <dl class="mt-2 space-y-3 break-words">
-          <div
-            v-for="workflow in details.workflows"
-            :key="workflow.workflow_key"
-          >
-            <dt class="font-medium text-fg-default">
-              {{ workflowName(workflow) }}
-            </dt>
-            <dd>Applied: {{ appliedVersions(workflow.successful) }}</dd>
-            <dd>Available: {{ workflow.available_sources?.map(source => `${source.key}: ${source.version ?? 'Unversioned'}`).join(' · ') || 'Unavailable' }}</dd>
-          </div>
-        </dl>
-      </details>
-      <p
+      <SetupLaunchWorkflows
+        v-if="details"
+        :workflows="details.workflows ?? []"
+        :update="selection"
+      />
+      <UiLoadingState
         v-if="loading"
-        role="status"
-        class="text-fg-muted"
-      >
-        Checking agent apps…
-      </p>
+        label="Checking agent apps…"
+        shape="detail"
+      />
       <UiCallout
         v-else-if="catalogError"
         tone="danger"
@@ -238,20 +204,33 @@ async function submit(): Promise<void> {
         </UiButton>
       </UiCallout>
       <template v-else>
-        <div class="flex items-start justify-between gap-3 border-t border-subtle pt-4">
-          <p class="min-w-0 break-words text-fg-default">
-            {{ host?.display_name || hostKey || 'No supported agent app detected' }} · Model: {{ model || 'Agent default' }} · Reasoning: {{ reasoning || 'Agent default' }}
+        <div class="flex flex-wrap items-center gap-3 border-t border-subtle pt-4">
+          <img
+            v-if="logo"
+            :src="logo"
+            alt=""
+            width="34"
+            height="34"
+          >
+          <p class="min-w-0 flex-[1_1_150px] text-fg-muted">
+            <strong class="text-fg-default">{{ host?.display_name || hostKey || 'No supported agent app detected' }}</strong> · Model: {{ model || 'Agent default' }} · Reasoning: {{ reasoning || 'Agent default' }}
+            <span v-if="provider"> · {{ provider }}</span>
+            <span v-if="profile"> · {{ profile }}</span>
           </p>
           <UiButton
-            v-if="!changing"
-            variant="ghost"
+            v-if="saved.host_key && supported.length"
+            :aria-expanded="changing"
+            :disabled="pending"
             size="sm"
-            @click="changing = true"
+            @click="changing = !changing"
           >
-            Change
+            {{ changing ? 'Done' : 'Change' }}
           </UiButton>
         </div>
-        <p v-if="host && executionStatus(host)" class="text-xs text-fg-muted">
+        <p
+          v-if="host && executionStatus(host)"
+          class="text-xs text-fg-muted"
+        >
           {{ executionStatus(host) }}
         </p>
         <UiCallout
@@ -366,23 +345,23 @@ async function submit(): Promise<void> {
         </UiCallout>
       </template>
       <p class="text-xs text-fg-muted">
-        {{ state.status === 'updates_available' ? 'Your project customizations will be preserved. The agent will ask only if a conflict needs your decision.' : 'The agent will understand your project and ask only for missing goals or preferences.' }}
-      </p>
-      <p
-        v-if="error"
-        role="alert"
-        class="break-words text-danger-fg"
-      >
-        {{ error }}
+        {{ updating ? 'The agent preserves compatible project customizations and asks about conflicts.' : 'The agent asks for missing project goals or preferences.' }} Project work starts separately.
       </p>
     </div>
     <template #footer>
+      <p
+        v-if="error || scopeError"
+        role="alert"
+        class="max-h-[15dvh] w-full overflow-auto text-sm text-danger-fg [overflow-wrap:anywhere]"
+      >
+        {{ scopeError || error }}
+      </p>
       <UiButton
         variant="ghost"
         :disabled="pending"
-        @click="emit('close')"
+        @click="scopeError || (updating && error) ? emit('review') : emit('close')"
       >
-        Cancel
+        {{ scopeError || (updating && error) ? 'Review results' : 'Cancel' }}
       </UiButton>
       <UiButton
         variant="primary"
@@ -390,7 +369,7 @@ async function submit(): Promise<void> {
         :loading="pending"
         @click="submit"
       >
-        {{ state.status === 'updates_available' ? 'Update workflows' : 'Start setup' }}
+        {{ updating ? updateKey ? 'Update workflow' : selection ? `Update all (${selection.keys.length})` : 'Update all' : 'Start setup' }}
       </UiButton>
     </template>
   </UiDialog>

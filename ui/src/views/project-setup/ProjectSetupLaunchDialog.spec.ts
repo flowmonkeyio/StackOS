@@ -5,7 +5,7 @@ import { ProjectSetupOutStatus } from '@/api'
 import type { SchemaProjectSetupOut, SchemaSetupWorkflowOut } from '@/api'
 import type { DesktopAgentExecutionCapabilities, DesktopMcpHostStatus } from '@/lib/desktop'
 import Dialog from './ProjectSetupLaunchDialog.vue'
-import { setupFixture } from './setupFixtures'
+import { setupFixture, updateFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 let wrapper: VueWrapper | undefined
@@ -251,16 +251,19 @@ it.each([ProjectSetupOutStatus.setup_needed, ProjectSetupOutStatus.updates_avail
     ? { items: [hosts.find(host => host.host_key === 'fixed')!, ...hosts.filter(host => host.host_key !== 'fixed')] }
     : setupFixture({ launch_preferences: effective }))
   const start = vi.fn().mockResolvedValue(null)
-  wrapper = mount(Dialog, { props: { state: setupFixture({ status, launch_preferences: saved }), pending: false, error: null, start },
+  const updates = status === 'updates_available'
+  const workflows = updates ? [updateFixture('one', 'First')] : []
+  wrapper = mount(Dialog, { props: { state: setupFixture({ status, launch_preferences: saved, workflows }), pending: false, error: null, start },
     attachTo: document.body, global: { stubs: { teleport: true, RouterLink: true } } })
   await flushPromises()
   expect(wrapper.text()).toContain('Hermes · Model: custom/model')
-  await button(status === 'updates_available' ? 'Update workflows' : 'Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith({ ...effective, model_reasoning_effort: null })
+  const scope = updates ? [expect.objectContaining({ keys: ['one'] })] : []
+  await button(updates ? 'Update all (1)' : 'Start setup').trigger('click')
+  expect(start).toHaveBeenLastCalledWith({ ...effective, model_reasoning_effort: null }, ...scope)
   field('Agent app').findComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', 'grok')
   await flushPromises()
-  await button(status === 'updates_available' ? 'Update workflows' : 'Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith({ host_key: 'grok', model: null, model_reasoning_effort: null, provider: null, profile: null })
+  await button(updates ? 'Update all (1)' : 'Start setup').trigger('click')
+  expect(start).toHaveBeenLastCalledWith({ host_key: 'grok', model: null, model_reasoning_effort: null, provider: null, profile: null }, ...scope)
 })
 
 it.each([false, true])('loads full Home summary detail before launch with a saved host: %s', async hasHost => {

@@ -5,7 +5,7 @@ import { accountHosts, useHomeHostAccounts } from './useHomeHostAccounts'
 import HomeToolCard from './HomeToolCard.vue'
 import { executionAvailable } from '@/components/domain/agentSelection'
 
-import { agentHostLabel, agentHostPresentation } from './agentHostPresentation'
+import { agentHostLabel, agentHostPresentation, knownAgentHosts as tools } from './agentHostPresentation'
 import type { HostStatusState } from './useHomeAgentHostStatuses'
 import type { HomeSubscriptions } from './useHomeSubscriptions'
 
@@ -53,12 +53,6 @@ const checkedTime = computed(() => {
   const time = props.subscriptions.checked_at
   return time && Number.isFinite(Date.parse(time)) ? clock.format(Date.parse(time)) : null
 })
-// Reserve the usual one- and two-window shapes while the *first* probe runs.
-// The returned snapshot alone determines the actual windows and percentages.
-const tools: Record<string, { name: string; windows: number }> = {
-  codex: { name: 'Codex', windows: 1 }, grok: { name: 'Grok Build', windows: 1 },
-  'claude-code': { name: 'Claude Code', windows: 2 }, antigravity: { name: 'Antigravity', windows: 2 },
-}
 const cards = computed(() => {
   const hosts = new Map(props.state.items.map(host => [host.host_key, host]))
   const readings = props.subscriptions.readings

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUpdated, ref } from 'vue'
+import { nextTick, onMounted, onUpdated, ref, useId } from 'vue'
 import type { SchemaSetupAttempt } from '@/api'
 import { UiButton, UiFormField, UiTextarea } from '@/components/ui'
 
@@ -10,6 +10,7 @@ const props = defineProps<{
   submit: (snapshot: SchemaSetupAttempt, answer: string) => Promise<boolean>
 }>()
 const draft = ref('')
+const helpId = useId()
 const form = ref<HTMLFormElement | null>(null)
 let focused = false
 function focusQuestion(): void {
@@ -38,18 +39,23 @@ async function send(): Promise<void> {
   >
     <UiFormField
       label="Your answer"
-      help="Send with the button or Ctrl/⌘ + Enter."
       required
     >
       <UiTextarea
         v-model="draft"
         :disabled="pending || disabled"
-        :rows="4"
+        :rows="3"
+        :aria-describedby="helpId"
+        :max-rows="5"
         :maxlength="8000"
         resize="vertical"
       />
     </UiFormField>
-    <div class="flex justify-end">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <small
+        :id="helpId"
+        class="text-xs text-fg-muted tabular-nums"
+      >Ctrl or ⌘ + Enter · {{ draft.length }} / 8,000</small>
       <UiButton
         type="submit"
         variant="primary"

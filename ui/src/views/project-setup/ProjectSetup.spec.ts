@@ -10,7 +10,7 @@ import HomeConsoleView from '../HomeConsoleView.vue'
 import ProjectSetupView from './ProjectSetupView.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 import { useProjectSetup } from './useProjectSetup'
-import { attemptFixture, setupFixture, setupHosts, workFixture } from './setupFixtures'
+import { attemptFixture, setupFixture, setupHosts, updateFixture, workFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 vi.mock('@/lib/client', async original => ({ ...await original<object>(), apiFetch: vi.fn() }))
@@ -136,13 +136,30 @@ describe('Home project setup', () => {
   })
 
   it('reuses saved update choices and known workflows with optional change', async () => {
-    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 2, launch_preferences: { host_key: 'codex', model: 'second-model' } })
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 2, launch_preferences: { host_key: 'codex', model: 'second-model' },
+      workflows: [updateFixture('one', 'First'), updateFixture('two', 'Second')] })
     await home(); await button('Review updates').trigger('click'); await flushPromises()
     expect(wrapper!.text()).toContain('Codex · Model: second-model · Reasoning: Agent default')
     expect(wrapper!.find('[role="combobox"]').exists()).toBe(false)
     expect(button('Change')).toBeDefined()
-    await button('Update workflows').trigger('click'); await flushPromises()
-    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', preferences: expect.objectContaining({ model: 'second-model' }) }))
+    await button('Update all (2)').trigger('click'); await flushPromises()
+    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', workflow_keys: ['one', 'two'], preferences: expect.objectContaining({ model: 'second-model' }) }))
+  })
+
+  it.each([ProjectSetupOutStatus.setup_needed, ProjectSetupOutStatus.updates_available])('opens individual update review from Home without launching setup in %s', async status => {
+    state = setupFixture({ status, update_count: 2, launch_preferences: { host_key: 'codex' },
+      workflows: [updateFixture('one', 'First'), updateFixture('two', 'Second')] })
+    const router = await home()
+    const results = wrapper!.get('.home-setup-body a[href="/projects/1/setup"]')
+    expect(results.text()).toContain('Review 2 workflows with updates')
+    await results.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/projects/1/setup')
+    await wrapper!.get('button[aria-label="Update Second"]').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role="dialog"]').text()).toContain('Second')
+    expect(wrapper!.get('[role="dialog"]').text()).not.toContain('First')
+    expect(writes()).toEqual([])
   })
 
   it('offers a default model and sends an explicit clear for the saved host', async () => {

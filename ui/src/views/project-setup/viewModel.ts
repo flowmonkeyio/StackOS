@@ -1,4 +1,5 @@
-import type { SchemaSetupWorkflowOut } from '@/api'
+import type { SchemaProjectSetupOut, SchemaSetupSource, SchemaSetupWorkflowOut } from '@/api'
+import { resolveStatus } from '@/design/status'
 
 export function setupWorkflowReady(workflow: SchemaSetupWorkflowOut): boolean {
   return workflow.status === 'current' && (!workflow.latest_status || workflow.latest_status === 'success')
@@ -29,3 +30,87 @@ export function setupActivationGaps(workflow: SchemaSetupWorkflowOut): string[] 
   }
   return [...new Set((workflow.missing_activation_claims ?? []).map(key => labels[key] ?? 'Verify the remaining workflow setup.'))]
 }
+
+function appliedSources(workflow: SchemaSetupWorkflowOut): SchemaSetupSource[] {
+  const verification = workflow.successful?.verification
+  if (!verification || typeof verification !== 'object' || !('sources' in verification) || !Array.isArray(verification.sources)) return []
+  return verification.sources.filter(item => item && typeof item === 'object')
+}
+
+function version(source?: SchemaSetupSource) {
+  return source ? source.version ?? 'Unversioned' : null
+}
+
+export function setupWorkflow(workflow: SchemaSetupWorkflowOut) {
+  const applied = appliedSources(workflow)
+  const available = workflow.available_sources ?? []
+  const current = available.find(source => source.kind === 'template')
+  const previous = applied.find(source => source.kind === 'template')
+  const name = current?.content?.name ?? previous?.content?.name
+  const status = setupWorkflowStatus(workflow)
+  const gaps = setupActivationGaps(workflow)
+  const key = workflow.workflow_key
+  return {
+    key, name: typeof name === 'string' && name.trim() ? name : key,
+    applied, available, previous: version(previous), next: version(current),
+    origin: current?.key === key ? current.origin : null,
+    status, summary: resolveStatus('projectSetup', status).description ?? 'Setup has not been verified yet.',
+    gaps, diagnostic: workflow.diagnostic, updatable: workflow.status === 'update_available',
+  }
+}
+
+export function setupWorkflowPath(projectId: number, key: string, origin: string | null) {
+  if (!origin || !key || key === '.' || key === '..') return null
+  const plugin = /^plugin:([\w-]+)$/.exec(origin)?.[1]
+  if (!plugin && !/^(project|repo|user)(?::\d*)?$/.test(origin)) return null
+  return `/projects/${projectId}${plugin ? '/plugins/' + encodeURIComponent(plugin) : ''}/workflows/${encodeURIComponent(key)}`
+}
+
+// Match the receipt owner's source identity. Version alone misses edits to
+// guidance, included presets and project overrides at the same version.
+function identities(sources: SchemaSetupSource[]) {
+  return sources.map(({ ref, kind, key, origin, digest, version }) =>
+    JSON.stringify([ref, kind, key, origin, digest, version])).sort()
+}
+
+export function reviewUpdates(state: SchemaProjectSetupOut, key?: string) {
+  const workflows = (state.workflows ?? []).filter(item => item.status === 'update_available' && (key === undefined || item.workflow_key === key))
+  const keys = workflows.map(item => item.workflow_key)
+  const identitiesByKey = workflows.map(item => JSON.stringify([
+    item.workflow_key, item.receipt_id, item.revision, identities(appliedSources(item)), identities(item.available_sources ?? []),
+  ])).sort()
+  return {
+    key, keys,
+    valid: !state.summary_only && !!keys.length && new Set(keys).size === keys.length
+      && workflows.every(item => item.workflow_key && item.available_sources?.some(source => source.kind === 'template' && source.key === item.workflow_key)),
+    identity: JSON.stringify([state.project_id, state.binding_id, identitiesByKey]),
+  }
+}
+export type SetupUpdate = ReturnType<typeof reviewUpdates>
+
+function strings(value: unknown) {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()) : []
+}
+
+export function setupRows(state: SchemaProjectSetupOut | null, attemptStatus: string) {
+  const attempt = state?.current_attempt
+  const workflows = new Map((state?.workflows ?? []).map(item => [item.workflow_key, item]))
+  for (const key of attempt?.workflow_keys ?? []) {
+    if (!workflows.has(key)) workflows.set(key, { workflow_key: key, status: 'unknown' } as SchemaSetupWorkflowOut)
+  }
+  const values = [...workflows.values()].map(item => ({ item, row: setupWorkflow(item) }))
+  const names = new Map<string, number>()
+  for (const { row } of values) names.set(row.name, (names.get(row.name) ?? 0) + 1)
+  return values.map(({ item, row }) => {
+    const details = [...strings(item.latest_result?.changes), ...strings(item.latest_result?.diagnostics), ...row.gaps]
+    if (row.diagnostic) details.push(row.diagnostic)
+    const active = !!attempt?.workflow_keys?.includes(row.key) && ['queued', 'running', 'preparing', 'verifying'].includes(attemptStatus)
+    const meter = setupWorkflowReady(item) ? 'ready' : active ? 'active' : row.updatable ? 'update' : 'pending'
+    return {
+      ...row, details, meter, partial: item.partial_changes, active, checking: active && attempt?.mode === 'update',
+      label: names.get(row.name) === 1 ? row.name : `${row.name} (${row.key})`,
+      path: state ? setupWorkflowPath(state.project_id, row.key, row.origin) : null,
+    }
+  })
+}
+export type SetupRow = ReturnType<typeof setupRows>[number]
