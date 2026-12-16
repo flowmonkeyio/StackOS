@@ -107,8 +107,13 @@ onUpdated(() => {
 function rememberFocus(button: EventTarget | null) {
   if (!(button instanceof HTMLButtonElement) || document.activeElement !== button || !inventory.value?.contains(button)) return
   const heading = button.closest('.provider')?.querySelector('h3')
-  return () => {
-    if (document.activeElement !== document.body || !inventory.value || inventory.value.closest('[hidden]') ||
+  return (afterClose = false) => {
+    // The closing confirmation or drawer may still hold focus between the
+    // overlay's leave hook and the browser's blur of its inert content.
+    const active = document.activeElement
+    const leaving = afterClose && active?.closest('[aria-hidden="true"] > [role="dialog"][aria-modal="true"][inert]')
+    if (active !== document.body && !leaving) return
+    if (!inventory.value?.isConnected || inventory.value.closest('[hidden],[inert],[aria-hidden="true"]') ||
       !canFocusControl(inventory.value)) return
     if (button.isConnected && !button.disabled) button.focus({ preventScroll: true })
     else if (heading?.isConnected) heading.focus({ preventScroll: true })
@@ -121,7 +126,7 @@ onBeforeUnmount(onModalChange(() => {
   // Let the shared overlay restore its opener before supplying a fallback.
   void nextTick(() => {
     if (props.editor.panelOpen || modalRoot()) return
-    afterManage?.()
+    afterManage?.(true)
     afterManage = undefined
   })
 }))

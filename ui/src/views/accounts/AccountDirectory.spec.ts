@@ -39,7 +39,11 @@ const statusButton = (label: string) => page().findAll('.status-filters button')
 const button = (label: string) => page().findAll('button').find(node => node.text() === label || node.attributes('aria-label') === label)!
 let wrapper: ReturnType<typeof mount>
 
-async function open(project: boolean, read: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
+async function open(
+  project: boolean,
+  read: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined,
+  transitions = false,
+) {
   const calls: string[] = []
   globalThis.fetch = vi.fn(async (input, init) => {
     const url = String(input)
@@ -56,7 +60,10 @@ async function open(project: boolean, read: (url: string, init?: RequestInit) =>
     routes: [{ path: '/accounts', component: AccountsView }, { path: '/projects/:id/connections', component: ConnectionsView }],
   })
   await router.push(project ? '/projects/1/connections' : '/accounts')
-  wrapper = mount({ template: '<RouterView :key="$route.path"/>' }, { attachTo: document.body, global: { plugins: [router] } })
+  wrapper = mount({ template: '<RouterView :key="$route.path"/>' }, {
+    attachTo: document.body,
+    global: { plugins: [router], stubs: transitions ? { transition: false } : {} },
+  })
   await flushPromises()
   return { calls, router }
 }
@@ -235,31 +242,45 @@ it.each(['same service', 'removed service', 'moved'])('retires the old Test cont
   expect(document.activeElement).toBe(outcome === 'same service' ? card().get('h3').element : search().element)
 })
 
-it('returns focus to the service heading when detaching the managed account leaves a different one', async () => {
-  let detached = false
-  const other = account(3, 'Other')
-  const detachUrl = projectUrl + '/' + issue.credential_ref
-  const { calls } = await open(true, (url, init) => {
-    if (url === globalUrl) return json({ providers, accounts: [{ ...issue, project_ids: detached ? [] : [1] }, other] })
-    if (url === projectUrl) return json({ providers, accounts: detached ? [other] : [issue, other], project_id: 1 })
-    if (url === detachUrl && init?.method === 'DELETE') {
-      detached = true
-      return json({ data: { ...issue, project_ids: [] } })
+it.each([
+  { action: 'Detach', sameService: true, transitions: false },
+  { action: 'Detach', sameService: true, transitions: true },
+  { action: 'Detach', sameService: false, transitions: true },
+  { action: 'Revoke', sameService: true, transitions: true },
+  { action: 'Revoke', sameService: false, transitions: true },
+])('restores focus after $action with same service $sameService and transitions $transitions', async ({ action, sameService, transitions }) => {
+  let removed = false
+  const project = action === 'Detach'
+  const other = sameService ? account(3, 'Other') : linear
+  const target = project ? projectUrl + '/' + issue.credential_ref : globalUrl + '/' + issue.credential_ref + '/revoke'
+  const { calls } = await open(project, (url, init) => {
+    if (url === globalUrl) {
+      const original = { ...issue, project_ids: project && !removed ? [1] : [] }
+      return json({ providers, accounts: !project && removed ? [other] : [original, other] })
     }
-  })
+    if (url === projectUrl) return json({ providers, accounts: removed ? [other] : [issue, other], project_id: 1 })
+    if (url === target && init?.method === (project ? 'DELETE' : 'POST')) {
+      removed = true
+      return json({ data: project ? { ...issue, project_ids: [] }
+        : { credential_ref: issue.credential_ref, status: 'revoked', revoked_at: '2026-12-16T00:00:00Z' } })
+    }
+  }, transitions)
   const original = button('Manage Testing')
   original.element.focus()
   await original.trigger('click')
   await flushPromises()
   await page().get('[role=dialog] summary').trigger('click')
-  await button('Detach').trigger('click')
+  await button(project ? 'Detach' : 'Revoke Account').trigger('click')
   await flushPromises()
-  await button('Detach Account').trigger('click')
+  const confirm = page().get('.ui-dialog').findAll('button').find(node => node.text() === action + ' Account')!
+  confirm.element.focus()
+  await confirm.trigger('click')
   await flushPromises()
-  expect(calls.filter(url => url === detachUrl)).toHaveLength(1)
-  expect(card().get('.account-name').text()).toBe('Other')
+  expect(calls.filter(url => url === target)).toHaveLength(1)
+  expect(page().get('.account-name').text()).toBe(other.display_name)
   expect(original.element.isConnected).toBe(false)
-  expect(document.activeElement).toBe(card().get('h3').element)
+  if (transitions) expect(page().findAll('[aria-hidden="true"] > [role=dialog][inert]')).toHaveLength(2)
+  expect(document.activeElement).toBe(sameService ? card().get('h3').element : search().element)
 })
 
 it.each(['cold', 'stale', 'moved'])('restores global %s Retry focus without overriding a new selection', async source => {
