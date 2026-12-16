@@ -5,12 +5,13 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
-import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status } from '@/api'
+import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status, SetupWorkflowOutActivation_status, SetupWorkflowOutStatus } from '@/api'
 import HomeConsoleView from '../HomeConsoleView.vue'
 import ProjectSetupView from './ProjectSetupView.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 import { useProjectSetup } from './useProjectSetup'
-import { attemptFixture, setupFixture, setupHosts, workFixture } from './setupFixtures'
+import { reviewLaunch } from './viewModel'
+import { attemptFixture, setupFixture, setupHosts, updateFixture, workFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 vi.mock('@/lib/client', async original => ({ ...await original<object>(), apiFetch: vi.fn() }))
@@ -38,13 +39,13 @@ beforeEach(() => {
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = '' })
 
-async function home() {
+async function home(path = '/projects/1') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/projects/:id', component: HomeConsoleView },
     { path: '/projects/:id/setup', component: ProjectSetupView },
     { path: '/projects/:id/agents', component: { template: '<p>Agent setup</p>' } },
   ] })
-  await router.push('/projects/1'); await router.isReady()
+  await router.push(path); await router.isReady()
   wrapper = mount({ template: '<RouterView :key="$route.path" />' }, {
     attachTo: document.body,
     global: { plugins: [router, createPinia()], stubs: { teleport: true, ActiveTaskList: true, AgentActivitySection: true, HomeConnectionsSection: true, DeliveryCapacityControl: true } },
@@ -56,6 +57,160 @@ function button(label: string) {
   return wrapper!.findAll('button').find(item => item.text() === label)!
 }
 const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.start', 'projectSetup.setReminders'].includes(name))
+
+function serveSummary() {
+  const operation = vi.mocked(callOperation).getMockImplementation()!
+  vi.mocked(callOperation).mockImplementation(async (name, args) => {
+    if (name !== 'projectSetup.get' || !args.summary_only) return operation(name, args)
+    return { ...state, summary_only: true, workflows: state.workflows!.map(item => ({
+      ...item, successful: null, latest_result: null, available_sources: [],
+    })) }
+  })
+}
+
+describe('setup confirmation from Home and project setup', () => {
+  it.each(['defaults', 'new workflow', 'busy', 'recoverable cancellation', 'attempt revision'])(
+    'checks the initial empty Home summary before starting setup after a change to %s', async change => {
+      const previous = change === 'attempt revision'
+        ? attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.success }) : null
+      state = setupFixture({ current_attempt: previous, launch_preferences: { host_key: 'codex', model: 'second-model' } })
+      serveSummary()
+      const router = await home()
+      const next = { ...state }
+      if (change === 'defaults') {
+        next.delivery_defaults_digest = 'b'.repeat(64)
+        next.launch_preferences = { host_key: 'codex', model: 'catalog-model' }
+      }
+      if (change === 'new workflow') next.workflows = [{ ...updateFixture('new', 'New'), status: SetupWorkflowOutStatus.activation_pending }]
+      if (change === 'busy') next.work = workFixture()
+      if (change === 'recoverable cancellation') {
+        next.current_attempt = attemptFixture({ status: SetupAttemptStatus.cancelled, revision: 3 })
+        next.work = workFixture({ run_status: SetupWorkOutRun_status.aborted, delivery_status: 'stopped' as NonNullable<typeof state.work>['delivery_status'],
+          busy: false, can_continue: true, can_cancel: false })
+      }
+      if (previous) next.current_attempt = { ...previous, revision: previous.revision + 1, status: SetupAttemptStatus.cancelled }
+      state = next
+      await button('Set up project').trigger('click'); await flushPromises()
+      await button('Start setup').trigger('click'); await flushPromises()
+      expect(writes()).toEqual([])
+      expect(button('Start setup').attributes('disabled')).toBeDefined()
+      expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toContain('changed')
+      // A background read agreeing with the preview cannot restore a superseded choice.
+      document.dispatchEvent(new Event('visibilitychange')); await flushPromises()
+      expect(button('Start setup').attributes('disabled')).toBeDefined()
+      await button('Review results').trigger('click'); await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/projects/1/setup')
+      if (change === 'recoverable cancellation') expect(button('Resume setup').attributes('disabled')).toBeUndefined()
+      expect(writes()).toEqual([])
+    })
+
+  it('starts once from matching empty Home and preview workflows with saved choices', async () => {
+    state = setupFixture({ launch_preferences: { host_key: 'codex', model: 'second-model' } })
+    serveSummary()
+    await home()
+    await button('Set up project').trigger('click'); await flushPromises()
+    const start = button('Start setup')
+    await Promise.all([start.trigger('click'), start.trigger('click')]); await flushPromises()
+    expect(writes()).toEqual([['projectSetup.start', {
+      project_id: 1, entry_kind: 'managed_ui', mode: 'setup', requested_scope: 'ready_to_use',
+      preferences: { host_key: 'codex', model: 'second-model', model_reasoning_effort: null, provider: null, profile: null },
+    }]])
+    expect(wrapper!.text()).toContain('Setup is queued')
+  })
+
+  it.each([
+    ['Home', 'preview', 'updates'], ['Home', 'confirmation', 'binding'], ['Home', 'confirmation', 'busy'],
+    ['Setup', 'preview', 'binding'], ['Setup', 'preview', 'folder'], ['Setup', 'preview', 'updates'],
+    ['Setup', 'preview', 'busy'], ['Setup', 'confirmation', 'updates'], ['Setup', 'confirmation', 'binding'],
+    ['Setup', 'confirmation', 'receipt'], ['Home', 'confirmation', 'source'],
+  ])('blocks a superseded %s launch during %s (%s)', async (source, timing, change) => {
+    state = setupFixture({ workflows: [updateFixture('one', 'First')],
+      launch_preferences: change === 'receipt' || change === 'source' ? { host_key: 'codex' } : {} })
+    serveSummary()
+    await home(source === 'Home' ? '/projects/1' : '/projects/1/setup')
+    const next = { ...state, workflows: [updateFixture('one', 'First')] }
+    if (change === 'binding') next.binding_id = 9
+    if (change === 'folder') next.folder_status = ProjectSetupOutFolder_status.unavailable
+    if (change === 'updates') next.status = ProjectSetupOutStatus.updates_available
+    if (change === 'busy') next.work = workFixture()
+    if (change === 'receipt') next.workflows[0]!.revision++
+    if (change === 'source') next.workflows[0]!.available_sources![0]!.digest = 'c'.repeat(64)
+    if (timing === 'preview') state = next
+    await button('Set up project').trigger('click'); await flushPromises()
+    if (timing === 'confirmation') {
+      expect(button('Start setup').attributes('disabled')).toBeUndefined()
+      state = next
+    }
+    await button('Start setup').trigger('click'); await flushPromises()
+    expect(writes()).toEqual([])
+    expect(button('Start setup').attributes('disabled')).toBeDefined()
+    expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toMatch(/changed|unavailable/i)
+    expect(button('Review results')).toBeDefined()
+  })
+
+  it.each(['poll', '409', '409 same revision', 'replacement'])('invalidates reviewed Home update details after a summary change (%s)', async change => {
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, workflows: [updateFixture('one', 'First')],
+      update_count: 1, launch_preferences: { host_key: 'codex' } })
+    serveSummary()
+    await home()
+    await button('Review updates').trigger('click'); await flushPromises()
+    expect(button('Update all (1)').attributes('disabled')).toBeUndefined()
+    const next = updateFixture(change === 'replacement' ? 'other' : 'one', 'New', '4.0')
+    if (change === 'poll' || change === '409') next.revision++
+    const conflict = change.startsWith('409')
+    if (conflict) {
+      const operation = vi.mocked(callOperation).getMockImplementation()!
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
+        if (name !== 'projectSetup.start') return operation(name, args)
+        state = { ...state, workflows: [next] }
+        throw new ApiError('Conflict', 409, null)
+      })
+      await button('Update all (1)').trigger('click')
+    } else {
+      state = { ...state, workflows: [next] }
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    await flushPromises()
+    expect(writes()).toHaveLength(conflict ? 1 : 0)
+    expect(wrapper!.get('[role="dialog"]').text()).toContain('2.0')
+    expect(button('Update all (1)').attributes('disabled')).toBeDefined()
+    expect(button('Review results')).toBeDefined()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(button('Update all (1)').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps ordinary launch pending through one final read and never sends after leaving', async () => {
+    serveSummary()
+    const router = await home()
+    await button('Set up project').trigger('click'); await flushPromises()
+    let finish!: (value: typeof state) => void
+    vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const start = button('Start setup')
+    const reads = () => vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'projectSetup.get')
+    const before = reads().length
+    await Promise.all([start.trigger('click'), start.trigger('click')])
+    expect(reads().slice(before)).toEqual([['projectSetup.get', { project_id: 1 }]])
+    expect(writes()).toHaveLength(0)
+    await router.push('/projects/2'); await flushPromises()
+    finish(state); await flushPromises()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('keeps verified workflow evidence without claiming overall readiness on a retained attempt diagnostic', async () => {
+    state = setupFixture({ status: ProjectSetupOutStatus.current, attempt_diagnostic: 'Reconcile setup attempts.',
+      workflows: [{ ...updateFixture('one', 'First'), status: SetupWorkflowOutStatus.current,
+        activation_status: SetupWorkflowOutActivation_status.verified, missing_activation_claims: [] }] })
+    serveSummary()
+    const router = await home()
+    expect(wrapper!.text()).not.toContain('Project setup complete')
+    await router.push('/projects/1/setup'); await flushPromises()
+    expect(wrapper!.text()).not.toContain('Your project is ready')
+    expect(wrapper!.text()).toContain('Reconcile setup attempts.')
+    expect(wrapper!.text()).toContain('1 of 1 workflows ready')
+    expect(writes()).toEqual([])
+  })
+})
 
 describe('Home project setup', () => {
   it('opens the cancelled external record even when retained receipts make aggregate setup current', async () => {
@@ -119,6 +274,7 @@ describe('Home project setup', () => {
   })
 
   it('offers detected supported choices and a recommendation, launches once and returns to the retained attempt', async () => {
+    serveSummary()
     const router = await home()
     await button('Set up project').trigger('click'); await flushPromises()
     expect(wrapper!.text()).toContain('catalog-model (Recommended)')
@@ -136,13 +292,30 @@ describe('Home project setup', () => {
   })
 
   it('reuses saved update choices and known workflows with optional change', async () => {
-    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 2, launch_preferences: { host_key: 'codex', model: 'second-model' } })
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, update_count: 2, launch_preferences: { host_key: 'codex', model: 'second-model' },
+      workflows: [updateFixture('one', 'First'), updateFixture('two', 'Second')] })
     await home(); await button('Review updates').trigger('click'); await flushPromises()
     expect(wrapper!.text()).toContain('Codex · Model: second-model · Reasoning: Agent default')
     expect(wrapper!.find('[role="combobox"]').exists()).toBe(false)
     expect(button('Change')).toBeDefined()
-    await button('Update workflows').trigger('click'); await flushPromises()
-    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', preferences: expect.objectContaining({ model: 'second-model' }) }))
+    await button('Update all (2)').trigger('click'); await flushPromises()
+    expect(callOperation).toHaveBeenCalledWith('projectSetup.start', expect.objectContaining({ mode: 'update', workflow_keys: ['one', 'two'], preferences: expect.objectContaining({ model: 'second-model' }) }))
+  })
+
+  it.each([ProjectSetupOutStatus.setup_needed, ProjectSetupOutStatus.updates_available])('opens individual update review from Home without launching setup in %s', async status => {
+    state = setupFixture({ status, update_count: 2, launch_preferences: { host_key: 'codex' },
+      workflows: [updateFixture('one', 'First'), updateFixture('two', 'Second')] })
+    const router = await home()
+    const results = wrapper!.get('.home-setup-body a[href="/projects/1/setup"]')
+    expect(results.text()).toContain('Review 2 workflows with updates')
+    await results.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/projects/1/setup')
+    await wrapper!.get('button[aria-label="Update Second"]').trigger('click')
+    await flushPromises()
+    expect(wrapper!.get('[role="dialog"]').text()).toContain('Second')
+    expect(wrapper!.get('[role="dialog"]').text()).not.toContain('First')
+    expect(writes()).toEqual([])
   })
 
   it('offers a default model and sends an explicit clear for the saved host', async () => {
@@ -208,8 +381,10 @@ describe('Home project setup', () => {
   it('routes question/running states to internal details and surfaces launch errors', async () => {
     const router = await home()
     await button('Set up project').trigger('click'); await flushPromises()
+    vi.mocked(callOperation).mockResolvedValueOnce(state)
     vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Selected model needs authentication', 409, { detail: 'Selected model needs authentication', data: { next_action: 'repair_agent_auth' } }, 'request-fixture'))
     await button('Start setup').trigger('click'); await flushPromises()
+    expect(writes()).toHaveLength(1)
     expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toContain('Selected model needs authentication')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('repair_agent_auth')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('request-fixture')
@@ -254,7 +429,7 @@ describe('Home project setup', () => {
     state = blockedState
     await controller.refresh()
     expect(controller.canStart.value).toBe(false)
-    expect(await controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null })).toBeNull()
+    expect(await controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }, reviewLaunch(setupFixture(), 'setup'))).toBeNull()
     expect(writes()).toHaveLength(0)
   })
 
@@ -264,8 +439,11 @@ describe('Home project setup', () => {
     wrapper = mount(defineComponent({ setup() { controller = useProjectSetup(projectId); return () => null } }))
     await flushPromises()
     let finish!: (value: unknown) => void
+    if (action === 'start') vi.mocked(callOperation).mockResolvedValueOnce(state)
     vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const pending = action === 'start' ? controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }) : controller.dismiss('setup')
+    const pending = action === 'start' ? controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }, reviewLaunch(state, 'setup')) : controller.dismiss('setup')
+    await flushPromises()
+    expect(writes()).toHaveLength(1)
     projectId.value = 2
     expect(controller.state.value).toBeNull()
     state = setupFixture({ project_id: 2 })

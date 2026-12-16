@@ -1,6 +1,13 @@
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
 import { resolveAgentHostLogo } from '@/lib/stackos/agentIdentity'
 
+// Reserve the usual one- and two-window shapes while the *first* probe runs.
+// The returned snapshot alone determines the actual windows and percentages.
+export const knownAgentHosts: Record<string, { name: string; windows: number }> = {
+  codex: { name: 'Codex', windows: 1 }, grok: { name: 'Grok Build', windows: 1 },
+  'claude-code': { name: 'Claude Code', windows: 2 }, antigravity: { name: 'Antigravity', windows: 2 },
+}
+
 export type AgentHostConnectionState =
   | 'connected'
   | 'available'

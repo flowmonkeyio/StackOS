@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { callOperation } from '@/lib/operations'
-import { ProjectSetupOutStatus } from '@/api'
-import type { SchemaProjectSetupOut, SchemaSetupWorkflowOut } from '@/api'
+import { ProjectSetupOutStatus, SetupWorkflowOutStatus } from '@/api'
+import type { SchemaProjectSetupOut } from '@/api'
 import type { DesktopAgentExecutionCapabilities, DesktopMcpHostStatus } from '@/lib/desktop'
 import Dialog from './ProjectSetupLaunchDialog.vue'
-import { setupFixture } from './setupFixtures'
+import { setupFixture, updateFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 let wrapper: VueWrapper | undefined
@@ -52,6 +52,7 @@ async function dialog(key: string, preferences: Record<string, string> = {}) {
 }
 const field = (label: string) => wrapper!.findAllComponents({ name: 'UiFormField' }).find(item => item.props('label') === label)!
 const button = (label: string) => wrapper!.findAll('button').find(item => item.text() === label)!
+const ordinaryScope = expect.objectContaining({ mode: 'setup', valid: true })
 async function chooseCustom() {
   const select = field('Model').findComponent({ name: 'UiSelect' })
   await select.get('[role="combobox"]').trigger('click')
@@ -66,7 +67,7 @@ it('launches Antigravity from the shared catalog without inventing separate effo
   expect(wrapper!.text()).not.toContain('Gemini CLI')
   expect(field('Model').text()).toContain('gemini-3.8-flash-high')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ host_key: 'antigravity', model: 'gemini-3.8-flash-high', model_reasoning_effort: null, provider: null, profile: null })
+  expect(start).toHaveBeenCalledWith({ host_key: 'antigravity', model: 'gemini-3.8-flash-high', model_reasoning_effort: null, provider: null, profile: null }, ordinaryScope)
 })
 
 it('retains saved pins but blocks a connected unavailable CLI', async () => {
@@ -111,7 +112,7 @@ it('accepts an initial custom model from an empty catalog and requires its provi
   await field('Agent profile').get('input').setValue('project-profile')
   expect(button('Start setup').attributes('disabled')).toBeUndefined()
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ host_key: 'hermes', model: 'provider/model-alias', model_reasoning_effort: null, provider: 'configured-provider', profile: 'project-profile' })
+  expect(start).toHaveBeenCalledWith({ host_key: 'hermes', model: 'provider/model-alias', model_reasoning_effort: null, provider: 'configured-provider', profile: 'project-profile' }, ordinaryScope)
 })
 
 it('offers custom entry alongside fixed choices and never silently defaults an empty custom value', async () => {
@@ -124,13 +125,13 @@ it('offers custom entry alongside fixed choices and never silently defaults an e
   expect(field('Model').get('input').attributes('disabled')).toBeDefined()
   await wrapper!.setProps({ pending: false })
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ host_key: 'grok', model: 'my-installed-alias', model_reasoning_effort: null, provider: null, profile: null })
+  expect(start).toHaveBeenCalledWith({ host_key: 'grok', model: 'my-installed-alias', model_reasoning_effort: null, provider: null, profile: null }, ordinaryScope)
   const select = field('Model').findComponent({ name: 'UiSelect' })
   select.vm.$emit('update:modelValue', 'grok-build')
   await flushPromises()
   expect(field('Model').find('input').exists()).toBe(false)
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'grok-build' }))
+  expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'grok-build' }), ordinaryScope)
 })
 
 it.each(['hermes', 'grok'])('retains a saved %s custom model and allows an explicit replacement', async key => {
@@ -144,7 +145,7 @@ it.each(['hermes', 'grok'])('retains a saved %s custom model and allows an expli
   expect(button('Start setup').attributes('disabled')).toBeDefined()
   await field('Model').get('input').setValue('replacement/custom-model')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ host_key: key, model: 'replacement/custom-model', model_reasoning_effort: null, provider: key === 'hermes' ? 'saved-provider' : null, profile: key === 'hermes' ? 'saved-profile' : null })
+  expect(start).toHaveBeenCalledWith({ host_key: key, model: 'replacement/custom-model', model_reasoning_effort: null, provider: key === 'hermes' ? 'saved-provider' : null, profile: key === 'hermes' ? 'saved-profile' : null }, ordinaryScope)
 })
 
 it('uses only the selected host capability and preserves fixed recommendations', async () => {
@@ -166,7 +167,7 @@ it.each(['native', 'grok'])('keeps the native default when %s has no recommendat
   expect(select.props('options')).toContainEqual({ value: '', label: 'Agent default' })
   expect(wrapper!.text()).not.toContain('(Recommended)')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ host_key: key, model: null, model_reasoning_effort: null, provider: null, profile: null })
+  expect(start).toHaveBeenCalledWith({ host_key: key, model: null, model_reasoning_effort: null, provider: null, profile: null }, ordinaryScope)
 })
 
 it('uses model-specific reasoning from the host response and clears it on model and host changes', async () => {
@@ -185,7 +186,7 @@ it('uses model-specific reasoning from the host response and clears it on model 
   await flushPromises()
   expect(wrapper.text()).toContain('Reasoning: high')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'recommended-model', model_reasoning_effort: 'high' }))
+  expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'recommended-model', model_reasoning_effort: 'high' }), ordinaryScope)
   field('Model').findComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', 'recommended-model')
   await flushPromises()
   expect(reasoningSelect.props('modelValue')).toBe('high')
@@ -215,7 +216,7 @@ it('retains an unsupported saved effort for repair and permits a real clear to d
   field('Reasoning').findComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', '')
   await flushPromises()
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({ model: 'native-model', model_reasoning_effort: null }))
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ model: 'native-model', model_reasoning_effort: null }), ordinaryScope)
 })
 
 it('keeps a compatible effort across a deliberate harness change', async () => {
@@ -229,7 +230,7 @@ it('keeps a compatible effort across a deliberate harness change', async () => {
   await flushPromises()
   expect(field('Reasoning').findComponent({ name: 'UiSelect' }).props('modelValue')).toBe('high')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({ host_key: 'compatible', model: 'recommended-model', model_reasoning_effort: 'high' }))
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ host_key: 'compatible', model: 'recommended-model', model_reasoning_effort: 'high' }), ordinaryScope)
 })
 
 it('clears an optional saved profile only on this launch through advanced options', async () => {
@@ -240,33 +241,38 @@ it('clears an optional saved profile only on this launch through advanced option
   await button('Advanced options').trigger('click')
   await field('Agent profile').get('input').setValue('')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith(expect.objectContaining({ provider: 'configured', profile: null }))
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ provider: 'configured', profile: null }), ordinaryScope)
 })
 
 it.each([ProjectSetupOutStatus.setup_needed, ProjectSetupOutStatus.updates_available])('preserves effective saved preferences with an inherited host for %s', async status => {
   const saved = { model: 'custom/model', provider: 'configured', profile: 'project-profile' }
   const effective = { host_key: 'hermes', ...saved }
+  const updates = status === 'updates_available'
+  const workflows = updates ? [updateFixture('one', 'First')] : []
   // The resolver selects Hermes even though another available host appears first.
   vi.mocked(callOperation).mockImplementation(async name => name === 'hostMcp.status'
     ? { items: [hosts.find(host => host.host_key === 'fixed')!, ...hosts.filter(host => host.host_key !== 'fixed')] }
-    : setupFixture({ launch_preferences: effective }))
+    : setupFixture({ status, workflows, launch_preferences: effective }))
   const start = vi.fn().mockResolvedValue(null)
-  wrapper = mount(Dialog, { props: { state: setupFixture({ status, launch_preferences: saved }), pending: false, error: null, start },
+  wrapper = mount(Dialog, { props: { state: setupFixture({ status, launch_preferences: saved, workflows }), pending: false, error: null, start },
     attachTo: document.body, global: { stubs: { teleport: true, RouterLink: true } } })
   await flushPromises()
   expect(wrapper.text()).toContain('Hermes · Model: custom/model')
-  await button(status === 'updates_available' ? 'Update workflows' : 'Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith({ ...effective, model_reasoning_effort: null })
+  const scope = updates ? [expect.objectContaining({ mode: 'update', valid: true, keys: ['one'] })] : [ordinaryScope]
+  await button(updates ? 'Update all (1)' : 'Start setup').trigger('click')
+  expect(start).toHaveBeenLastCalledWith({ ...effective, model_reasoning_effort: null }, ...scope)
   field('Agent app').findComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', 'grok')
   await flushPromises()
-  await button(status === 'updates_available' ? 'Update workflows' : 'Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith({ host_key: 'grok', model: null, model_reasoning_effort: null, provider: null, profile: null })
+  await button(updates ? 'Update all (1)' : 'Start setup').trigger('click')
+  expect(start).toHaveBeenLastCalledWith({ host_key: 'grok', model: null, model_reasoning_effort: null, provider: null, profile: null }, ...scope)
 })
 
 it.each([false, true])('loads full Home summary detail before launch with a saved host: %s', async hasHost => {
   const preferences = { model: 'custom/model', provider: 'configured', profile: 'project-profile' }
   const effective = { host_key: 'hermes', ...preferences }
-  const summary = setupFixture({ summary_only: true, launch_preferences: hasHost ? effective : preferences })
+  const workflow = { ...updateFixture('sample.workflow', 'Readable workflow'), status: SetupWorkflowOutStatus.activation_pending }
+  const summary = setupFixture({ summary_only: true, launch_preferences: hasHost ? effective : preferences,
+    workflows: [{ ...workflow, available_sources: [], successful: null, latest_result: null }] })
   let finish!: (value: SchemaProjectSetupOut) => void
   const heldDetail = new Promise<SchemaProjectSetupOut>(resolve => { finish = resolve })
   vi.mocked(callOperation).mockImplementation(async name => {
@@ -283,19 +289,13 @@ it.each([false, true])('loads full Home summary detail before launch with a save
   expect(vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'projectSetup.get')).toEqual([
     ['projectSetup.get', { project_id: 1, ...(!hasHost ? { resolve_launch_preferences: true } : {}) }],
   ])
-  finish(setupFixture({ launch_preferences: effective, workflows: [{
-    workflow_key: 'sample.workflow', status: 'update_available', revision: 1,
-    receipt_id: 1, diagnostic: null, latest_result: null, latest_status: 'success', partial_changes: false,
-    attempt_ref: null, result_ref: null, requested_scope: 'ready_to_use', activation_status: 'pending', missing_activation_claims: ['current_sources'],
-    successful: { verification: { sources: [{ key: 'sample.workflow', version: '1.0' }] } },
-    available_sources: [{ kind: 'template', key: 'sample.workflow', version: '2.0', origin: 'repo', ref: 'fixture/workflow', digest: 'a'.repeat(64), content: { name: 'Readable workflow' } }],
-  } as SchemaSetupWorkflowOut] }))
+  finish(setupFixture({ launch_preferences: effective, workflows: [workflow] }))
   await flushPromises()
   expect(wrapper.text()).toContain('Readable workflow')
   expect(wrapper.text()).toContain('Applied: sample.workflow: 1.0')
   expect(wrapper.text()).toContain('Available: sample.workflow: 2.0')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenCalledWith({ ...effective, model_reasoning_effort: null })
+  expect(start).toHaveBeenCalledWith({ ...effective, model_reasoning_effort: null }, ordinaryScope)
 })
 
 it('keeps a failed detail read blocked, then retries without accepting a summary as full detail', async () => {
@@ -350,7 +350,7 @@ it('preserves saved reasoning when the resolver supplies the omitted host', asyn
   await flushPromises()
   expect(wrapper.text()).toContain('Reasoning: high')
   await button('Start setup').trigger('click')
-  expect(start).toHaveBeenLastCalledWith({ host_key: 'fixed', ...saved, provider: null, profile: null })
+  expect(start).toHaveBeenLastCalledWith({ host_key: 'fixed', ...saved, provider: null, profile: null }, ordinaryScope)
 })
 
 it('shows resolved workflow names, truthful legacy and unavailable states, and retains Version details', async () => {
@@ -369,4 +369,6 @@ it('shows resolved workflow names, truthful legacy and unavailable states, and r
   expect(wrapper!.text()).toContain('Source unavailable')
   expect(wrapper!.text()).toContain('Restore the disabled plugin, then check again.')
   expect(wrapper!.get('summary').text()).toBe('Version details')
+  expect(button('Start setup').attributes('disabled')).toBeDefined()
+  expect(wrapper!.get('[role="alert"]').text()).toContain('Project setup changed')
 })

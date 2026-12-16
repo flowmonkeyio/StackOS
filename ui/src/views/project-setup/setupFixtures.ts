@@ -1,4 +1,4 @@
-import type { SchemaProjectSetupOut, SchemaSetupAttempt, SchemaSetupWorkOut } from '@/api'
+import type { SchemaProjectSetupOut, SchemaSetupAttempt, SchemaSetupWorkOut, SchemaSetupWorkflowOut } from '@/api'
 import { ProjectSetupOutFolder_status, ProjectSetupOutStatus } from '@/api'
 
 export function setupFixture(patch: Partial<SchemaProjectSetupOut> = {}): SchemaProjectSetupOut {
@@ -19,6 +19,17 @@ export function workFixture(patch: Partial<SchemaSetupWorkOut> = {}): SchemaSetu
     run_plan_id: 42, run_id: 51, task_key: 'workflow-42', run_status: 'started', delivery_status: 'queued',
     busy: true, reason: null, can_continue: false, can_cancel: true, can_answer: false, ...patch,
   } as SchemaSetupWorkOut
+}
+
+export function updateFixture(key: string, name: string, version = '2.0'): SchemaSetupWorkflowOut {
+  const source = { key, kind: 'template', origin: 'plugin:example', ref: `template:plugin:example:${key}`, content: { name } }
+  return {
+    workflow_key: key, status: 'update_available', requested_scope: 'ready_to_use', activation_status: 'pending',
+    missing_activation_claims: ['current_sources'], receipt_id: 1, revision: 3,
+    successful: { verification: { sources: [{ ...source, version: '1.0', digest: 'a'.repeat(64) }] } },
+    available_sources: [{ ...source, version, digest: 'b'.repeat(64) }], latest_result: { changes: ['Compatible local instructions kept.'] },
+    latest_status: 'success', partial_changes: false, diagnostic: null, attempt_ref: null, result_ref: null,
+  } as SchemaSetupWorkflowOut
 }
 
 export function attemptFixture(patch: Partial<SchemaSetupAttempt> = {}): SchemaSetupAttempt {

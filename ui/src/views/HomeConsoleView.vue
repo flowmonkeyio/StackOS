@@ -19,6 +19,7 @@ const launchOpen = ref(false)
 const setupTitle = computed(() => {
   if (setupState.value?.folder_status === 'unavailable') return 'Project folder unavailable'
   if (setupError.value) return 'Couldn’t check project setup'
+  if (setupState.value?.attempt_diagnostic) return 'Project setup needs attention'
   if (reminder.value === 'setup') return 'Set up this project'
   if (reminder.value === 'updates') return 'Workflow updates available'
   if (setupState.value?.folder_status === 'directoryless') return 'No project folder'
@@ -29,8 +30,10 @@ const setupTitle = computed(() => {
 const setupDetail = computed(() => {
   if (setupError.value) return setupError.value
   if (setupState.value?.folder_status === 'unavailable') return 'Setup history is retained. Restore access to the folder, then check again.'
-  if (reminder.value === 'updates') return reminderUpdateCount.value + (reminderUpdateCount.value === 1
-    ? ' workflow has new guidance.' : ' workflows have new guidance.')
+  if (setupState.value?.attempt_diagnostic) return 'Review the retained setup attempt.'
+  if (reminderUpdateCount.value && (reminder.value || setupState.value?.eligible)) {
+    return `Review ${reminderUpdateCount.value} ${reminderUpdateCount.value === 1 ? 'workflow' : 'workflows'} with updates`
+  }
   if (reminder.value === 'setup') return 'Let your agent prepare the workflows you need.'
   if (setupState.value?.folder_status === 'directoryless') return 'This project has no linked workspace.'
   if (!setupState.value?.eligible) return 'Setup is unavailable for this project.'
@@ -90,7 +93,21 @@ function refreshScope() {
               />
               <div>
                 <h2>{{ setupTitle }}</h2>
-                <p :role="setupError ? 'alert' : undefined">
+                <RouterLink
+                  v-if="setupState?.eligible && setupState.folder_status === 'available' && setupState.update_count && !setupError && !setupWriting"
+                  :to="`/projects/${projectId}/setup`"
+                  class="setup-results-link focus-ring"
+                >
+                  <span>{{ setupDetail }}</span>
+                  <UiIcon
+                    name="arrow-up-right"
+                    :size="13"
+                  />
+                </RouterLink>
+                <p
+                  v-else
+                  :role="setupError ? 'alert' : undefined"
+                >
                   {{ setupDetail }}
                 </p>
               </div>
@@ -146,10 +163,13 @@ function refreshScope() {
       :key="'setup-' + projectId"
       :state="setupState"
       :pending="setupWriting"
-      :error="setupError"
+      :error="setup.launchError.value"
+      :stale="!!setup.readError.value"
       :start="setup.start"
-      @vue:before-unmount="launchOpen = false"
+      @read-failure="setup.retire"
+      @vue:before-unmount="launchOpen = false; setup.clearLaunchError()"
       @close="launchOpen = false"
+      @review="viewSetup"
       @started="viewSetup"
     />
   </UiPageShell>
@@ -173,12 +193,14 @@ function refreshScope() {
 }
 .setup-summary { min-width: 0; overflow-wrap: anywhere; }
 .setup-summary > svg { flex: none; color: var(--muted); }
+.setup-results-link { display: flex; width: fit-content; align-items: center; min-height: 24px; gap: 4px; font-size: 12px; color: var(--muted); }
+.setup-results-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 h2 { font-size: 14px; line-height: 1.35; font-weight: 555; }
 p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 p[role=alert] { color: var(--color-danger-fg); }
 .home-setup-action { gap: 6px; flex-wrap: wrap; flex: none; max-width: 100%; }
 @container home-console (max-width: 594px) {
-  .home-setup-body { min-height: 104px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
+  .home-setup-body { min-height: 108px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
   .home-setup-action { width: 100%; justify-content: end; }
   .home-setup-action:empty { display: none; }
   .setup-summary > svg { display: none; }

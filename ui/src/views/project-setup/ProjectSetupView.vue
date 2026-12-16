@@ -1,27 +1,33 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
-import type { SchemaSetupAttempt, SchemaSetupWorkflowOut } from '@/api'
-import DataTable from '@/components/DataTable.vue'
+import type { SchemaSetupAttempt } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
-import type { DataTableColumn } from '@/components/types'
 import { ProjectPageHeader } from '@/components/domain'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import RunAbortDialog from '@/components/domain/RunAbortDialog.vue'
-import { UiButton, UiCard, UiCheckbox, UiDialog, UiPageShell } from '@/components/ui'
+import { UiButton, UiCheckbox, UiDialog, UiIcon, UiLoadingState, UiPageShell, UiSkeleton } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
-import { resolveStatus } from '@/design/status'
 import { useProjectSetup } from './useProjectSetup'
-import { setupActivationGaps, setupWorkflowReady, setupWorkflowStatus } from './viewModel'
+import { setupRows } from './viewModel'
+import SetupProgress from './SetupProgress.vue'
+import SetupAttemptSummary from './SetupAttemptSummary.vue'
+import SetupWorkflowResults from './SetupWorkflowResults.vue'
 import SetupQuestionForm from './SetupQuestionForm.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 
 const { projectId } = useProjectRouteScope()
 const setup = useProjectSetup(projectId)
-const { state, attempt, work, workLink, canStart, ready, preparationOnly, attemptStatus, error, writing, running, refresh } = setup
+const { state, attempt, work, workLink, canStart, ready, preparationOnly, attemptStatus, error, readError, writing, running, refresh } = setup
+const rows = computed(() => setupRows(state.value, attemptStatus.value))
+const updates = computed(() => rows.value.filter(row => row.updatable).length)
 const recoveryStates = ['partial', 'failed', 'interrupted', 'cancelled']
 const heading = computed(() => {
   if (state.value?.folder_status === 'unavailable') return 'Project folder unavailable'
+  if (state.value?.attempt_diagnostic) return 'Project setup needs attention'
   if (ready.value) return 'Your project is ready'
+  if (updates.value && (!attempt.value || attempt.value.status === 'success') && canStart.value) {
+    return updates.value === 1 ? '1 workflow update' : `${updates.value} workflow updates`
+  }
   if (attemptStatus.value === 'prepared') return 'Project preparation is complete'
   if (attemptStatus.value === 'verifying') return 'Your agent is verifying workflow readiness'
   const headings: Record<string, string> = {
@@ -29,19 +35,18 @@ const heading = computed(() => {
     unfinished: 'Workflow readiness needs attention', partial: 'Setup is partly complete', failed: 'Setup could not finish',
     interrupted: 'Setup stopped', cancelled: 'Setup was cancelled', ready: 'Your project is ready',
   }
-  return headings[attemptStatus.value] ?? 'Project setup'
+  return headings[attemptStatus.value] ?? (attempt.value ? 'Project setup' : 'Set up this project')
 })
 const pendingQuestion = computed(() => attempt.value?.question?.answer_state === 'pending'
   && !(attempt.value.entry_kind === 'existing_agent' && attempt.value.status !== 'needs_input')
   && ['needs_input', ...recoveryStates].includes(attempt.value.status) ? attempt.value.question : null)
 const managed = computed(() => attempt.value?.entry_kind === 'managed_ui')
-const available = computed(() => state.value?.folder_status === 'available')
+const available = computed(() => state.value?.folder_status === 'available' && !readError.value)
 const retiring = computed(() => work.value ? work.value.busy : !!attempt.value?.managed?.slot_reserved)
 const canContinue = computed(() => !!work.value?.can_continue && available.value && !writing.value)
 const canAnswer = computed(() => !!work.value?.can_answer && available.value && !writing.value)
 const recoveryLabel = computed(() => attemptStatus.value === 'cancelled' ? 'Resume setup' : 'Continue remaining')
-const launchLabel = computed(() => attempt.value && attempt.value.status !== 'success' ? 'Set up again'
-  : state.value?.status === 'updates_available' ? 'Update workflows' : ready.value ? 'Set up again' : 'Set up project')
+const launchLabel = computed(() => (attempt.value && attempt.value.status !== 'success') || ready.value ? 'Set up again' : 'Set up project')
 const recoveryMessage = computed(() => {
   if (work.value) return canStart.value
     ? 'Continue only remaining work, or set up again in a new attempt. The agent will recheck completed workflows if their guidance has changed.'
@@ -50,20 +55,27 @@ const recoveryMessage = computed(() => {
     ? 'Completed results are kept. Files may already have changed. Set up again when you are ready; the agent will check the current guidance.'
     : 'This earlier setup is retained as history. Review its recovery information before starting new setup.'
 })
-const abortTarget = computed(() => work.value?.can_cancel ? {
+const abortTarget = computed(() => work.value?.can_cancel && !writing.value && !readError.value ? {
   projectId: projectId.value, runPlanId: work.value.run_plan_id,
   title: attempt.value?.mode === 'update' ? 'Project workflow update' : 'Project setup',
   status: work.value.run_status, automated: true,
 } : null)
 const cancelTarget = ref<SchemaSetupAttempt | null>(null)
 const externalWorkStopped = ref(false)
-const launchOpen = ref(false)
+const launch = ref<{ key?: string; all?: boolean } | null>(null)
+function openLaunch(all = false, key?: string) {
+  if (writing.value || !canStart.value) return
+  launch.value = { key, all }
+}
 function confirmCancellation(): void {
   if (!attempt.value) return
   cancelTarget.value = { ...attempt.value }
   externalWorkStopped.value = false
 }
-function closeLaunch(): void { launchOpen.value = false }
+function closeLaunch(): void {
+  launch.value = null
+  setup.clearLaunchError()
+}
 async function startedAgain(): Promise<void> {
   closeLaunch()
   await nextTick()
@@ -90,279 +102,210 @@ async function stop(): Promise<void> {
   stateHeading.value?.focus({ preventScroll: true })
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-}
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()) : []
-}
-function source(workflow: SchemaSetupWorkflowOut, applied: boolean): Record<string, unknown> {
-  const sources = applied ? record(workflow.successful?.verification).sources : workflow.available_sources
-  return Array.isArray(sources) ? record(sources.find(item => record(item).kind === 'template')) : {}
-}
-const rows = computed(() => {
-  const workflows = new Map((state.value?.workflows ?? []).map(item => [item.workflow_key, item]))
-  for (const key of attempt.value?.workflow_keys ?? []) {
-    if (!workflows.has(key)) workflows.set(key, { workflow_key: key, status: 'unknown' } as SchemaSetupWorkflowOut)
-  }
-  return [...workflows.values()].map(item => {
-    const template = source(item, false)
-    const applied = source(item, true)
-    const status = setupWorkflowStatus(item)
-    const title = record(template.content).name ?? record(applied.content).name
-    const details = [...strings(item.latest_result?.changes), ...strings(item.latest_result?.diagnostics), ...setupActivationGaps(item)]
-    if (item.diagnostic) details.push(item.diagnostic)
-    if (item.partial_changes) details.push('Files may have changed. The last verified setup is retained; it does not mean files were rolled back.')
-    return {
-      id: item.workflow_key, name: typeof title === 'string' ? title : item.workflow_key,
-      version: typeof applied.version === 'string' ? applied.version : null,
-      status,
-      details,
-      summary: resolveStatus('projectSetup', status).description ?? 'Setup has not been verified yet.',
-    }
-  })
-})
-type WorkflowRow = (typeof rows.value)[number]
-const columns: DataTableColumn<WorkflowRow>[] = [
-  { key: 'name', label: 'Workflow', widthClass: 'w-1/3', cellClass: 'max-w-0' },
-  { key: 'summary', label: 'Configured result', cellClass: 'max-w-0' },
-  { key: 'status', label: 'Status', widthClass: 'w-40', cellClass: 'whitespace-nowrap' },
-]
-const verifiedCount = computed(() => (state.value?.workflows ?? []).filter(setupWorkflowReady).length)
 const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.value?.request_id}:${pendingQuestion.value?.question_id}:${pendingQuestion.value?.revision}`)
 </script>
 
 <template>
-  <UiPageShell padded-bottom>
+  <UiPageShell class="setup-page">
+    <RouterLink
+      v-slot="{ href, navigate }"
+      :to="`/projects/${projectId}`"
+      custom
+    >
+      <UiButton
+        :href="href"
+        variant="link"
+        size="sm"
+        icon-left="chevron-left"
+        @click="navigate"
+      >
+        Back to Home
+      </UiButton>
+    </RouterLink>
     <ProjectPageHeader
       :project-id="projectId"
       title="Project setup"
-      :breadcrumbs="[{ label: 'Project setup' }]"
-      description="Workflow configuration and setup results."
+      description="Workflow configuration and verification for this project."
     >
       <template #actions>
-        <RouterLink
-          :to="`/projects/${projectId}`"
-          class="focus-ring text-sm text-fg-link"
-        >
-          Back to Home
-        </RouterLink>
         <UiButton
-          size="sm"
+          icon-left="refresh"
           :loading="running"
           :disabled="writing"
           @click="refresh"
         >
-          Refresh
+          {{ readError ? 'Check again' : 'Refresh' }}
         </UiButton>
       </template>
     </ProjectPageHeader>
-    <p
-      v-if="error"
+    <div
+      v-if="readError"
       role="alert"
-      class="break-words text-danger-fg"
+      class="setup-alert"
     >
-      {{ error }}
-    </p>
+      <strong>{{ state ? 'Showing the last setup results.' : 'Project setup unavailable.' }}</strong>
+      {{ readError }}
+    </div>
     <template v-if="state?.eligible">
-      <section
-        aria-labelledby="setup-state-heading"
-        class="space-y-2 break-words"
-      >
-        <div class="flex flex-wrap items-center gap-3">
-          <h2
-            id="setup-state-heading"
-            ref="stateHeading"
-            aria-live="polite"
-            class="t-h3"
-            tabindex="-1"
-          >
-            {{ heading }}
-          </h2>
-          <StatusBadge
-            v-if="attempt"
-            domain="projectSetup"
+      <div class="setup-upper">
+        <section
+          aria-labelledby="setup-state-heading"
+          class="setup-status"
+        >
+          <div class="grid gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2
+                id="setup-state-heading"
+                ref="stateHeading"
+                aria-live="polite"
+                tabindex="-1"
+              >
+                {{ heading }}
+              </h2>
+              <StatusBadge
+                v-if="attempt"
+                domain="projectSetup"
+                :status="attemptStatus"
+              />
+            </div>
+            <p v-if="state.folder_status === 'unavailable'">
+              Restore access to the project's bound folder, then refresh. Your setup history and reminder choices are retained.
+            </p>
+            <p v-else-if="state.attempt_diagnostic">
+              {{ state.attempt_diagnostic }}
+            </p>
+            <p v-else-if="ready">
+              Your agent will use the project's configured workflows automatically.
+            </p>
+            <p v-else-if="attemptStatus === 'queued'">
+              Waiting for available agent capacity. This attempt will start when a slot is free.
+            </p>
+            <p v-else-if="attempt?.status === 'success' && preparationOnly">
+              Preparation was requested. Workflow activation has not been verified. Set up the project to finish when needed.
+            </p>
+            <p v-else-if="updates && canStart">
+              Review the new guidance before updating. Other workflow results are kept.
+            </p>
+            <p v-else-if="attempt?.status === 'success'">
+              Completed results are retained. Review the remaining verification gaps below.
+            </p>
+            <p v-else-if="!attempt">
+              No setup attempt is recorded. Set up this project to prepare its workflows and verify readiness.
+            </p>
+          </div>
+          <SetupProgress
+            v-if="rows.length"
+            :rows="rows"
             :status="attemptStatus"
           />
-        </div>
-        <p
-          v-if="state.folder_status === 'unavailable'"
-          class="text-fg-muted"
-        >
-          Restore access to the project's bound folder, then refresh. Your setup history and reminder choices are retained.
-        </p>
-        <p
-          v-if="state.attempt_diagnostic"
-          class="text-fg-muted"
-        >
-          {{ state.attempt_diagnostic }}
-        </p>
-        <div
-          v-if="workLink"
-          class="flex items-center gap-2"
-        >
-          <RouterLink
-            :to="workLink"
-            class="focus-ring text-sm font-medium text-fg-link"
+          <div
+            v-if="attempt?.progress?.message && attempt.status !== 'success'"
+            role="status"
           >
-            View work →
-          </RouterLink>
-          <RunAbortAction
-            :target="abortTarget"
-            @refresh="refresh"
-          />
-        </div>
-        <p
-          v-if="ready"
-          class="text-fg-muted"
-        >
-          Your agent will use the project's configured workflows automatically.
-        </p>
-        <p
-          v-else-if="attempt?.status === 'success' && preparationOnly"
-          class="text-fg-muted"
-        >
-          Preparation was requested. Workflow activation has not been verified. Set up the project to finish when needed.
-        </p>
-        <p
-          v-else-if="attempt?.status === 'success'"
-          class="text-fg-muted"
-        >
-          Completed results are retained. Review the remaining verification gaps below, then return to Home to continue setup.
-        </p>
-        <p
-          v-if="attemptStatus === 'queued'"
-          class="text-fg-muted"
-        >
-          Waiting for available agent capacity. This attempt will start when a slot is free.
-        </p>
-        <div
-          v-if="attempt?.progress?.message && attempt.status !== 'success'"
-          class="space-y-1"
-          role="status"
-        >
-          <p class="text-xs font-medium text-fg-muted">Agent report</p>
-          <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{{ attempt.progress.message }}</p>
-        </div>
-        <details
-          v-if="attempt?.status === 'success' && attempt.progress?.message"
-          class="text-sm"
-        >
-          <summary class="focus-ring w-fit cursor-pointer text-fg-link">
-            Agent result
-          </summary>
-          <p class="mt-2 whitespace-pre-wrap text-fg-muted [overflow-wrap:anywhere]">
-            {{ attempt.progress.message }}
+            <strong>Agent report</strong>
+            <p class="whitespace-pre-wrap">
+              {{ attempt.progress.message }}
+            </p>
+          </div>
+          <p v-if="attempt?.recovery_condition">
+            {{ attempt.recovery_condition }}
           </p>
-        </details>
-        <p
-          v-if="attempt?.recovery_condition"
-          class="text-fg-muted"
-        >
-          {{ attempt.recovery_condition }}
-        </p>
-        <p
-          v-if="attempt?.partial_changes_possible && attempt.status !== 'success'"
-          class="text-fg-muted"
-        >
-          Before continuing, the agent will check for partial file changes. This is a precaution, not confirmation that files changed. Completed workflow results are kept; no rollback is implied.
-        </p>
-        <p
-          v-if="work?.reason || (!work && attempt?.managed?.diagnostic)"
-          class="text-fg-muted"
-        >
-          {{ work?.reason || attempt?.managed?.diagnostic }}
-        </p>
-        <p
-          v-if="attempt && ['queued', 'running', 'preparing', 'verifying'].includes(attemptStatus)"
-          class="text-xs text-fg-muted"
-        >
-          You can leave this page. Closing it does not stop setup.
-        </p>
-        <p
-          v-else-if="!attempt && !ready"
-          class="text-fg-muted"
-        >
-          No setup attempt is recorded. Set up this project to prepare its workflows and verify readiness.
-        </p>
-      </section>
-
-      <section
-        v-if="rows.length"
-        aria-label="Workflow setup results"
-        class="space-y-2"
-      >
-        <p class="text-sm text-fg-muted">
-          {{ verifiedCount }} of {{ rows.length }} workflows ready
-        </p>
-        <DataTable
-          :items="rows"
-          :columns="columns"
-          aria-label="Workflow setup results"
-          max-height="360px"
-        >
-          <template #cell:name="{ row }">
-            <p
-              class="truncate font-medium"
-              :title="row.name"
+          <p v-if="attempt?.partial_changes_possible && attempt.status !== 'success'">
+            Before continuing, the agent will check for partial file changes. This is a precaution, not confirmation that files changed. Completed workflow results are kept. No rollback is implied.
+          </p>
+          <p v-if="work?.reason || (!work && attempt?.managed?.diagnostic)">
+            {{ work?.reason || attempt?.managed?.diagnostic }}
+          </p>
+          <p v-if="attempt && ['queued', 'running', 'preparing', 'verifying'].includes(attemptStatus)">
+            You can leave this page. Closing it does not stop setup.
+          </p>
+          <p v-if="recoveryStates.includes(attemptStatus)">
+            {{ recoveryMessage }}
+          </p>
+          <p
+            v-if="error && !readError && !pendingQuestion && !launch"
+            role="alert"
+            class="text-danger-fg"
+          >
+            {{ error }}
+          </p>
+          <div class="setup-actions">
+            <UiButton
+              v-if="updates && canStart"
+              :variant="canContinue ? 'secondary' : 'primary'"
+              :disabled="writing"
+              @click="openLaunch(true)"
             >
-              {{ row.name }}
-            </p>
-            <p
-              class="mt-1 truncate text-xs text-fg-muted"
-              :title="row.version ?? 'Unknown'"
+              Update all ({{ updates }})
+            </UiButton>
+            <UiButton
+              v-if="canStart && (state.status !== 'updates_available' || recoveryStates.includes(attemptStatus))"
+              :variant="canContinue || updates ? 'secondary' : 'primary'"
+              :disabled="writing"
+              @click="openLaunch()"
             >
-              Last verified setup: {{ row.version ?? 'Unknown' }}
-            </p>
-          </template>
-          <template #cell:summary="{ row }">
-            <p
-              class="truncate text-fg-muted"
-              :title="row.summary"
+              {{ launchLabel }}
+            </UiButton>
+            <UiButton
+              v-if="work && recoveryStates.includes(attemptStatus) && !pendingQuestion"
+              variant="primary"
+              :disabled="!canContinue"
+              :loading="writing && !launch"
+              @click="continueRemaining"
             >
-              {{ row.summary }}
-            </p>
-            <details
-              v-if="row.details.length"
-              class="mt-1 text-xs"
+              {{ recoveryLabel }}
+            </UiButton>
+            <RouterLink
+              v-if="workLink"
+              v-slot="{ href, navigate }"
+              :to="workLink"
+              custom
             >
-              <summary class="focus-ring w-fit cursor-pointer text-fg-link">
-                Result details
-              </summary>
-              <ul class="mt-2 list-disc space-y-1 pl-4 whitespace-normal [overflow-wrap:anywhere]">
-                <li
-                  v-for="(detail, index) in row.details"
-                  :key="index"
-                >
-                  {{ detail }}
-                </li>
-              </ul>
-            </details>
-          </template>
-          <template #cell:status="{ row }">
-            <StatusBadge
-              domain="projectSetup"
-              :status="row.status"
+              <UiButton
+                :href="href"
+                icon-right="arrow-up-right"
+                @click="navigate"
+              >View work</UiButton>
+            </RouterLink>
+            <RunAbortAction
+              :target="abortTarget"
+              @refresh="refresh"
             />
-          </template>
-        </DataTable>
-        <p class="text-xs text-fg-muted">
-          Setup prepares workflow guidance and verifies readiness. Your project work starts separately.
-        </p>
-      </section>
+            <UiButton
+              v-if="attempt && !work && (['queued', 'running', 'needs_input'].includes(attempt.status) || attempt.managed?.slot_reserved) && !attempt.managed?.cancel_requested"
+              variant="danger-ghost"
+              :disabled="writing || !!readError"
+              @click="confirmCancellation"
+            >
+              Cancel setup
+            </UiButton>
+          </div>
+          <p v-if="work && recoveryStates.includes(attemptStatus) && !pendingQuestion && !canContinue && !writing && !readError">
+            {{ retiring ? 'Waiting for the previous invocation to retire. Refresh before continuing.' : !available ? 'Restore access to the project folder before continuing.' : 'Exact agent-session recovery is unavailable. Refresh to check the recorded recovery condition.' }}
+          </p>
+        </section>
 
-      <UiCard
-        v-if="pendingQuestion && attempt"
-        aria-label="Agent question"
-      >
-        <template #header>
-          <h2 class="t-h3">
+        <section
+          v-if="pendingQuestion && attempt"
+          class="setup-question"
+          aria-label="Agent question"
+        >
+          <h2 class="t-h3 flex items-center gap-2">
+            <UiIcon
+              name="chat"
+              :size="21"
+            />
             Agent question
           </h2>
-        </template>
-        <div class="space-y-3">
-          <p class="whitespace-pre-wrap font-medium [overflow-wrap:anywhere]">
+          <p class="whitespace-pre-wrap">
             {{ pendingQuestion.prompt }}
+          </p>
+          <p
+            v-if="error && !readError"
+            role="alert"
+            class="text-danger-fg"
+          >
+            {{ error }}
           </p>
           <p
             v-if="!managed || pendingQuestion.response_channel === 'existing_agent'"
@@ -373,15 +316,15 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
           <template v-else>
             <p
               v-if="retiring"
-              class="text-xs text-fg-muted"
+              class="text-fg-muted"
             >
               The agent is finishing its previous turn. Check again before sending.
             </p>
             <p
               v-else-if="!work"
-              class="text-xs text-fg-muted"
+              class="text-fg-muted"
             >
-              This earlier setup cannot continue here. Its recorded results are retained; check the recovery information above.
+              This earlier setup cannot continue here. Its recorded results are retained. Check the recovery information for this attempt.
             </p>
             <SetupQuestionForm
               v-if="work"
@@ -392,81 +335,93 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
               :submit="sendAnswer"
             />
           </template>
-        </div>
-      </UiCard>
-
-      <div
-        v-if="attempt || canStart"
-        class="flex flex-wrap items-center justify-between gap-3"
-      >
-        <p
-          v-if="recoveryStates.includes(attemptStatus)"
-          class="max-w-2xl text-sm text-fg-muted"
-        >
-          {{ recoveryMessage }}
-        </p>
-        <div class="ml-auto flex flex-wrap gap-2">
-          <UiButton
-            v-if="attempt && !work && (['queued', 'running', 'needs_input'].includes(attempt.status) || attempt.managed?.slot_reserved) && !attempt.managed?.cancel_requested"
-            :disabled="writing"
-            @click="confirmCancellation"
-          >
-            Cancel setup
-          </UiButton>
-          <UiButton
-            v-if="canStart"
-            :variant="canContinue ? 'secondary' : 'primary'"
-            :disabled="writing"
-            @click="launchOpen = true"
-          >
-            {{ launchLabel }}
-          </UiButton>
-          <UiButton
-            v-if="work && recoveryStates.includes(attemptStatus) && !pendingQuestion"
-            variant="primary"
-            :disabled="!canContinue"
-            :loading="writing"
-            @click="continueRemaining"
-          >
-            {{ recoveryLabel }}
-          </UiButton>
-        </div>
-        <p
-          v-if="work && recoveryStates.includes(attemptStatus) && !pendingQuestion && !canContinue && !writing"
-          class="w-full text-xs text-fg-muted"
-        >
-          {{ retiring ? 'Waiting for the previous invocation to retire. Refresh before continuing.' : !available ? 'Restore access to the project folder before continuing.' : 'Exact agent-session recovery is unavailable. Refresh to check the recorded recovery condition.' }}
-        </p>
+        </section>
+        <SetupAttemptSummary
+          v-else
+          :state="state"
+          :updates="updates"
+        />
       </div>
+      <SetupWorkflowResults
+        :rows="rows"
+        :project-id="projectId"
+        :can-update="canStart && !writing"
+        :checking="running"
+        :writing="writing"
+        @update="key => openLaunch(false, key)"
+        @refresh="refresh"
+      />
     </template>
-    <p
+    <section
       v-else-if="state"
-      class="text-fg-muted"
+      class="setup-status"
     >
-      Repository setup is available for projects with a bound folder.
-    </p>
-    <p
-      v-else-if="!error"
-      role="status"
-      class="text-fg-muted"
-    >
-      Loading project setup…
-    </p>
+      <h2 class="t-h3">
+        No project folder
+      </h2>
+      <p>Repository setup is available for projects with a bound folder. You can still use this project.</p>
+    </section>
+    <template v-else-if="!error">
+      <div
+        class="setup-upper"
+        aria-busy="true"
+      >
+        <UiLoadingState
+          label="Loading project setup…"
+          class="setup-loading"
+        >
+          <UiSkeleton :lines="2" />
+          <UiSkeleton
+            shape="block"
+            :height="100"
+          />
+          <UiSkeleton
+            width="42%"
+            :height="38"
+          />
+        </UiLoadingState>
+        <UiLoadingState
+          label="Checking setup preferences…"
+          class="setup-loading"
+          shape="detail"
+        />
+      </div>
+      <UiLoadingState
+        label="Checking workflow results…"
+        class="setup-loading"
+        size="lg"
+      />
+    </template>
     <ProjectSetupLaunchDialog
-      v-if="launchOpen && state"
+      v-if="launch && state"
+      :key="projectId"
       :state="state"
+      :update-key="launch.key"
+      :update-all="launch.all"
       :pending="writing"
-      :error="error"
+      :stale="!!readError"
+      :error="setup.launchError.value"
       :start="setup.start"
+      @read-failure="setup.retire"
+      @vue:before-unmount="closeLaunch"
       @close="closeLaunch"
+      @review="closeLaunch(); refresh()"
       @started="startedAgain"
     />
-    <RunAbortDialog />
+    <RunAbortDialog
+      v-if="work && !readError"
+      :key="work.run_plan_id"
+    />
     <UiDialog
+      v-if="state && !readError && cancelTarget && cancelTarget.request_id === attempt?.request_id"
       :model-value="!!cancelTarget"
       title="Stop project setup?"
       described-by="setup-cancel-description"
       size="sm"
+      :static-backdrop="writing"
+      :no-escape="writing"
+      :hide-close="writing"
+      @vue:before-unmount="cancelTarget = null"
       @update:model-value="value => { if (!value && !writing) cancelTarget = null }"
     >
       <div class="space-y-3">
@@ -491,7 +446,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
           Keep working
         </UiButton>
         <UiButton
-          variant="primary"
+          variant="danger"
           :loading="writing"
           :disabled="writing || (cancelTarget?.entry_kind === 'existing_agent' && !externalWorkStopped)"
           @click="stop"
@@ -502,3 +457,23 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
     </UiDialog>
   </UiPageShell>
 </template>
+
+<style scoped>
+.setup-page { container: setup / inline-size; overflow-wrap: anywhere; }
+.setup-upper { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); gap: var(--space); }
+.setup-status, .setup-loading, .setup-question, .setup-alert { padding: var(--inset); background: var(--panel); border-radius: var(--radius); min-width: 0; }
+.setup-status, .setup-question { display: grid; align-content: start; gap: 16px; }
+.setup-status h2 { font-size: 22px; font-weight: 560; line-height: 1.28; letter-spacing: -.02em; }
+.setup-status p:not([role='alert']) { color: var(--muted); }
+.setup-alert { color: var(--red); }
+.setup-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.setup-actions:empty { display: none; }
+.setup-question { gap: 11px; }
+@container setup (max-width: 780px) {
+  .setup-upper { grid-template-columns: minmax(0, 1fr); }
+  .setup-question { order: -1; }
+}
+@container setup (max-width: 550px) {
+  .setup-status h2 { font-size: 19px; }
+}
+</style>
