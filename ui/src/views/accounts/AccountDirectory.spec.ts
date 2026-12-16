@@ -70,6 +70,23 @@ afterEach(() => {
 })
 
 describe.each([false, true])('Service directory, project scope %s', project => {
+  it('finds one disambiguated display name and ignores fragments of hidden references', async () => {
+    const accounts = Array.from({ length: 20 }, (_, i) => ({
+      ...account(i + 1, 'Shared'), credential_ref: 'cred_90185_' + i,
+    }))
+    await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
+    await search().setValue('Shared · 2')
+    expect(card().get('.account-name').text()).toBe('Shared · 2')
+    expect(card().text()).toContain('Workspace 2')
+    expect(statusButton('All accounts').text()).toMatch(/1$/)
+    expect(card().find('button[role=combobox]').exists()).toBe(false)
+    await search().setValue('90185')
+    expect(page().find('.account-row').exists()).toBe(false)
+    await search().setValue('cred_90185_1')
+    expect(card().get('.account-name').text()).toBe('Shared · 2')
+    expect(card().find('button[role=combobox]').exists()).toBe(false)
+  })
+
   it('switches within a large service without writes, disambiguates identical names and restores focus', async () => {
     const accounts = [issue, ...Array.from({ length: 55 }, (_, i) => account(i + 3, 'Team')), linear]
     const { calls } = await open(project, url => {
@@ -166,6 +183,85 @@ describe.each([false, true])('Service directory, project scope %s', project => {
   })
 })
 
+it.each(['webhook', 'binding'])('matches global %s repair warnings in the picker and attention filter', async kind => {
+  const slack = authProvider('slack-bot', 'Slack', 'oauth2')
+  const used = { ...account(11, 'Operations'), provider_key: slack.key }
+  const spare = { ...account(12, 'Spare'), provider_key: slack.key }
+  const usage = {
+    project_id: 1, profile_ref: 'operator', profile_display_name: 'Operator Slack',
+    profile_enabled: true, binding_state: kind === 'binding' ? 'disabled' : 'ready',
+    attention_required: kind === 'webhook', credential_ref: used.credential_ref,
+  }
+  await open(false, url => {
+    if (url === globalUrl) return json({ providers: [slack], accounts: [spare, used] })
+    if (url.includes('accountUsage')) return json({ uses: [
+      usage, { ...usage, profile_ref: 'second' },
+      { ...usage, credential_ref: spare.credential_ref, profile_enabled: false, attention_required: false },
+    ] })
+  })
+  const picker = page().get('.provider button[role=combobox]')
+  await picker.trigger('click')
+  expect(options().find(option => option.text().includes('Operations'))!.text()).toContain('Needs attention')
+  await options().find(option => option.text().includes('Spare'))!.trigger('click')
+  expect(picker.attributes('aria-label')).toContain('1 other account needs attention')
+  expect(statusButton('Needs attention').text()).toMatch(/1$/)
+  await statusButton('Needs attention').trigger('click')
+  expect(page().get('.account-name').text()).toBe('Operations')
+  expect(page().get('.account-row').text()).toContain(kind === 'webhook' ? 'Review connectivity' : 'Repair profile')
+  expect(page().find('.provider button[role=combobox]').exists()).toBe(false)
+  await search().setValue('Spare')
+  expect(statusButton('Needs attention').text()).toMatch(/0$/)
+})
+
+it.each(['same service', 'removed service', 'moved'])('retires the old Test control on readback with %s', async outcome => {
+  const remaining = outcome === 'removed service' ? linear : account(3, 'Other')
+  let removed = false
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: removed ? [remaining] : [issue, remaining] })
+    if (url.endsWith('/test')) {
+      removed = true
+      return json({ data: { ok: true, credential_ref: issue.credential_ref, provider_key: issue.provider_key } })
+    }
+  })
+  const original = button('Test Testing')
+  original.element.focus()
+  await original.trigger('click')
+  original.element.blur()
+  if (outcome === 'moved') search().element.focus()
+  await flushPromises()
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/' + issue.credential_ref + '/test'])
+  expect(page().get('.account-name').text()).toBe(remaining.display_name)
+  expect(original.element.isConnected).toBe(false)
+  expect(document.activeElement).toBe(outcome === 'same service' ? card().get('h3').element : search().element)
+})
+
+it('returns focus to the service heading when detaching the managed account leaves a different one', async () => {
+  let detached = false
+  const other = account(3, 'Other')
+  const detachUrl = projectUrl + '/' + issue.credential_ref
+  const { calls } = await open(true, (url, init) => {
+    if (url === globalUrl) return json({ providers, accounts: [{ ...issue, project_ids: detached ? [] : [1] }, other] })
+    if (url === projectUrl) return json({ providers, accounts: detached ? [other] : [issue, other], project_id: 1 })
+    if (url === detachUrl && init?.method === 'DELETE') {
+      detached = true
+      return json({ data: { ...issue, project_ids: [] } })
+    }
+  })
+  const original = button('Manage Testing')
+  original.element.focus()
+  await original.trigger('click')
+  await flushPromises()
+  await page().get('[role=dialog] summary').trigger('click')
+  await button('Detach').trigger('click')
+  await flushPromises()
+  await button('Detach Account').trigger('click')
+  await flushPromises()
+  expect(calls.filter(url => url === detachUrl)).toHaveLength(1)
+  expect(card().get('.account-name').text()).toBe('Other')
+  expect(original.element.isConnected).toBe(false)
+  expect(document.activeElement).toBe(card().get('h3').element)
+})
+
 it.each(['cold', 'stale', 'moved'])('restores global %s Retry focus without overriding a new selection', async source => {
   let release!: (response: Response) => void
   const delayed = new Promise<Response>(resolve => { release = resolve })
@@ -237,13 +333,17 @@ it('pins only the tested Account, locks the switcher during the write and permit
   await statusButton('Needs attention').trigger('click')
   await switcher().trigger('click')
   await options().find(option => option.text().includes('Testing'))!.trigger('click')
-  await button('Test Testing').trigger('click')
+  const test = button('Test Testing')
+  test.element.focus()
+  await test.trigger('click')
+  test.element.blur()
   await flushPromises()
   expect(switcher().element.disabled).toBe(true)
   expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_2/test'])
   selected = { ...issue, last_test: { ...issue.last_test, ok: true, summary: 'Checked.', next_action: '' } }
   finish(json({ data: { ...selected.last_test, credential_ref: selected.credential_ref, provider_key: selected.provider_key } }))
   await flushPromises()
+  expect(document.activeElement).toBe(test.element)
   expect(card().get('.account-name').text()).toBe('Testing')
   expect(card().text()).toContain('Passed')
   expect(statusButton('Needs attention').text()).toMatch(/1$/)

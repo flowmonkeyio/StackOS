@@ -5,7 +5,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import { UiButton, UiCallout, UiIcon } from '@/components/ui'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
 import {
-  accountRowNeedsAttention, connectionStatusKey, credentialVerificationMessage, serviceName,
+  connectionStatusKey, credentialVerificationMessage, serviceName,
   telegramAuthorizationSaved,
 } from '../connections/formatters'
 import type { MessageMap, ServiceGroup } from '../connections/types'
@@ -58,8 +58,9 @@ async function choose(value: string) {
     />
     <ul :aria-label="serviceName(group) + (project ? ' connections' : ' Accounts')">
       <li
+        :key="active.value"
         class="account-row"
-        :data-attention="accountRowNeedsAttention(row) || undefined"
+        :data-attention="active.needsAttention || undefined"
       >
         <div class="connection-details">
           <div class="identity">

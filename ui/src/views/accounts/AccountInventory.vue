@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUpdate, onUpdated, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onUpdated, ref } from 'vue'
 
 import {
   UiButton, UiEmptyState, UiIcon, UiLoadingState, UiSkeleton,
 } from '@/components/ui'
+import { canFocusControl, modalRoot, onModalChange } from '@/components/ui/overlayStack'
 import { useProjectsStore } from '@/stores/projects'
-import { accountRowNeedsAttention, connectionActionKey } from '../connections/formatters'
+import { connectionActionKey } from '../connections/formatters'
 import type { ConnectionCredentials } from '../connections/useConnectionCredentials'
 import type { AccountCredentials, AccountRow } from './useAccountCredentials'
 import AccountFilters from './AccountFilters.vue'
@@ -35,18 +36,16 @@ const messages = computed(() => ({ ...props.connections?.connectionMessages, ...
 function projectName(id: number) {
   return projects.items.find(item => item.id === id)?.name ?? 'Project ' + id
 }
-const options = computed(() => accountOptions(groups.value, props.editor.communicationAccountUses, projectName))
+const options = computed(() => accountOptions(groups.value,
+  props.connections ? [] : props.editor.communicationAccountUses, projectName))
 const preferences = ref(new Map<string, string>())
 const keepVisible = computed(() => props.editor.lastSavedRef ?? pinned.value)
-function terms(row: AccountRow) {
-  return [options.value.get(row.id)?.searchText ?? '']
-}
 // Filter before choosing a card's visible account. Filter counts never include a
 // saved or tested exception unless the row also satisfies the requested filter.
 const visible = computed(() => filterAccounts(groups.value, search.value, category.value, status.value,
-  keepVisible.value, terms))
+  keepVisible.value, options.value))
 const choices = computed(() => search.value || category.value
-  ? filterAccounts(groups.value, search.value, category.value, '', null, terms).flatMap(group => group.connections)
+  ? filterAccounts(groups.value, search.value, category.value, '', null, options.value).flatMap(group => group.connections)
   : rows.value)
 const cards = computed(() => visible.value.map(group => {
   const matches = group.connections.map(row => options.value.get(row.id)!)
@@ -103,21 +102,44 @@ onUpdated(() => {
   if (document.activeElement !== document.body || inventory.value?.closest('[hidden]')) return
   focusSearch()
 })
+// Account controls are keyed by identity. Keep the service heading as a safe
+// keyboard destination when a read or a detach removes the original control.
+function rememberFocus(button: EventTarget | null) {
+  if (!(button instanceof HTMLButtonElement) || document.activeElement !== button || !inventory.value?.contains(button)) return
+  const heading = button.closest('.provider')?.querySelector('h3')
+  return () => {
+    if (document.activeElement !== document.body || !inventory.value || inventory.value.closest('[hidden]') ||
+      !canFocusControl(inventory.value)) return
+    if (button.isConnected && !button.disabled) button.focus({ preventScroll: true })
+    else if (heading?.isConnected) heading.focus({ preventScroll: true })
+    else focusSearch()
+  }
+}
+let afterManage: ReturnType<typeof rememberFocus>
+onBeforeUnmount(onModalChange(() => {
+  if (!afterManage) return
+  // Let the shared overlay restore its opener before supplying a fallback.
+  void nextTick(() => {
+    if (props.editor.panelOpen || modalRoot()) return
+    afterManage?.()
+    afterManage = undefined
+  })
+}))
 function manage(row: AccountRow) {
   if (!available.value) return
+  afterManage = rememberFocus(document.activeElement)
   filtersChanged()
   pinned.value = row.id
   props.editor.openManageAccount(row.id)
 }
 async function test(row: AccountRow, button: EventTarget | null) {
   if (!available.value) return
-  const restore = document.activeElement === button
+  const restore = rememberFocus(button)
   filtersChanged()
   pinned.value = row.id
   await props.editor.testAccount(row)
   await nextTick()
-  if (restore && button instanceof HTMLButtonElement && button.isConnected && document.activeElement === document.body)
-    button.focus({ preventScroll: true })
+  restore?.()
 }
 </script>
 
@@ -254,7 +276,7 @@ async function test(row: AccountRow, button: EventTarget | null) {
         v-model:status="status"
         :count="choices.length"
         :connections="!!connections"
-        :attention="choices.filter(accountRowNeedsAttention).length"
+        :attention="choices.filter(row => options.get(row.id)?.needsAttention).length"
         :untested="choices.filter(row => !row.last_test).length"
         :unattached="choices.filter(row => !row.project_ids.length).length"
         :categories="categories"

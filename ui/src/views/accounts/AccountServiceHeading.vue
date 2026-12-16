@@ -35,7 +35,11 @@ function choose(value: string | number | null) {
       size="md"
     />
     <div class="min-w-0">
-      <h3 :title="group.provider?.description">
+      <h3
+        :title="group.provider?.description"
+        class="focus-ring"
+        tabindex="-1"
+      >
         {{ name }}
       </h3>
       <div class="service-meta">
@@ -49,6 +53,7 @@ function choose(value: string | number | null) {
           size="sm"
           :block="false"
           :menu-min-width="364"
+          :search-value="false"
           searchable
           fit-options
           :search-placeholder="'Find a ' + name + ' account'"

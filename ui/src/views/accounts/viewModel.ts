@@ -114,7 +114,7 @@ export function filterAccounts(
   category: string,
   status: string,
   keepVisible: string | null,
-  additionalTerms: (row: AccountRow) => string[],
+  options: ReadonlyMap<string, AccountOption>,
 ): ServiceGroup[] {
   const term = search.trim().toLocaleLowerCase()
   return groups.map(group => {
@@ -122,12 +122,16 @@ export function filterAccounts(
     const connections = group.connections.filter(account => {
       if (account.credential_ref === keepVisible) return true
       if (category && category !== label) return false
-      if (status === 'attention' && !accountRowNeedsAttention(account)) return false
+      const option = options.get(account.id)
+      if (!option || (status === 'attention' && !option.needsAttention)) return false
       if (status === 'untested' && account.last_test) return false
       if (status === 'unattached' && account.project_ids.length) return false
-      return !term || [
+      // Keep full pasted references and exact duplicate labels searchable,
+      // without leaking unrelated records through an opaque ID fragment.
+      if (!term || account.credential_ref.toLocaleLowerCase() === term || option.label.toLocaleLowerCase() === term) return true
+      return [
         group.provider?.name ?? providerLabel(group.providerKey), group.provider?.description,
-        label, account.display_name, accountLabel(account), account.credential_ref, ...additionalTerms(account),
+        label, account.display_name, option.searchText,
       ].join(' ').toLocaleLowerCase().includes(term)
     })
     return { ...group, connections }

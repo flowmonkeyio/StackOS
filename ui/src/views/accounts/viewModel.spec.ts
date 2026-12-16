@@ -17,20 +17,22 @@ describe('Account inventory', () => {
   ]))
   const rows = [row('firecrawl', 'Research'), row('linear', 'Team'), row('linear', 'Home')]
   const groups = accountGroups(rows, providers, new Set(['linear']))
+  const options = accountOptions(groups, [], id => 'Project ' + id)
 
   it('keeps the initially flagged service first when testing clears the last warning', () => {
     expect(groups.map(group => group.providerKey)).toEqual(['linear', 'firecrawl'])
     expect(groups[0]?.connections.map(account => account.display_name)).toEqual(['Home', 'Team'])
     expect(categoryOptions([...providers.values()])[0]?.value).toBe('')
-    const retained = filterAccounts(groups, '', '', 'attention', 'Team', () => [])
+    const retained = filterAccounts(groups, '', '', 'attention', 'Team', options)
     expect(retained.flatMap(group => group.connections)).toEqual([rows[1]])
-    expect(filterAccounts(groups, '', '', 'attention', null, () => [])).toEqual([])
+    expect(filterAccounts(groups, '', '', 'attention', null, options)).toEqual([])
   })
 
   it('matches only the account with the requested usage and respects attachment filters', () => {
-    const terms = (account: AccountRow) => account.id === 'Research' ? ['Website'] : []
-    expect(filterAccounts(groups, ' webSite ', '', '', null, terms)[0]?.connections).toEqual([rows[0]])
-    expect(filterAccounts(groups, 'Website', '', 'unattached', null, terms)).toHaveLength(0)
+    const used = new Map(options)
+    used.set('Research', { ...used.get('Research')!, searchText: 'Website' })
+    expect(filterAccounts(groups, ' webSite ', '', '', null, used)[0]?.connections).toEqual([rows[0]])
+    expect(filterAccounts(groups, 'Website', '', 'unattached', null, used)).toHaveLength(0)
   })
 
   it('keeps duplicate labels aligned with account IDs across read order, filtering and fallback', () => {
