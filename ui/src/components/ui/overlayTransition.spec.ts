@@ -44,10 +44,12 @@ describe('overlay transitions', () => {
     try {
       const trigger = wrapper.get('button').element
       trigger.focus()
+      let previous: Element | undefined
       for (let visit = 0; visit < 2; visit++) {
         trigger.click()
         await nextTick()
         await nextTick()
+        if (previous) expect(previous.isConnected).toBe(false)
         const input = document.activeElement as HTMLInputElement
         expect(input.matches('input[data-autofocus]')).toBe(true)
         expect(input.value).toBe('')
@@ -63,7 +65,54 @@ describe('overlay transitions', () => {
         await nextTick()
         expect(document.activeElement).toBe(trigger)
         expect(frame.hasAttribute('inert')).toBe(true)
+        previous = frame.parentElement!
+        expect(previous.isConnected).toBe(true)
       }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('replaces a leaving child and its scrim while keeping the active parent and its draft', async () => {
+    const wrapper = mount({
+      components: { UiDialog, UiSidePanel },
+      data: () => ({ confirm: false, detail: false }),
+      template: `<UiSidePanel :model-value="true" title="Editor">
+          <input aria-label="Draft">
+          <button data-autofocus @click="confirm = true">Confirm</button>
+          <button data-detail @click="detail = true">Details</button>
+        </UiSidePanel>
+        <UiDialog v-model="confirm" title="Confirm" />
+        <UiSidePanel v-model="detail" title="Details" />`,
+    }, { attachTo: document.body, global: { stubs: { transition: false } } })
+    try {
+      await nextTick()
+      const details = document.querySelector<HTMLButtonElement>('[data-detail]')!
+      const parent = details.closest<HTMLElement>('[role=dialog]')!
+      const draft = parent.querySelector('input')!
+      draft.value = 'Unsubmitted'
+      const confirm = parent.querySelector<HTMLButtonElement>('[data-autofocus=""]')!
+      expect(document.activeElement).toBe(confirm)
+      confirm.click()
+      await nextTick()
+      await nextTick()
+      const scrim = document.activeElement!.closest('.ui-dialog__overlay')!
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      expect(scrim.isConnected).toBe(true)
+      expect(document.activeElement).toBe(confirm)
+      details.focus()
+      details.click()
+      await nextTick()
+      await nextTick()
+      expect(scrim.isConnected).toBe(false)
+      expect(parent.isConnected).toBe(true)
+      expect(draft.value).toBe('Unsubmitted')
+      expect(document.activeElement?.closest('[role=dialog]')?.querySelector('h2')?.textContent).toBe('Details')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      expect(document.activeElement).toBe(details)
+      expect(document.body.style.overflow).toBe('hidden')
     } finally {
       wrapper.unmount()
     }

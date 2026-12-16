@@ -12,8 +12,7 @@
 import { computed, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
-import { overlayTransition } from './overlayStack';
-import { useModalLayer } from './useModalLayer';
+import { modalTransition, useModalLayer } from './useModalLayer';
 
 export interface UiDialogProps {
   /** Only for a dialog whose open and close already traverse Vue Router history. */
@@ -88,7 +87,7 @@ defineExpose({ body: bodyRef, focusTitle });
     <transition
       name="ui-dialog-slide"
       appear
-      v-bind="overlayTransition"
+      v-bind="modalTransition"
     >
       <div
         v-if="modelValue"
