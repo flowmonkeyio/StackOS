@@ -5,8 +5,97 @@ import UiSelect from './UiSelect.vue'
 import UiDialog from './UiDialog.vue'
 
 enableAutoUnmount(afterEach)
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+function trackResizes() {
+  const targets = new Set<Element>()
+  let notify: () => void
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { notify = callback }
+    observe(element: Element) { targets.add(element) }
+    disconnect() { targets.clear() }
+  })
+  return {
+    targets,
+    async resize(element: Element) {
+      if (targets.has(element)) notify()
+      await flushPromises()
+    },
+  }
+}
+
 describe('anchored popovers', () => {
+  it('fits late slot growth and shrinkage without a window event, focus change or scroll reset', async () => {
+    const { resize, targets } = trackResizes()
+    vi.stubGlobal('innerHeight', 608)
+    const wrapper = mount({
+      components: { UiPopover },
+      template: `<UiPopover placement="bottom-end" :width="544">
+        <template #trigger="{ toggle }"><button data-popover-trigger @click="toggle">Task queues</button></template>
+        <button>Cancel</button>
+      </UiPopover>`,
+    }, { attachTo: document.body })
+    const trigger = wrapper.get<HTMLButtonElement>('[data-popover-trigger]')
+    vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(795, 286, 128, 36))
+    let height = 108
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 544, height))
+    await trigger.trigger('click')
+    const panel = wrapper.get<HTMLElement>('[role="dialog"]').element
+    expect(panel.style.top).toBe('326px')
+    expect(panel.style.left).toBe('379px')
+    const cancel = panel.querySelector('button')!
+    cancel.focus()
+    height = 469
+    await resize(panel)
+    expect(panel.style.top).toBe('131px')
+    expect(panel.style.left).toBe('379px')
+    expect(document.activeElement).toBe(cancel)
+    expect(document.body.style.overflow).not.toBe('hidden')
+    height = 592
+    panel.scrollTop = 50
+    await resize(panel)
+    expect(panel.style.top).toBe('8px')
+    expect(panel.scrollTop).toBe(50)
+    height = 108
+    await resize(panel)
+    expect(panel.style.top).toBe('326px')
+    vi.mocked(trigger.element.getBoundingClientRect).mockReturnValue(new DOMRect(760, 490, 152, 40))
+    await resize(trigger.element)
+    expect(panel.style.top).toBe('378px')
+    expect(panel.style.left).toBe('368px')
+    await wrapper.get('[role="dialog"] button').trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(trigger.element)
+    expect(targets.size).toBe(0)
+  })
+
+  it('reserves the scrollbar gutters as well as both panel margins', async () => {
+    const { targets } = trackResizes()
+    vi.stubGlobal('innerWidth', 320)
+    vi.stubGlobal('innerHeight', 608)
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(309)
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(597)
+    const anchor = document.createElement('button')
+    document.body.append(anchor)
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(new DOMRect(240, 287, 50, 36))
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 280, 469))
+    const wrapper = mount(UiPopover, { attachTo: document.body, props: { modelValue: true, anchor, width: 280 } })
+    await flushPromises()
+    const panel = wrapper.get<HTMLElement>('[role="dialog"]').element
+    expect(panel.style.left).toBe('21px')
+    expect(panel.style.top).toBe('120px')
+    await wrapper.setProps({ width: 544 })
+    expect(panel.style.maxWidth).toBe('calc(100% - 16px)')
+    expect(panel.style.maxHeight).toBe('calc(100% - 16px)')
+    const replacement = document.createElement('button')
+    anchor.replaceWith(replacement)
+    await wrapper.setProps({ anchor: replacement })
+    expect(targets.has(anchor)).toBe(false)
+    expect(targets.has(replacement)).toBe(true)
+    wrapper.unmount()
+    expect(targets.size).toBe(0)
+    replacement.remove()
+  })
+
   it('keeps modal scroll lock and Escape ownership through nested popover and select closure', async () => {
     const wrapper = mount({
       components: { UiDialog, UiPopover, UiSelect },

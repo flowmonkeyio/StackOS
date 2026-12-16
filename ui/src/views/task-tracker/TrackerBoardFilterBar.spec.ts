@@ -8,18 +8,23 @@ import { UiButton, UiPopover } from '@/components/ui'
 
 let available = 480
 let resize: () => void
-const disconnect = vi.fn()
+const disconnectChips = vi.fn()
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   available = 480
   vi.stubGlobal(
     'ResizeObserver',
     class {
+      readonly callback: () => void
       constructor(callback: () => void) {
-        resize = callback
+        this.callback = callback
       }
-      observe() {}
-      disconnect = disconnect
+      observe(target: Element) {
+        if (target.classList.contains('ui-filter-chips__region')) resize = this.callback
+      }
+      disconnect() {
+        if (resize === this.callback) disconnectChips()
+      }
     },
   )
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (
@@ -34,7 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  disconnect.mockClear()
+  disconnectChips.mockClear()
 })
 function textFilters(value: string): BoardFilterState {
   const defaults = defaultBoardFilters()
@@ -273,7 +278,7 @@ describe('Board filter controls', () => {
     await nextTick()
     expect(wrapper.findAll('.ui-filter-chips__region > .ui-filter-chips__chip')).toHaveLength(7)
     wrapper.unmount()
-    expect(disconnect).toHaveBeenCalledOnce()
+    expect(disconnectChips).toHaveBeenCalledOnce()
   })
 
   it('exposes exact completion choices, hide-empty and clear including the default completion chip', async () => {

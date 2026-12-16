@@ -44,10 +44,13 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
+      readonly callback: () => void
       constructor(callback: () => void) {
-        resize = callback
+        this.callback = callback
       }
-      observe() {}
+      observe(target: Element) {
+        if (target.classList.contains('ui-filter-chips__region')) resize = this.callback
+      }
       disconnect() {}
     },
   )

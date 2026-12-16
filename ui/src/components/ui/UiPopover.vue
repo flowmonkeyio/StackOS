@@ -43,6 +43,8 @@ const panel = ref<HTMLElement | null>(null);
 const position = ref({ left: '0px', top: '0px' });
 const layer = ref<number>();
 let overlayEntry: OverlayEntry | null = null;
+let resize: ResizeObserver | undefined;
+let observedAnchor: HTMLElement | null = null;
 const trigger = () => props.anchor?.isConnected ? props.anchor
   : props.returnFocus?.isConnected ? props.returnFocus
     : props.anchor ?? root.value?.querySelector<HTMLElement>('[data-popover-trigger]');
@@ -52,8 +54,19 @@ function syncReturnFocus() {
 function place() {
   const reference = trigger();
   if (!open.value || !reference || !panel.value) return;
+  // Slot content can resize without updating UiPopover. A responsive chip can
+  // also move between the filter strip and its overflow menu while editing.
+  if (resize && observedAnchor !== reference) {
+    if (observedAnchor) resize.disconnect();
+    resize.observe(reference, { box: 'border-box' });
+    resize.observe(panel.value, { box: 'border-box' });
+    resize.observe(document.documentElement);
+    observedAnchor = reference;
+  }
   const rect = reference.getBoundingClientRect();
   const bounds = panel.value.getBoundingClientRect();
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
   const margin = 8;
   const gap = 4;
   const width = bounds.width;
@@ -62,12 +75,12 @@ function place() {
   const above = rect.top - gap - height;
   const wantsTop = props.placement.startsWith('top');
   let top = wantsTop ? above : below;
-  if (!wantsTop && below + height > window.innerHeight - margin && above >= margin) top = above;
-  if (wantsTop && above < margin && below + height <= window.innerHeight - margin) top = below;
+  if (!wantsTop && below + height > viewportHeight - margin && above >= margin) top = above;
+  if (wantsTop && above < margin && below + height <= viewportHeight - margin) top = below;
   let left = props.placement.endsWith('end') ? rect.right - width
     : ['top', 'bottom'].includes(props.placement) ? rect.left + (rect.width - width) / 2 : rect.left;
-  left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
-  top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+  left = Math.max(margin, Math.min(left, viewportWidth - width - margin));
+  top = Math.max(margin, Math.min(top, viewportHeight - height - margin));
   const next = { left: `${left}px`, top: `${top}px` };
   if (next.left !== position.value.left || next.top !== position.value.top) position.value = next;
 }
@@ -109,10 +122,14 @@ function onPanelMounted() {
   overlayEntry = openOverlay(() => panel.value, false, trigger() ?? null);
   syncReturnFocus();
   layer.value = overlayEntry.layer + 1;
+  if (typeof ResizeObserver !== 'undefined') resize = new ResizeObserver(place);
   place();
   panel.value?.focus({ preventScroll: true });
 }
 function onPanelClosed() {
+  resize?.disconnect();
+  resize = undefined;
+  observedAnchor = null;
   syncReturnFocus();
   closeOverlay(overlayEntry);
   overlayEntry = null;
@@ -150,7 +167,13 @@ onUpdated(() => {
         :class="[
           'ui-popover__panel fixed z-popover rounded-[14px] border border-subtle bg-bg-surface shadow-md p-[5px] focus-ring overflow-y-auto overscroll-contain',
         ]"
-        :style="{ ...position, zIndex: layer, width: typeof width === 'number' ? width + 'px' : width, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 16px)' }"
+        :style="{
+          ...position,
+          zIndex: layer,
+          width: typeof width === 'number' ? width + 'px' : width,
+          maxWidth: 'calc(100% - 16px)',
+          maxHeight: 'calc(100% - 16px)',
+        }"
         @vue:mounted="onPanelMounted"
         @vue:before-unmount="onPanelClosed"
       >
