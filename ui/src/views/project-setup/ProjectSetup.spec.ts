@@ -7,6 +7,8 @@ import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
 import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status, SetupWorkflowOutActivation_status, SetupWorkflowOutStatus } from '@/api'
 import HomeConsoleView from '../HomeConsoleView.vue'
+import { activeTasksFixture } from '../home/activeTaskFixtures'
+import { agentStatsFixture } from '../home/agentStatsFixtures'
 import ProjectSetupView from './ProjectSetupView.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 import { useProjectSetup } from './useProjectSetup'
@@ -25,6 +27,8 @@ beforeEach(() => {
     if (name === 'projectSetup.get') return args.resolve_launch_preferences
       ? { ...state, launch_preferences: { host_key: 'codex', ...state.launch_preferences } } : state
     if (name === 'hostMcp.status') return setupHosts
+    if (name === 'tracker.activeTasks') return activeTasksFixture(Number(args.project_id), [])
+    if (name === 'tracker.agentStats') return agentStatsFixture({ project_id: Number(args.project_id), ...args })
     if (name === 'projectSetup.setReminders') {
       state = { ...state, ...(args.dismiss_setup ? { setup_reminder_dismissed_at: '2026-11-12T00:00:00Z' } : {}), ...(args.dismiss_updates ? { update_reminder_dismissed_at: '2026-11-12T00:00:00Z' } : {}) }
       return { project_id: 1, data: state }
@@ -48,7 +52,7 @@ async function home(path = '/projects/1') {
   await router.push(path); await router.isReady()
   wrapper = mount({ template: '<RouterView :key="$route.path" />' }, {
     attachTo: document.body,
-    global: { plugins: [router, createPinia()], stubs: { teleport: true, ActiveTaskList: true, AgentActivitySection: true, HomeConnectionsSection: true, DeliveryCapacityControl: true } },
+    global: { plugins: [router, createPinia()], stubs: { teleport: true, AgentActivitySection: true, HomeConnectionsSection: true, DeliveryCapacityControl: true } },
   })
   await flushPromises()
   return router
@@ -108,6 +112,9 @@ describe('setup confirmation from Home and project setup', () => {
     state = setupFixture({ launch_preferences: { host_key: 'codex', model: 'second-model' } })
     serveSummary()
     await home()
+    const reminder = wrapper!.get('[aria-label="Current work"] [aria-label="Project setup reminder"]')
+    expect(reminder.isVisible()).toBe(true)
+    expect(reminder.text()).toContain('Set up project')
     await button('Set up project').trigger('click'); await flushPromises()
     const start = button('Start setup')
     await Promise.all([start.trigger('click'), start.trigger('click')]); await flushPromises()
@@ -307,6 +314,7 @@ describe('Home project setup', () => {
       workflows: [updateFixture('one', 'First'), updateFixture('two', 'Second')] })
     const router = await home()
     const results = wrapper!.get('.home-setup-body a[href="/projects/1/setup"]')
+    expect(results.isVisible()).toBe(true)
     expect(results.text()).toContain('Review 2 workflows with updates')
     await results.trigger('click')
     await flushPromises()

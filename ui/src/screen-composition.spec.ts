@@ -29,16 +29,26 @@ describe('desktop screen composition contract', () => {
     expect(text).not.toContain('AttentionItemRow')
   })
 
-  it('leads with tools, groups Local service and delivery activity beside work, then shows Usage and accounts', () => {
+  it('groups current work, tools and delivery above tasks and Local service, followed by Usage and accounts', () => {
     const route = source('views/HomeView.vue')
     expect(route.indexOf('<HomeDashboard')).toBeGreaterThan(-1)
     expect(route.indexOf('<HomeDashboard')).toBeLessThan(route.indexOf('<HomeConnectionsSection'))
-    const home = source('views/home/HomeDashboard.vue') + route
-    expect(home.indexOf('<HomeAgentHostStatus')).toBeGreaterThan(-1)
-    expect(home.indexOf('<HomeAgentHostStatus')).toBeLessThan(home.indexOf('<ActiveTaskList'))
-    expect(home).toMatch(/<ActiveTaskList[\s\S]*<DeliveryActivity[\s\S]*<HomeSystemStatusCard[\s\S]*<\/ActiveTaskList>/)
-    expect(home.indexOf('<ActiveTaskList')).toBeLessThan(home.indexOf('<AgentActivitySection'))
-    expect(home.indexOf('<AgentActivitySection')).toBeLessThan(home.indexOf('<HomeConnectionsSection'))
+    const dashboard = source('views/home/HomeDashboard.vue')
+    const group = dashboard.match(/<ActiveTaskList\b[\s\S]*?<\/ActiveTaskList>/)?.[0] ?? ''
+    expect(group).toMatch(/<template #queues>\s*<DeliveryCapacityControl/)
+    expect(group).toMatch(/<template #summary>\s*<slot name="reminder"/)
+    expect(group).toMatch(/<template #tools>\s*<HomeAgentHostStatus/)
+    expect(group).toMatch(/<template #activity>\s*<DeliveryActivity/)
+    expect(group).toMatch(/<template #brief>\s*<HomeSystemStatusCard/)
+
+    // The task list determines reading order, independently of the order of slot declarations.
+    const tasks = source('views/home/ActiveTaskList.vue')
+    expect(tasks).toMatch(/<HomeWorkSummary\b[\s\S]*<slot name="queues"[\s\S]*<slot name="summary"[\s\S]*<\/HomeWorkSummary>/)
+    expect(tasks.match(/<\/HomeWorkSummary>|<slot name="(?:tools|activity|brief)"|aria-label="Active tasks"/g)).toEqual([
+      '</HomeWorkSummary>', '<slot name="tools"', '<slot name="activity"', 'aria-label="Active tasks"', '<slot name="brief"',
+    ])
+    expect(dashboard.indexOf('</ActiveTaskList>')).toBeLessThan(dashboard.indexOf('<AgentActivitySection'))
+    const home = dashboard + route
     expect(home).toContain('Project visibility')
     expect(home).not.toContain('<HomePortfolioOverview')
     expect(home).not.toContain('<HomeProjectsSection')
