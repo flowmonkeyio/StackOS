@@ -275,6 +275,16 @@ function placeMenu(): void {
   if (JSON.stringify(next) !== JSON.stringify(menuStyle.value)) menuStyle.value = next
 }
 
+// Use the same padded viewport for opening and keyboard travel. Keep subpixel
+// heights: losing part of a row can introduce a scrollbar and rewrap the labels.
+function optionViewport(list: HTMLElement) {
+  const rect = list.getBoundingClientRect()
+  const style = getComputedStyle(list)
+  const top = rect.top + (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.paddingTop) || 0)
+  const bottom = rect.bottom - (parseFloat(style.borderBottomWidth) || 0) - (parseFloat(style.paddingBottom) || 0)
+  return { top, bottom, height: bottom - top }
+}
+
 // Measure only the neighbors that could fit at the final menu width. Keep the
 // result stable while the user filters, scrolls or moves the active option.
 async function fitOpeningRows() {
@@ -282,7 +292,7 @@ async function fitOpeningRows() {
   const menu = menuRef.value
   const active = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
   if (!list || !menu || !active) return
-  const bounds = list.getBoundingClientRect()
+  const bounds = optionViewport(list)
   const selected = active.getBoundingClientRect()
   if (!selected.height || selected.height > bounds.height) return
   const starts = [selected.top]
@@ -321,14 +331,10 @@ function scrollActiveIntoMenu(): void {
   const menu = listRef.value
   const option = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
   if (!menu || !option) return
-  const bounds = menu.getBoundingClientRect()
+  const bounds = optionViewport(menu)
   const item = option.getBoundingClientRect()
-  const style = getComputedStyle(menu)
-  const start = bounds.top + menu.clientTop
-  const top = start + (parseFloat(style.paddingTop) || 0)
-  const bottom = start + menu.clientHeight - (parseFloat(style.paddingBottom) || 0)
-  if (item.top < top) menu.scrollTop -= top - item.top
-  else if (item.bottom > bottom) menu.scrollTop += item.bottom - bottom
+  if (item.top < bounds.top) menu.scrollTop -= bounds.top - item.top
+  else if (item.bottom > bounds.bottom) menu.scrollTop += item.bottom - bounds.bottom
 }
 
 function moveActive(direction: 1 | -1): void {

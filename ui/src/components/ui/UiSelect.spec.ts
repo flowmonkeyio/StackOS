@@ -6,6 +6,50 @@ import UiSelect from './UiSelect.vue'
 import UiDialog from './UiDialog.vue'
 
 describe('UiSelect', () => {
+  it.each([
+    // All rows plus 8px of padding fit. Shrinking the list would add a scrollbar and rewrap a title.
+    { available: 268.25, fitted: 321, scroll: 0 },
+    // Three rows span 210px but the padded viewport only has 206px for options.
+    { available: 214, fitted: 176, scroll: 144.25 },
+  ])('reserves both list insets when fitting a $available px viewport', async ({ available, fitted, scroll }) => {
+    const style = document.createElement('style')
+    style.textContent = '.ui-select__menu [role="listbox"] { padding: 4px 0; }'
+    document.head.append(style)
+    const wrapper = mount(UiSelect, {
+      props: { options: ['First', 'Second', 'Third', 'Last'], modelValue: 'Last', searchable: true, fitOptions: true },
+      attachTo: document.body,
+    })
+    try {
+      const heights = [48.25, 92, 66, 48]
+      const starts = [4, 54.25, 148.25, 216.25]
+      const frame = 52
+      const list = () => document.querySelector<HTMLElement>('.ui-select__menu [role="listbox"]')!
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('button[role="combobox"]')) return new DOMRect(24, 130, 246, 39)
+        if (this.matches('.ui-select__menu')) return new DOMRect(24, 173, 246, frame + available)
+        if (this.matches('[role="listbox"]')) return new DOMRect(24, 225, 246, available)
+        if (this.matches('[role="option"]')) {
+          const index = Number(this.id.split('-').at(-1))
+          return new DOMRect(24, 225 + starts[index]! - list().scrollTop, 246, heights[index])
+        }
+        return new DOMRect()
+      })
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(frame + Math.round(available))
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(Math.round(available))
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(268)
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const menu = document.querySelector<HTMLElement>('.ui-select__menu')!
+      expect(menu.style.maxHeight).toBe(`${fitted}px`)
+      expect(list().scrollTop).toBe(scroll)
+      expect(document.activeElement).toBe(menu.querySelector('input'))
+    } finally {
+      wrapper.unmount()
+      style.remove()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('fits complete wrapped options around the selected row once, then keeps the fitted height through search', async () => {
     const wrapper = mount(UiSelect, {
       props: { searchable: true, options: ['First', 'Second', 'Third', 'Last'], modelValue: 'Last', fitOptions: true },
