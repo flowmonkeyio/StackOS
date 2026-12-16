@@ -51,7 +51,12 @@ describe('Board header labels and counts', () => {
       expect(card.find('.tracker-board__progress').exists()).toBe(row.totalCount > 0)
       if (row.totalCount) expect(card.get('.tracker-board__progress').text()).toBe(`${row.completedCount}/${row.totalCount}`)
       expect(card.find('.tracker-board__actions').exists()).toBe(true)
-      expect(card.findAll('.tracker-board__track i')).toHaveLength(Math.min(row.totalCount, 18))
+      const bars = card.findAll('[role="progressbar"][aria-label="Tickets complete"]')
+      expect(bars).toHaveLength(row.totalCount ? 1 : 0)
+      if (row.totalCount) {
+        expect(bars[0]!.attributes('aria-valuetext')).toBe(`${row.completedCount} of ${row.totalCount}`)
+        expect(bars[0]!.element.childElementCount).toBe(1)
+      }
       expect(card.getComponent(RunAbortAction).props('target')?.runPlanId ?? null).toBe(row.task.source_json ? 123 : null)
       expect(card.find('button button').exists()).toBe(false)
     }
@@ -287,6 +292,10 @@ describe('Work board presentation', () => {
     expect(card.find('[data-active-execution]').exists()).toBe(false)
     expect(card.text()).not.toContain('Blocked')
     expect(card.get('[title="1 of 3 tickets complete"]').text()).toBe('1/3')
+    const progress = card.get('[role="progressbar"]')
+    expect(progress.attributes('aria-valuenow')).toBe('1')
+    expect(progress.attributes('aria-valuemax')).toBe('3')
+    expect(parseFloat(progress.get<HTMLElement>('.ticket-progress__fill').element.style.width)).toBeCloseTo(100 / 3)
     expect(card.text()).not.toContain('3/3')
   })
 

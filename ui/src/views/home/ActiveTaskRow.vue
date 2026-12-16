@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import type { SchemaActiveTaskOut } from '@/api'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import ActiveExecutionLine from '@/components/domain/ActiveExecutionLine.vue'
+import TicketProgress from '@/components/domain/TicketProgress.vue'
 import WorkTime from '@/components/domain/WorkTime.vue'
 import { UiBadge, UiButton, UiIcon, UiIconButton, UiSidePanel } from '@/components/ui'
 import TaskPriorityBadge from '@/views/task-tracker/TaskPriorityBadge.vue'
@@ -19,11 +20,7 @@ const subtitle = computed(() => delivery.value?.reason
 const progress = computed(() => {
   const summary = props.task.ticket_summary
   if (!summary?.status_counts) return null
-  const done = summary.status_counts.complete ?? 0
-  const total = summary.total_count
-  // Show one segment per ticket when possible. Large tasks keep the exact
-  // fraction in the label and proportional fill in a bounded track.
-  return { done, total, segments: Math.min(total, 18) }
+  return { done: summary.status_counts.complete ?? 0, total: summary.total_count }
 })
 const destination = computed(() => `/projects/${props.task.project_id}/tasks?view=graph&task=${encodeURIComponent(props.task.key)}`)
 const assigned = computed(() => props.task.active_execution || (automated.value && props.task.agent_stats?.last_execution) || props.task.owner)
@@ -77,25 +74,12 @@ const preview = ref(false)
         :size="17"
       />Unassigned
     </span>
-    <div
+    <TicketProgress
       v-if="progress"
       class="ticket-data"
-      :title="`${progress.done} of ${progress.total} tickets complete`"
-    >
-      <span
-        v-if="progress.total"
-        class="ticket-meter"
-        aria-hidden="true"
-      >
-        <i
-          v-for="n in progress.segments"
-          :key="n"
-          :class="{ done: n * progress.total <= progress.done * progress.segments }"
-          :style="{ '--part': Math.min(1, Math.max(0, progress.done * progress.segments / progress.total - n + 1)) * 100 + '%' }"
-        />
-      </span>
-      <span>{{ progress.done }}<span class="text-fg-muted">/{{ progress.total }}</span><span class="sr-only"> tickets complete</span></span>
-    </div>
+      :completed="progress.done"
+      :total="progress.total"
+    />
     <span
       v-else
       class="ticket-data text-fg-muted"
@@ -238,11 +222,7 @@ const preview = ref(false)
 .active-task-row__execution :deep(.active-execution-line__logo) { width: 19px; height: 19px; }
 .active-task-row__execution :deep(.active-execution-line__activity) { grid-column: 2; margin: 0; min-width: 0; justify-items: start; }
 .active-task-row__execution :deep(.ui-tooltip__bubble) { max-width: min(290px, 63cqw); }
-.ticket-data, .ticket-meter { display: flex; align-items: center; gap: 8px; }
-.ticket-data { font-weight: 540; flex-wrap: wrap; }
-.ticket-meter { width: clamp(59px, 9cqw, 106px); gap: 1.5px; }
-.ticket-meter i { flex: 1; height: 15px; border-radius: 2.5px; background: var(--chart-lite); overflow: hidden; }
-.ticket-meter i::before { display: block; content: ''; width: var(--part); height: 100%; background: var(--chart-tickets); }
+.ticket-data { font-weight: 540; }
 .task-meta { display: contents; }
 .task-time { width: auto; justify-content: flex-start; }
 .task-state { justify-self: start; border: 0; padding-inline: 0; }
@@ -251,17 +231,13 @@ const preview = ref(false)
 @container active-tasks (max-width: 825px) {
   .active-task-row { font-size: 12px; }
   .active-task-row__title { font-size: 13px; }
-  .ticket-data { gap: 5px; }
-  .ticket-meter { width: 59px; }
 }
 @container active-tasks (max-width: 599px) {
   .active-task-row__facts { flex-wrap: wrap; gap: 2px 6px; }
   .active-task-row__identity { grid-area: 1 / 1 / 2 / 3; }
   .active-task-row__execution { grid-area: 2 / 1 / 3 / 3; }
   .task-meta { grid-area: 3 / 1 / 4 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
-  .ticket-data { grid-area: 1 / 3 / 4 / 4; display: grid; justify-items: end; }
-  .ticket-meter { width: 54px; gap: 1px; }
-  .ticket-meter i { height: 11px; }
+  .ticket-data { grid-area: 1 / 3 / 4 / 4; text-align: right; }
   .task-preview { grid-area: 1 / 4 / 4 / 5; }
   .active-task-row__usage { grid-column: 1 / -1; }
 }

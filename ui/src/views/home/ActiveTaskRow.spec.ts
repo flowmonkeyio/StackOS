@@ -11,6 +11,39 @@ import ActiveTaskRow from './ActiveTaskRow.vue'
 afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers() })
 
 describe('continuous Home task rows', () => {
+  it('shows a single proportional fill for completed tickets, including small fractions and updates', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+    await router.push('/')
+    const task = activeTaskFixture()
+    const wrapper = mount(ActiveTaskRow, { props: { task }, global: { plugins: [router] } })
+    try {
+      const summary = task.ticket_summary!
+      for (const [done, total] of [[17, 23], [23, 27], [30, 44], [9, 13], [15, 19], [0, 12], [1, 10000], [50, 50]] as const) {
+        await wrapper.setProps({ task: { ...task, ticket_summary: {
+          ...summary, total_count: total, terminal_count: total, status_counts: { complete: done, skipped: total - done },
+        } } })
+        const cell = wrapper.get('.ticket-data')
+        expect(cell.text()).toBe(`${done}/${total}`)
+        expect(cell.get('.ticket-progress__count').attributes('aria-hidden')).toBe('true')
+        expect(cell.findAll('[role="progressbar"]')).toHaveLength(1)
+        const bar = cell.get('[role="progressbar"]')
+        expect(bar.attributes('aria-label')).toBe('Tickets complete')
+        expect(bar.attributes('aria-valuenow')).toBe(String(done))
+        expect(bar.attributes('aria-valuemax')).toBe(String(total))
+        expect(bar.attributes('aria-valuetext')).toBe(`${done} of ${total}`)
+        expect(bar.element.childElementCount).toBe(1)
+        // CSSOM serializes percentages to six significant digits.
+        expect(parseFloat(bar.get<HTMLElement>('.ticket-progress__fill').element.style.width)).toBeCloseTo(done / total * 100, 4)
+      }
+      await wrapper.setProps({ task: { ...task, ticket_summary: { ...summary, total_count: 0, terminal_count: 0, status_counts: {} } } })
+      expect(wrapper.get('.ticket-progress__count').text()).toBe('0/0')
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+      await wrapper.setProps({ task: { ...task, ticket_summary: null } })
+      expect(wrapper.get('.ticket-data').text()).toBe('N/A tickets unavailable')
+      expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it.each([false, true])('keeps canonical Work time and coverage through live, stopped and final observations (global=%s)', async global => {
     // Start the frame clock at the fixture time. Moving it backwards after
     // creation can put Vitest's first animation frame beyond the 20ms window.

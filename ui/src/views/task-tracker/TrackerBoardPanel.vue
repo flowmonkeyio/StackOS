@@ -6,6 +6,7 @@ import type { DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
 import { boardColumnStatus } from '@/design/status'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import ActiveExecutionLine from '@/components/domain/ActiveExecutionLine.vue'
+import TicketProgress from '@/components/domain/TicketProgress.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import { taskRunAbortTarget } from '@/composables/useRunAbort'
 import type { BoardColumn } from '@/lib/task-tracker/types'
@@ -259,23 +260,12 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
                   class="tracker-board__subtitle"
                   :title="subtitle(row)"
                 >{{ subtitle(row) }}</span>
-                <span
+                <TicketProgress
                   v-if="row.totalCount > 0"
                   class="tracker-board__progress"
-                  :title="`${row.completedCount} of ${row.totalCount} tickets complete`"
-                >
-                  <span
-                    class="tracker-board__track"
-                    aria-hidden="true"
-                  >
-                    <i
-                      v-for="n in Math.min(row.totalCount, 18)"
-                      :key="n"
-                      :style="{ '--part': Math.min(1, Math.max(0, row.completedCount * Math.min(row.totalCount, 18) / row.totalCount - n + 1)) * 100 + '%' }"
-                    />
-                  </span>
-                  <span>{{ row.completedCount }}/{{ row.totalCount }}</span>
-                </span>
+                  :completed="row.completedCount"
+                  :total="row.totalCount"
+                />
                 <div
                   v-if="isAutomaticDeliveryTask(row.task)"
                   class="tracker-board__usage"
@@ -387,10 +377,13 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
 .tracker-board__subtitle { color: var(--muted); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tracker-board__usage { min-height: 54px; }
 .tracker-board__subtitle:empty { display: none; }
-.tracker-board__progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.tracker-board__track { display: flex; gap: 3px; flex: 1 1 105px; }
-.tracker-board__track i { flex: 1; height: 9px; background: var(--line); border-radius: 3px; overflow: hidden; }
-.tracker-board__track i::before { content: ''; display: block; height: 100%; width: var(--part); background: var(--orange); }
+.tracker-board__progress {
+  --ticket-fill: var(--orange);
+  --ticket-track: var(--line);
+  margin-top: auto;
+  font-size: 13px;
+  color: var(--muted);
+}
 .tracker-board__meta { min-height: 56px; display: flex; min-width: 0; align-items: center; margin-top: auto; padding-block: 8px; border-top: 1px solid var(--line); }
 .tracker-board__progress ~ .tracker-board__meta { margin-top: 0; }
 .tracker-board__execution { flex: 1 1 auto; }
