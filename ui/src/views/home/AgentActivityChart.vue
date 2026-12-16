@@ -326,7 +326,8 @@ h3 { color: var(--text); font-size: 20px; line-height: 1.3; font-weight: 560; le
 .striped { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--panel) 20%, transparent) 0 1.45px, transparent 1.45px 5.8px); }
 .activity-chart__well { flex: 1; display: flex; flex-direction: column; background: var(--soft); border-radius: 16px; padding: 12px; }
 .activity-chart__plot { flex: 1; position: relative; min-height: 206px; }
-.activity-chart__plot canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; touch-action: pan-y pinch-zoom; }
+/* Chart.js retains its last inline size until the plot returns to view. */
+.activity-chart__plot canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; max-width: 100%; max-height: 100%; cursor: pointer; touch-action: pan-y pinch-zoom; }
 .activity-chart__tooltip { position: absolute; top: 2px; right: 4px; width: 193px; max-width: 100%; display: grid; gap: 5px; padding: 12px 14px; border-radius: 13px; background: var(--panel); box-shadow: var(--shadow); font-size: 12px; color: var(--muted); pointer-events: none; overflow-wrap: anywhere; }
 .activity-chart__tooltip.is-end { right: auto; left: 4px; }
 .activity-chart__tooltip :is(strong, footer, b) { color: var(--text); font-weight: 560; }

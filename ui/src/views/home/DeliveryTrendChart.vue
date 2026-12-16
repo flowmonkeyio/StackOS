@@ -231,7 +231,8 @@ figcaption { display: contents; }
 .delivery-trend__note { margin-bottom: 19px; color: var(--muted); font-size: 12px; font-weight: 430; min-height: 1.36em; }
 .delivery-trend__note b { color: var(--text); font-weight: 560; }
 .delivery-trend__plot { position: relative; height: clamp(40px, 2.8vw, 55px); z-index: 2; }
-.delivery-trend__plot canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+/* Chart.js retains its last inline size until the plot returns to view. */
+.delivery-trend__plot canvas { display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%; cursor: pointer; }
 .delivery-trend__dates { display: flex; justify-content: space-between; gap: 2px; padding-top: 6px; margin-top: 5px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
 .delivery-trend__tooltip {
   position: absolute; bottom: calc(100% + 8px); left: 0; z-index: var(--z-tooltip);

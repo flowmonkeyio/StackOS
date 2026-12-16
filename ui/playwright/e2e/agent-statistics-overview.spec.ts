@@ -291,6 +291,22 @@ test('short identities, token keys and full active task names remain readable ac
     await metrics(region, stats)
     await ready(page)
     await page.evaluate(() => document.fonts.ready)
+    // Let Chart.js size both plots, then shrink the page while repainting is deferred.
+    await page.setViewportSize({ width: 1920, height: 564 })
+    const charts = region.locator('.delivery-trend__plot canvas, .activity-chart__plot canvas')
+    await expect(charts).toHaveCount(7)
+    await charts.first().evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }))
+    await expect.poll(() => charts.evaluateAll(nodes => nodes.every(node =>
+      Math.abs((node as HTMLCanvasElement).width / devicePixelRatio - node.parentElement!.clientWidth) < 2))).toBe(true)
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+    await expect(charts.first()).not.toBeInViewport()
+    await page.setViewportSize({ width: 1154, height: 564 })
+    expect(await charts.evaluateAll(nodes => nodes.filter(node => {
+      const canvas = node.getBoundingClientRect()
+      const plot = node.parentElement!.getBoundingClientRect()
+      return canvas.top < innerHeight || canvas.right > plot.right + 1 || canvas.bottom > plot.bottom + 1
+    }).map(node => node.getAttribute('aria-label')))).toEqual([])
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
     for (const width of [320, 390, 760, 960, 1280, 1536]) {
       await page.setViewportSize({ width, height: 800 })
       const active = page.getByRole('region', { name: 'Active tasks' })
