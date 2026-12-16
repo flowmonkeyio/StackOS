@@ -21,7 +21,7 @@ import { readableSchedule } from './schedulePresentation'
 const store = useSchedulesStore()
 const { projectId } = useProjectRouteScope()
 const { items, loading, error, saving, schedulesAt, runsLoading } = storeToRefs(store)
-const { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, restore } = useRunHistoryLocation(projectId)
+const { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, readRuns, restore } = useRunHistoryLocation(projectId)
 const scopedJob = computed(() => items.value.find(row => row.id === schedule.value))
 const tabs = [{ key: 'automations', label: 'Automations' }, { key: 'runs', label: 'Runs' }]
 const history = computed(() => activeTab.value === 'runs')
@@ -47,7 +47,7 @@ const shown = computed(() => {
 })
 const { refresh } = useProjectScopedLoader({
   projectId,
-  load: ({ projectId }) => Promise.all([store.refresh(projectId), store.refreshRuns(projectId)]).then(restore),
+  load: ({ projectId }) => Promise.all([store.refresh(projectId), readRuns(projectId)]).then(restore),
   onScopeExit: () => store.reset(),
 })
 const feed = ref<UsageFeedState>({ status: 'connecting', receivedAt: null })
@@ -111,7 +111,7 @@ async function remove() {
       <UiIconButton
         :aria-label="history ? 'Refresh runs' : 'Refresh automations'"
         :disabled="history ? runsLoading : loading || saving"
-        @click="history ? store.refreshRuns(projectId) : store.refresh(projectId)"
+        @click="history ? readRuns(projectId).then(restore) : store.refresh(projectId)"
       >
         <UiIcon name="refresh" />
       </UiIconButton>
@@ -285,6 +285,7 @@ async function remove() {
     :schedule="scopedJob"
     @clear="clearRuns"
     @remember="remember"
+    @retry="readRuns(projectId, store.loadMoreFailed).then(restore)"
     @dismiss="clearReturn"
   />
   <ScheduleEditor

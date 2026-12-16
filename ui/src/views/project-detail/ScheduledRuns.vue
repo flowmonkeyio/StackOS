@@ -15,7 +15,7 @@ import ScheduleList from './ScheduleList.vue'
 import ScheduledNativeUsage from './ScheduledNativeUsage.vue'
 
 const props = defineProps<{ projectId: number; schedule?: ScheduledJob }>()
-const emit = defineEmits<{ clear: []; dismiss: []; remember: [row: ScheduledRun, source: 'link' | 'name' | 'detail'] }>()
+const emit = defineEmits<{ clear: []; retry: []; dismiss: []; remember: [row: ScheduledRun, source: 'link' | 'name' | 'detail'] }>()
 const store = useSchedulesStore()
 const { runs, runsLoading, runsError, runsAt, nextCursor } = storeToRefs(store)
 const search = defineModel<string>('search', { default: '' })
@@ -91,7 +91,7 @@ function refresh() { return store.refreshRuns(props.projectId) }
       :accepted-at="runsAt"
       :loading="runsLoading"
       :error="runsError"
-      @retry="store.refreshRuns(projectId, store.loadMoreFailed)"
+      @retry="emit('retry')"
       @clear="emit('clear')"
     >
       <template #scope>

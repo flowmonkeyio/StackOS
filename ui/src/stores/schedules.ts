@@ -20,6 +20,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
   const runs = ref<ScheduledRun[]>([])
   const runsLoading = ref(false)
   const runsError = ref<string | null>(null)
+  const runsAccessLost = ref(false)
   const nextCursor = ref<number | null>(null)
   const saving = ref(false)
   const currentProjectId = ref<number | null>(null)
@@ -33,7 +34,8 @@ export const useSchedulesStore = defineStore('schedules', () => {
     loading.value = false
     error.value = null
   }
-  function clearRuns() {
+  function clearRuns(accessLost = false) {
+    runsAccessLost.value = accessLost
     runs.value = []
     runsAt.value = null
     nextCursor.value = null
@@ -66,26 +68,30 @@ export const useSchedulesStore = defineStore('schedules', () => {
     }
   }
 
-  async function refreshRuns(projectId: number, more = false): Promise<boolean> {
+  async function refreshRuns(projectId: number, more = false, returnTail?: number): Promise<boolean> {
     const request = requests.begin(projectId, 'runs')
     const checkpoint = usageCheckpoint()
     const append = more && nextCursor.value != null
     let cursor = append ? nextCursor.value : null
-    // Build the full previously visible range under one gate. Replacing a
-    // single page while the next read is pending would retire its inspector.
-    const depth = append ? 0 : runs.value.length
+    // Requests are ordered by descending ID. New arrivals move the previous
+    // tail to a later page without invalidating its identity. Rebuild the
+    // entire range under one gate, including after a trip to Work.
+    const tail = append ? undefined : returnTail ?? runs.value.at(-1)?.request_id
     const rows = new Map<number, ScheduledRun>()
     if (append) for (const row of runs.value) rows.set(row.request_id, row)
     runsLoading.value = true
     try {
       do {
+        // With sparse IDs there can be at most cursor - tail records left
+        // in this range. Do not expand the held range on every new arrival.
+        const limit: number = cursor != null && tail != null ? Math.min(50, cursor - tail) : 50
         const page = await callOperation<components['schemas']['Page_ScheduledRunOut_']>('schedule.runs', {
-          project_id: projectId, limit: 50, ...(cursor == null ? {} : { after_id: cursor }),
+          project_id: projectId, limit, ...(cursor == null ? {} : { after_id: cursor }),
         })
         if (!request.isCurrent() || currentProjectId.value !== projectId) return false
         const records = page.items ?? []
         if (records.some(row => row.project_id !== projectId)) {
-          clearRuns()
+          clearRuns(true)
           runsError.value = 'Run history belongs to another project. Refresh to retry.'
           return false
         }
@@ -93,11 +99,14 @@ export const useSchedulesStore = defineStore('schedules', () => {
         for (const row of records) {
           if (!rows.has(row.request_id)) rows.set(row.request_id, row)
         }
-        if (page.next_cursor != null && (cursor === page.next_cursor || rows.size === before)) {
+        const next = page.next_cursor
+        if (next != null && (!Number.isSafeInteger(next) || next <= 0 || next !== records.at(-1)?.request_id ||
+          (cursor != null && next >= cursor) || rows.size === before)) {
           throw new Error('Run history did not advance. Refresh to retry.')
         }
-        cursor = page.next_cursor ?? null
-      } while (cursor != null && rows.size < depth)
+        cursor = next ?? null
+      } while (cursor != null && tail != null && cursor > tail)
+      runsAccessLost.value = false
       runsError.value = null
       runsAt.value = Date.now()
       loadMoreFailed.value = false
@@ -107,7 +116,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
       return true
     } catch (err) {
       if (!request.isCurrent()) return false
-      if (denied(err)) clearRuns()
+      if (denied(err)) clearRuns(true)
       else loadMoreFailed.value = append
       runsError.value = formatApiError(err, 'Failed to load runs')
       return false
@@ -176,7 +185,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
     error,
     currentProjectId,
     refresh,
-    runs, runsLoading, runsError, nextCursor, saving,
+    runs, runsLoading, runsError, runsAccessLost, nextCursor, saving,
     schedulesAt, runsAt, loadMoreFailed,
     refreshRuns, applyUsage, save, toggle, remove,
     reset,

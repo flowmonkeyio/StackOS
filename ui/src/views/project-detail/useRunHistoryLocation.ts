@@ -14,7 +14,7 @@ type Visit = {
   query: string
   status: string
   filter: number | null
-  count: number
+  tail: number
 }
 
 function trigger(request: number, source: Visit['trigger']) {
@@ -28,7 +28,7 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
   const store = useSchedulesStore()
   const previous = history.state?.scheduleReturn as Visit | undefined
   let origin = previous && previous.project === projectId.value && previous.path === router.currentRoute.value.fullPath
-    && Number.isSafeInteger(previous.request) && Number.isFinite(previous.top)
+    && Number.isSafeInteger(previous.request) && previous.request > 0 && Number.isFinite(previous.top)
     && typeof previous.query === 'string' && typeof previous.status === 'string'
     && ['name', 'detail', 'link'].includes(previous.trigger) ? previous : undefined
   const activeTab = ref(origin ? 'runs' : 'automations')
@@ -42,7 +42,7 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
     const scheduleReturn: Visit = {
       project: projectId.value, path, request: row.request_id, task: row.task_key, schedule: row.schedule_id,
       plan: row.run_plan_id, trigger: source, top: opener.getBoundingClientRect().top, query: runSearch.value,
-      status: runStatus.value, filter: schedule.value, count: store.runs.length,
+      status: runStatus.value, filter: schedule.value, tail: store.runs.at(-1)?.request_id ?? row.request_id,
     }
     history.replace(path, { ...history.state, scheduleReturn })
   }
@@ -68,10 +68,24 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
     clearReturn()
   }
   onBeforeUpdate(() => {
-    if (store.runsAt == null && store.runsError) clearRuns()
+    if (store.runsAccessLost) clearRuns()
     if (schedule.value != null && !store.items.some(row => row.id === schedule.value)) schedule.value = null
   })
+  function readRuns(id: number, more = false) {
+    const visit = origin
+    if (!visit || visit.project !== id || visit.path !== router.currentRoute.value.fullPath ||
+      activeTab.value !== 'runs' || runSearch.value || runStatus.value || schedule.value != null) {
+      return store.refreshRuns(id, more)
+    }
+    const tail = Number.isSafeInteger(visit.tail) && visit.tail > 0 && visit.tail <= visit.request
+      ? visit.tail : visit.request
+    return store.refreshRuns(id, more, tail)
+  }
   function restore() {
+    if (store.runsAccessLost) {
+      clearRuns()
+      return
+    }
     if (!origin || store.runsLoading || store.loading || store.runsAt == null) return
     const visit = origin
     if (activeTab.value !== 'runs' || runSearch.value || runStatus.value || schedule.value != null ||
@@ -80,11 +94,6 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
       return
     }
     const row = store.runs.find(item => item.request_id === visit.request)
-    if (!row && store.nextCursor != null && store.runs.length < visit.count && store.runs.length > previousCount) {
-      previousCount = store.runs.length
-      void store.refreshRuns(projectId.value, true).then(restore)
-      return
-    }
     clearReturn()
     if (!row || row.project_id !== visit.project || row.task_key !== visit.task || row.run_plan_id !== visit.plan ||
       row.schedule_id !== visit.schedule || (visit.filter != null && !store.items.some(item => item.id === visit.filter))) return
@@ -100,6 +109,5 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
       if (delta) window.scrollBy({ top: delta, behavior: 'instant' })
     })
   }
-  let previousCount = -1
-  return { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, restore }
+  return { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, readRuns, restore }
 }

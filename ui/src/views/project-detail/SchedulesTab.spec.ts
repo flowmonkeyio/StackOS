@@ -24,12 +24,12 @@ const job = {
   last_request_id: null, setup_issue: null,
 }
 
-async function mountTab() {
+async function mountTab(attach = false) {
   useProjectsStore().items = [{ id: 1, is_active: true, name: 'Project' }] as ReturnType<typeof useProjectsStore>['items']
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/schedules', component: SchedulesTab }, { path: '/projects/:id/tasks', component: { template: '<div>Work graph</div>' } }] })
   await router.push('/projects/1/schedules')
   await router.isReady()
-  wrapper = mount(RouterView, { global: { plugins: [router], stubs: { teleport: true } } })
+  wrapper = mount(RouterView, { attachTo: attach ? document.body : undefined, global: { plugins: [router], stubs: { teleport: true } } })
   await flushPromises()
   return wrapper
 }
@@ -185,6 +185,85 @@ describe('Automations and Runs', () => {
     await store.refreshRuns(1)
     expect(w.find('aside').exists()).toBe(false)
     expect(store.runs).toHaveLength(50)
+  })
+
+  it.each(['refresh', 'link', 'detail', 'removed', 'denied'] as const)('reads through the same tail after a new request arrives during %s', async action => {
+    const ids = Array.from({ length: 130 }, (_, index) => 199 - index)
+    const cursors: (number | null)[] = []
+    let status = 200
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (!String(url).includes('schedule.runs')) return json([job])
+      const { after_id: after, limit } = JSON.parse(String(init?.body)).arguments
+      cursors.push(after ?? null)
+      if (after === 101 && status !== 200) return json({ detail: 'Last page unavailable' }, status)
+      const page = ids.filter(id => !after || id < after)
+      const items = page.slice(0, limit).map(id => ({
+        project_id: 1, request_id: id, run_plan_id: id, schedule_id: 1,
+        schedule_name: 'Review ' + id, task_key: 'workflow-' + id, status: 'complete',
+      }))
+      return json({ items, next_cursor: page.length > limit ? items.at(-1)?.request_id : null })
+    }) as typeof fetch
+    const w = await mountTab(true)
+    const router = w.vm.$router
+    const store = useSchedulesStore()
+    await w.get('#cs-tab-runs').trigger('click')
+    await store.refreshRuns(1, true)
+    expect(store.runs.at(-1)?.request_id).toBe(100)
+    // A Work link from an earlier page must also restore the loaded tail.
+    const target = action === 'link' ? 170 : 100
+    await w.get('[aria-label="Search runs"]').setValue('Review ' + target)
+    const trigger = '[data-run-request="' + target + '"] [data-run-trigger="' + (action === 'link' ? 'link' : 'detail') + '"]'
+    await w.get(trigger).trigger('click'); await flushPromises()
+    ids.unshift(200)
+    if (action === 'refresh') {
+      const drawer = w.get('aside').element
+      status = 503
+      expect(await store.refreshRuns(1)).toBe(false)
+      expect(w.get('aside').element).toBe(drawer)
+      expect(w.get('aside').text()).toContain('Last page unavailable')
+      expect(store.runs[0]?.request_id).toBe(199)
+      status = 200
+      await w.findAll('aside button').find(button => button.text() === 'Retry')!.trigger('click')
+      await flushPromises()
+      expect(w.get('aside').element).toBe(drawer)
+      expect(store.runs[0]?.request_id).toBe(200)
+      expect(cursors.slice(-3)).toEqual([null, 151, 101])
+      ids.splice(ids.indexOf(100), 1)
+      await store.refreshRuns(1)
+      expect(w.find('aside').exists()).toBe(false)
+      expect(w.find(trigger).exists()).toBe(false)
+      return
+    }
+    if (action !== 'link') {
+      await w.get('aside a.work-link').trigger('click'); await flushPromises()
+    }
+    expect(router.currentRoute.value.query.task).toBe('workflow-' + target)
+    if (action === 'detail') status = 503
+    if (action === 'denied') status = 403
+    if (action === 'removed') ids.splice(ids.indexOf(target), 1)
+    router.back()
+    await flushPromises(); await flushPromises()
+    if (action === 'removed' || action === 'denied') {
+      expect(cursors.slice(-3)).toEqual([null, 151, 101])
+      expect(w.get<HTMLInputElement>('[aria-label="Search runs"]').element.value).toBe('')
+      expect(w.find(trigger).exists()).toBe(false)
+      expect(router.options.history.state.scheduleReturn).toBeNull()
+      if (action === 'denied') {
+        expect(store.runs).toHaveLength(0)
+        expect(store.nextCursor).toBeNull()
+      }
+      return
+    }
+    if (action === 'detail') {
+      expect(w.text()).toContain('Last page unavailable')
+      status = 200
+      await w.findAll('button').find(button => button.text() === 'Retry')!.trigger('click')
+      await flushPromises()
+    }
+    expect(cursors.slice(-3)).toEqual([null, 151, 101])
+    expect(w.get<HTMLInputElement>('[aria-label="Search runs"]').element.value).toBe('Review ' + target)
+    expect(document.activeElement).toBe(w.get(trigger).element)
+    expect(store.runs.at(-1)?.request_id).toBe(100)
   })
 
   it('forgets the inspected run after dismissal and unrelated navigation', async () => {

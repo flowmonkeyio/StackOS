@@ -135,6 +135,42 @@ describe('schedules store', () => {
     expect(store.items).toEqual([])
   })
 
+  it.each(['scope', 'denied'] as const)('retires all pages after %s interrupts revalidation of the old tail', async outcome => {
+    const store = useSchedulesStore()
+    const row = (request_id: number) => ({ project_id: 1, request_id })
+    const last = deferred<Response>()
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ items: [row(30), row(25)], next_cursor: null }))
+      .mockResolvedValueOnce(json({ items: [row(34), row(30)], next_cursor: 30 }))
+      .mockImplementationOnce(() => last.promise)
+      .mockResolvedValueOnce(json({ items: [{ project_id: 2, request_id: 10 }], next_cursor: null }))
+    await store.refreshRuns(1)
+    const pending = store.refreshRuns(1)
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(3))
+    if (outcome === 'scope') {
+      await store.refreshRuns(2)
+      last.resolve(json({ items: [row(25)] }))
+    } else last.resolve(Response.json({ detail: 'Revoked' }, { status: 403 }))
+    expect(await pending).toBe(false)
+    expect(store.runs.map(row => row.request_id)).toEqual(outcome === 'scope' ? [10] : [])
+    expect(store.nextCursor).toBeNull()
+    expect(store.runsLoading).toBe(false)
+  })
+
+  it.each([30, 35, 0, -1, 28.5])('rejects a non-descending or invalid continuation %d without losing accepted runs', async cursor => {
+    const store = useSchedulesStore()
+    const row = (request_id: number) => ({ project_id: 1, request_id })
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ items: [row(25)], next_cursor: null }))
+      .mockResolvedValueOnce(json({ items: [row(30)], next_cursor: 30 }))
+      .mockResolvedValueOnce(json({ items: [row(cursor)], next_cursor: cursor }))
+    await store.refreshRuns(1)
+    expect(await store.refreshRuns(1)).toBe(false)
+    expect(globalThis.fetch).toHaveBeenCalledTimes(3)
+    expect(store.runs.map(run => run.request_id)).toEqual([25])
+    expect(store.runsError).toBeTruthy()
+  })
+
   it('ignores run results and failures after changing project', async () => {
     const old = deferred<void>()
     globalThis.fetch = vi.fn(async (_input, init) => {
