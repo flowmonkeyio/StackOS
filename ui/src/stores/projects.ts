@@ -3,7 +3,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { apiFetch } from '@/lib/client'
+import { apiFetch, ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { parseStackOsDate } from '@/lib/stackos/time'
 import { changesOrder, type ReorderMove } from '@/components/ui/verticalReorder'
@@ -124,7 +124,12 @@ export const useProjectsStore = defineStore('projects', () => {
         catalogComplete.value = !activeOnly && page.next_cursor == null
         return true
       } catch (err) {
-        error.value = err instanceof Error ? err.message : 'failed to load projects'
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+          items.value = []
+          nextCursor.value = null
+          totalEstimate.value = 0
+        }
+        error.value = formatApiError(err, 'Could not load projects.')
         return false
       } finally {
         if (refreshRequest === request) refreshRequest = null
@@ -243,13 +248,14 @@ export const useProjectsStore = defineStore('projects', () => {
         placement: move.placement, scope: 'catalog',
       })
     } catch (err) {
-      failure = err instanceof Error ? err.message : 'Could not confirm project order.'
+      failure = formatApiError(err, 'Could not confirm project order.')
     }
     try {
       // Stored keys for neighbors can change too. Always reconcile every page,
       // including after a rejection or an uncertain transport outcome.
       const reconciled = await readCatalog(false, true)
       if (failure) error.value = [failure, error.value].filter(Boolean).join(' ')
+      else if (!reconciled) error.value = 'Order saved. Refresh to see the current project list. ' + (error.value ?? '')
       return !failure && reconciled
     } finally {
       managementPending.value = false

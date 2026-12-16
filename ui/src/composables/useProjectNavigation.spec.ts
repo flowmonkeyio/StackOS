@@ -27,6 +27,7 @@ describe('useProjectNavigation', () => {
     const harness = await setupNavigation('/projects/1/agents')
     const sidebar = mount(defineComponent({ setup: () => () => h(PluginNavRenderer, {
       sections: harness.navigation.projectNavSections.value,
+      expanded: harness.navigation.pluginsExpanded.value,
     }) }), { global: { plugins: [harness.pinia, harness.router] } })
     try {
       expect(sidebar.find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(true)
@@ -473,6 +474,9 @@ async function setupNavigation(
     }),
     { global: { plugins: [pinia, router] } },
   )
+  // This harness exercises visible plugin links. Cold collapsed startup is
+  // covered through App alongside the actual disclosure and retry controls.
+  navigation.requestPluginLinks(true)
   await flushPromises()
 
   return { pinia, router, projects, catalog, navigation, wrapper, originalPush, originalReplace }

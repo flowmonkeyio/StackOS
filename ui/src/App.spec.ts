@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, nextTick, onMounted } from 'vue'
 import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
 
-import { PatternSummarySource, type SchemaPatternPage } from '@/api'
+import { PatternSummarySource, TaskDeliveryStateOutStatus, type SchemaPatternPage } from '@/api'
+import { activeTaskFixture, activeTasksFixture } from './views/home/activeTaskFixtures'
+import { withDialogHistory } from './lib/dialogHistory'
 import App from './App.vue'
 import PatternsView from './views/PatternsView.vue'
 import { useProjectsStore, type Project } from '@/stores/projects'
@@ -20,6 +22,110 @@ describe('App', () => {
   afterEach(() => {
     globalThis.fetch = ORIG_FETCH
     vi.restoreAllMocks()
+  })
+
+  async function tools() {
+    const projects = useProjectsStore()
+    projects.items = [projectFixture(1, 'Primary')]
+    projects.catalogComplete = true
+    const router = createRouter({
+      history: withDialogHistory(createMemoryHistory()),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+        { path: '/projects/:id/tasks', component: { template: '<div />' } }],
+    })
+    await router.push('/projects/1/tasks')
+    const reads = vi.fn(async (input: string) => {
+      if (input.includes('tracker.activeTasksAll')) return json(activeTasksFixture(null, [
+        activeTaskFixture(),
+        activeTaskFixture({ id: 2, key: 'held', title: 'Paused work', delivery: {
+          status: TaskDeliveryStateOutStatus.stopped, reason: 'Review failed', stop_context: null, ticketKey: 'child',
+        } }),
+      ]))
+      if (input.endsWith('/health')) return json({ version: '3', db_status: 'ok' })
+      if (input.includes('/plugins?')) return json([])
+      throw new Error('Unexpected request ' + input)
+    })
+    globalThis.fetch = reads as typeof fetch
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
+    await flushPromises()
+    const dialog = () => new DOMWrapper(document.querySelector<HTMLElement>('[role=dialog]')!)
+    return { wrapper, router, reads, dialog }
+  }
+
+  it('opens a matching task with the keyboard without changing the rail or leaving a duplicate history visit', async () => {
+    const { wrapper, router, reads, dialog } = await tools()
+    try {
+      expect(reads).not.toHaveBeenCalled()
+      window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
+      await flushPromises()
+      const field = dialog().get('input[type=search]')
+      await field.setValue('active-work')
+      expect(dialog().get('[role=option]').text()).toContain('Prepare delivery')
+      expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('false')
+      await field.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks?view=graph&task=active-work')
+      expect(document.querySelector('[role=dialog]')).toBeNull()
+      router.back()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks')
+      await router.push('/projects/2/tasks')
+      expect(reads.mock.calls.filter(([url]) => url.includes('/plugins?'))).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows stopped work, keeps the drawer independent, and reads health when switching from Help', async () => {
+    const { wrapper, router, reads, dialog } = await tools()
+    try {
+      await wrapper.get('[aria-label="Needs attention"]').trigger('click')
+      await flushPromises()
+      expect(dialog().text()).toContain('Review failed')
+      expect(dialog().text()).not.toContain('Prepare delivery')
+      router.back()
+      await flushPromises()
+      await wrapper.get('.mobile-toggle').trigger('click')
+      await dialog().get('input[type=search]').setValue('tasks')
+      expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('false')
+      router.back()
+      await flushPromises()
+      await wrapper.get('[aria-label="Help"]').trigger('click')
+      expect(reads.mock.calls.some(([url]) => url.endsWith('/health'))).toBe(false)
+      await dialog().findAll('button').find(b => b.text() === 'Local service')!.trigger('click')
+      await flushPromises()
+      expect(dialog().text()).toContain('Running')
+      await dialog().get('a[href="/#local-service"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/#local-service')
+      expect(document.querySelector('[role=dialog]')).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it('leaves cold plugin reads to the page until the operator requests enabled links', async () => {
+    const projects = useProjectsStore()
+    projects.items = [projectFixture(1, 'StackOS Local')]
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/finance', component: { template: '<div />' } }],
+    })
+    await router.push('/projects/1/finance')
+    const wrapper = mount(App, { global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
+    await flushPromises()
+    try {
+      expect(fetch).not.toHaveBeenCalled()
+      const expand = wrapper.get('[aria-controls="enabled-plugins"]')
+      expect(expand.attributes('aria-expanded')).toBe('false')
+      let finish!: (response: Response) => void
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await expand.trigger('click')
+      expect(wrapper.text()).toContain('Loading enabled plugins')
+      finish(new Response(JSON.stringify({ detail: 'Denied' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
+      await flushPromises()
+      expect(wrapper.get('#enabled-plugins [role=alert]').text()).toContain('Denied')
+      await wrapper.get('#enabled-plugins button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#enabled-plugins').text()).toContain('No enabled plugin pages')
+      expect(fetch).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
   })
 
   it('closes the mobile navigation drawer on Escape', async () => {
@@ -45,16 +151,19 @@ describe('App', () => {
     })
     await flushPromises()
 
-    const sidebar = wrapper.get('#cs-sidebar')
-    expect(sidebar.classes()).toContain('-translate-x-full')
+    const pages = wrapper.get('.mobile-toggle')
+    expect(pages.attributes('aria-expanded')).toBe('false')
 
-    await wrapper.get('button[aria-label="Toggle navigation"]').trigger('click')
-    expect(sidebar.classes()).toContain('translate-x-0')
+    await pages.trigger('click')
+    expect(pages.attributes('aria-expanded')).toBe('true')
+    expect(document.querySelector('[role=dialog] h2')?.textContent).toContain('StackOS Local · Project pages')
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
 
-    expect(sidebar.classes()).toContain('-translate-x-full')
+    expect(pages.attributes('aria-expanded')).toBe('false')
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+    wrapper.unmount()
   })
 
   it('shows navigation for the selected project while the user is on StackOS home', async () => {
@@ -84,7 +193,9 @@ describe('App', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-test="project-navigation"]').text()).not.toBe('0')
+    expect(wrapper.get('.rail-about a').attributes('aria-current')).toBeUndefined()
     expect(wrapper.text()).not.toContain('Open a project to see its operating navigation')
+    wrapper.unmount()
   })
 
   it('keeps the current project surface and remounts it under the selected scope', async () => {

@@ -331,6 +331,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
 <template>
   <UiDialog
     ref="frame"
+    route-dialog
     :model-value="modelValue"
     :title="ticketKey ? ticket?.title ?? 'Ticket details' : selectedResult?.title ?? task?.title ?? 'Task detail'"
     :description="ticketKey ? ticketKey : task ? `Task #${task.id}` : undefined"

@@ -23,7 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it.each(['Rename project…', 'Delete project…'])('dismisses %s before the mobile drawer and its selector', async (label) => {
+it.each(['Rename project…', 'Delete project…'])('dismisses %s before the anchored selector and keeps the separate drawer closed', async (label) => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const projects = useProjectsStore()
@@ -39,7 +39,7 @@ it.each(['Rename project…', 'Delete project…'])('dismisses %s before the mob
   await router.push('/')
   const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DesktopUpdatePrompt: true } } })
   await flushPromises()
-  await app.get('[aria-label="Toggle navigation"]').trigger('click')
+  const pages = app.get('.mobile-toggle')
   const switcher = app.getComponent(ProjectSwitcher)
   await switcher.get('button').trigger('click')
   await flushPromises()
@@ -53,15 +53,20 @@ it.each(['Rename project…', 'Delete project…'])('dismisses %s before the mob
   }
   await escape()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
-  expect(app.get('#cs-sidebar').classes()).toContain('translate-x-0')
+  expect(pages.attributes('aria-expanded')).toBe('false')
   expect(switcher.find('[aria-label="Projects"]').exists()).toBe(true)
   await actions().trigger('click')
   await escape()
   expect(switcher.find('[role="menu"]').exists()).toBe(false)
-  expect(app.get('#cs-sidebar').classes()).toContain('translate-x-0')
+  expect(switcher.find('[aria-label="Projects"]').exists()).toBe(true)
   await escape()
   expect(switcher.find('[aria-label="Projects"]').exists()).toBe(false)
-  expect(app.get('#cs-sidebar').classes()).toContain('-translate-x-full')
+  expect(document.activeElement).toBe(switcher.get('button').element)
+  await pages.trigger('click')
+  await flushPromises()
+  expect(pages.attributes('aria-expanded')).toBe('true')
+  await escape()
+  expect(pages.attributes('aria-expanded')).toBe('false')
 })
 
 it('routes menu intents through the real shell, shared store and canonical operations without changing selection', async () => {
@@ -111,15 +116,11 @@ it('routes menu intents through the real shell, shared store and canonical opera
   // jsdom cannot paint stacking contexts. Keep the shell's layer contract here;
   // native-browser hit tests cover the selector overlapping real routed content.
   const sidebar = app.get('#cs-sidebar')
-  const layer = (prefix: string) => {
-    const token = sidebar.classes().find((name) => name.startsWith(`${prefix}z-`))?.slice(prefix.length + 2)
-    return token === 'auto' ? 0 : zIndex[token as keyof typeof zIndex]
-  }
-  expect(layer('md:'), 'desktop selector must escape the main content layer').toBeGreaterThan(0)
-  expect(layer(''), 'drawer stays above its scrim').toBeGreaterThanOrEqual(zIndex.overlay)
-  for (const prefix of ['', 'md:']) {
-    expect(layer(prefix), 'dialogs must cover the selector in either shell layout').toBeLessThan(Number(dialog.element.style.zIndex))
-  }
+  expect(sidebar.classes()).toContain('z-dropdown')
+  expect(zIndex.dropdown).toBeGreaterThan(0)
+  expect(zIndex.dropdown).toBeLessThan(Number(dialog.element.style.zIndex))
+  expect(document.body.contains(dialog.element)).toBe(true)
+  expect(sidebar.element.contains(dialog.element)).toBe(false)
   await dialog.get('input').trigger('mousedown')
   expect(switcher.find('[aria-label="Projects"]').exists()).toBe(true)
   await dialog.get('input').setValue('Alpha Studio')

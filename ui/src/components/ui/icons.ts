@@ -8,6 +8,11 @@ import {
   ArrowTopRightOnSquareIcon,
   ArrowTrendingUpIcon,
   BanknotesIcon,
+  BellIcon,
+  BookOpenIcon,
+  BuildingLibraryIcon,
+  ViewColumnsIcon,
+  WalletIcon,
   Bars3Icon,
   BeakerIcon,
   BoltIcon,
@@ -142,6 +147,11 @@ export const UI_ICONS: Record<string, Component> = {
 
   // Navigation / domain
   banknotes: BanknotesIcon,
+  bell: BellIcon,
+  book: BookOpenIcon,
+  bank: BuildingLibraryIcon,
+  columns: ViewColumnsIcon,
+  wallet: WalletIcon,
   beaker: BeakerIcon,
   bolt: BoltIcon,
   calendar: CalendarDaysIcon,

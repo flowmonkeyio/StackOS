@@ -24,9 +24,11 @@ const icon = computed(() => iconComponent(props.name))
 
 <style>
 /* Zero-specificity default so sizing utilities (h-4 w-4 …) can override. */
-:where(.ui-icon) {
-  width: 1em;
-  height: 1em;
-  flex: none;
+@layer base {
+  :where(.ui-icon) {
+    width: 1em;
+    height: 1em;
+    flex: none;
+  }
 }
 </style>

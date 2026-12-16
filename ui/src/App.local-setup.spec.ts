@@ -180,7 +180,8 @@ it.each([null, 7])(
       ['Backups', '/setup'],
       ['Patterns', '/patterns'],
     ])
-    expect(projectNav.element.nextElementSibling).toBe(appNav.element)
+    expect(appNav.element.closest('header')).not.toBeNull()
+    expect(projectNav.element.contains(appNav.element)).toBe(false)
     expect(projectNav.element.previousElementSibling).toBe(
       wrapper.getComponent(ProjectSwitcher).element.parentElement,
     )

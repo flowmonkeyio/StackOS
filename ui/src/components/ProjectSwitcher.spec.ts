@@ -37,19 +37,39 @@ const sample: Project[] = [
 ]
 
 describe('ProjectSwitcher', () => {
+  it('moves the row by arrows or Alt shortcuts, never through a filtered sequence', async () => {
+    const wrapper = renderSwitcher([sample[0], { ...sample[1], is_active: true }])
+    await wrapper.setProps({ orderReady: true })
+    await wrapper.get('button').trigger('click')
+    await wrapper.get('[aria-label="Move Alpha down"]').trigger('click')
+    await wrapper.get('[data-project-select="2"]').trigger('keydown', { key: 'Home', altKey: true })
+    expect(wrapper.emitted('move')).toEqual([
+      [{ itemKey: '1', anchorKey: '2', placement: 'after' }],
+      [{ itemKey: '2', anchorKey: '1', placement: 'before' }],
+    ])
+    await wrapper.get('input[type=search]').setValue('al')
+    expect(wrapper.findAll('[data-project-select]')).toHaveLength(1)
+    expect(wrapper.find('[draggable=true]').exists()).toBe(false)
+    await wrapper.get('[data-project-select="1"]').trigger('keydown', { key: 'ArrowDown', altKey: true })
+    expect(wrapper.emitted('move')).toHaveLength(2)
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
   it('shows the selected project name in the collapsed button', () => {
     const wrapper = renderSwitcher()
     expect(wrapper.find('button').text()).toContain('Alpha')
   })
 
-  it('opens the dropdown and lists live projects before archived projects', async () => {
+  it('opens on live projects and keeps archived projects in their own selectable group', async () => {
     const wrapper = renderSwitcher([sample[1], sample[0]], sample[0])
     await wrapper.find('button').trigger('click')
 
     const options = wrapper.findAll('[data-project-select]')
-    expect(options).toHaveLength(2)
+    expect(options).toHaveLength(1)
     expect(options[0].text()).toContain('Alpha')
-    expect(options[1].text()).toContain('Beta')
+    await wrapper.findAll('[role=tab]')[1].trigger('click')
+    expect(wrapper.get('[data-project-select]').text()).toContain('Beta')
+    expect(wrapper.find('[data-reorder-handle]').exists()).toBe(false)
   })
 
   it('clips long project rows instead of allowing horizontal menu overflow', async () => {
@@ -81,13 +101,15 @@ describe('ProjectSwitcher', () => {
 
     expect(wrapper.find('button').text()).toContain('Beta')
     await wrapper.find('button').trigger('click')
-    expect(wrapper.findAll('[data-project-select]')[1].attributes('aria-current')).toBe('true')
+    expect(wrapper.findAll('[role=tab]')[1].attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[data-project-select="2"]').attributes('aria-current')).toBe('true')
   })
 
   it('emits one selection intent without mutating navigation state', async () => {
     const wrapper = renderSwitcher()
     await wrapper.find('button').trigger('click')
-    await wrapper.findAll('[data-project-select]')[1].trigger('click')
+    await wrapper.findAll('[role=tab]')[1].trigger('click')
+    await wrapper.get('[data-project-select="2"]').trigger('click')
 
     expect(wrapper.emitted('select')).toEqual([[2]])
   })
@@ -103,11 +125,13 @@ describe('ProjectSwitcher', () => {
   it('retains the closed geometry and widens only the opened, clamped menu', async () => {
     const wrapper = renderSwitcher()
     const trigger = wrapper.get('button')
-    expect(trigger.classes().join(' ')).toBe('focus-ring-sb flex w-full min-w-0 items-center gap-2.5 rounded-md border border-sb-border bg-sb-hover px-2.5 py-2 text-left text-sm transition-colors duration-fast hover:bg-sb-active')
+    const closed = trigger.classes()
+    expect(closed).toContain('project-choose')
     await trigger.trigger('click')
     const menu = wrapper.get('[aria-label="Projects"]')
-    expect(menu.classes()).toContain('w-[360px]')
-    expect(menu.classes()).toContain('left-0')
+    expect(trigger.classes()).toEqual(closed)
+    expect((menu.element as HTMLElement).style.top).toBe('calc(100% + 8px)')
+    expect((menu.element as HTMLElement).style.left).toBe('12px')
     expect(trigger.attributes('aria-controls')).toBe(menu.attributes('id'))
     expect((menu.element as HTMLElement).style.maxWidth).toBe(`${window.innerWidth - 24}px`)
     expect(wrapper.getComponent(UiReorderList).classes()).toContain('overflow-y-auto')
@@ -147,9 +171,12 @@ describe('ProjectSwitcher', () => {
   })
 
   it('keeps movement disabled while incomplete or pending, and Escape cancels only the row menu first', async () => {
-    const wrapper = renderSwitcher()
+    const wrapper = renderSwitcher([sample[0], { ...sample[1], is_active: true }])
     await wrapper.get('button').trigger('click')
+    expect(wrapper.find('[draggable=true]').exists()).toBe(false)
+    await wrapper.setProps({ orderReady: true, managementPending: true })
     expect(wrapper.get('[data-reorder-handle]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ managementPending: false })
     await wrapper.get('button[aria-label="Actions for Alpha"]').trigger('click')
     await wrapper.get('[role="menu"]').trigger('keydown', { key: 'Escape' })
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))

@@ -1,0 +1,92 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import App from './App.vue'
+import appRouter from './router'
+import ProjectSwitcher from './components/ProjectSwitcher.vue'
+import { useProjectsStore } from './stores/projects'
+import { portfolioFixture } from './views/home/overviewFixtures'
+
+enableAutoUnmount(afterEach)
+afterEach(() => { vi.unstubAllGlobals() })
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+
+async function setup() {
+  const pinia = createPinia()
+  const projects = useProjectsStore(pinia)
+  const rows = [1, 2, 3].map(id => ({
+    ...portfolioFixture({ id, name: 'Project ' + id, slug: 'p-' + id, is_active: id !== 3 }),
+    order_index: id, niche: null, locale: 'en-US', schedule_json: null,
+  }))
+  const facts = rows.map(row => portfolioFixture({ ...row, latest_task: null, ticket_count: row.id * 10 }))
+  const reads = vi.fn(async (): Promise<Response> => json({ items: [...facts].reverse(), next_cursor: null, total_estimate: 3 }))
+  const move = vi.fn(async (args: { project_id: number }) => {
+    rows[0].order_index = 2
+    rows[1].order_index = 1
+    return json({ data: rows.find(row => row.id === args.project_id) })
+  })
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (input.startsWith('/api/v1/projects?')) return json({ items: rows, next_cursor: null, total_estimate: 3 })
+    if (input.endsWith('/project.portfolio/call')) return reads()
+    if (input.endsWith('/project.move/call')) return move(JSON.parse(String(init?.body)).arguments)
+    throw new Error('Unexpected read ' + input)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes })
+  await router.push('/?view=projects')
+  const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DesktopUpdatePrompt: true } } })
+  await flushPromises()
+  const main = app.get('main')
+  const order = () => main.findAll('[data-reorder-key]').map(row => row.attributes('data-reorder-key'))
+  return { app, projects, reads, move, main, order, router }
+}
+
+it('joins facts by ID, reorders through the catalog and updates the picker without selection', async () => {
+  const { app, main, projects, move, order, router } = await setup()
+  expect(order()).toEqual(['1', '2'])
+  expect(main.get('[data-reorder-key="1"] a[href="/projects/1/tasks"]').text()).toContain('10')
+  const down = main.get('[aria-label="Move Project 1 down"]')
+  ;(down.element as HTMLElement).focus()
+  await down.trigger('click')
+  await flushPromises()
+  expect(move).toHaveBeenCalledWith({ response_mode: 'raw', project_id: 1, anchor_id: 2, scope: 'catalog', placement: 'after' })
+  expect(order()).toEqual(['2', '1'])
+  expect(document.activeElement?.closest('[data-reorder-key]')?.getAttribute('data-reorder-key')).toBe('1')
+  expect(projects.activeProjectId).toBe(1)
+  expect(router.currentRoute.value.fullPath).toBe('/?view=projects')
+  const selector = app.getComponent(ProjectSwitcher)
+  await selector.get('button').trigger('click')
+  await flushPromises()
+  expect(selector.findAll('[data-project-select]').map(row => row.attributes('data-project-select'))).toEqual(order())
+  await selector.get('button').trigger('click')
+  await main.get('input[type=search]').setValue('p-2')
+  expect(order()).toEqual(['2'])
+  expect(main.find('[draggable=true]').exists()).toBe(false)
+  await main.get('a[href="/projects/2"]').trigger('keydown', { altKey: true, key: 'ArrowDown' })
+  expect(move).toHaveBeenCalledTimes(1)
+  expect(app.get('.rail-about a').attributes('aria-current')).toBe('page')
+})
+
+it('retains same-scope data on refresh failure, clears it on denial and blocks incomplete order', async () => {
+  const { main, reads, order } = await setup()
+  const refresh = main.get('[aria-label="Refresh projects"]')
+  let finish!: (response: Response) => void
+  reads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await refresh.trigger('click')
+  expect(order()).toEqual(['1', '2'])
+  expect(main.text()).toContain('Refreshing projects')
+  expect(main.find('[draggable=true]').exists()).toBe(false)
+  finish(json({ detail: 'Unavailable' }, 503))
+  await flushPromises()
+  expect(order()).toEqual(['1', '2'])
+  expect(main.get('[role=alert]').text()).toContain('Unavailable')
+  expect(main.find('[draggable=true]').exists()).toBe(false)
+  reads.mockResolvedValueOnce(json({ detail: 'Denied' }, 403))
+  await main.get('[role=alert] button').trigger('click')
+  await flushPromises()
+  expect(main.text()).not.toContain('10')
+  expect(main.find('[draggable=true]').exists()).toBe(false)
+  await main.get('[role=alert] button').trigger('click')
+  await flushPromises()
+  expect(main.findAll('[draggable=true]')).toHaveLength(2)
+})

@@ -11,6 +11,8 @@ import { overlayTransition } from './overlayStack';
 import { useModalLayer } from './useModalLayer';
 
 export interface UiSidePanelProps {
+  /** Only for a panel whose open and close already traverse Vue Router history. */
+  routeDialog?: boolean;
   modelValue: boolean;
   title?: string;
   description?: string;
@@ -79,6 +81,7 @@ const descriptionId = computed(() =>
           role="dialog"
           tabindex="-1"
           aria-modal="true"
+          :data-route-dialog="routeDialog ? '' : undefined"
           :aria-labelledby="titleId"
           :aria-describedby="descriptionId"
           :style="{ width: sizePx }"

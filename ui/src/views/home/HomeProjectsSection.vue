@@ -1,224 +1,354 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { useRouter } from 'vue-router'
-import DataTable from '@/components/DataTable.vue'
-import StatusBadge from '@/components/StatusBadge.vue'
-import {
-  UiButton,
-  UiCallout,
-  UiCard,
-  UiEmptyState,
-  UiInput,
-  UiSectionHeader,
-  UiSelect,
-} from '@/components/ui'
-import type { DataTableColumn } from '@/components/types'
-import { GETTING_STARTED_URL } from '@/lib/externalLinks'
+import { computed, onMounted, ref } from 'vue'
+import ProjectOrder from '@/components/ProjectOrder.vue'
+import { UiButton, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageHeader, UiPageShell, UiSegmentedControl, UiSelect } from '@/components/ui'
 import { trackerStatus } from '@/design/status'
+import { GETTING_STARTED_URL } from '@/lib/externalLinks'
+import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
+import type { TrackerStatus } from '@/lib/task-tracker/types'
 import { useProjectsStore } from '@/stores/projects'
-import { ticketStatuses, ticketWorkUrl, type PortfolioProject } from './ticketOverview'
-import type { PortfolioFilters } from './useHomePortfolioInsights'
+import { ticketStatuses, ticketWorkUrl } from './ticketOverview'
+import { useHomePortfolioInsights } from './useHomePortfolioInsights'
+import ProjectWorkCounts from './ProjectWorkCounts.vue'
 
-const props = defineProps<{
-  items: PortfolioProject[]
-  loading: boolean
-  error: string | null
-  nextCursor: number | null
-  total: number | null
-  filters: PortfolioFilters
-}>()
-const emit = defineEmits<{
-  filters: [value: PortfolioFilters]
-  more: []
-  clearStatus: []
-}>()
-const router = useRouter()
+defineEmits<{ rename: [id: number]; delete: [id: number] }>()
 const projects = useProjectsStore()
+const portfolio = useHomePortfolioInsights(true)
+const group = ref('active')
 const search = ref('')
-const sort = ref<'recent' | 'name'>('recent')
-const columns: DataTableColumn<PortfolioProject>[] = [
-  { key: 'name', label: 'Project', widthClass: 'w-64' },
-  { key: 'latest_task', label: 'Latest tracked work' },
-  { key: 'ticket_count', label: 'Tickets', widthClass: 'w-24' },
-  { key: 'ticket_counts', label: 'Ticket status', widthClass: 'w-80' },
-]
-function applyFilters(): void {
-  emit('filters', {
-    ...props.filters,
-    query: search.value.trim(),
-    sort: sort.value,
+const sort = ref('order')
+const status = ref<TrackerStatus | ''>('')
+const limit = ref(50)
+const term = computed(() => search.value.trim().toLocaleLowerCase())
+const facts = computed(() => new Map(portfolio.items.value.map(row => [row.id, row])))
+const activityOrder = computed(() => new Map(portfolio.items.value.map((row, i) => [row.id, i])))
+const pending = computed(() => portfolio.loading.value || projects.loading)
+const busy = computed(() => pending.value || projects.managementPending)
+const live = computed(() => projects.items.filter(p => p.is_active))
+const groups = computed(() => [
+  { key: 'active', label: 'Active', count: live.value.length },
+  { key: 'archived', label: 'Archived', count: projects.items.length - live.value.length },
+  { key: 'all', label: 'All', count: projects.items.length },
+].map(item => ({ ...item, label: projects.catalogComplete ? item.label + ' ' + item.count : item.label })))
+const warnings = computed(() => {
+  const messages = [projects.error, portfolio.error.value].filter(Boolean)
+  if (!messages.length && !busy.value && (!projects.catalogComplete || projects.items.length !== facts.value.size
+    || projects.items.some(p => !facts.value.has(p.id))
+    || portfolio.total.value !== null && portfolio.total.value !== facts.value.size))
+    messages.push('The directory and recorded work cover different projects. Refresh before reordering.')
+  return messages.join(' ')
+})
+const filtered = computed(() => {
+  const rows = projects.items.filter(project => {
+    const work = facts.value.get(project.id)
+    return (group.value === 'all' || project.is_active === (group.value === 'active'))
+      && (!status.value || Boolean(work?.ticket_counts[status.value]))
+      && (!term.value || [project.name, project.slug, project.domain, work?.latest_task?.title]
+        .some(value => value?.toLocaleLowerCase().includes(term.value)))
   })
+  if (sort.value === 'name') rows.sort((left, right) => left.name.localeCompare(right.name))
+  if (sort.value === 'recent') rows.sort((left, right) =>
+    (activityOrder.value.get(left.id) ?? Infinity) - (activityOrder.value.get(right.id) ?? Infinity))
+  return rows
+})
+const visible = computed(() => filtered.value.slice(0, limit.value))
+const ordered = computed(() => group.value === 'active' && !term.value && !status.value
+  && sort.value === 'order' && visible.value.length === live.value.length)
+const available = computed(() => projects.items.length || !pending.value)
+const statuses = [{ value: '', label: 'All ticket statuses' },
+  ...ticketStatuses.map(value => ({ value, label: trackerStatus[value].label }))]
+const sorts = [
+  { value: 'order', label: 'Project order' }, { value: 'recent', label: 'Recent activity' }, { value: 'name', label: 'Name' },
+]
+const description = computed(() => group.value === 'archived' ? 'Review archived projects and their recorded work.'
+  : ordered.value && !warnings.value ? 'Drag a project or use the arrows to change its position in the switcher.'
+    : 'Open a project or select a ticket count to see the work behind it.')
+function reset() {
+  group.value = 'active'
+  search.value = ''
+  status.value = ''
+  sort.value = 'order'
+  limit.value = Math.max(50, projects.items.length)
 }
-function changeSort(value: string | number | null): void {
-  sort.value = value === 'name' ? 'name' : 'recent'
-  applyFilters()
+async function refresh() {
+  if (!portfolio.loading.value) await Promise.all([projects.loadAll(), portfolio.load()])
 }
+onMounted(refresh)
 </script>
 
 <template>
-  <UiCard
-    section
-    aria-label="Projects"
-  >
-    <UiSectionHeader title="Projects">
+  <UiPageShell>
+    <UiPageHeader
+      title="Projects"
+      :description="description"
+    >
       <template #actions>
-        <form
-          class="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:w-auto sm:grid-cols-[13rem_auto_10rem]"
-          @submit.prevent="applyFilters"
+        <UiButton
+          v-if="!ordered && live.length > 1 && group !== 'archived'"
+          icon-left="chevron-up-down"
+          @click="reset"
         >
+          Show project order
+        </UiButton>
+        <UiButton
+          aria-label="Refresh projects"
+          icon-left="refresh"
+          :disabled="busy"
+          :loading="pending"
+          @click="refresh"
+        >
+          Refresh
+        </UiButton>
+      </template>
+    </UiPageHeader>
+    <section
+      class="portfolio"
+      aria-label="Projects"
+    >
+      <div class="panel-head">
+        <UiSegmentedControl
+          :model-value="group"
+          :options="groups"
+          label="Project state"
+          @update:model-value="group = String($event)"
+        />
+        <div class="filters">
           <UiInput
             v-model="search"
-            size="sm"
-            placeholder="Search projects"
             aria-label="Search projects"
+            type="search"
+            placeholder="Search projects"
+          >
+            <template #prefix>
+              <UiIcon
+                name="search"
+                class="size-4"
+              />
+            </template>
+          </UiInput>
+          <UiSelect
+            v-model="status"
+            :options="statuses"
+            aria-label="Ticket status"
+          />
+          <UiSelect
+            v-model="sort"
+            :options="sorts"
+            aria-label="Sort projects"
           />
           <UiButton
-            type="submit"
-            size="sm"
-            variant="secondary"
+            variant="ghost"
+            aria-label="Clear filters"
+            :disabled="!status && !search"
+            @click="search = ''; status = ''"
           >
-            Search
+            Clear
           </UiButton>
-          <div class="col-span-2 sm:col-span-1">
-            <UiSelect
-              :model-value="sort"
-              :options="[
-                { value: 'recent', label: 'Recent activity' },
-                { value: 'name', label: 'Name' },
-              ]"
-              size="sm"
-              aria-label="Sort projects"
-              @update:model-value="changeSort"
-            />
-          </div>
-        </form>
-      </template>
-    </UiSectionHeader>
-    <div class="mt-3 flex items-center justify-between gap-3">
+        </div>
+      </div>
       <div
-        v-if="filters.ticket_status"
-        class="flex flex-wrap items-center gap-2 text-xs text-fg-muted"
+        v-if="warnings"
+        class="notice"
+        role="alert"
       >
-        Projects with {{ trackerStatus[filters.ticket_status].label.toLowerCase() }} tickets
+        <span>{{ warnings }} {{ portfolio.items.value.length && portfolio.error.value ? 'Previously loaded work is shown.' : '' }}</span>
         <UiButton
-          variant="ghost"
-          size="sm"
-          aria-label="Clear ticket status filter"
-          @click="emit('clearStatus')"
+          :disabled="busy"
+          @click="refresh"
         >
-          Clear
+          Try again
         </UiButton>
       </div>
-      <p class="text-2xs text-fg-subtle">
-        {{ items.length }} loaded<span v-if="total !== null"> of {{ total }}</span>
-      </p>
-    </div>
-    <UiCallout
-      v-if="error"
-      tone="warning"
-      class="mt-3"
-    >
-      {{ error }}<span v-if="items.length"> Previously loaded projects are shown.</span>
-    </UiCallout>
-    <UiEmptyState
-      v-if="!loading && !error && !items.length && !search && filters.is_active === true && !filters.ticket_status"
-      title="Ready for your first project"
-      description="Open a project in your AI tool and ask the agent to connect it to StackOS."
-      icon="folder"
-      class="mt-3"
-    >
-      <template #actions>
-        <UiButton
-          :href="GETTING_STARTED_URL"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Open getting started
-        </UiButton>
-      </template>
-    </UiEmptyState>
-    <DataTable
-      v-else
-      :items="items"
-      :columns="columns"
-      :loading="loading"
-      aria-label="Project portfolio"
-      empty-message="No projects match these filters."
-      interactive
-      class="mt-3"
-      @row-click="router.push(`/projects/${$event.id}`)"
-    >
-      <template #cell:name="{ row }">
-        <div class="min-w-0">
-          <span class="font-medium text-fg-strong">{{ projects.getById(row.id)?.name ?? row.name }}</span>
-          <p class="truncate text-xs text-fg-muted">
-            {{ row.domain || row.slug }}
-          </p>
-        </div>
-      </template>
-      <template #cell:latest_task="{ row }">
-        <UiButton
-          v-if="row.latest_task"
-          :href="`/projects/${row.id}/tasks?detail=${encodeURIComponent(row.latest_task.key)}`"
-          variant="ghost"
-          size="sm"
-          @click.stop.prevent="
-            router.push(`/projects/${row.id}/tasks?detail=${encodeURIComponent(row.latest_task.key)}`)
-          "
-        >
-          {{ row.latest_task.title }}
-        </UiButton><StatusBadge
-          v-if="row.latest_task"
-          kind="tracker"
-          :status="row.latest_task.status"
-        /><span
-          v-else
-          class="text-fg-subtle"
-        >No tracked work</span>
-      </template>
-      <template #cell:ticket_count="{ row }">
-        <UiButton
-          :href="ticketWorkUrl(row.id)"
-          variant="ghost"
-          size="sm"
-          @click.stop.prevent="router.push(ticketWorkUrl(row.id))"
-        >
-          {{ row.ticket_count }}
-        </UiButton>
-      </template>
-      <template #cell:ticket_counts="{ row }">
-        <div
-          v-if="row.ticket_count"
-          class="flex flex-wrap gap-1"
-        >
-          <template
-            v-for="status in ticketStatuses"
-            :key="status"
+      <div
+        v-if="busy && (projects.items.length || projects.managementPending)"
+        class="sr-only"
+      >
+        <UiLoadingState
+          inline
+          :label="projects.managementPending ? 'Updating projects…' : 'Refreshing projects…'"
+        />
+      </div>
+      <UiLoadingState
+        v-if="!available"
+        label="Loading projects…"
+        size="lg"
+      />
+      <UiEmptyState
+        v-else-if="!projects.items.length && !warnings"
+        title="Ready for your first project"
+        description="Open a project folder in your AI tool and ask the agent to connect it to StackOS."
+        icon="folder"
+      >
+        <template #actions>
+          <UiButton
+            :href="GETTING_STARTED_URL"
+            target="_blank"
+            rel="noopener noreferrer"
           >
-            <UiButton
-              v-if="row.ticket_counts[status]"
-              :href="ticketWorkUrl(row.id, status)"
-              variant="ghost"
-              size="sm"
-              @click.stop.prevent="router.push(ticketWorkUrl(row.id, status))"
-            >
-              {{ trackerStatus[status].label }} {{ row.ticket_counts[status] }}
-            </UiButton>
-          </template>
+            Open getting started
+          </UiButton>
+        </template>
+      </UiEmptyState>
+      <UiEmptyState
+        v-else-if="!visible.length && !warnings && !pending"
+        :title="group === 'archived' && !term && !status ? 'No archived projects' : 'No projects match these filters'"
+        description="Try another group or search."
+      >
+        <template #actions>
+          <UiButton @click="reset">
+            Show active projects
+          </UiButton>
+        </template>
+      </UiEmptyState>
+      <template v-else-if="visible.length">
+        <div
+          class="labels"
+          :class="{ ordered: ordered && visible.length > 1 }"
+        >
+          <span>Project</span><span>Latest tracked work</span><span>Tickets</span>
+          <button
+            v-for="key in ticketStatuses"
+            :key="key"
+            type="button"
+            class="focus-ring-inset"
+            :aria-pressed="status === key"
+            :aria-label="'Filter by ' + trackerStatus[key].label + ' tickets'"
+            @click="status = status === key ? '' : key"
+          >
+            {{ trackerStatus[key].label }}
+          </button>
         </div>
-        <span
-          v-else
-          class="text-fg-subtle"
-        >No tickets</span>
+        <ProjectOrder
+          :items="visible"
+          :ordered="ordered"
+          :disabled="busy || !!warnings"
+          @move="projects.moveProject"
+          @rename="$emit('rename', $event)"
+          @delete="$emit('delete', $event)"
+        >
+          <template #default="{ project }">
+            <div class="portfolio-row">
+              <RouterLink
+                :to="'/projects/' + project.id"
+                class="project-name focus-ring"
+                :title="'Open ' + project.name + ' Home'"
+              >
+                <span class="symbol"><UiIcon
+                  name="folder"
+                  class="size-5"
+                /></span>
+                <span class="min-w-0">
+                  <strong>{{ project.name }}</strong>
+                  <small class="truncate">{{ project.is_active ? '' : 'Archived · ' }}{{ project.slug }}</small>
+                </span>
+              </RouterLink>
+              <div
+                v-if="project.cleanup_json"
+                class="recent"
+              >
+                <button
+                  class="focus-ring text-fg-link"
+                  type="button"
+                  :disabled="busy"
+                  @click="$emit('delete', project.id)"
+                >
+                  Retry cleanup
+                </button>
+                <small>Cleanup incomplete</small>
+              </div>
+              <div
+                v-else-if="facts.get(project.id)?.latest_task"
+                class="recent"
+              >
+                <RouterLink
+                  class="focus-ring"
+                  :to="{ path: ticketWorkUrl(project.id), query: { detail: facts.get(project.id)!.latest_task!.key } }"
+                >
+                  {{ facts.get(project.id)!.latest_task!.title }}
+                </RouterLink>
+                <small :title="formatAbsoluteDateTime(facts.get(project.id)!.latest_task!.updated_at)">
+                  {{ trackerStatus[facts.get(project.id)!.latest_task!.status as TrackerStatus]?.label ?? facts.get(project.id)!.latest_task!.status }}
+                  · {{ formatRelativeDateTime(facts.get(project.id)!.latest_task!.updated_at) }}
+                </small>
+              </div>
+              <span
+                v-else-if="facts.has(project.id)"
+                class="recent text-fg-muted"
+              >{{ facts.get(project.id)?.ticket_count ? 'No recent work' : 'No tracked work' }}</span>
+              <UiLoadingState
+                v-else-if="pending"
+                size="sm"
+                inline
+                label="Loading work…"
+              />
+              <span
+                v-else
+                class="text-fg-muted"
+              >Work unavailable</span>
+              <ProjectWorkCounts
+                v-if="facts.has(project.id)"
+                :facts="facts.get(project.id)!"
+                :name="project.name"
+                :filter="status"
+              />
+            </div>
+          </template>
+        </ProjectOrder>
+        <div class="panel-head text-[13px] text-fg-muted">
+          <span role="status">{{ visible.length }} {{ visible.length === 1 ? 'project' : 'projects' }}<template v-if="filtered.length > visible.length"> of {{ filtered.length }}</template></span>
+          <UiButton
+            v-if="filtered.length > visible.length"
+            icon-right="chevron-down"
+            @click="limit += 50"
+          >
+            Load more projects
+          </UiButton>
+          <UiButton
+            v-if="status"
+            size="sm"
+            @click="status = ''"
+          >
+            Clear ticket status filter
+          </UiButton>
+        </div>
       </template>
-    </DataTable>
-    <UiButton
-      v-if="nextCursor !== null"
-      class="mt-3"
-      :loading="loading"
-      @click="emit('more')"
-    >
-      Load more projects
-    </UiButton>
-  </UiCard>
+    </section>
+  </UiPageShell>
 </template>
+
+<style scoped>
+.portfolio { container-type: inline-size; background: var(--panel); border-radius: var(--radius); }
+.panel-head, .filters, .notice { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.panel-head, .notice { padding: var(--inset); justify-content: space-between; }
+.filters { min-width: 0; flex: 1 1 610px; justify-content: flex-end; gap: 8px; }
+.filters > :not(button) { flex: 1 1 142px; max-width: 196px; min-width: 0; }
+.notice { color: var(--amber); background: var(--amber-bg); overflow-wrap: anywhere; }
+.labels, .portfolio-row { display: grid; grid-template-columns: minmax(0,1.9fr) minmax(0,2.6fr) minmax(58px,.64fr) repeat(7,minmax(58px,.75fr)); column-gap: 5px; align-items: center; padding-block: 16px; font-size: 13px; }
+.labels { padding: 6px calc(var(--inset) + 40px) 11px var(--inset); color: var(--faint); font-size: 12.5px; line-height: 1.25; }
+.labels.ordered { padding-inline: 40px 120px; }
+.labels span:nth-child(3), .labels button { text-align: center; font-weight: 470; }
+.labels button { border-radius: 12px; padding: 4px; min-height: 36px; }
+.labels button:hover, .labels button[aria-pressed=true], .project-name:hover strong, .recent a:hover { color: var(--accent); }
+.project-name, .recent { padding-right: 12px; min-width: 0; overflow-wrap: anywhere; }
+.project-name { display: flex; align-items: center; gap: 10px; }
+.project-name strong { display: block; font-size: 15px; font-weight: 575; }
+.project-name small, .recent small { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.recent a { line-height: 1.4; font-size: 14px; }
+.symbol { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; flex: none; background: var(--soft); }
+@container (max-width: 1040px) {
+  .portfolio-row { gap: 11px 8px; display: flex; flex-wrap: wrap; padding-block: 0; }
+  .labels { display: none; }
+  .project-name { flex: 1 1 36%; }
+  .recent { flex: 1 1 56%; }
+  .filters { justify-content: flex-start; }
+}
+@container (max-width: 650px) {
+  .project-name, .recent { flex: 1 1 100%; }
+  .portfolio-row { gap: 7px; }
+  .filters > :not(button) { max-width: 100%; }
+}
+@container (max-width: 400px) {
+  .symbol { display: none; }
+  :deep(.ui-segmented-control button) { font-size: 11.5px; padding-inline: 8px; }
+}
+</style>
