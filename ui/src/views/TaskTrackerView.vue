@@ -72,12 +72,18 @@ function inspectResult(source: LibrarySource): void {
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
-const reconcileRun = provideTaskRunAbort(tasks, () => load({ refocus: false, restartStream: false, forceDetail: true }), () => {
+const reconcileRun = provideTaskRunAbort(tasks, refreshRun, () => {
   if (!currentScope()) return
   if (detailTaskKey.value) taskDialog.value?.focusTitle?.()
   else if (viewMode.value === 'board') boardPanel.value?.focusBoard?.()
   else commandPanel.value?.focusPicker?.()
 })
+async function refreshRun(): Promise<boolean> {
+  let accepted = await load({ refocus: false, restartStream: false, forceDetail: true })
+  // The stream may have queued newer work while this index read was pending.
+  while (accepted && currentScope() && activeLoad) accepted = await activeLoad.promise
+  return accepted && currentScope()
+}
 function publishSnapshot(next: TrackerSnapshot | null) {
   snapshot.value = next
   reconcileRun()

@@ -213,6 +213,96 @@ describe('setup abort projection', () => {
     expect(writes()).toHaveLength(1)
   })
 
+  it.each(['resumed', 'denied', 'same'])('observes a visibility change during the post-abort check (%s)', async phase => {
+    const finish = await submitAbort()
+    setAbortedProjection(false)
+    const captured = state
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(captured) }))
+    finish(unconfirmed())
+    await flushPromises()
+    expect(dialog().text()).toContain('Aborting…')
+    const before = vi.mocked(callOperation).mock.calls.length
+    if (phase === 'resumed') state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    if (phase === 'denied') vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Revoked', 403, null))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(vi.mocked(callOperation).mock.calls.slice(before)).toEqual([['projectSetup.get', { project_id: 1 }]])
+    expect(dialog().exists()).toBe(phase === 'same')
+    if (phase === 'same') expect(button('Retry abort').attributes('disabled')).toBeUndefined()
+    expect(writes()).toHaveLength(1)
+  })
+
+  it.each(['same', 'resumed', 'other attempt', 'denied', 'failed', 'left page'])('locks retry until a fresh setup check resolves (%s)', async phase => {
+    const finish = await submitAbort()
+    setAbortedProjection(true)
+    finish(unconfirmed())
+    await flushPromises()
+    const retry = button('Retry abort')
+    const before = vi.mocked(callOperation).mock.calls.length
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise((resolve, reject) => {
+      release = () => phase === 'denied' || phase === 'failed' ? reject(new ApiError('Unavailable', phase === 'denied' ? 403 : 503, null)) : resolve(state)
+    }))
+    await Promise.all([retry.trigger('click'), retry.trigger('click')])
+    await flushPromises()
+    const during = vi.mocked(callOperation).mock.calls.slice(before)
+    state = { ...state, current_attempt: { ...state.current_attempt!, revision: 8 } }
+    if (phase === 'resumed') state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    if (phase === 'other attempt') state.current_attempt = { ...state.current_attempt!, request_id: 11, attempt_ref: 'setup-attempt:1:11' }
+    if (phase === 'left page') { wrapper!.unmount(); wrapper = undefined }
+    release()
+    await flushPromises()
+    expect(during).toEqual([['projectSetup.get', { project_id: 1 }]])
+    expect(writes()).toHaveLength(phase === 'same' ? 2 : 1)
+    if (phase === 'same') expect(dialog().text()).toContain('automated work stopped')
+    else if (wrapper) expect(dialog().exists()).toBe(false)
+  })
+
+  it('keeps retry disabled while visibility is being checked and rechecks before a later click', async () => {
+    const finish = await submitAbort()
+    setAbortedProjection(false)
+    finish(unconfirmed())
+    await flushPromises()
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(state) }))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    const disabled = button('Retry abort').attributes('disabled')
+    release()
+    await flushPromises()
+    expect(disabled).toBeDefined()
+    expect(button('Retry abort').attributes('disabled')).toBeUndefined()
+    const before = vi.mocked(callOperation).mock.calls.length
+    await button('Retry abort').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(callOperation).mock.calls.slice(before).map(([name]) => name)).toEqual(['projectSetup.get', 'runPlan.abort', 'projectSetup.get'])
+  })
+
+  it('consumes a newer visibility change before the held retry can write', async () => {
+    const finish = await submitAbort()
+    setAbortedProjection(false)
+    finish(unconfirmed())
+    await flushPromises()
+    const captured = state
+    const before = vi.mocked(callOperation).mock.calls.length
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(captured) }))
+    await button('Retry abort').trigger('click')
+    await flushPromises()
+    state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(vi.mocked(callOperation).mock.calls.slice(before).map(([name]) => name)).toEqual(['projectSetup.get', 'projectSetup.get'])
+    expect(writes()).toHaveLength(1)
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.text()).toContain('Setup is queued')
+  })
+
   it('does not retain a retry for an unconfirmed stop in another project', async () => {
     const finish = await submitAbort()
     setAbortedProjection(true)

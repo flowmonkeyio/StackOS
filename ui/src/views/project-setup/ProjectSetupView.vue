@@ -428,6 +428,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
     <RunAbortDialog
       v-if="abortTarget"
       :key="`${attempt?.attempt_ref}:${attempt?.request_id}:${abortTarget.runPlanId}`"
+      :refreshing="running"
     />
     <UiDialog
       v-if="state && !readError && cancelTarget && cancelTarget.request_id === attempt?.request_id"

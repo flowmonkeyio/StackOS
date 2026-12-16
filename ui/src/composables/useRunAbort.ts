@@ -121,7 +121,7 @@ export function useRunAbort() {
     const retainAborted = next?.status === 'aborted' && (pending.value || outcome.value || retryStop.value)
     if (!next || next.projectId !== target?.projectId || next.runPlanId !== target.runPlanId ||
       next.taskKey !== target.taskKey || next.taskId !== target.taskId ||
-      (target.status === 'aborted' && next.status !== 'aborted') ||
+      (next.status !== target.status && (target.status === 'aborted' || error.value !== null)) ||
       next.automated !== target.automated || (!canAbortRun(next) && !retainAborted)) {
       retire()
     } else if (next.title !== target.title || next.status !== target.status) {
@@ -129,6 +129,22 @@ export function useRunAbort() {
     }
   }
   function close() { if (!pending.value) retire() }
+
+  async function refreshCurrent(submission: AbortPrompt): Promise<boolean> {
+    let refreshed: boolean | void
+    try {
+      refreshed = await submission.refresh()
+    } catch {
+      // A rejected read cannot establish authority from a retained row.
+      refreshed = false
+    }
+    await nextTick()
+    if (prompt !== submission) return false
+    if (refreshed === false) retire()
+    else reconcile(submission.current)
+    return prompt === submission
+  }
+
   async function abort(): Promise<boolean> {
     if (!prompt || !open.value || outcome.value || pending.value) return false
     const submission = prompt
@@ -144,29 +160,23 @@ export function useRunAbort() {
     if (!target) return false
     const requestKey = key.value
     pendingRuns.add(requestKey)
-    error.value = null
-    outcome.value = null
     try {
+      // Another operator can resume this plan between reads. Keep the same
+      // lock through the retry check, write and post-write reconciliation.
+      if (error.value !== null) {
+        if (!await refreshCurrent(submission) || prompt !== submission) return false
+        reconcile(submission.current)
+        if (prompt !== submission || selected.value?.status !== target.status) return false
+      }
+      error.value = null
       const result = await submitAbort(target)
       if (prompt !== submission) return false
       // Keep the confirmation locked through a fresh owner read. Neither the
       // response alone nor a retained row proves that this plan is still aborted.
       if (!result) retire()
-      let refreshed: boolean | void
-      try {
-        refreshed = await submission.refresh()
-      } catch {
-        // Read owners present their own errors. A rejected read cannot prove
-        // whether a retained run is still a valid target.
-        if (prompt === submission) retire()
-        return false
-      }
-      await nextTick()
-      if (prompt !== submission || !result) return false
-      reconcile(submission.current)
-      if (prompt !== submission) return false
+      if (!await refreshCurrent(submission) || prompt !== submission || !result) return false
       const expectsAbort = !!result.outcome || result.retryStop
-      if (refreshed === false || (selected.value?.status === 'aborted') !== expectsAbort) {
+      if ((selected.value?.status === 'aborted') !== expectsAbort) {
         retire()
         return false
       }

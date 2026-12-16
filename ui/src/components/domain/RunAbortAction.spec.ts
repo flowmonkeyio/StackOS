@@ -163,7 +163,7 @@ describe('shared Abort run action', () => {
   })
 
   it('keeps an ordinary failed abort retryable only while a fresh read still shows live work', async () => {
-    const read = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const read = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     const { refresh } = await render(true, undefined, false, read)
     call.mockRejectedValue(new ApiError('Service unavailable', 503, { detail: 'Service unavailable' }))
     await confirm().trigger('click')
@@ -173,7 +173,27 @@ describe('shared Abort run action', () => {
     await flushPromises()
     expect(useRunAbort().open.value).toBe(false)
     expect(call).toHaveBeenCalledTimes(2)
-    expect(read).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it.each(['rejected', 'changed', 'same'])('checks a held row before retrying an ordinary error (%s)', async phase => {
+    let release!: (ok: boolean) => void
+    const read = vi.fn().mockResolvedValueOnce(true).mockReturnValueOnce(new Promise<boolean>(resolve => { release = resolve })).mockResolvedValueOnce(true)
+    const { selected, refresh } = await render(true, undefined, false, read)
+    call.mockRejectedValue(new ApiError('Failed', 503, null))
+    await confirm().trigger('click')
+    await flushPromises()
+    const retry = popup().findAll('button').find(button => button.text() === 'Retry abort')!
+    await retry.trigger('click')
+    await flushPromises()
+    const beforeRead = call.mock.calls.length
+    if (phase === 'changed') selected.value!.status = 'queued'
+    release(phase !== 'rejected')
+    await flushPromises()
+    expect(beforeRead).toBe(1)
+    expect(call).toHaveBeenCalledTimes(phase === 'same' ? 2 : 1)
+    expect(useRunAbort().open.value).toBe(phase === 'same')
     expect(refresh).not.toHaveBeenCalled()
   })
 

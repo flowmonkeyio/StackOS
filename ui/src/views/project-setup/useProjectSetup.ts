@@ -66,6 +66,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   const error = computed(() => actionError.value || readError.value)
   const writing = ref(false)
   const checkingAbort = ref(false)
+  let checkAgain = false
   let revision = 0
   let disposed = false
 
@@ -82,7 +83,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   }
 
   async function load(reconciling = false): Promise<void> {
-    if ((writing.value || checkingAbort.value) && !reconciling) return
+    if (writing.value && !reconciling) return
     const current = revision
     const id = projectId.value
     // After a conflict keep checking full details while the dialog is open.
@@ -103,6 +104,10 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   // resumed work. The revision check in load still excludes its late response.
   let releasePoll: (() => void) | undefined
   const { refresh, running: polling } = usePolling(async () => {
+    if (checkingAbort.value) {
+      checkAgain = true
+      return
+    }
     const superseded = new Promise<void>(resolve => { releasePoll = resolve })
     try {
       await Promise.race([load(), superseded])
@@ -120,8 +125,14 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     releasePoll?.()
     checkingAbort.value = true
     try {
-      await load(true)
-      return !disposed && current === revision && !readError.value
+      // Visibility can change while a read is in flight. Consume the newer
+      // request before the dialog publishes a result or submits a retry.
+      do {
+        checkAgain = false
+        await load(true)
+        if (disposed || current !== revision || readError.value) return false
+      } while (checkAgain)
+      return true
     } finally {
       checkingAbort.value = false
     }
