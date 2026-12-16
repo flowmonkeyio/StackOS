@@ -17,17 +17,22 @@ const canvas = ref<HTMLCanvasElement | null>(null)
 const plot = ref<HTMLElement | null>(null)
 const detailId = `daily-values-${useId()}`
 let chart: Chart<'bar'> | null = null
-let signature = ''
+let paintedData = ''
+let paintedLayout = ''
 const feed = useUsageFeed()
 const visible = useUsageCanvas(canvas, paint, plot, () => feed?.value.status === 'live')
 const fields = tokenOptions.slice(1)
 const series = computed<{ key: UsageField; label: string; color: string; values: (number | null)[] }[]>(previous => visible.value
   ? fields.filter(item => field.value === 'total' || item.key === field.value).map(item => ({ ...item, values: props.days.map(day => usageValue(day, item.key)) }))
   : previous ?? [])
+const dataKey = computed(() => JSON.stringify([series.value, props.days.map(day => day.date), field.value, props.timezone]))
 const focused = computed(() => selected.value == null ? null : props.days[selected.value] ?? null)
 const selectedField = computed(() => tokenOptions.find(item => item.key === field.value) ?? tokenOptions[0])
 const measured = computed(() => props.days.filter(day => usageValue(day, field.value) !== null).length)
 
+function layoutKey(width: number, height: number) {
+  return JSON.stringify([width, height, window.devicePixelRatio, document.documentElement.dataset.theme])
+}
 function cachePattern(color: string, ink: string) {
   if (typeof CanvasRenderingContext2D === 'undefined') return color
   const tile = document.createElement('canvas')
@@ -91,11 +96,21 @@ function moveDay(event: KeyboardEvent): void {
   if (event.key === 'Escape') { selected.value = null; return }
   focusDay(event.key === 'Home' ? 0 : event.key === 'End' ? props.days.length - 1 : Math.max(0, Math.min(props.days.length - 1, (selected.value ?? 0) + (event.key === 'ArrowRight' ? 1 : -1))))
 }
-function pointDay(event: MouseEvent): void {
-  if (!props.days.length || !chart?.scales.x) return
-  const bounds = canvas.value!.getBoundingClientRect()
-  const index = chart.scales.x.getValueForPixel(event.clientX - bounds.left)
-  selected.value = index == null ? null : Math.max(0, Math.min(props.days.length - 1, Math.round(index)))
+function pointDay(event: MouseEvent): AgentStatsDay | undefined {
+  // Focus can select a day before the first paint or while the scale is stale.
+  const scale = chart?.scales.x
+  if (!visible.value || !canvas.value || !plot.value || !props.days.length || !scale || !(scale.right > scale.left)) return
+  if (paintedData !== dataKey.value || paintedLayout !== layoutKey(plot.value.clientWidth, plot.value.clientHeight)) return
+  const bounds = canvas.value.getBoundingClientRect()
+  const pixel = event.clientX - bounds.left
+  if (!(pixel >= 0 && pixel < bounds.width)) return
+  const index = scale.getValueForPixel(pixel)
+  if (index == null || !Number.isInteger(index)) return
+  // Chart.js extrapolates outside the axis. Keep the canvas gutters on their nearest day.
+  const position = pixel < scale.left ? 0 : pixel >= scale.right ? props.days.length - 1 : index
+  const day = props.days[position]
+  if (day) selected.value = position
+  return day
 }
 function hover(event: MouseEvent) {
   if (document.activeElement !== canvas.value) pointDay(event)
@@ -113,17 +128,16 @@ function scrub(event: PointerEvent) {
 }
 function inspect(event: MouseEvent) {
   if (scrubbed) { scrubbed = false; return }
-  pointDay(event)
-  if (focused.value) emit('inspect', focused.value.date)
+  const day = pointDay(event)
+  if (day) emit('inspect', day.date)
 }
 function paint(): UsageCanvasFrame | void {
   if (!canvas.value || !plot.value) return
   const style = getComputedStyle(canvas.value)
   const width = plot.value.clientWidth
   const height = plot.value.clientHeight
-  const next = JSON.stringify([series.value, props.days.map(day => day.date), field.value, width, height, window.devicePixelRatio, document.documentElement.dataset.theme])
-  if (chart && signature === next) return
-  signature = next
+  const layout = layoutKey(width, height)
+  if (chart && paintedData === dataKey.value && paintedLayout === layout) return
   const token = (name: string) => style.getPropertyValue(`--${name}`).trim()
   const year = props.days.length > 120
   const dense = props.days.length > 60
@@ -155,6 +169,8 @@ function paint(): UsageCanvasFrame | void {
   }
   if (chart) { chart.data = data; chart.options = options; chart.resize(width, height); chart.update('none') }
   else { canvas.value.width = width; canvas.value.height = height; chart = new Chart(canvas.value, { type: 'bar', data, options, plugins: [positiveMarks] }) }
+  paintedData = dataKey.value
+  paintedLayout = layout
   return { scope: JSON.stringify([props.days.map(day => day.date), field.value, props.timezone, width, height]), geometry: JSON.stringify(series.value.map(item => item.values)) }
 }
 onBeforeUnmount(() => { chart?.destroy(); chart = null })

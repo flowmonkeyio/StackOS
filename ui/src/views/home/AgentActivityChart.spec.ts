@@ -13,20 +13,30 @@ import { localActivityFilters } from '@/lib/agentActivity'
 
 enableAutoUnmount(afterEach)
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-const mocks = vi.hoisted(() => ({ created: vi.fn(), updated: vi.fn(), destroyed: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  created: vi.fn(), updated: vi.fn(), destroyed: vi.fn(),
+  // Two categories with a 10px gutter on either side of a 200px canvas.
+  dayAt: vi.fn<(pixel: number) => number | undefined>(pixel => Math.floor((pixel - 10) / 90)),
+}))
 vi.mock('chart.js', () => ({
   Chart: class {
     static register = vi.fn()
     data: unknown
     options: unknown
-    scales = { x: { getValueForPixel: () => 1 } }
+    scales = { x: { left: 10, right: 190, getValueForPixel: mocks.dayAt } }
     constructor(_canvas: unknown, config: { data: unknown; options: unknown }) { this.data = config.data; this.options = config.options; mocks.created(config) }
     update = mocks.updated
     resize = vi.fn()
     destroy = mocks.destroyed
   }, BarController: {}, BarElement: {}, CategoryScale: {}, LinearScale: {}, LineController: {}, LineElement: {}, PointElement: {}, Filler: {},
 }))
-afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.theme })
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.theme })
+
+function measureCanvas(canvas: HTMLCanvasElement) {
+  vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 200 } as DOMRect)
+  vi.spyOn(canvas.parentElement!, 'clientWidth', 'get').mockReturnValue(200)
+  return vi.spyOn(canvas.parentElement!, 'clientHeight', 'get').mockReturnValue(100)
+}
 
 describe('Chart inspection lifetime', () => {
   it.each(['tokens', 'trends'] as const)('animates %s data updates without replay on focus, metric/scope changes, or reconnect', async kind => {
@@ -68,10 +78,10 @@ describe('Chart inspection lifetime', () => {
     const wrapper = kind === 'tokens'
       ? mount(AgentActivityChart, { attachTo: document.body, props: { days: fixture.daily, totals: fixture.totals, timezone: 'UTC' } })
       : mount(DeliveryTrendChart, { attachTo: document.body, props: { metric: deliveryMetrics[2], totals: fixture.delivery_trends.totals, days: ['2026-11-06', '2026-11-07'].map(date => ({ ...fixture.delivery_trends.totals, date })) } })
-    await frame()
     const canvas = wrapper.get('canvas')
     const plot = wrapper.get(kind === 'tokens' ? '.activity-chart__plot' : '.delivery-trend__plot')
-    vi.spyOn(canvas.element, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 200 } as DOMRect)
+    measureCanvas(canvas.element)
+    await frame()
     ;(canvas.element as HTMLCanvasElement).focus()
     await canvas.trigger('keydown', { key: 'End' })
     expect(wrapper.get('[role="tooltip"]').text()).toContain('2026-11-07')
@@ -180,6 +190,7 @@ describe('Daily tokens', () => {
     fixture.daily[0]!.reported_usage.total = 0
     fixture.daily[0]!.reported_usage.remaining_input = 0
     const wrapper = mount(AgentActivityChart, { attachTo: document.body, props: { days: fixture.daily, totals: fixture.totals, timezone: 'UTC' } })
+    measureCanvas(wrapper.get('canvas').element)
     await frame()
     const config = mocks.created.mock.calls[0]![0]
     expect(config.data.datasets[0].data).toEqual([0, null])
@@ -334,8 +345,10 @@ describe('Usage detail actions', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
   it('opens the selected chart day via keyboard, navigates and closes with focus intact', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
     const wrapper = report()
     const chart = wrapper.get<HTMLCanvasElement>('.activity-chart canvas')
+    measureCanvas(chart.element)
     chart.element.focus()
     await chart.trigger('keydown', { key: 'End' })
     await chart.trigger('keydown', { key: 'Enter' })
@@ -351,8 +364,64 @@ describe('Usage detail actions', () => {
     expect(overlay().get('h2').text()).toContain('Nov 7')
     await close()
     expect(document.activeElement).toBe(chart.element)
+    expect(mocks.created).not.toHaveBeenCalled()
+    expect(wrapper.get('.activity-chart [role="tooltip"]').text()).toContain('2026-11-06')
     await chart.trigger('click', { clientX: 150 })
     await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    vi.advanceTimersToNextFrame()
+    expect(mocks.created.mock.calls.some(([config]) => config.data.datasets[0].label === 'Input')).toBe(true)
+    await chart.trigger('click', { clientX: 150 })
+    await flushPromises()
+    expect(overlay().get('h2').text()).toContain('Nov 7')
+  })
+  it('ignores stale dates, stale layout and invalid scale results until a current hit', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    const day = agentStatsFixture().daily[0]!
+    const days = (dates: string[]) => dates.map(date => ({ ...day, date }))
+    const wrapper = mount(AgentActivityChart, { props: { days: days(['2026-11-06', '2026-11-07']), timezone: 'UTC' } })
+    const canvas = wrapper.get('canvas')
+    const height = measureCanvas(canvas.element)
+    vi.advanceTimersToNextFrame()
+    await canvas.trigger('focus')
+    await wrapper.setProps({ days: days(['2026-11-08', '2026-11-09']) })
+    await canvas.trigger('click', { clientX: 150 })
+    expect(wrapper.emitted('inspect')).toBeUndefined()
+    vi.advanceTimersToNextFrame()
+    height.mockReturnValue(140)
+    window.dispatchEvent(new Event('resize'))
+    await canvas.trigger('click', { clientX: 150 })
+    expect(wrapper.emitted('inspect')).toBeUndefined()
+    expect(mocks.dayAt).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    for (const invalid of [undefined, NaN, Infinity, -1, 0.5, 2]) {
+      mocks.dayAt.mockReturnValueOnce(invalid)
+      await canvas.trigger('click', { clientX: 150 })
+    }
+    expect(wrapper.emitted('inspect')).toBeUndefined()
+    await canvas.trigger('click', { clientX: 198 })
+    expect(wrapper.emitted('inspect')).toEqual([['2026-11-09']])
+  })
+  it('keeps touch scrubbing separate from taps before and after paint', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    const wrapper = report()
+    const canvas = wrapper.get<HTMLCanvasElement>('.activity-chart canvas')
+    measureCanvas(canvas.element)
+    canvas.element.focus()
+    const tap = async (scrub: boolean) => {
+      await canvas.trigger('pointerdown', { pointerType: 'touch', clientX: scrub ? 40 : 150 })
+      if (scrub) await canvas.trigger('pointermove', { pointerType: 'touch', clientX: 150 })
+      await canvas.trigger('pointerup', { pointerType: 'touch', clientX: 150 })
+      await canvas.trigger('click', { clientX: 150 })
+      await flushPromises()
+    }
+    await tap(false)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    vi.advanceTimersToNextFrame()
+    await tap(true)
+    expect(wrapper.get('.activity-chart [role="tooltip"]').text()).toContain('2026-11-07')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await tap(false)
     expect(overlay().get('h2').text()).toContain('Nov 7')
   })
   it('ranks by the selected field, preserves measured zero and handles absent splits and partial groups', async () => {
