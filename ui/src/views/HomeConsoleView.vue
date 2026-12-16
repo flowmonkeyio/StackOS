@@ -184,8 +184,9 @@ function refreshScope() {
   gap: 10px;
 }
 .home-setup-body {
-  min-height: 62px;
-  padding: 9px 14px;
+  /* Reserve the resolved reminder while checking setup. Longer messages can grow. */
+  min-height: 54px;
+  padding: 4px 14px;
   justify-content: space-between;
   background: var(--soft);
   border-radius: var(--radius-md);
@@ -198,18 +199,20 @@ h2 { font-size: 14px; line-height: 1.35; font-weight: 555; }
 p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 p[role=alert] { color: var(--color-danger-fg); }
 .home-setup-action { gap: 6px; flex-wrap: wrap; flex: none; max-width: 100%; }
-@container setup-home (min-width: 595px) {
-  .home-setup-body { padding-block: 4px; min-height: 40px; }
+@container setup-home (width >= 595px) {
   .setup-summary > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 }
-@container setup-home (max-width: 594px) {
-  .home-setup-body { min-height: 94px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
+@container setup-home (595px <= width <= 650px) {
+  .home-setup-body { min-height: 66px; }
+}
+@container setup-home (width < 595px) {
+  .home-setup-body { min-height: 108px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
   .home-setup-action { width: 100%; justify-content: end; }
   .home-setup-action:empty { display: none; }
   .setup-summary > svg { display: none; }
   .home-setup-action :deep(.ui-button) { font-size: 12px; padding-inline: 10px; }
 }
-@container setup-home (max-width: 319px) {
-  .home-setup-body { min-height: 108px; }
+@container setup-home (width <= 464px) {
+  .home-setup-body { min-height: 120px; }
 }
 </style>
