@@ -37,7 +37,7 @@ function projectName(id: number) {
   return projects.items.find(item => item.id === id)?.name ?? 'Project ' + id
 }
 const options = computed(() => accountOptions(groups.value,
-  props.connections ? [] : props.editor.communicationAccountUses, projectName))
+  props.connections ? [] : props.editor.communicationAccountUses, projectName, messages.value))
 const preferences = ref(new Map<string, string>())
 const keepVisible = computed(() => props.editor.lastSavedRef ?? pinned.value)
 // Filter before choosing a card's visible account. Filter counts never include a
@@ -297,7 +297,7 @@ async function test(row: AccountRow, button: EventTarget | null) {
         :count="choices.length"
         :connections="!!connections"
         :attention="choices.filter(row => options.get(row.id)?.needsAttention).length"
-        :untested="choices.filter(row => !row.last_test).length"
+        :untested="choices.filter(row => options.get(row.id)?.untested).length"
         :unattached="choices.filter(row => !row.project_ids.length).length"
         :categories="categories"
         @filter="filtersChanged"
@@ -328,7 +328,6 @@ async function test(row: AccountRow, button: EventTarget | null) {
           :project="!!connections"
           :available="available"
           :testing="editor.busyAction === connectionActionKey(active.value, 'test')"
-          :message="messages[active.value]"
           :project-name="projectName"
           @add="$emit('add', $event)"
           @choose="choose(group.providerKey, $event)"

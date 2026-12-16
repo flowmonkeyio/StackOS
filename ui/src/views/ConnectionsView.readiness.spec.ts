@@ -102,7 +102,7 @@ describe('ConnectionsView provider readiness', () => {
     const visible = inventory.findAll('.provider')
     expect(visible.reduce((sum, card) => {
       const picker = card.find('button[role=combobox]')
-      return sum + (picker.exists() ? Number.parseInt(picker.text()) : 1)
+      return sum + (picker.exists() ? Number.parseInt(picker.get('.account-count').text()) : 1)
     }, 0)).toBe(total)
     expect(inventory.find('.ui-loading-state').exists()).toBe(false)
     expect(tab.text().replaceAll(' ', '')).toBe('Services' + services)

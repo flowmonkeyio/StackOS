@@ -36,6 +36,11 @@ export type AccountRow = Omit<SchemaAccountOut, 'project_ids'> & {
   project_ids: number[]
 }
 
+export type AccountMessage = MessageMap[string] & {
+  // A request error has no provider verdict. Keep it distinct from a rejected credential.
+  test?: { ok: boolean | null; checked: string; detail: string; previous?: string | null }
+}
+
 export interface CommunicationAccountUse {
   project_id: number
   profile_ref: string
@@ -104,7 +109,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   const authorizationPending = ref(false)
   const busyAction = ref<string | null>(null)
   const providerMessages = ref<MessageMap>({})
-  const accountMessages = ref<MessageMap>({})
+  const accountMessages = ref<Record<string, AccountMessage>>({})
   const oauthReturnMessage = ref<{ tone: MessageTone; text: string } | null>(null)
   const fieldErrors = ref<Record<string, string>>({})
   const pendingRevoke = ref<AccountRow | null>(null)
@@ -707,23 +712,19 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       if (!current()) return
       if (response.data.credential_ref !== account.credential_ref || response.data.provider_key !== account.provider_key)
         throw new Error('The test returned a different Account. Refresh Accounts and try again.')
+      const detail = credentialVerificationMessage(response.data)
       setAccountMessage(
         account.credential_ref,
         response.data.ok ? 'success' : 'danger',
-        response.data.ok
-          ? credentialTestMessage(
-              response.data.provider_key,
-              response.data.metadata,
-              credentialVerificationMessage(response.data),
-            )
-          : credentialVerificationMessage(response.data),
+        response.data.ok ? credentialTestMessage(response.data.provider_key, response.data.metadata, detail) : detail,
+        { ok: response.data.ok, checked: response.data.checked_at, detail },
       )
     } catch (err) {
-      setAccountMessage(
-        account.credential_ref,
-        'danger',
-        formatApiError(err, 'failed to test Account'),
-      )
+      const detail = formatApiError(err, 'failed to test Account')
+      setAccountMessage(account.credential_ref, 'danger', detail, {
+        ok: null, checked: new Date().toISOString(), detail,
+        previous: account.last_tested_at ?? account.last_test?.checked_at,
+      })
     } finally {
       busyAction.value = null
     }
@@ -1015,8 +1016,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     providerMessages.value = next
   }
 
-  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string): void {
-    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text } }
+  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string, test?: AccountMessage['test']): void {
+    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text, test } }
   }
 
   function clearAccountMessage(credentialRef: string): void {

@@ -93,6 +93,8 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     const before = calls.slice()
     const trigger = page().get<HTMLButtonElement>('section[aria-label="Telegram"] button[role=combobox]')
     expect(trigger.attributes('title')).toBeUndefined()
+    expect(trigger.get('.service-title').text()).toBe('Telegram')
+    expect(trigger.get('.service-meta').text()).toContain('2 accounts')
     expect(page().get('.identity').text().match(/@Avery_Northshore/g)).toHaveLength(1)
     trigger.element.focus()
     await trigger.trigger('keydown', { key: 'Enter' })
@@ -392,6 +394,91 @@ it.each(['webhook', 'binding'])('matches global %s repair warnings in the picker
   expect(page().find('.provider button[role=combobox]').exists()).toBe(false)
   await search().setValue('Spare')
   expect(statusButton('Needs attention').text()).toMatch(/0$/)
+})
+
+it.each(['passed', 'failed', 'network error', 'failed refresh', 'older refresh'])('keeps one inspectable verdict through a pending test and %s', async outcome => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  // The client clock may lag the provider's last recorded test.
+  const previous = {
+    ...issue.last_test, ok: true, summary: 'Previous check.', next_action: '',
+    checked_at: outcome === 'network error' ? '2099-01-01T00:00:00Z' : issue.last_test.checked_at,
+  }
+  const ok = outcome === 'passed' || outcome === 'failed refresh'
+  const result = {
+    credential_ref: issue.credential_ref, provider_key: issue.provider_key, ok,
+    summary: ok ? 'Account verified.' : 'Wrong region.', next_action: ok ? '' : 'Select a different region.',
+    checked_at: '2026-12-15T12:00:00Z',
+  }
+  let tested = false
+  let newer = false
+  const { calls } = await open(false, url => {
+    if (url.endsWith('/test')) {
+      tested = true
+      return pending
+    }
+    if (url === globalUrl) {
+      if (tested && outcome === 'failed refresh') return json({ detail: 'Readback unavailable.' }, 503)
+      const last_test = newer ? { ...previous, checked_at: '2099-01-02T00:00:00Z', summary: 'Checked again.' }
+        : tested && outcome !== 'older refresh' ? result : previous
+      return json({ providers, accounts: [{ ...issue, last_test, last_tested_at: last_test.checked_at }, account(3, 'Workshop'), linear] })
+    }
+  })
+  const test = button('Test Testing')
+  const manage = button('Manage Testing')
+  const verdict = card().get<HTMLButtonElement>('.check-result button')
+  const status = () => card().get('.check-result [role=status]').text()
+  const stable = () => {
+    expect(card().find('.row-hint, .ui-callout').exists()).toBe(false)
+    expect(card().get('.check-result button').element).toBe(verdict.element)
+    expect(button('Test Testing').element).toBe(test.element)
+    expect(button('Manage Testing').element).toBe(manage.element)
+    expect(card().get('.status').text()).toContain('Connected')
+  }
+  expect(verdict.text()).toContain('Passed')
+  await test.trigger('click')
+  expect(verdict.text()).toContain('Checking')
+  expect(card().text()).not.toContain('Passed')
+  expect(status()).toContain('Checking')
+  stable()
+  const interrupted = outcome === 'network error'
+  finish(interrupted ? json({ detail: 'Test unavailable.' }, 503) : json({ data: result }))
+  await flushPromises()
+  const expected = interrupted ? 'Error' : ok ? 'Passed' : 'Failed'
+  expect(verdict.text()).toContain(expected)
+  expect(status()).toContain(expected)
+  expect(card().text()).not.toContain('Previous check.')
+  stable()
+  if (outcome === 'failed refresh') {
+    expect(page().get('.ui-page-header').text()).toContain('Showing data from')
+    await button('Stale data').trigger('click')
+    expect(page().get('.ui-popover__panel').text()).toContain('Readback unavailable.')
+    await button('Stale data').trigger('click')
+  }
+  verdict.element.focus()
+  await verdict.trigger('click')
+  await flushPromises()
+  const diagnostic = page().get('.ui-sidepanel .result').text()
+  expect(diagnostic).toContain(interrupted ? 'Test unavailable.' : result.summary)
+  if (!interrupted && !ok) expect(diagnostic).toContain(result.next_action)
+  if (!ok) expect(diagnostic).not.toContain('Connection test passed')
+  await button('Close').trigger('click')
+  await flushPromises()
+  expect(document.activeElement).toBe(verdict.element)
+  await switcher().trigger('click')
+  const selected = page().get('[role=option][aria-selected=true]')
+  expect(selected.text()).toContain('Test ' + expected.toLowerCase())
+  if (!interrupted && !ok) expect(statusButton('Needs attention').text()).toMatch(/1$/)
+  if (interrupted || outcome === 'older refresh') {
+    await switcher().trigger('keydown', { key: 'Escape' })
+    newer = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(verdict.text()).toContain('Passed')
+    expect(status()).toContain('Checked again.')
+    expect(statusButton('Needs attention').text()).toMatch(/0$/)
+  }
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_2/test'])
 })
 
 it.each(['same service', 'removed service', 'moved'])('retires the old Test control on readback with %s', async outcome => {

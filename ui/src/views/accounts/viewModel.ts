@@ -1,9 +1,11 @@
 import type { SchemaAuthProviderOut } from '@/api'
 import { resolveStatus } from '@/design/status'
+import { parseStackOsDate } from '@/lib/stackos/time'
 import {
   accountLabel,
   accountRowNeedsAttention,
   connectionStatusKey,
+  credentialVerificationMessage,
   formatAuthType,
   methodLabel,
   providerGroupLabel,
@@ -11,7 +13,25 @@ import {
   serviceName,
 } from '../connections/formatters'
 import type { ServiceGroup } from '../connections/types'
-import type { AccountRow, CommunicationAccountUse } from './useAccountCredentials'
+import type { AccountMessage, AccountRow, CommunicationAccountUse } from './useAccountCredentials'
+
+// A test and the following inventory read are independent. The read can fail
+// or return an earlier snapshot. Present the latest evidence in both surfaces.
+export function accountCheck(row: AccountRow, message?: AccountMessage) {
+  const checked = row.last_tested_at ?? row.last_test?.checked_at
+  const attempt = message?.test
+  // Only compare server timestamps. On interruption the displayed attempt time is local.
+  const recorded = attempt?.ok === null ? attempt.previous : attempt?.checked
+  const newerRead = checked && (!recorded || parseStackOsDate(checked) > parseStackOsDate(recorded))
+  if (attempt && !newerRead) {
+    return { ...attempt, notice: message.text !== attempt.detail ? message : undefined }
+  }
+  const detail = row.last_test ? credentialVerificationMessage(row.last_test) : ''
+  return {
+    ok: row.last_test?.ok, checked, detail,
+    notice: !attempt && message?.text !== detail ? message : undefined,
+  }
+}
 
 export function accountGroups(
   accounts: AccountRow[],
@@ -56,6 +76,8 @@ export type AccountOption = {
   details: string
   spokenState: string
   needsAttention: boolean
+  check: ReturnType<typeof accountCheck>
+  untested: boolean
   searchText: string
   projects: { id: number; name: string }[]
   uses: CommunicationAccountUse[]
@@ -76,6 +98,7 @@ export function accountOptions(
   groups: ServiceGroup[],
   usages: CommunicationAccountUse[],
   projectName: (id: number) => string,
+  messages: Record<string, AccountMessage> = {},
 ): Map<string, AccountOption> {
   const profiles = new Map<string, CommunicationAccountUse[]>()
   for (const use of usages) {
@@ -96,8 +119,10 @@ export function accountOptions(
     for (const matches of names.values()) {
       matches.sort((a, b) => a.credential_id - b.credential_id || a.id.localeCompare(b.id))
       const differentStatuses = new Set(matches.map(connectionStatusKey)).size > 1
-      const differentResults = new Set(matches.map(row => row.last_test?.ok)).size > 1
+      const checks = matches.map(row => accountCheck(row, messages[row.id]))
+      const differentResults = new Set(checks.map(check => check.ok)).size > 1
       matches.forEach((row, index) => {
+        const check = checks[index]!
         const label = matches.length > 1 ? row.display_name + ' · ' + (index + 1) : row.display_name
         const method = group.provider ? methodLabel(group.provider, row.auth_method_key) : formatAuthType(row.auth_type)
         const kind = group.provider?.auth_methods?.find(item => item.key === row.auth_method_key)?.config?.account_kind
@@ -105,14 +130,16 @@ export function accountOptions(
         const identity = distinctIdentity(row)
         const projects = row.project_ids.map(id => ({ id, name: projectName(id) }))
         const uses = profiles.get(row.id) ?? []
-        const needsAttention = accountRowNeedsAttention(row) ||
+        // A network error is not evidence that the credential is invalid.
+        const lastTest = check.ok == null ? row.last_test : { ok: check.ok }
+        const needsAttention = accountRowNeedsAttention({ ...row, last_test: lastTest }) ||
           uses.some(item => item.attention_required || item.profile_enabled && item.binding_state !== 'ready')
         const statusKey = connectionStatusKey(row)
         const status = resolveStatus('connection', statusKey).label
-        const result = !row.last_test ? 'Untested' : row.last_test.ok ? 'Test passed' : 'Test failed'
+        const result = check.ok === null ? 'Test error' : check.ok === undefined ? 'Untested' : check.ok ? 'Test passed' : 'Test failed'
         // The card shows both states. Repeat only exceptions or differences between namesakes.
         const showStatus = differentStatuses || statusKey !== 'connected'
-        const showResult = differentResults || row.last_test?.ok === false
+        const showResult = differentResults || check.ok === false || check.ok === null
         const showMethod = !row.display_name.split(/\s+[-–—·|]\s+/).includes(method) && method !== identity
         const details = [showMethod && method, identity, showStatus && status, showResult && result].filter(Boolean).join(' · ')
         const spokenState = [!showStatus && status, !showResult && result].filter(Boolean).join(' · ')
@@ -120,7 +147,10 @@ export function accountOptions(
           [identity, method, status, result].filter(Boolean).join(' · '), needsAttention && 'Needs attention',
           ...projects.map(project => project.name), ...uses.map(item => item.profile_display_name),
         ].filter(Boolean).join(' ')
-        options.set(row.id, { row, label, value: row.id, method, icon, identity, details, spokenState, needsAttention, searchText, projects, uses })
+        options.set(row.id, {
+          row, label, value: row.id, method, icon, identity, details, spokenState, needsAttention,
+          searchText, projects, uses, check, untested: !lastTest,
+        })
       })
     }
   }
@@ -148,7 +178,7 @@ export function filterAccounts(
       if (category && category !== label) return false
       const option = options.get(account.id)
       if (!option || (status === 'attention' && !option.needsAttention)) return false
-      if (status === 'untested' && account.last_test) return false
+      if (status === 'untested' && !option.untested) return false
       if (status === 'unattached' && account.project_ids.length) return false
       // Keep full pasted references and exact duplicate labels searchable,
       // without leaking unrelated records through an opaque ID fragment.

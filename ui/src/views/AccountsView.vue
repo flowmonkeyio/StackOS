@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
-import { UiButton, UiCallout, UiPageHeader, UiPageShell } from '@/components/ui'
+import { UiButton, UiCallout, UiIcon, UiPageHeader, UiPageShell, UiPopover } from '@/components/ui'
 import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { useProjectsStore } from '@/stores/projects'
 import AccountInventory from './accounts/AccountInventory.vue'
@@ -15,8 +15,8 @@ const router = useRouter()
 const projects = useProjectsStore()
 const inventory = useTemplateRef<InstanceType<typeof AccountInventory>>('inventory')
 const editor = useAccountCredentials(computed(() => null))
+const stale = computed(() => editor.loaded && !!editor.accountsError)
 const issues = computed(() => [
-  { title: 'Could not refresh Accounts', text: editor.loaded && editor.accountsError, at: editor.accountsReadAt },
   { title: 'Could not check which bots use these Accounts', text: editor.usageError, at: editor.usageReadAt },
   { title: 'Could not load project names', text: projects.error, at: null },
 ].filter(issue => issue.text))
@@ -84,14 +84,63 @@ onBeforeRouteUpdate(to => {
       title="Accounts"
       description="Set up provider Accounts once, then reuse them across projects."
     >
+      <template #titleMeta>
+        <span
+          class="sr-only"
+          role="status"
+        >
+          <template v-if="stale">
+            Could not refresh Accounts.
+            <template v-if="editor.accountsReadAt">Showing data from <time :datetime="editor.accountsReadAt">{{ formatAbsoluteDateTime(editor.accountsReadAt) }}</time>.</template>
+          </template>
+        </span>
+        <UiPopover
+          v-if="stale"
+          aria-label="Could not refresh Accounts"
+          :width="340"
+        >
+          <template #trigger="{ toggle, open }">
+            <button
+              type="button"
+              data-popover-trigger
+              class="focus-ring flex min-h-7 items-center gap-1 text-[13px] font-medium text-warning-fg hover:underline"
+              aria-label="Stale data · Refresh details"
+              aria-haspopup="dialog"
+              :aria-expanded="open"
+              @click="toggle"
+            >
+              <UiIcon
+                name="alert-triangle"
+                class="size-4"
+              />
+              Stale data
+              <UiIcon
+                name="chevron-down"
+                class="size-4"
+              />
+            </button>
+          </template>
+          <div class="grid gap-2 p-3 text-sm">
+            <strong>Could not refresh Accounts</strong>
+            <p v-if="editor.accountsReadAt">
+              Showing data from <time :datetime="editor.accountsReadAt">{{ formatAbsoluteDateTime(editor.accountsReadAt) }}</time>.
+            </p>
+            <p class="text-fg-muted">
+              {{ editor.accountsError }}
+            </p>
+          </div>
+        </UiPopover>
+      </template>
       <template #actions>
         <UiButton
+          :key="stale ? 'retry' : 'refresh'"
+          class="min-w-[105px]"
           icon-left="refresh"
           :loading="editor.loading"
           :disabled="!!editor.busyAction"
           @click="refresh"
         >
-          Refresh
+          {{ stale ? 'Retry' : 'Refresh' }}
         </UiButton>
         <UiButton
           variant="primary"
