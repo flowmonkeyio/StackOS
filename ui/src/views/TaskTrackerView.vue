@@ -17,7 +17,7 @@ import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import TaskTrackerCommandPanel from './task-tracker/TaskTrackerCommandPanel.vue'
 import TrackerBoardPanel from './task-tracker/TrackerBoardPanel.vue'
 import RunAbortDialog from '@/components/domain/RunAbortDialog.vue'
-import { taskRunAbortTarget } from '@/composables/useRunAbort'
+import { provideTaskRunAbort, taskRunAbortTarget } from '@/composables/useRunAbort'
 import TrackerGraphPanel from './task-tracker/TrackerGraphPanel.vue'
 import TrackerTaskDetailDialog from './task-tracker/TrackerTaskDetailDialog.vue'
 import TrackerTicketDetailPanel from './task-tracker/TrackerTicketDetailPanel.vue'
@@ -48,6 +48,7 @@ const mapTaskKey = ref(queryText(route.query.task) || rememberedMapTask())
 const viewMode = computed<ViewMode>(() => route.query.view === 'graph' ? 'graph' : 'board')
 const boardFilters = ref(readBoardFilters(viewProjectId))
 const boardPanel = ref<InstanceType<typeof TrackerBoardPanel>>()
+const commandPanel = ref<InstanceType<typeof TaskTrackerCommandPanel>>()
 const boardNavigation = ref({ previous: false, next: false })
 const viewOptions = [{ key: 'board', label: 'Board' }, { key: 'graph', label: 'Graph' }]
 const detailTaskKey = computed(() => queryText(route.query.detail))
@@ -71,6 +72,18 @@ function inspectResult(source: LibrarySource): void {
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
+const reconcileRun = provideTaskRunAbort(tasks, () => {
+  void load({ refocus: false, restartStream: false, forceDetail: true })
+}, () => {
+  if (!currentScope()) return
+  if (detailTaskKey.value) taskDialog.value?.focusTitle?.()
+  else if (viewMode.value === 'board') boardPanel.value?.focusBoard?.()
+  else commandPanel.value?.focusPicker?.()
+})
+function publishSnapshot(next: TrackerSnapshot | null) {
+  snapshot.value = next
+  reconcileRun()
+}
 const ticketsByTask = computed(() => groupTicketsByTask(snapshot.value?.tickets ?? []))
 const allTaskRows = computed(() => buildTaskProgressRows(tasks.value, ticketsByTask.value, { search: '', status: 'all', workflow: '', assignee: '' }))
 const taskRows = computed(() => projectBoardRows(allTaskRows.value, boardFilters.value))
@@ -142,7 +155,7 @@ let graphOrigin: HTMLElement | null = null
 let detailOrigin: HTMLElement | null = null
 let accessGeneration = 0
 const lastAccepted = ref('')
-type LoadOptions = { refocus?: boolean; restartStream?: boolean; quiet?: boolean; minRevision?: number; taskKeys?: string[]; metricsOnly?: boolean }
+type LoadOptions = { refocus?: boolean; restartStream?: boolean; quiet?: boolean; minRevision?: number; taskKeys?: string[]; metricsOnly?: boolean; forceDetail?: boolean }
 interface LoadRequest { options: LoadOptions; obtainedRevision?: number; metricsInvalidated?: boolean; promise: Promise<boolean>; resolve: (result: boolean) => void }
 let activeLoad: LoadRequest | null = null
 let trailingLoad: LoadRequest | null = null
@@ -269,6 +282,7 @@ function load(options: LoadOptions = {}): Promise<boolean> {
       restartStream: trailingLoad.options.restartStream !== false || options.restartStream !== false,
       quiet: trailingLoad.options.quiet === true && options.quiet === true,
       metricsOnly: trailingLoad.options.metricsOnly === true && options.metricsOnly === true,
+      forceDetail: trailingLoad.options.forceDetail || options.forceDetail,
     }
     return trailingLoad.promise
   }
@@ -342,7 +356,7 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     // refresh focused readers from it. runLoad obtains the required revision.
     if (options.minRevision !== undefined && next.tracker.rev < options.minRevision) return true
     patchUsageAfter(next, projectId.value, usageVersion)
-    snapshot.value = next
+    publishSnapshot(next)
     lastAccepted.value = new Date().toLocaleTimeString()
     error.value = null
     patchDetailMetrics(next)
@@ -355,7 +369,7 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     const detailKey = currentDetailTaskKey()
     // Focused readers own their loading/error state. A slow inspector must
     // not hold the project refresh queue or a completed Board edit open.
-    if (!options.metricsOnly) void refreshInspection(sequence, detailKey, options.refocus, options.taskKeys, options.minRevision)
+    if (!options.metricsOnly) void refreshInspection(sequence, detailKey, options.refocus, options.taskKeys, options.minRevision, options.forceDetail)
     return currentScope() && sequence === loadSequence
   } catch (cause) {
     if (currentScope() && sequence === loadSequence) {
@@ -370,13 +384,14 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
   }
 }
 
-async function refreshInspection(sequence: number, detailKey: string, refocus?: boolean, taskKeys?: string[], minRevision?: number): Promise<void> {
+async function refreshInspection(sequence: number, detailKey: string, refocus?: boolean, taskKeys?: string[], minRevision?: number, forceDetail = false): Promise<void> {
   const generation = accessGeneration
   try {
-    if (viewMode.value === 'graph' && (!taskKeys?.length || taskKeys.includes(mapTaskKey.value))) await loadMap(refocus, minRevision)
+    if (forceDetail && detailKey) void loadDetail(detailKey, minRevision, true)
+    if (viewMode.value === 'graph' && (!taskKeys?.length || taskKeys.includes(mapTaskKey.value))) await loadMap(refocus, minRevision, forceDetail)
     // Metric-only index reads may finish while the graph is loading.
     if (!currentScope() || generation !== accessGeneration || !snapshot.value) return
-    if (detailKey && currentDetailTaskKey() === detailKey && (!taskKeys?.length || taskKeys.includes(detailKey))) await loadDetail(detailKey, minRevision)
+    if (!forceDetail && detailKey && currentDetailTaskKey() === detailKey && (!taskKeys?.length || taskKeys.includes(detailKey))) await loadDetail(detailKey, minRevision)
   } catch (cause) {
     if (currentScope() && sequence === loadSequence) error.value = cause instanceof Error ? cause.message : 'Could not refresh task details.'
   }
@@ -395,7 +410,7 @@ async function loadMap(refocus?: boolean, minRevision?: number, force = false): 
   if (!currentScope() || viewMode.value !== 'graph' || mapTaskKey.value !== taskKey || queryText(route.query.task) !== taskKey) return
   if (focused && snapshot.value) {
     patchDetailMetrics(focused)
-    snapshot.value = mergeFocusedTrackerSnapshot(snapshot.value, focused)
+    publishSnapshot(mergeFocusedTrackerSnapshot(snapshot.value, focused))
   }
 }
 
@@ -428,7 +443,7 @@ function retireWork(cause: ApiError) {
   receivedUsageBaseline = false
   graph.retireData()
   boardEdits.stop()
-  snapshot.value = null
+  publishSnapshot(null)
   retainedDetail = null
   lastAccepted.value = ''
   clearInspection()
@@ -441,22 +456,22 @@ function retryDetail() {
   else if (detailTaskKey.value) void loadDetail(detailTaskKey.value)
 }
 
-async function loadDetail(taskKey: string, minRevision?: number): Promise<void> {
-  if (minRevision === undefined && detailRead?.taskKey === taskKey) return detailRead.promise
+async function loadDetail(taskKey: string, minRevision?: number, force = false): Promise<void> {
+  if (!force && minRevision === undefined && detailRead?.taskKey === taskKey) return detailRead.promise
   const covered = () => detailSnapshot.value?.tasks[0]?.key === taskKey && detailSnapshot.value.tracker.rev >= minRevision!
-  if (minRevision !== undefined) {
+  if (!force && minRevision !== undefined) {
     if (covered()) return
     while (detailRead?.taskKey === taskKey) {
       await detailRead.promise
       if (!currentScope() || currentDetailTaskKey() !== taskKey || covered()) return
     }
   }
-  const read = { taskKey, promise: readDetail(taskKey, minRevision) }
+  const read = { taskKey, promise: readDetail(taskKey, minRevision, force) }
   detailRead = read
   try { await read.promise } finally { if (detailRead === read) detailRead = null }
 }
 
-async function readDetail(taskKey: string, minRevision?: number): Promise<void> {
+async function readDetail(taskKey: string, minRevision?: number, force = false): Promise<void> {
   if (!currentScope() || currentDetailTaskKey() !== taskKey) return
   const sequence = ++detailSequence
   const usageVersion = usageCheckpoint()
@@ -472,10 +487,9 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
   }
   try {
     const requiredRevision = Math.max(snapshot.value?.tracker.rev ?? 0, minRevision ?? 0)
-    const next = await withCurrentDetailMetrics(taskKey, async () => currentFocusedDetail(retainedDetail, projectId.value, taskKey, requiredRevision) ?? currentFocusedDetail(
-      graph.graphSnapshot.value, projectId.value, taskKey,
-      requiredRevision,
-    ) ?? await callOperation<TrackerSnapshot>('tracker.get', {
+    const cached = force ? null : currentFocusedDetail(retainedDetail, projectId.value, taskKey, requiredRevision)
+      ?? currentFocusedDetail(graph.graphSnapshot.value, projectId.value, taskKey, requiredRevision)
+    const next = await withCurrentDetailMetrics(taskKey, async () => cached ?? await callOperation<TrackerSnapshot>('tracker.get', {
       project_id: projectId.value, task_key: taskKey, include_graph: false,
     }))
     if (!currentScope() || sequence !== detailSequence || currentDetailTaskKey() !== taskKey) return
@@ -488,7 +502,7 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
     detailSnapshot.value = next
     detailReadAt = new Date().toLocaleTimeString()
     retainedDetail = next
-    if (snapshot.value) snapshot.value = mergeFocusedTrackerSnapshot(snapshot.value, next)
+    if (snapshot.value) publishSnapshot(mergeFocusedTrackerSnapshot(snapshot.value, next))
     if (detailTaskKey.value === taskKey) {
       taskDialog.value?.syncTask?.(task)
       void contexts.load(task, contextExpanded)
@@ -539,7 +553,7 @@ async function refreshTaskContent(taskKey: string): Promise<TrackerTask> {
     detailLoading.value = false
     error.value = null
     detailError.value = null
-    if (snapshot.value) snapshot.value = mergeFocusedTrackerSnapshot(snapshot.value, focused)
+    if (snapshot.value) publishSnapshot(mergeFocusedTrackerSnapshot(snapshot.value, focused))
     detailSnapshot.value = focused
     detailReadAt = new Date().toLocaleTimeString()
     retainedDetail = focused
@@ -797,6 +811,7 @@ useProjectScopedLoader({
       {{ liveError }}
     </UiCallout>
     <TaskTrackerCommandPanel
+      ref="commandPanel"
       :active-task-key="mapTaskKey"
       :task-options="taskSelectOptions"
       :view-mode="viewMode"

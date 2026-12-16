@@ -6,6 +6,40 @@ import UiSelect from './UiSelect.vue'
 import UiDialog from './UiDialog.vue'
 
 describe('UiSelect', () => {
+  it('fits complete wrapped options around the selected row once, then keeps the fitted height through search', async () => {
+    const wrapper = mount(UiSelect, {
+      props: { searchable: true, options: ['First', 'Second', 'Third', 'Last'], modelValue: 'Last', fitOptions: true },
+      attachTo: document.body,
+    })
+    try {
+      const heights = [48, 92, 66, 48]
+      const top = (index: number) => heights.slice(0, index).reduce((sum, height) => sum + height + 2, 0)
+      vi.stubGlobal('innerHeight', 441)
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('button[role="combobox"]')) return new DOMRect(24, 130, 246, 39)
+        if (this.matches('.ui-select__menu')) return new DOMRect(24, 173, 246, 260)
+        if (this.matches('[role="listbox"]')) return new DOMRect(24, 225, 246, 208)
+        const index = Number(this.id.split('-').at(-1))
+        if (this.matches('[role="option"]')) return new DOMRect(24, 225 + top(index), 246, heights[index])
+        return new DOMRect()
+      })
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(260)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(208)
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(260)
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const body = new DOMWrapper(document.body)
+      const menu = body.get<HTMLElement>('.ui-select__menu').element
+      // The final three need 210px, so show the two complete rows (116px) and 52px frame.
+      expect(menu.style.maxHeight).toBe('168px')
+      await body.get<HTMLInputElement>('input').setValue('First')
+      expect(menu.style.maxHeight).toBe('168px')
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
+  })
   it.each([
     [undefined, 975, '214px', '510px'],
     [754, 975, '754px', '213px'],

@@ -55,6 +55,8 @@ export interface UiSelectProps {
   searchable?: boolean
   /** Preferred width for long, multi-column results. Always clamped to the viewport. */
   menuMinWidth?: number
+  /** Size a variable-height result list to whole options when it opens. */
+  fitOptions?: boolean
   searchPlaceholder?: string
   emptyLabel?: string
 }
@@ -102,6 +104,8 @@ const rootRef = ref<HTMLDivElement | null>(null)
 const buttonRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLDivElement | null>(null)
 const listRef = ref<HTMLDivElement | null>(null)
+defineExpose({ focus: () => buttonRef.value?.focus({ preventScroll: true }) })
+let fittedHeight: number | null = null
 const menuStyle = ref({ left: '0px', top: '0px', width: '0px', maxHeight: '288px', zIndex: 0 })
 let overlayEntry: OverlayEntry | null = null
 const open = ref(false)
@@ -232,12 +236,14 @@ function setOpen(next: boolean): void {
   if (next === open.value) return
   open.value = next
   if (next) {
+    fittedHeight = null
     overlayEntry = openOverlay(() => menuRef.value, false, buttonRef.value)
     searchQuery.value = ''
     setActiveFromSelection()
     void nextTick(async () => {
       placeMenu()
       await nextTick()
+      if (props.fitOptions) await fitOpeningRows()
       scrollActiveIntoMenu()
       if (props.searchable && open.value) focusSearchInput()
     })
@@ -255,9 +261,10 @@ function placeMenu(): void {
   const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin)
   const above = Math.max(0, rect.top - gap - margin)
   const frame = menuRef.value.offsetHeight - listRef.value.clientHeight
-  const desired = Math.min(288, frame + listRef.value.scrollHeight)
+  const limit = props.fitOptions ? fittedHeight ?? window.innerHeight : 288
+  const desired = Math.min(limit, frame + listRef.value.scrollHeight)
   const upwards = desired > below && above > below
-  const maxHeight = Math.min(288, upwards ? above : below)
+  const maxHeight = Math.min(limit, upwards ? above : below)
   const height = Math.min(desired, maxHeight)
   const width = Math.min(Math.max(160, rect.width, props.menuMinWidth ?? 0), window.innerWidth - margin * 2)
   const next = {
@@ -266,6 +273,47 @@ function placeMenu(): void {
     width: `${width}px`, maxHeight: `${maxHeight}px`, zIndex: overlayEntry!.layer + 1,
   }
   if (JSON.stringify(next) !== JSON.stringify(menuStyle.value)) menuStyle.value = next
+}
+
+// Measure only the neighbors that could fit at the final menu width. Keep the
+// result stable while the user filters, scrolls or moves the active option.
+async function fitOpeningRows() {
+  const list = listRef.value
+  const menu = menuRef.value
+  const active = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
+  if (!list || !menu || !active) return
+  const bounds = list.getBoundingClientRect()
+  const selected = active.getBoundingClientRect()
+  if (!selected.height || selected.height > bounds.height) return
+  const starts = [selected.top]
+  for (let row = active.previousElementSibling; row; row = row.previousElementSibling) {
+    const { top } = row.getBoundingClientRect()
+    if (selected.bottom - top > bounds.height) break
+    starts.push(top)
+  }
+  // Find the largest contiguous window containing the selection. A wrapped
+  // row above it may take more room than several short rows below it.
+  let before = starts.length - 1
+  let after = 0
+  let count = before + 1
+  let top = starts[before]!
+  let bottom = selected.bottom
+  for (let row = active.nextElementSibling; row; row = row.nextElementSibling) {
+    const end = row.getBoundingClientRect().bottom
+    while (before >= 0 && end - starts[before]! > bounds.height) before--
+    if (before < 0) break
+    after++
+    if (before + after + 1 > count) {
+      count = before + after + 1
+      top = starts[before]!
+      bottom = end
+    }
+  }
+  const scrollTop = list.scrollTop + top - bounds.top
+  fittedHeight = Math.ceil(menu.getBoundingClientRect().height - bounds.height + bottom - top)
+  placeMenu()
+  await nextTick()
+  list.scrollTop = scrollTop
 }
 
 // Scroll only the menu; scrollIntoView can also scroll the surrounding form.

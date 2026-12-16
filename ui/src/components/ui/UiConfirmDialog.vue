@@ -21,6 +21,7 @@ defineProps<{
   description?: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  hideCancel?: boolean;
   tone?: 'primary' | 'danger';
   loading?: boolean;
 }>();
@@ -58,6 +59,7 @@ function confirm() { emit('confirm'); }
     </div>
     <template #footer>
       <UiButton
+        v-if="!hideCancel"
         variant="ghost"
         :disabled="loading"
         @click="cancel"

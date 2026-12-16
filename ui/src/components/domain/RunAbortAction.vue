@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onBeforeUpdate } from 'vue'
+import { computed, inject, onBeforeUnmount, onBeforeUpdate } from 'vue'
 import { UiDropdownMenu, UiIcon, UiIconButton } from '@/components/ui'
 import type { DropdownItem, UiDropdownMenuProps } from '@/components/ui/UiDropdownMenu.vue'
-import { canAbortRun, useRunAbort, type RunAbortTarget } from '@/composables/useRunAbort'
+import { canAbortRun, runAbortPageKey, useRunAbort, type RunAbortTarget } from '@/composables/useRunAbort'
 
 const props = withDefaults(defineProps<{
   target: RunAbortTarget | null
@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
 }>(), { placement: 'bottom-end', items: () => [], label: undefined })
 const emit = defineEmits<{ refresh: [] }>()
 const { pending, show, reconcile, retire } = useRunAbort()
+const page = inject(runAbortPageKey, null)
 const current = () => props.target
 onBeforeUpdate(() => reconcile(current))
 onBeforeUnmount(() => retire(current))
@@ -22,7 +23,7 @@ const menuItems = computed<DropdownItem[]>(() => canAbortRun(props.target) ? [
   { key: 'abort', label: pending.value ? 'Aborting…' : 'Abort run', tone: 'danger', disabled: pending.value, onSelect: select },
 ] : props.items)
 function select() {
-  show(current, () => emit('refresh'))
+  show(current, () => emit('refresh'), page)
 }
 </script>
 

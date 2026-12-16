@@ -12,6 +12,7 @@ import { defaultBoardFilters, saveBoardFilters } from './task-tracker/boardFilte
 import dagre from '@dagrejs/dagre'
 import { defineComponent, inject } from 'vue'
 import { usageFeedKey } from '@/composables/useUsageFeed'
+import { useRunAbort } from '@/composables/useRunAbort'
 
 const FeedProbe = defineComponent({ setup() { return { feed: inject(usageFeedKey) } }, template: '<span data-feed>{{ feed?.status }}</span>' })
 
@@ -103,6 +104,119 @@ async function decideDiscard(label: 'Discard changes' | 'Keep editing') {
   await prompt.findAll('button').find(button => button.text() === label)!.trigger('click')
   await flushPromises()
 }
+
+describe('Work run abort ownership', () => {
+  const running = trackerTask({
+    title: 'Alpha task', source_kind: 'workflow', source_json: { run_plan_id: 502 },
+    delivery: { status: TaskDeliveryStateOutStatus.running, ticketKey: ticketA.key, reason: null, stop_context: null },
+  })
+  const aborted = trackerTask({ ...running, status: 'aborted', board_column: 'aborted',
+    delivery: { ...running.delivery!, status: TaskDeliveryStateOutStatus.stopped } })
+  const conflict = () => new ApiError('Stop unconfirmed', 409, {
+    detail: 'Run aborted, but managed process termination could not be confirmed.',
+    data: { run_plan_id: 502, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+  })
+  const success = { data: { id: 502, project_id: 7, status: 'aborted', cancellation: { status: 'managed_stopped' } } }
+  const button = (name: string) => popup().findAll('[role="dialog"] button').find(button => button.text() === name)!
+  const calls = () => mocks.callOperation.mock.calls.filter(([operation]) => operation === 'runPlan.abort')
+  async function open(origin: string) {
+    mocks.callOperation.mockClear()
+    dataMock([running], [ticketA])
+    const query = origin === 'graph' ? '?view=graph&task=task-a' : origin === 'detail' ? '?detail=task-a' : ''
+    const app = await render('/projects/7/tasks' + query, true, true, true)
+    const trigger = origin === 'detail' ? popup().get('.ui-dialog__footer [aria-label^="Run actions for"]')
+      : app.wrapper.get(origin === 'graph' ? '[aria-label^="Run actions for Alpha"]' : '[aria-label^="Task actions for Alpha"]')
+    await trigger.trigger('click')
+    await popup().findAll('[role="menuitem"]').find(item => item.text() === 'Abort run')!.trigger('click')
+    await flushPromises()
+    return app
+  }
+  async function update() {
+    mocks.stream.mock.calls.at(-1)![0].onEvent({ id: 9988, event_type: 'tracker.task.updated', metadata_json: { task_key: running.key } })
+    await flushPromises()
+  }
+  afterEach(() => { window.localStorage.removeItem('stackos:work-board-filters:7') })
+
+  it.each(['board', 'graph', 'detail'])('retains the accepted result from %s and re-reads its projection', async origin => {
+    const { wrapper, dialog } = await open(origin)
+    try {
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockClear().mockResolvedValueOnce(success)
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      expect(calls()).toHaveLength(1)
+      expect(popup().text()).toContain('automated work stopped')
+      const receipt = popup().findAll('[role="dialog"]').find(item => item.text().includes('automated work stopped'))!
+      expect(receipt.findAll('footer button').map(item => item.text())).toEqual(['Done'])
+      expect(receipt.text()).not.toContain('Stops only')
+      expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', expect.objectContaining({ task_index_only: true }), expect.anything())
+      if (origin === 'detail') {
+        expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', expect.objectContaining({ task_key: running.key, include_graph: false }))
+        expect(dialog().props('task').status).toBe('aborted')
+      }
+      await button('Done').trigger('click')
+      await flushPromises()
+      expect(useRunAbort().open.value).toBe(false)
+      expect(document.activeElement).not.toBe(document.body)
+      if (origin === 'detail') expect(popup().get('[role="dialog"]').element.contains(document.activeElement)).toBe(true)
+      if (origin === 'board') expect(document.activeElement).toBe(wrapper.get('[aria-label="Task board"]').element)
+      if (origin === 'graph') expect(document.activeElement).toBe(wrapper.get('[aria-label="Selected task"]').element)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['board', 'board-visible', 'graph', 'detail'])('keeps %s pending through an earlier status event and lets only this run retry', async origin => {
+    if (origin === 'board-visible') saveBoardFilters(7, { ...defaultBoardFilters(), clauses: [] })
+    const { wrapper, router } = await open(origin)
+    try {
+      let reject!: (error: Error) => void
+      mocks.callOperation.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+      await button('Abort run').trigger('click')
+      dataMock([aborted], [ticketA], true, 2)
+      await update()
+      const retained = popup().text().includes('Aborting…')
+      router.back()
+      await flushPromises()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await useRunAbort().abort()
+      const beforeReply = mocks.callOperation.mock.calls.length
+      reject(conflict())
+      await flushPromises()
+      expect(retained).toBe(true)
+      expect(calls()).toHaveLength(1)
+      expect(popup().text()).toContain('Stop not confirmed')
+      const reads = mocks.callOperation.mock.calls.slice(beforeReply).filter(([operation]) => operation === 'tracker.get')
+      expect(reads.some(([, args]) => args.task_index_only)).toBe(true)
+      if (origin === 'detail') expect(reads.some(([, args]) => args.task_key === running.key)).toBe(true)
+      if (origin.startsWith('board')) expect(wrapper.find('[aria-label="Aborted"] .tracker-board__card').exists()).toBe(origin === 'board-visible')
+      mocks.callOperation.mockResolvedValueOnce(success)
+      await button('Retry abort').trigger('click')
+      await flushPromises()
+      expect(calls().map(([, args]) => [args.project_id, args.run_plan_id])).toEqual([[7, 502], [7, 502]])
+      expect(popup().text()).toContain('automated work stopped')
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['removed', 'failed', 'replaced', 'denied'])('retires a pending Work run that is %s before a late stop conflict', async boundary => {
+    const { wrapper } = await open('board')
+    try {
+      let reject!: (error: Error) => void
+      mocks.callOperation.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+      await button('Abort run').trigger('click')
+      if (boundary === 'denied') mocks.callOperation.mockRejectedValueOnce(new ApiError('Revoked', 403, {}))
+      else dataMock(boundary === 'removed' ? [] : [boundary === 'failed'
+        ? { ...running, status: 'failed', board_column: 'failed' }
+        : { ...running, source_json: { run_plan_id: 503 } }], [], false, 2)
+      await update()
+      const retired = !useRunAbort().open.value
+      reject(conflict())
+      await flushPromises()
+      expect(retired).toBe(true)
+      expect(useRunAbort().selected.value).toBeNull()
+      expect(popup().text()).not.toContain('Retry abort')
+      expect(calls()).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+})
 
 describe('Work board navigation', () => {
   it('consumes Back at the Abort prompt and retires it if the underlying task becomes inaccessible', async () => {

@@ -5,7 +5,7 @@ import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import type { RunAbortTarget } from '@/composables/useRunAbort'
 import UsageLiveIndicator from '@/components/domain/UsageLiveIndicator.vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { executionStatus } from '@/lib/task-tracker/execution'
 import type { ActiveExecution } from '@/lib/task-tracker/types'
 import type { TaskDeliveryState } from '@/lib/task-tracker/delivery'
@@ -44,6 +44,8 @@ defineEmits<{
   (e: 'refresh'): void
 }>()
 const state = computed(() => executionStatus(props.taskStatus ?? 'not-started', props.activeExecution, props.taskDelivery))
+const picker = ref<InstanceType<typeof UiSelect>>()
+defineExpose({ focusPicker: () => picker.value?.focus() })
 </script>
 
 <template>
@@ -74,9 +76,11 @@ const state = computed(() => executionStatus(props.taskStatus ?? 'not-started', 
     >
       <div class="tracker-command-panel__task">
         <UiSelect
+          ref="picker"
           :model-value="activeTaskKey"
           :options="taskOptions"
           :menu-min-width="754"
+          fit-options
           :disabled="!indexAvailable || !tasksCount"
           searchable
           search-placeholder="Search by title, number or status"

@@ -79,7 +79,7 @@ onMounted(() => {
 })
 onUpdated(measure)
 onBeforeUnmount(() => resize?.disconnect())
-defineExpose({ moveBy })
+defineExpose({ moveBy, focusBoard: () => root.value?.focus({ preventScroll: true }) })
 
 function state(row: TaskProgressRow) {
   return executionStatus(row.task.status, isTerminalTrackerStatus(row.task.status) ? null : row.task.active_execution,

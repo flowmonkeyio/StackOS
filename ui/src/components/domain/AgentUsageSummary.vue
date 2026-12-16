@@ -45,16 +45,16 @@ const scopeTitle = 'Numbers are task or ticket totals, including delivery and re
         :class="{ 'agent-usage-summary__unavailable': field.value == null }"
         tabindex="0"
       >
-        {{ field.formatted }}
+        <span>{{ field.formatted }}</span>
+        <UsageTrace
+          v-if="compact && visible"
+          :samples="samples"
+          :metric="field.key"
+          :end-at="endAt"
+          :prepared-geometry="traces?.[field.key]"
+          :active="active && feed?.status === 'live'"
+        />
       </dd>
-      <UsageTrace
-        v-if="compact && visible"
-        :samples="samples"
-        :metric="field.key"
-        :end-at="endAt"
-        :prepared-geometry="traces?.[field.key]"
-        :active="active && feed?.status === 'live'"
-      />
     </div>
   </dl>
 </template>
@@ -69,18 +69,18 @@ dd:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset:
 dd.agent-usage-summary__unavailable { color: var(--color-fg-muted); font-size: 13px; line-height: 38px; font-weight: 500; letter-spacing: 0; }
 @media (max-width: 900px) { .agent-usage-summary { gap: 12px; } .agent-usage-summary__metric + .agent-usage-summary__metric { padding-left: 12px; } dd { font-size: 24px; line-height: 30px; } }
 .agent-usage-summary--compact { width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.agent-usage-summary--compact .agent-usage-summary__metric { display: grid; grid-template-rows: 16px 20px 18px; align-items: center; padding: 0; white-space: nowrap; }
+.agent-usage-summary--compact .agent-usage-summary__metric { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 16px 38px; align-items: center; padding: 0; white-space: nowrap; }
 .agent-usage-summary--compact .agent-usage-summary__metric + .agent-usage-summary__metric { border: 0; padding: 0; }
 .agent-usage-summary--compact dt { color: var(--color-fg-muted); font-size: 11px; line-height: 16px; margin: 0; }
-.agent-usage-summary--compact dd { width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--color-fg-default); font-size: 13px; line-height: 20px; font-weight: 500; letter-spacing: 0; }
+.agent-usage-summary--compact dd { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 20px 18px; align-items: center; width: 100%; color: var(--color-fg-default); font-size: 13px; line-height: 20px; font-weight: 500; letter-spacing: 0; }
+.agent-usage-summary--compact dd span { overflow: hidden; text-overflow: ellipsis; }
 .agent-usage-summary--compact dd.agent-usage-summary__unavailable { color: var(--color-fg-muted); }
 .agent-usage-summary--compact :deep(.usage-trace) { width: 100%; }
 .agent-usage-summary--inline { container-type: inline-size; }
-.agent-usage-summary--inline .agent-usage-summary__metric { grid-template-columns: 56px minmax(0, 1fr); grid-template-rows: 16px 20px; column-gap: 4px; }
-.agent-usage-summary--inline dt { grid-column: 1 / -1; }
-.agent-usage-summary--inline :deep(.usage-trace) { grid-column: 2; grid-row: 2; }
+.agent-usage-summary--inline .agent-usage-summary__metric { grid-template-rows: 16px 20px; }
+.agent-usage-summary--inline dd { grid-template-columns: 56px minmax(0, 1fr); grid-template-rows: 20px; column-gap: 4px; }
 @container (max-width: 330px) {
-  .agent-usage-summary--inline .agent-usage-summary__metric { grid-template-columns: minmax(0, 1fr); grid-template-rows: 16px 20px 18px; }
-  .agent-usage-summary--inline :deep(.usage-trace) { grid-column: 1; grid-row: 3; }
+  .agent-usage-summary--inline .agent-usage-summary__metric { grid-template-rows: 16px 38px; }
+  .agent-usage-summary--inline dd { grid-template-columns: minmax(0, 1fr); grid-template-rows: 20px 18px; }
 }
 </style>

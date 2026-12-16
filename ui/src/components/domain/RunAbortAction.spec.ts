@@ -121,7 +121,10 @@ describe('shared Abort run action', () => {
   })
 
   it('shows unconfirmed-stop errors after the canonical abort and can retry the same identity', async () => {
-    call.mockRejectedValueOnce(new ApiError('unconfirmed', 409, { detail: 'Run aborted; managed stop could not be confirmed.' }))
+    call.mockRejectedValueOnce(new ApiError('unconfirmed', 409, {
+      detail: 'Run aborted; managed stop could not be confirmed.',
+      data: { run_plan_id: 123, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+    }))
       .mockResolvedValueOnce({ data: { cancellation: { status: 'state_only' } } })
     await render(true)
     await confirm().trigger('click')
@@ -133,6 +136,19 @@ describe('shared Abort run action', () => {
     expect(call).toHaveBeenCalledTimes(2)
     expect(popup().text()).toContain('No managed invocation was stopped')
   })
+
+  it.each([{}, { run_plan_id: 456, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+    { run_plan_id: 123, status: 'aborted', cancellation: { status: 'state_only' } }])(
+    'does not grant a retry for an already aborted target after unrelated conflict %j', async data => {
+      call.mockRejectedValueOnce(new ApiError('Conflict', 409, { detail: 'Unrelated conflict', data }))
+      await render(true)
+      await confirm().trigger('click')
+      await flushPromises()
+      expect(popup().text()).not.toContain('Retry abort')
+      await useRunAbort().abort()
+      expect(call).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it('requires a real workflow source link and omits all terminal actions', () => {
     expect(taskRunAbortTarget({ source_kind: 'manual', source_json: null } as TrackerTask)).toBeNull()

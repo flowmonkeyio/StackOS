@@ -14,6 +14,18 @@ const sample = (seconds: number, cache: number | null = 80): SchemaUsageSampleOu
 })
 
 describe('fixed compact lifetime usage', () => {
+  it.each([false, true])('keeps each visible trace inside its labeled definition (inline=%s)', inline => {
+    const wrapper = mount(AgentUsageSummary, { props: { metrics: agentStatsFixture().totals, compact: true, inline } })
+    const metrics = wrapper.findAll('[data-usage-field]')
+    expect(metrics).toHaveLength(3)
+    for (const metric of metrics) {
+      expect(Array.from(metric.element.children, child => child.tagName)).toEqual(['DT', 'DD'])
+      const value = metric.get('dd')
+      expect(value.attributes('aria-label')).toBe(value.attributes('title'))
+      expect(value.get('canvas').attributes('data-metric')).toBe(metric.attributes('data-usage-field'))
+    }
+    wrapper.unmount()
+  })
   it('keeps the same three canvases through empty, baseline, bars, stop and persisted reload', async () => {
     const metrics = agentStatsFixture().totals
     const wrapper = mount(AgentUsageSummary, { props: { metrics, compact: true } })

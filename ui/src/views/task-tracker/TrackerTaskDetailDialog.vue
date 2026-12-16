@@ -261,7 +261,7 @@ function confirmLeave() {
   return content.confirmLeave()
 }
 
-defineExpose({ confirmLeave, syncTask, prepareInspection })
+defineExpose({ confirmLeave, syncTask, prepareInspection, focusTitle: () => frame.value?.focusTitle() })
 
 const operatorInputs = computed(() => {
   const items = props.task?.context_json?.operator_inputs
