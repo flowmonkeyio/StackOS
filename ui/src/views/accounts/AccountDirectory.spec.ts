@@ -1,0 +1,392 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+import { withDialogHistory } from '@/lib/dialogHistory'
+import AccountsView from '../AccountsView.vue'
+import ConnectionsView from '../ConnectionsView.vue'
+import { apiKeyMethod, authConnection, authProvider, json } from '../connections/connectionsViewTestSupport'
+
+const originalFetch = globalThis.fetch
+const provider = authProvider('firecrawl', 'Firecrawl', 'api-key', apiKeyMethod(), { connection_category: 'Research' })
+const providers = [provider, authProvider('linear', 'Linear', 'api-key')]
+const projects = ['Studio', 'Private workspace', 'Fieldwork', 'Research'].map((name, index) => ({ id: index + 1, name }))
+const globalUrl = '/api/v1/auth/accounts'
+const projectUrl = '/api/v1/projects/1/connections/accounts'
+
+function account(id: number, label = 'Research ' + id) {
+  return {
+    ...authConnection({
+      revokedAt: null, credentialRef: 'cred_private_' + id, label,
+      account: { display_name: 'Workspace ' + id },
+    }),
+    credential_id: id,
+    project_ids: [1],
+  }
+}
+const issue = {
+  ...account(2, 'Testing'),
+  last_test: { ok: false, checked_at: '2026-12-14T11:30:00Z', summary: 'Wrong region.', next_action: 'Check settings.' },
+}
+const linear = { ...account(70, 'Planning'), provider_key: 'linear' }
+const page = () => new DOMWrapper(document.body)
+const card = () => page().get('section[aria-label="Firecrawl"]')
+const switcher = () => card().get<HTMLButtonElement>('button[role=combobox]')
+const search = () => page().get<HTMLInputElement>('.inventory input[type=search]')
+const options = () => page().findAll('[role=option]')
+const statusButton = (label: string) => page().findAll('.status-filters button').find(button => button.text().startsWith(label))!
+const button = (label: string) => page().findAll('button').find(node => node.text() === label || node.attributes('aria-label') === label)!
+let wrapper: ReturnType<typeof mount>
+
+async function open(
+  project: boolean,
+  read: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined,
+  transitions = false,
+) {
+  const calls: string[] = []
+  globalThis.fetch = vi.fn(async (input, init) => {
+    const url = String(input)
+    calls.push(url)
+    const result = read(url, init)
+    if (result) return result
+    if (url.startsWith('/api/v1/projects?')) return json({ items: projects, next_cursor: null, total_estimate: projects.length })
+    if (url.includes('accountUsage')) return json({ uses: [] })
+    if (url.includes('ingressEndpoint.status')) return json({ routes: [] })
+    return json({ items: [] })
+  }) as typeof fetch
+  const router = createRouter({
+    history: withDialogHistory(createMemoryHistory()),
+    routes: [{ path: '/accounts', component: AccountsView }, { path: '/projects/:id/connections', component: ConnectionsView }],
+  })
+  await router.push(project ? '/projects/1/connections' : '/accounts')
+  wrapper = mount({ template: '<RouterView :key="$route.path"/>' }, {
+    attachTo: document.body,
+    global: { plugins: [router], stubs: transitions ? { transition: false } : {} },
+  })
+  await flushPromises()
+  return { calls, router }
+}
+
+beforeEach(() => setActivePinia(createPinia()))
+afterEach(() => {
+  wrapper?.unmount()
+  document.body.replaceChildren()
+  globalThis.fetch = originalFetch
+  vi.restoreAllMocks()
+})
+
+describe.each([false, true])('Service directory, project scope %s', project => {
+  it('finds one disambiguated display name and ignores fragments of hidden references', async () => {
+    const accounts = Array.from({ length: 20 }, (_, i) => ({
+      ...account(i + 1, 'Shared'), credential_ref: 'cred_90185_' + i,
+    }))
+    await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
+    await search().setValue('Shared · 2')
+    expect(card().get('.account-name').text()).toBe('Shared · 2')
+    expect(card().text()).toContain('Workspace 2')
+    expect(statusButton('All accounts').text()).toMatch(/1$/)
+    expect(card().find('button[role=combobox]').exists()).toBe(false)
+    await search().setValue('90185')
+    expect(page().find('.account-row').exists()).toBe(false)
+    await search().setValue('cred_90185_1')
+    expect(card().get('.account-name').text()).toBe('Shared · 2')
+    expect(card().find('button[role=combobox]').exists()).toBe(false)
+  })
+
+  it('switches within a large service without writes, disambiguates identical names and restores focus', async () => {
+    const accounts = [issue, ...Array.from({ length: 55 }, (_, i) => account(i + 3, 'Team')), linear]
+    const { calls } = await open(project, url => {
+      if (url === globalUrl || url === projectUrl) return json({ providers, accounts })
+    })
+    expect(page().findAll('.service-grid > .provider')).toHaveLength(2)
+    expect(page().findAll('.account-row')).toHaveLength(2)
+    expect(page().get('section[aria-label=Linear]').find('[role=combobox]').exists()).toBe(false)
+    expect(card().get('.account-name').text()).toBe('Testing')
+    expect(card().text()).toContain('Wrong region.')
+    expect(switcher().text()).toContain('56 accounts')
+    const before = calls.slice()
+    switcher().element.focus()
+    await switcher().trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(options()).toHaveLength(56)
+    expect(options().filter(option => option.attributes('aria-selected') === 'true')).toHaveLength(1)
+    expect(new Set(options().map(node => node.text())).size).toBe(56)
+    expect(page().get('.inventory').html()).not.toContain('cred_private_')
+    expect(page().get('[role=listbox]').html()).not.toContain('cred_private_')
+    const query = page().get<HTMLInputElement>('input[aria-label="Search options"]')
+    expect(document.activeElement).toBe(query.element)
+    await query.setValue('Workspace 53')
+    expect(options()).toHaveLength(1)
+    expect(options()[0]!.text()).toContain('API key')
+    await query.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(document.activeElement).toBe(switcher().element)
+    expect(card().text()).toContain('Workspace 53')
+    expect(card().text()).not.toContain('Wrong region.')
+    expect(card().text()).toContain('1 other')
+    await switcher().trigger('click')
+    await flushPromises()
+    expect(page().get('[aria-selected=true][role=option]').text()).toContain('Workspace 53')
+    await page().get('input[aria-label="Search options"]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(switcher().element)
+    expect(calls).toEqual(before)
+    const manage = card().get<HTMLButtonElement>('button[aria-label^="Manage "]')
+    manage.element.focus()
+    await manage.trigger('click')
+    await flushPromises()
+    expect(page().get('.ui-sidepanel').text()).toContain('Workspace 53')
+    await button('Close').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(manage.element)
+    expect(card().find('button[aria-label^="Test "]').exists()).toBe(!project)
+    await button(project ? 'Add Firecrawl connection' : 'Add another Firecrawl Account').trigger('click')
+    await flushPromises()
+    if (project) await button('Create another Account').trigger('click')
+    expect(page().get('.ui-sidepanel').text()).toContain('Firecrawl')
+  })
+
+  it('searches the entire directory and retains explicit choices through failed reads, filters and reorder', async () => {
+    let accounts = [account(1), issue, account(3), linear]
+    let status = 200
+    await open(project, url => {
+      if (url === globalUrl || url === projectUrl)
+        return json(status === 200 ? { providers, accounts } : { detail: 'Cannot read inventory' }, status)
+    })
+    await switcher().trigger('click')
+    await options().find(option => option.text().includes('Workspace 3'))!.trigger('click')
+    await search().setValue('Workspace 1')
+    expect(card().text()).toContain('Workspace 1')
+    expect(card().find('button[role=combobox]').exists()).toBe(false)
+    expect(statusButton('All accounts').text()).toMatch(/1$/)
+    expect(page().get('.summary').text()).toContain('1 of 4 Accounts · 1 of 2 services')
+    await search().setValue('')
+    expect(card().text()).toContain('Workspace 3')
+    await statusButton('Needs attention').trigger('click')
+    expect(card().text()).toContain('Testing')
+    await statusButton('All accounts').trigger('click')
+    expect(card().text()).toContain('Workspace 3')
+    status = 503
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(page().text()).toContain('Showing data from')
+    expect(card().text()).toContain('Workspace 3')
+    status = 200
+    accounts.reverse()
+    await button('Retry').trigger('click')
+    await flushPromises()
+    expect(card().text()).toContain('Workspace 3')
+    accounts = [account(1), issue]
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(card().text()).toContain('Testing')
+    expect(card().text()).not.toContain('Workspace 3')
+    status = 403
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(page().find('.service-grid').exists()).toBe(false)
+    expect(page().find('[role="option"]').exists()).toBe(false)
+  })
+})
+
+it.each(['webhook', 'binding'])('matches global %s repair warnings in the picker and attention filter', async kind => {
+  const slack = authProvider('slack-bot', 'Slack', 'oauth2')
+  const used = { ...account(11, 'Operations'), provider_key: slack.key }
+  const spare = { ...account(12, 'Spare'), provider_key: slack.key }
+  const usage = {
+    project_id: 1, profile_ref: 'operator', profile_display_name: 'Operator Slack',
+    profile_enabled: true, binding_state: kind === 'binding' ? 'disabled' : 'ready',
+    attention_required: kind === 'webhook', credential_ref: used.credential_ref,
+  }
+  await open(false, url => {
+    if (url === globalUrl) return json({ providers: [slack], accounts: [spare, used] })
+    if (url.includes('accountUsage')) return json({ uses: [
+      usage, { ...usage, profile_ref: 'second' },
+      { ...usage, credential_ref: spare.credential_ref, profile_enabled: false, attention_required: false },
+    ] })
+  })
+  const picker = page().get('.provider button[role=combobox]')
+  await picker.trigger('click')
+  expect(options().find(option => option.text().includes('Operations'))!.text()).toContain('Needs attention')
+  await options().find(option => option.text().includes('Spare'))!.trigger('click')
+  expect(picker.attributes('aria-label')).toContain('1 other account needs attention')
+  expect(statusButton('Needs attention').text()).toMatch(/1$/)
+  await statusButton('Needs attention').trigger('click')
+  expect(page().get('.account-name').text()).toBe('Operations')
+  expect(page().get('.account-row').text()).toContain(kind === 'webhook' ? 'Review connectivity' : 'Repair profile')
+  expect(page().find('.provider button[role=combobox]').exists()).toBe(false)
+  await search().setValue('Spare')
+  expect(statusButton('Needs attention').text()).toMatch(/0$/)
+})
+
+it.each(['same service', 'removed service', 'moved'])('retires the old Test control on readback with %s', async outcome => {
+  const remaining = outcome === 'removed service' ? linear : account(3, 'Other')
+  let removed = false
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: removed ? [remaining] : [issue, remaining] })
+    if (url.endsWith('/test')) {
+      removed = true
+      return json({ data: { ok: true, credential_ref: issue.credential_ref, provider_key: issue.provider_key } })
+    }
+  })
+  const original = button('Test Testing')
+  original.element.focus()
+  await original.trigger('click')
+  original.element.blur()
+  if (outcome === 'moved') search().element.focus()
+  await flushPromises()
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/' + issue.credential_ref + '/test'])
+  expect(page().get('.account-name').text()).toBe(remaining.display_name)
+  expect(original.element.isConnected).toBe(false)
+  expect(document.activeElement).toBe(outcome === 'same service' ? card().get('h3').element : search().element)
+})
+
+it.each([
+  { action: 'Detach', sameService: true, transitions: false },
+  { action: 'Detach', sameService: true, transitions: true },
+  { action: 'Detach', sameService: false, transitions: true },
+  { action: 'Revoke', sameService: true, transitions: true },
+  { action: 'Revoke', sameService: false, transitions: true },
+])('restores focus after $action with same service $sameService and transitions $transitions', async ({ action, sameService, transitions }) => {
+  let removed = false
+  const project = action === 'Detach'
+  const other = sameService ? account(3, 'Other') : linear
+  const target = project ? projectUrl + '/' + issue.credential_ref : globalUrl + '/' + issue.credential_ref + '/revoke'
+  const { calls } = await open(project, (url, init) => {
+    if (url === globalUrl) {
+      const original = { ...issue, project_ids: project && !removed ? [1] : [] }
+      return json({ providers, accounts: !project && removed ? [other] : [original, other] })
+    }
+    if (url === projectUrl) return json({ providers, accounts: removed ? [other] : [issue, other], project_id: 1 })
+    if (url === target && init?.method === (project ? 'DELETE' : 'POST')) {
+      removed = true
+      return json({ data: project ? { ...issue, project_ids: [] }
+        : { credential_ref: issue.credential_ref, status: 'revoked', revoked_at: '2026-12-16T00:00:00Z' } })
+    }
+  }, transitions)
+  const original = button('Manage Testing')
+  original.element.focus()
+  await original.trigger('click')
+  await flushPromises()
+  await page().get('[role=dialog] summary').trigger('click')
+  await button(project ? 'Detach' : 'Revoke Account').trigger('click')
+  await flushPromises()
+  const confirm = page().get('.ui-dialog').findAll('button').find(node => node.text() === action + ' Account')!
+  confirm.element.focus()
+  await confirm.trigger('click')
+  await flushPromises()
+  expect(calls.filter(url => url === target)).toHaveLength(1)
+  expect(page().get('.account-name').text()).toBe(other.display_name)
+  expect(original.element.isConnected).toBe(false)
+  if (transitions) expect(page().findAll('[aria-hidden="true"] > [role=dialog][inert]')).toHaveLength(2)
+  expect(document.activeElement).toBe(sameService ? card().get('h3').element : search().element)
+})
+
+it.each(['cold', 'stale', 'moved'])('restores global %s Retry focus without overriding a new selection', async source => {
+  let release!: (response: Response) => void
+  const delayed = new Promise<Response>(resolve => { release = resolve })
+  let failed = source === 'cold'
+  let hold = false
+  const inventory = { providers, accounts: [account(1), account(2)] }
+  await open(false, url => {
+    if (url === globalUrl) return hold ? delayed : failed ? json({ detail: 'Unavailable' }, 503) : json(inventory)
+  })
+  if (!failed) {
+    await search().setValue('Workspace 2')
+    failed = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+  }
+  button('Retry').element.focus()
+  await button('Retry').trigger('click')
+  if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
+  await flushPromises()
+  expect(document.activeElement).toBe(button('Retry').element)
+  hold = true
+  await button('Retry').trigger('click')
+  if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
+  if (source === 'moved') button('Add Account').element.focus()
+  release(json(inventory))
+  await flushPromises()
+  expect(document.activeElement).toBe(source === 'moved' ? button('Add Account').element : search().element)
+  if (source !== 'cold') expect(search().element.value).toBe('Workspace 2')
+})
+
+it('reveals the newly saved Account and releases it on the next explicit choice', async () => {
+  let saved = false
+  const created = account(3, 'New team')
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: saved ? [issue, created] : [issue] })
+    if (url === globalUrl + '/firecrawl') {
+      saved = true
+      return json({ data: created })
+    }
+    if (url.endsWith('/test')) return json({ data: { ...created, ok: true, summary: 'Verified.' } })
+  })
+  await button('Add another Firecrawl Account').trigger('click')
+  await flushPromises()
+  await page().get('#account-display-name').setValue('New team')
+  await page().get('input[type=password]').setValue('synthetic-key')
+  await button('Save and verify').trigger('click')
+  await flushPromises()
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_3/test'])
+  await button('Close').trigger('click')
+  await flushPromises()
+  expect(card().get('.account-name').text()).toBe('New team')
+  await switcher().trigger('click')
+  await options().find(option => option.text().includes('Testing'))!.trigger('click')
+  expect(card().get('.account-name').text()).toBe('Testing')
+  await button('Refresh').trigger('click')
+  await flushPromises()
+  expect(card().get('.account-name').text()).toBe('Testing')
+})
+
+it('pins only the tested Account, locks the switcher during the write and permits an immediate change afterward', async () => {
+  const second = { ...issue, ...account(3, 'Other') }
+  let selected = issue
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: [selected, second] })
+    if (url.endsWith('/test')) return pending
+  })
+  await statusButton('Needs attention').trigger('click')
+  await switcher().trigger('click')
+  await options().find(option => option.text().includes('Testing'))!.trigger('click')
+  const test = button('Test Testing')
+  test.element.focus()
+  await test.trigger('click')
+  test.element.blur()
+  await flushPromises()
+  expect(switcher().element.disabled).toBe(true)
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_2/test'])
+  selected = { ...issue, last_test: { ...issue.last_test, ok: true, summary: 'Checked.', next_action: '' } }
+  finish(json({ data: { ...selected.last_test, credential_ref: selected.credential_ref, provider_key: selected.provider_key } }))
+  await flushPromises()
+  expect(document.activeElement).toBe(test.element)
+  expect(card().get('.account-name').text()).toBe('Testing')
+  expect(card().text()).toContain('Passed')
+  expect(statusButton('Needs attention').text()).toMatch(/1$/)
+  await switcher().trigger('click')
+  await options().find(option => option.text().includes('Other'))!.trigger('click')
+  expect(card().get('.account-name').text()).toBe('Other')
+  expect(card().text()).not.toContain('Checked.')
+  expect(card().find('[role="combobox"]').exists()).toBe(false)
+})
+
+it('keeps all project links available and filters both attached and unattached Accounts in the same card', async () => {
+  const accounts = [{ ...account(1), project_ids: [1, 2, 3, 4] }, { ...account(2), project_ids: [] }]
+  await open(false, url => url === globalUrl ? json({ providers, accounts }) : undefined)
+  await search().setValue('Private workspace')
+  expect(card().get('.account-name').text()).toBe('Research 1')
+  expect(card().findAll('a').map(node => node.attributes('href'))).toEqual([1, 2, 3, 4].map(id => '/projects/' + id + '/connections'))
+  await search().setValue('')
+  await statusButton('Unattached').trigger('click')
+  expect(card().get('.account-name').text()).toBe('Research 2')
+  expect(card().findAll('a')).toHaveLength(0)
+  expect(card().text()).toContain('Unattached')
+  await search().setValue('Private workspace')
+  await button('Clear filters').trigger('click')
+  expect(document.activeElement).toBe(search().element)
+})
