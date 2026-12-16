@@ -19,6 +19,8 @@ const label = computed(() => props.project ? 'Add ' + name.value + ' connection'
 const count = computed(() => props.choices.length + ' accounts')
 const searchable = computed(() => props.choices.length > 5)
 const options = computed(() => props.choices.map(({ value, label, searchText }) => ({ value, label, searchText })))
+// UiSelect highlights by index. Retire that position when the ordered choices or their search matches change.
+const pickerKey = computed(() => JSON.stringify(options.value))
 const accounts = computed(() => new Map(props.choices.map(choice => [choice.value, choice])))
 const others = computed(() => props.choices.filter(item => item.value !== props.active.value && item.needsAttention).length)
 const warning = computed(() => others.value === 1 ? '1 other account needs attention' : others.value + ' other accounts need attention')
@@ -46,7 +48,7 @@ function choose(value: string | number | null) {
       <div class="service-meta">
         <UiSelect
           v-if="choices.length > 1"
-          :key="searchable ? 'search' : 'list'"
+          :key="pickerKey"
           :model-value="active.value"
           :options="options"
           :disabled="disabled"

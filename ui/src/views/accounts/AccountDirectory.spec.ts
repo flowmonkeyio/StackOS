@@ -143,6 +143,60 @@ describe.each([false, true])('Service directory, project scope %s', project => {
   })
 
   it.each([
+    [3, 'prepend'], [3, 'retire'], [3, 'reverse'],
+    [6, 'prepend'], [6, 'retire'], [6, 'reverse'], [6, 'search match'],
+  ] as const)('keeps Enter bound to the highlighted account across a %i-choice refresh with %s', async (size, change) => {
+    const team = (id: number) => account(id, 'Team ' + id)
+    const accounts = Array.from({ length: size }, (_, i) => team(i + 2))
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    let hold = false
+    const { calls } = await open(project, url => {
+      if (hold && url === (project ? projectUrl : globalUrl)) return pending
+      if (url === globalUrl || url === projectUrl) return json({ providers, accounts })
+    })
+    await switcher().trigger('click')
+    await options().find(option => option.text().includes('Team 2'))!.trigger('click')
+    hold = true
+    button('Refresh').element.focus()
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    switcher().element.focus()
+    await switcher().trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const control = size > 5 ? page().get('.ui-select__search input') : switcher()
+    if (change === 'search match') await control.setValue('Workspace 3')
+    else await control.trigger('keydown', { key: 'ArrowDown' })
+    const highlighted = () => document.getElementById(control.attributes('aria-activedescendant') ?? '')?.querySelector('.choice-name')
+    expect(highlighted()?.textContent).toBe('Team 3')
+    const updated = accounts.slice()
+    if (change === 'reverse') updated.reverse()
+    if (change === 'retire') updated.splice(1, 1, team(9))
+    if (change === 'prepend') updated.splice(-1, 1, team(1))
+    if (change === 'search match') {
+      updated[1] = { ...team(3), account: team(4).account }
+      updated[2] = { ...team(4), account: team(3).account }
+    }
+    const reads = calls.length
+    finish(json({ providers, accounts: updated }))
+    await flushPromises()
+    expect(card().get('.account-name').text()).toBe('Team 2')
+    if (change === 'reverse') {
+      // Reversing the response leaves the directory's sorted order intact.
+      expect(document.activeElement).toBe(control.element)
+      expect(highlighted()?.textContent).toBe('Team 3')
+      await control.trigger('keydown', { key: 'Enter' })
+      expect(card().get('.account-name').text()).toBe('Team 3')
+    } else {
+      expect(page().find('.ui-select__menu').exists()).toBe(false)
+      expect(document.activeElement).toBe(switcher().element)
+      await switcher().trigger('keydown', { key: 'Enter' })
+      expect(page().get('[role=option][aria-selected=true] .choice-name').text()).toBe('Team 2')
+    }
+    expect(calls).toHaveLength(reads)
+  })
+
+  it.each([
     [6, 5, 'search'], [5, 6, 'list'], [6, 1, 'search'], [6, 0, 'search'], [5, 0, 'list'],
     [6, 6, 'search'], [5, 5, 'list'], [6, 5, 'outside'], [6, 5, 'closed'],
   ] as const)('preserves focus when a refresh changes %i choices to %i with focus on %s', async (before, after, focus) => {
