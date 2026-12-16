@@ -16,6 +16,19 @@ type ProjectMetadata = Pick<Project, 'id' | 'name' | 'domain' | 'is_active' | 'u
 
 const DEFAULT_LIMIT = 50
 
+// A cursor is the last project ID in order, not an offset. Reordering while
+// paging can make rows overlap or disappear even when the final cursor is null.
+function validatePage(page: ProjectsPage, seen: Set<number>): void {
+  for (const row of page.items) {
+    if (seen.has(row.id)) throw new Error('The project list changed. Refresh before reordering.')
+    seen.add(row.id)
+  }
+  if (page.next_cursor != null && page.next_cursor !== page.items.at(-1)?.id)
+    throw new Error('Project pagination did not advance. Try again.')
+  if (page.next_cursor == null && page.total_estimate != null && seen.size !== page.total_estimate)
+    throw new Error('The project list is incomplete. Refresh before reordering.')
+}
+
 function isNewerMetadata(incoming: string, current: string): boolean {
   const nextTime = parseStackOsDate(incoming).getTime()
   const currentTime = parseStackOsDate(current).getTime()
@@ -46,6 +59,8 @@ export const useProjectsStore = defineStore('projects', () => {
   const removedIds = ref(new Set<number>())
   const incompleteCleanups = new Map<number, Project['cleanup_json']>()
   let refreshRequest: { key: string; promise: Promise<boolean> } | null = null
+  // Track server pages separately from locally created or removed rows.
+  let continuation = { activeOnly: false, ids: new Set<number>() }
 
   function isProjectDeleted(id: number): boolean { return removedIds.value.has(id) }
 
@@ -109,27 +124,24 @@ export const useProjectsStore = defineStore('projects', () => {
         if (activeOnly) params.set('active_only', 'true')
         let page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
         const rows = [...page.items]
-        const seenCursors = new Set<number>()
-        while (allPages && page.next_cursor != null) {
-          if (seenCursors.has(page.next_cursor)) throw new Error('Project pagination did not advance. Try again.')
-          seenCursors.add(page.next_cursor)
+        const ids = new Set<number>()
+        validatePage(page, ids)
+        while (page.next_cursor != null && (allPages ||
+          (!activeOnly && activeProjectId.value !== null && !ids.has(activeProjectId.value)))) {
           params.set('after', String(page.next_cursor))
           page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
+          validatePage(page, ids)
           rows.push(...page.items)
         }
         // Publish complete reads atomically; a failed later page must not
         // replace an already displayed catalog with a misleading first page.
         page = { ...page, items: rows }
         _ingestPage(page, false)
+        continuation = { activeOnly, ids }
         catalogComplete.value = !activeOnly && page.next_cursor == null
         return true
       } catch (err) {
-        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
-          items.value = []
-          nextCursor.value = null
-          totalEstimate.value = 0
-        }
-        error.value = formatApiError(err, 'Could not load projects.')
+        catalogFailure(err)
         return false
       } finally {
         if (refreshRequest === request) refreshRequest = null
@@ -145,6 +157,30 @@ export const useProjectsStore = defineStore('projects', () => {
     if (!managementPending.value) await readCatalog(activeOnly)
   }
 
+  function catalogFailure(err: unknown) {
+    catalogComplete.value = false
+    if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+      items.value = []
+      nextCursor.value = null
+      totalEstimate.value = 0
+      continuation.ids.clear()
+    }
+    error.value = formatApiError(err, 'Could not load projects.')
+  }
+
+  async function ensureProject(id: number): Promise<void> {
+    if (getById(id) || isProjectDeleted(id)) return
+    if (!refreshRequest && !items.value.length && !catalogComplete.value && !error.value) await refresh()
+    while (!getById(id) && !isProjectDeleted(id)) {
+      if (refreshRequest) {
+        if (!await refreshRequest.promise) return
+      } else {
+        if (loading.value || managementPending.value || nextCursor.value === null || error.value) return
+        await loadMore()
+      }
+    }
+  }
+
   async function loadAll(): Promise<boolean> {
     if (managementPending.value) return false
     return readCatalog(false, true)
@@ -158,12 +194,16 @@ export const useProjectsStore = defineStore('projects', () => {
       error.value = null
       try {
         const params = new URLSearchParams({ limit: String(DEFAULT_LIMIT), after: String(nextCursor.value) })
+        if (continuation.activeOnly) params.set('active_only', 'true')
         const page = await apiFetch<ProjectsPage>(`/api/v1/projects?${params.toString()}`)
+        const ids = new Set(continuation.ids)
+        validatePage(page, ids)
         _ingestPage(page, true)
-        catalogComplete.value = page.next_cursor == null
+        continuation.ids = ids
+        catalogComplete.value = !continuation.activeOnly && page.next_cursor == null
         return true
       } catch (err) {
-        error.value = err instanceof Error ? err.message : 'failed to load more projects'
+        catalogFailure(err)
         return false
       } finally {
         if (refreshRequest === request) refreshRequest = null
@@ -306,6 +346,7 @@ export const useProjectsStore = defineStore('projects', () => {
     catalogComplete,
     managementPending,
     refresh,
+    ensureProject,
     loadMore,
     loadAll,
     renameProject,

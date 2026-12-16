@@ -61,21 +61,22 @@ export function useProjectNavigation() {
   // Only a visible plugin list or page search needs this inventory. On cold
   // launch the destination owns its prerequisites, including Finance setup.
   const pluginsExpanded = ref(false)
-  const pluginRead = ref<number | null>(null)
+  const pluginRead = ref<{ id: number } | null>(null)
   const requestedScope = ref<number | null>(null)
   const pluginError = computed(() => navigationProjectId.value !== null
     && requestedScope.value === navigationProjectId.value ? catalog.pluginError : null)
   const pluginsPending = computed(() => navigationProjectId.value !== null &&
-    (pluginRead.value === navigationProjectId.value || catalog.loading))
+    (pluginRead.value?.id === navigationProjectId.value || catalog.loading))
 
   async function refreshNavigationCatalog(projectId: number, retry = false): Promise<boolean> {
     requestedScope.value = projectId
     if (!retry && pluginProjectId.value === projectId) return true
-    pluginRead.value = projectId
+    pluginRead.value = { id: projectId }
+    const pending = pluginRead.value
     try {
       return await catalog.refreshPlugins(projectId, { silent: true })
     } finally {
-      if (pluginRead.value === projectId) pluginRead.value = null
+      if (pluginRead.value === pending) pluginRead.value = null
     }
   }
   function loadPluginLinks(retry = false) {
@@ -87,14 +88,25 @@ export function useProjectNavigation() {
     if (expanded) loadPluginLinks(retry)
   }
 
+  function synchronizeCatalog(projectId: number | null) {
+    catalog.retainPluginProject(projectId)
+    if (requestedScope.value !== projectId) {
+      requestedScope.value = null
+      pluginRead.value = null
+    }
+    if (pluginsExpanded.value && projectId !== null) return refreshNavigationCatalog(projectId)
+  }
+
   function synchronizeSuccessfulRoute(to: RouteLocationNormalized): void {
     const projectId = projectIdFromRoute(to)
-    if (projectId !== null && !projects.isProjectDeleted(projectId)) projects.setActiveProjectId(projectId)
+    if (projectId !== null && !projects.isProjectDeleted(projectId)) {
+      projects.setActiveProjectId(projectId)
+      if (projects.loading || projects.nextCursor !== null) void projects.ensureProject(projectId)
+    }
     const navigationId = to.path.startsWith('/projects/')
       ? projectId
       : projects.activeProjectId
-    if (pluginsExpanded.value && navigationId !== null && !projects.isProjectDeleted(navigationId))
-      void refreshNavigationCatalog(navigationId)
+    void synchronizeCatalog(navigationId !== null && !projects.isProjectDeleted(navigationId) ? navigationId : null)
   }
 
   onMounted(() => synchronizeSuccessfulRoute(route))
@@ -148,7 +160,7 @@ export function useProjectNavigation() {
 
     selectionIntent++
     projects.setActiveProjectId(projectId)
-    if (pluginsExpanded.value) await refreshNavigationCatalog(projectId)
+    await synchronizeCatalog(projectId)
     return true
   }
 

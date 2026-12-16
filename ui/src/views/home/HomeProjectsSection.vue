@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ProjectOrder from '@/components/ProjectOrder.vue'
 import { UiButton, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageHeader, UiPageShell, UiSegmentedControl, UiSelect } from '@/components/ui'
 import { trackerStatus } from '@/design/status'
@@ -14,11 +15,20 @@ import ProjectWorkCounts from './ProjectWorkCounts.vue'
 defineEmits<{ rename: [id: number]; delete: [id: number] }>()
 const projects = useProjectsStore()
 const portfolio = useHomePortfolioInsights(true)
-const group = ref('active')
-const search = ref('')
-const sort = ref('order')
-const status = ref<TrackerStatus | ''>('')
-const limit = ref(50)
+const route = useRoute()
+const history = useRouter().options.history
+const directory = ref<HTMLElement>()
+type DirectoryVisit = {
+  path: string; group: string; search: string; sort: string; status: TrackerStatus | ''; limit: number
+  href: string; x: number; y: number
+}
+const previous = history.state?.projectDirectory as DirectoryVisit | undefined
+const origin = previous?.path === route.fullPath ? previous : undefined
+const group = ref(origin?.group ?? 'active')
+const search = ref(origin?.search ?? '')
+const sort = ref(origin?.sort ?? 'order')
+const status = ref<TrackerStatus | ''>(origin?.status ?? '')
+const limit = ref(origin?.limit ?? 50)
 const term = computed(() => search.value.trim().toLocaleLowerCase())
 const facts = computed(() => new Map(portfolio.items.value.map(row => [row.id, row])))
 const activityOrder = computed(() => new Map(portfolio.items.value.map((row, i) => [row.id, i])))
@@ -73,7 +83,30 @@ function reset() {
 async function refresh() {
   if (!portfolio.loading.value) await Promise.all([projects.loadAll(), portfolio.load()])
 }
-onMounted(refresh)
+// Save only controls and location on this visit. Back must recheck the data
+// and find the original link by identity, never by its former screen position.
+function remember(event: MouseEvent) {
+  if (event.defaultPrevented || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const href = event.target instanceof Element && event.target.closest('a')?.getAttribute('href')
+  if (!href || history.location !== route.fullPath) return
+  const projectDirectory: DirectoryVisit = {
+    path: route.fullPath, group: group.value, search: search.value, sort: sort.value, status: status.value,
+    limit: limit.value, href, x: window.scrollX, y: window.scrollY,
+  }
+  history.replace(route.fullPath, { ...history.state, projectDirectory })
+}
+onMounted(async () => {
+  const initialFocus = document.activeElement
+  await refresh()
+  if (!origin) return
+  await nextTick()
+  if (!directory.value || route.fullPath !== origin.path ||
+    (document.activeElement !== initialFocus && document.activeElement !== document.body)) return
+  const link = [...directory.value.querySelectorAll('a')].find(link => link.getAttribute('href') === origin.href)
+  const target = link ?? directory.value.querySelector<HTMLInputElement>('input[type=search]')
+  target?.focus({ preventScroll: true })
+  window.scrollTo(link ? origin.x : 0, link ? origin.y : 0)
+})
 </script>
 
 <template>
@@ -102,8 +135,10 @@ onMounted(refresh)
       </template>
     </UiPageHeader>
     <section
+      ref="directory"
       class="portfolio"
       aria-label="Projects"
+      @click.capture="remember"
     >
       <div class="panel-head">
         <UiSegmentedControl

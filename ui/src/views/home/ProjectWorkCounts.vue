@@ -11,7 +11,7 @@ defineProps<{ facts: PortfolioProject; name: string; filter: string }>()
     :to="ticketWorkUrl(facts.id)"
     :aria-label="'Tickets ' + facts.ticket_count + ' · ' + name"
   >
-    <span>Tickets</span>{{ facts.ticket_count }}
+    <span>Tickets</span> {{ facts.ticket_count }}
   </RouterLink>
   <template
     v-for="key in ticketStatuses"
@@ -24,7 +24,7 @@ defineProps<{ facts: PortfolioProject; name: string; filter: string }>()
       :to="ticketWorkUrl(facts.id, key)"
       :aria-label="trackerStatus[key].label + ' ' + facts.ticket_counts[key] + ' · ' + name + ' tickets'"
     >
-      <span>{{ trackerStatus[key].label }}</span>{{ facts.ticket_counts[key] }}
+      <span>{{ trackerStatus[key].label }}</span> {{ facts.ticket_counts[key] }}
     </RouterLink>
     <span
       v-else

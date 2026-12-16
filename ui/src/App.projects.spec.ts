@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import App from './App.vue'
 import appRouter from './router'
 import ProjectSwitcher from './components/ProjectSwitcher.vue'
+import ProjectPageHeader from './components/domain/ProjectPageHeader.vue'
 import { useProjectsStore } from './stores/projects'
 import { portfolioFixture } from './views/home/overviewFixtures'
 
@@ -32,7 +33,8 @@ async function setup() {
     if (input.endsWith('/project.move/call')) return move(JSON.parse(String(init?.body)).arguments)
     throw new Error('Unexpected read ' + input)
   }))
-  const router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes })
+  const router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes.map(row =>
+    row.path === '/projects/:id' ? { path: row.path, component: { template: '<p>Home</p>' } } : row) })
   await router.push('/?view=projects')
   const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DesktopUpdatePrompt: true } } })
   await flushPromises()
@@ -65,6 +67,74 @@ it('joins facts by ID, reorders through the catalog and updates the picker witho
   await main.get('a[href="/projects/2"]').trigger('keydown', { altKey: true, key: 'ArrowDown' })
   expect(move).toHaveBeenCalledTimes(1)
   expect(app.get('.rail-about a').attributes('aria-current')).toBe('page')
+})
+
+it('names ticket links with visible spaces before every count', async () => {
+  const { main } = await setup()
+  const links = main.findAll('[data-reorder-key="1"] a.count')
+  expect(links.length).toBeGreaterThan(1)
+  for (const link of links) {
+    expect(link.attributes('aria-label')).toContain(link.element.textContent!.trim())
+  }
+})
+
+it('restores only the originating directory visit, its filters, scroll position and chosen link', async () => {
+  const { main, router, order } = await setup()
+  const scroll = vi.fn()
+  vi.stubGlobal('scrollTo', scroll)
+  vi.stubGlobal('scrollY', 328)
+  const search = () => main.get<HTMLInputElement>('input[aria-label="Search projects"]')
+  const link = () => main.get('a[href="/projects/2"]')
+  await search().setValue('p-2')
+  await link().trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/projects/2')
+  expect(scroll).toHaveBeenLastCalledWith(0, 0)
+  router.back()
+  await flushPromises()
+  expect(search().element.value).toBe('p-2')
+  expect(order()).toEqual(['2'])
+  expect(document.activeElement).toBe(link().element)
+  expect(scroll).toHaveBeenLastCalledWith(0, 328)
+  await router.push('/projects/1')
+  await router.push('/?view=projects')
+  await flushPromises()
+  expect(search().element.value).toBe('')
+})
+
+it('hydrates the routed project past the initial 50, then refuses an overlapping final catalog page', async () => {
+  const pinia = createPinia()
+  const projects = useProjectsStore(pinia)
+  const rows = Array.from({ length: 51 }, (_, i) => ({
+    ...portfolioFixture({ id: i + 1, name: 'Named ' + (i + 1), slug: 'p-' + (i + 1), is_active: i !== 48 }),
+    order_index: i + 1, niche: null, locale: 'en-US', schedule_json: null,
+  }))
+  let overlap = false
+  const reads = vi.fn(async (path: string) => {
+    if (!path.includes('/api/v1/projects?')) throw new Error('Unexpected read ' + path)
+    return path.includes('after=50')
+      ? json({ items: [rows[overlap ? 48 : 50]], total_estimate: 51, next_cursor: null })
+      : json({ items: rows.slice(0, 50), total_estimate: 51, next_cursor: 50 })
+  })
+  vi.stubGlobal('fetch', reads)
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/projects/:id/tasks', component: {
+      components: { ProjectPageHeader }, template: '<ProjectPageHeader :project-id="51" title="Work" />',
+    } },
+  ] })
+  await router.push('/projects/51/tasks')
+  await projects.refresh()
+  const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DesktopUpdatePrompt: true } } })
+  await flushPromises()
+  expect(app.get('.project-choose').text()).toContain('Named 51')
+  expect(reads).toHaveBeenCalledTimes(2)
+  overlap = true
+  await app.get('.project-choose').trigger('click')
+  await flushPromises()
+  expect(projects.catalogComplete).toBe(false)
+  expect(projects.error).toBeTruthy()
+  expect(app.findAll('[draggable=true]')).toHaveLength(0)
+  expect(app.get('.project-choose').text()).toContain('Named 51')
 })
 
 it('retains same-scope data on refresh failure, clears it on denial and blocks incomplete order', async () => {

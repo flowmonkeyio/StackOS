@@ -93,17 +93,14 @@ function navigate(to?: string) {
     v-bind="search ? { layout: 'detail', detailHeight: '580px' } : {}"
     @close="emit('close')"
   >
-    <template
+    <div
       v-if="search"
-      #header
+      class="search-toolbar sticky top-0 z-sticky"
     >
-      <h2 class="t-h3 mb-3">
-        Search StackOS
-      </h2>
       <UiInput
         type="search"
         aria-label="Page, project or active task"
-        placeholder="Page, project or active task"
+        placeholder="Page, project or task"
         role="combobox"
         aria-autocomplete="list"
         :aria-controls="listId"
@@ -123,7 +120,7 @@ function navigate(to?: string) {
           />
         </template>
       </UiInput>
-    </template>
+    </div>
     <div
       v-if="!search && toasts.items.length"
       class="mb-4 grid gap-2"
@@ -213,6 +210,8 @@ function navigate(to?: string) {
 </template>
 
 <style scoped>
+.search-toolbar { padding-bottom: 12px; background: var(--panel); }
+.result-list [role=option] { scroll-margin-block-start: 52px; }
 .result-list { display: grid; gap: 4px; }
 .result-list button { display: flex; width: 100%; text-align: left; padding: 12px; align-items: center; gap: 12px; border-radius: 12px; overflow-wrap: anywhere; font-weight: 515; }
 .result-list button:is([aria-selected=true], :hover) { background: var(--soft); }

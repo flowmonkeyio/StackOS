@@ -47,12 +47,7 @@ const breadcrumbItems = computed<BreadcrumbItem[]>(() => [
   ...props.breadcrumbs,
 ])
 
-async function ensureProject(): Promise<void> {
-  if (project.value) return
-  await projectsStore.refresh()
-}
-
-onMounted(ensureProject)
+onMounted(() => projectsStore.ensureProject(props.projectId))
 </script>
 
 <template>

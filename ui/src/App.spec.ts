@@ -7,6 +7,8 @@ import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
 import { PatternSummarySource, TaskDeliveryStateOutStatus, type SchemaPatternPage } from '@/api'
 import { activeTaskFixture, activeTasksFixture } from './views/home/activeTaskFixtures'
 import { withDialogHistory } from './lib/dialogHistory'
+import { useActiveTasks } from './composables/useActiveTasks'
+import { plugin } from './views/plugin-domain/testSupport'
 import App from './App.vue'
 import PatternsView from './views/PatternsView.vue'
 import { useProjectsStore, type Project } from '@/stores/projects'
@@ -24,14 +26,18 @@ describe('App', () => {
     vi.restoreAllMocks()
   })
 
-  async function tools() {
+  async function tools(mountFeed = false) {
     const projects = useProjectsStore()
     projects.items = [projectFixture(1, 'Primary')]
     projects.catalogComplete = true
+    let feed!: ReturnType<typeof useActiveTasks>
     const router = createRouter({
       history: withDialogHistory(createMemoryHistory()),
       routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } },
-        { path: '/projects/:id/tasks', component: { template: '<div />' } }],
+        { path: '/projects/:id/tasks', component: {
+          setup() { if (mountFeed) feed = useActiveTasks(null) },
+          template: '<div />',
+        } }],
     })
     await router.push('/projects/1/tasks')
     const reads = vi.fn(async (input: string) => {
@@ -49,8 +55,73 @@ describe('App', () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     await flushPromises()
     const dialog = () => new DOMWrapper(document.querySelector<HTMLElement>('[role=dialog]')!)
-    return { wrapper, router, reads, dialog }
+    return { wrapper, router, reads, dialog, feed }
   }
+
+  it('removes refused results from all global readers, late replies and subsequent tool visits', async () => {
+    const { wrapper, router, reads, dialog, feed } = await tools(true)
+    const open = async (label: string) => {
+      await wrapper.get('[aria-label="' + label + '"]').trigger('click')
+      await flushPromises()
+    }
+    const fail = (status: number) => new Response(JSON.stringify({ detail: 'Task read failed' }),
+      { status, headers: { 'Content-Type': 'application/json' } })
+    try {
+      await open('Search StackOS')
+      expect(dialog().text()).toContain('Paused work')
+      router.back()
+      await flushPromises()
+      reads.mockResolvedValueOnce(fail(503))
+      await open('Needs attention')
+      expect(dialog().text()).toContain('Paused work')
+      router.back()
+      await flushPromises()
+      let finish!: (response: Response) => void
+      reads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const pending = feed.refresh()
+      reads.mockResolvedValueOnce(fail(403))
+      await open('Search StackOS')
+      expect(dialog().get('[role=alert]').text()).toContain('Task read failed')
+      expect(dialog().text()).not.toContain('Paused work')
+      expect(feed.items.value).toEqual([])
+      finish(json(activeTasksFixture()))
+      await pending
+      expect(feed.asOf.value).toBeNull()
+      expect(feed.items.value).toEqual([])
+      router.back()
+      await flushPromises()
+      reads.mockResolvedValueOnce(fail(503))
+      await open('Needs attention')
+      expect(dialog().text()).not.toContain('Paused work')
+      await dialog().get('[role=alert] button').trigger('click')
+      await flushPromises()
+      expect(dialog().text()).toContain('Paused work')
+    } finally { wrapper.unmount() }
+  })
+
+  it('retires pending plugin links across committed switches even when the rail is collapsed', async () => {
+    const { wrapper, router, reads } = await tools()
+    try {
+      let finish!: (response: Response) => void
+      reads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const expand = wrapper.get('button[aria-controls="enabled-plugins"]')
+      await expand.trigger('click')
+      await expand.trigger('click')
+      await router.push('/projects/2/tasks')
+      finish(json([plugin()]))
+      await flushPromises()
+      await router.push('/projects/1/tasks')
+      expect(reads).toHaveBeenCalledTimes(1)
+      reads.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'No access' }), {
+        status: 403, headers: { 'Content-Type': 'application/json' },
+      }))
+      await expand.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#enabled-plugins').text()).toContain('No access')
+      expect(wrapper.find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(false)
+      expect(reads).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
 
   it('opens a matching task with the keyboard without changing the rail or leaving a duplicate history visit', async () => {
     const { wrapper, router, reads, dialog } = await tools()
@@ -59,6 +130,8 @@ describe('App', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
       await flushPromises()
       const field = dialog().get('input[type=search]')
+      expect(dialog().get('header').find('input').exists()).toBe(false)
+      expect(document.getElementById(dialog().attributes('aria-labelledby')!)?.textContent).toBe('Search StackOS')
       await field.setValue('active-work')
       expect(dialog().get('[role=option]').text()).toContain('Prepare delivery')
       expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('false')

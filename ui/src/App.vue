@@ -86,6 +86,8 @@ function filterPages(value: string | number | null) {
 const removeAfterEach = router.afterEach((to, from, failure) => {
   if ((!failure && to.fullPath !== from.fullPath) || isNavigationFailure(failure, NavigationFailureType.duplicated)) {
     closeTool()
+    if (!failure && from.path === '/' && from.query.view === 'projects' && (window.scrollX || window.scrollY))
+      window.scrollTo(0, 0)
     if (to.path === '/' && to.hash === '#local-service')
       void nextTick(() => document.getElementById('local-service')?.scrollIntoView?.())
   }
