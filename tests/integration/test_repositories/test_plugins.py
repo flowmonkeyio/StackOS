@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import weakref
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -13,12 +16,14 @@ from sqlmodel import Session, select
 from stackos import action_availability
 from stackos.actions import ActionRepository
 from stackos.auth_providers import AuthRepository
+from stackos.db.connection import make_engine
 from stackos.db.models import Action, Provider
 from stackos.plugins.manifest import BUILTIN_PLUGIN_MANIFESTS
 from stackos.repositories import plugins as plugin_repository_module
 from stackos.repositories.base import NotFoundError
 from stackos.repositories.plugins import ActionSummaryOut, PluginRepository
 from stackos.repositories.projects import IntegrationBudgetRepository
+from tests.helpers.sqlite_schema import empty_schema_snapshot, restore_database_snapshot
 
 pytestmark = pytest.mark.fresh_catalog
 
@@ -638,6 +643,35 @@ def test_project_catalog_reports_action_availability(session: Session, project_i
     assert scrape.availability.executable is True
     assert scrape.availability.credential_state == "available"
     assert scrape.availability.budget_state == "available"
+
+
+def test_concurrent_first_plugin_reads_share_one_catalog(tmp_path: Path) -> None:
+    engine = make_engine(tmp_path / "catalog.db")
+    waiting = Event()
+
+    def list_from_second_session() -> list[str]:
+        with Session(engine) as session:
+
+            @event.listens_for(session.connection(), "before_cursor_execute")
+            def signal_write(_conn, _cursor, statement, _parameters, _context, _many):
+                if statement.startswith(("BEGIN IMMEDIATE", "INSERT INTO plugins ")):
+                    waiting.set()
+
+            return [row.slug for row in PluginRepository(session).list_plugins(compact=True)]
+
+    try:
+        restore_database_snapshot(engine, empty_schema_snapshot())
+        with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as session:
+            # Hold the writer until the other cold read attempts its first write.
+            # Without a reservation, its first INSERT already relies on a stale lookup.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            second = pool.submit(list_from_second_session)
+            assert waiting.wait(timeout=5)
+            first = [row.slug for row in PluginRepository(session).list_plugins()]
+            assert second.result(timeout=5) == first
+            assert sorted(first) == sorted(manifest.slug for manifest in BUILTIN_PLUGIN_MANIFESTS)
+    finally:
+        engine.dispose()
 
 
 def test_catalog_syncs_builtin_manifests_once_per_engine_generation(

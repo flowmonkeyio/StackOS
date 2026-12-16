@@ -179,8 +179,17 @@ class PluginRepository:
         ):
             self._builtin_plugins_generation = snapshot.generation
             return
-        for manifest in snapshot.manifests:
-            self._sync_manifest(manifest)
+        # Reserve SQLite's writer before the first lookup. Concurrent cold reads
+        # can otherwise both see a missing plugin and insert the same slug.
+        connection = self._s.connection()
+        driver = connection.connection.driver_connection
+        assert driver is not None
+        if not driver.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        # Another session may have populated this engine while we waited.
+        if self._builtin_sync_generations.get(engine) != snapshot.generation:
+            for manifest in snapshot.manifests:
+                self._sync_manifest(manifest)
         self._s.commit()
         self._builtin_plugins_generation = snapshot.generation
         self._builtin_sync_generations[engine] = snapshot.generation
