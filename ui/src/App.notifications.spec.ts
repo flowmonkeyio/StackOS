@@ -90,6 +90,35 @@ it('retains in-app notices when native support is absent or fails, with a truthf
   expect(view.text()).toContain('Task could not be opened')
 })
 
+it('keeps task notices for after a modal without hiding feedback for the current operation', async () => {
+  const view = await shell()
+  receive(notice)
+  await flushPromises()
+  vi.advanceTimersByTime(2_000)
+  await view.get('[aria-label="Help"]').trigger('click')
+  await flushPromises()
+  expect(view.find('.ui-toast').exists()).toBe(false)
+  receive({ ...notice, taskId: 10, title: 'Task running' })
+  receive({ ...notice, taskId: 10, revision: 2, title: 'Task finished' })
+  useToastsStore().error('Could not save settings')
+  await flushPromises()
+  expect(view.findAll('.ui-toast')).toHaveLength(1)
+  expect(view.get('[role="alert"]').text()).toContain('Could not save settings')
+  vi.advanceTimersByTime(15_000)
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await flushPromises()
+  expect(view.findAll('.ui-toast').map(item => item.text())).toEqual([
+    expect.stringContaining('Task complete'), expect.stringContaining('Task finished'),
+  ])
+  vi.advanceTimersByTime(3_000)
+  await flushPromises()
+  expect(view.findAll('.ui-toast')).toHaveLength(1)
+  expect(view.get('.ui-toast').text()).toContain('Task finished')
+  vi.advanceTimersByTime(2_000)
+  await flushPromises()
+  expect(view.find('.ui-toast').exists()).toBe(false)
+})
+
 it('does not subscribe or poll in a browser or older desktop shell', async () => {
   vi.stubGlobal('stackosDesktop', { status: vi.fn() })
   const view = await shell()

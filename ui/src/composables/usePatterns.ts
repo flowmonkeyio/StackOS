@@ -13,6 +13,13 @@ import type {
 } from '@/api'
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import { formatAbsoluteDateTime } from '@/lib/stackos/time'
+
+export const patternPageSize = 25
+
+function denied(err: unknown) {
+  return err instanceof ApiError && [401, 403].includes(err.status)
+}
 
 export interface PatternDraft {
   key: string
@@ -26,6 +33,7 @@ export function usePatterns() {
   const page = ref<SchemaPatternPage | null>(null)
   const loading = ref(false)
   const error = ref('')
+  const pageChecked = ref('')
   const query = ref('')
   const source = ref(PatternListInputSource.all)
   const tags = ref<string[]>([])
@@ -34,6 +42,7 @@ export function usePatterns() {
   const detail = ref<SchemaPatternDetail | null>(null)
   const detailLoading = ref(false)
   const detailError = ref('')
+  const detailChecked = ref('')
   const missing = ref(false)
   let listRequest = 0
   let detailRequest = 0
@@ -41,19 +50,29 @@ export function usePatterns() {
   let detailAbort: AbortController | null = null
   let disposed = false
 
+  // A different query, cursor or completed write invalidates the previous
+  // result. A refresh of the same page can safely keep it in place.
+  function invalidatePage() {
+    ++listRequest
+    listAbort?.abort()
+    page.value = null
+    pageChecked.value = ''
+    loading.value = false
+    error.value = ''
+  }
+
   async function load() {
     const request = ++listRequest
     listAbort?.abort()
     listAbort = new AbortController()
     loading.value = true
     error.value = ''
-    page.value = null
     try {
       const args: Pick<SchemaPatternListInput, 'query' | 'source' | 'tags' | 'limit' | 'cursor'> = {
         query: query.value || null,
         source: source.value,
         tags: [...tags.value],
-        limit: 25,
+        limit: patternPageSize,
         cursor: cursor.value,
       }
       const result = await callOperation<SchemaPatternPage>(
@@ -61,15 +80,24 @@ export function usePatterns() {
         args,
         { signal: listAbort.signal },
       )
-      if (!disposed && request === listRequest) page.value = result
+      if (!disposed && request === listRequest) {
+        page.value = result
+        pageChecked.value = formatAbsoluteDateTime(new Date().toISOString())
+      }
     } catch (err) {
-      if (!disposed && request === listRequest) error.value = formatApiError(err)
+      if (!disposed && request === listRequest) {
+        if (denied(err)) {
+          invalidatePage()
+          error.value = 'You no longer have access to Patterns.'
+        } else error.value = formatApiError(err)
+      }
     } finally {
       if (!disposed && request === listRequest) loading.value = false
     }
   }
 
   function filter(values: { query?: string; source?: SchemaPatternListInput['source']; tags?: string[] }) {
+    invalidatePage()
     if (values.query !== undefined) query.value = values.query
     if (values.source !== undefined) source.value = values.source
     if (values.tags !== undefined) tags.value = values.tags
@@ -79,22 +107,27 @@ export function usePatterns() {
   }
 
   function next() {
-    if (!page.value?.next_cursor || loading.value) return
+    if (!page.value?.next_cursor || loading.value || error.value) return
     previous.value.push(cursor.value)
     cursor.value = page.value.next_cursor
+    invalidatePage()
     return load()
   }
 
   function back() {
     if (!previous.value.length || loading.value) return
     cursor.value = previous.value.pop() ?? null
+    invalidatePage()
     return load()
   }
 
   async function select(id: number | null) {
     const request = ++detailRequest
     detailAbort?.abort()
-    detail.value = null
+    if (detail.value?.id !== id) {
+      detail.value = null
+      detailChecked.value = ''
+    }
     detailError.value = ''
     missing.value = false
     detailLoading.value = id !== null
@@ -112,11 +145,20 @@ export function usePatterns() {
         args,
         { signal: detailAbort.signal },
       )
-      if (!disposed && request === detailRequest) detail.value = result
+      if (!disposed && request === detailRequest) {
+        if (result.id !== id) throw new Error('The service returned a different pattern. Try again.')
+        detail.value = result
+        detailChecked.value = formatAbsoluteDateTime(new Date().toISOString())
+      }
     } catch (err) {
       if (!disposed && request === detailRequest) {
-        if (err instanceof ApiError && err.status === 404) missing.value = true
-        else detailError.value = formatApiError(err)
+        if (denied(err) || (err instanceof ApiError && err.status === 404)) {
+          invalidatePage()
+          detail.value = null
+          detailChecked.value = ''
+          if (denied(err)) detailError.value = 'You no longer have access to this pattern.'
+          else missing.value = true
+        } else detailError.value = formatApiError(err)
       }
     } finally {
       if (!disposed && request === detailRequest) detailLoading.value = false
@@ -151,6 +193,7 @@ export function usePatterns() {
     page,
     loading,
     error,
+    pageChecked,
     query,
     source,
     tags,
@@ -158,8 +201,10 @@ export function usePatterns() {
     detail,
     detailLoading,
     detailError,
+    detailChecked,
     missing,
     load,
+    invalidatePage,
     filter,
     next,
     back,
