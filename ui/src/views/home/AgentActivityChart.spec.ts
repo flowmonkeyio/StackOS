@@ -1,5 +1,6 @@
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getDatasetClipArea } from 'chart.js/helpers'
 import { nextTick } from 'vue'
 import { ref } from 'vue'
 import { usageFeedKey } from '@/composables/useUsageFeed'
@@ -225,6 +226,52 @@ describe('Daily tokens', () => {
 })
 
 describe('Compact delivery trends', () => {
+  it.each([7, 90])('keeps full acceptance dots at all four plot edges over %i days', async length => {
+    vi.stubGlobal('devicePixelRatio', 1.25)
+    const totals = emptyDeliveryTrendsFixture().totals
+    Object.assign(totals.first_review_acceptance, { accepted: 3, reviewed: 4, rate: 0.75 })
+    const rates = Array.from({ length }, (_, i) => i < 2 || i === 3 ? 1 : i === length - 1 ? 0 : null)
+    const days = rates.map((rate, i) => ({
+      ...totals, date: new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10),
+      first_review_acceptance: { ...totals.first_review_acceptance, accepted: rate ?? 0, reviewed: rate === null ? 0 : 1, rate },
+    }))
+    const wrapper = mount(DeliveryTrendChart, { props: { metric: deliveryMetrics[2], totals, days } })
+    const canvas = wrapper.get('canvas').element
+    vi.spyOn(canvas.parentElement!, 'clientWidth', 'get').mockReturnValue(109)
+    vi.spyOn(canvas.parentElement!, 'clientHeight', 'get').mockReturnValue(43)
+    await frame()
+    const config = mocks.created.mock.calls[0]![0]
+    expect(config.data.datasets[0]).toMatchObject({ data: rates, spanGaps: false })
+
+    // Resolve the actual Chart.js layout and dataset clip. jsdom has no raster canvas.
+    const { Chart, BasicPlatform, registerables } = await vi.importActual<typeof import('chart.js')>('chart.js')
+    Chart.register(...registerables)
+    vi.spyOn(Chart.prototype, 'draw').mockImplementation(() => {})
+    vi.spyOn(canvas, 'getContext').mockReturnValue({
+      canvas, measureText: () => ({ width: 10 }), setTransform() {}, save() {}, restore() {}, resetTransform() {}, clearRect() {},
+    } as unknown as CanvasRenderingContext2D)
+    const chart = new Chart(canvas, { ...config, platform: BasicPlatform })
+    try {
+      expect(chart.currentDevicePixelRatio).toBe(1.25)
+      expect(chart.scales.y).toMatchObject({ min: 0, max: 1 })
+      const meta = chart.getDatasetMeta(0)
+      expect(meta.data).toHaveLength(length)
+      expect(meta.data[0]!.x).toBe(chart.chartArea.left)
+      expect(meta.data[length - 1]!.x).toBe(chart.chartArea.right)
+      const clip = getDatasetClipArea(chart, meta)
+      const right = canvas.width / chart.currentDevicePixelRatio
+      const bottom = canvas.height / chart.currentDevicePixelRatio
+      for (const [i, point] of meta.data.entries()) {
+        expect(point).toMatchObject({ skip: rates[i] === null })
+        if (rates[i] === null) continue
+        const extent = point.options.radius + point.options.borderWidth / 2
+        expect(extent).toBe(length === 7 ? 3 : 1.9)
+        expect(point.y).toBe(rates[i] === 1 ? chart.chartArea.top : chart.chartArea.bottom)
+        expect(Math.min(point.x, right - point.x, point.y, bottom - point.y)).toBeGreaterThanOrEqual(extent)
+        if (clip) expect(Math.min(point.x - clip.left, clip.right - point.x, point.y - clip.top, clip.bottom - point.y)).toBeGreaterThanOrEqual(extent)
+      }
+    } finally { chart.destroy() }
+  })
   it('retains a partial first-review denominator without qualifiers in text, titles or keyboard details', async () => {
     const totals = emptyDeliveryTrendsFixture().totals
     totals.first_review_acceptance = { accepted: 50, reviewed: 75, rate: 50 / 75, coverage: { status: 'partial', recorded: 75, unavailable: 2 } } as typeof totals.first_review_acceptance
@@ -251,6 +298,7 @@ describe('Compact delivery trends', () => {
       expect(config.data.datasets[0].data).toHaveLength(365)
       expect(config.options.animation).toBe(false)
       expect(config.options.responsive).toBe(false)
+      if (config.type === 'bar') expect(config.data.datasets[0].clip).toBeUndefined()
     }
     expect(wrapper.findAll('canvas')).toHaveLength(7)
   })

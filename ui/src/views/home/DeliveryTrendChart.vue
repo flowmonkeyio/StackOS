@@ -74,6 +74,8 @@ function paint(): UsageCanvasFrame | void {
       borderRadius: 2, borderSkipped: false, maxBarThickness: 16, categoryPercentage: 1,
       barPercentage: props.days.length > 55 ? 1 : 0.8,
       pointRadius: props.days.length > 35 ? 0.9 : 2, spanGaps: false,
+      // A fixed maximum clips dots at 100%. Let the line use the existing canvas padding.
+      clip: line ? false : undefined,
     }] },
     options: {
       responsive: false, animation: false, maintainAspectRatio: false, events: [],
