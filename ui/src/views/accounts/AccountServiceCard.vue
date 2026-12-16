@@ -30,6 +30,7 @@ const emit = defineEmits<{
   test: [account: AccountRow, button: EventTarget | null]
 }>()
 const row = computed(() => props.active.row)
+const reserveIdentity = computed(() => !props.active.identity && props.choices.some(choice => choice.identity))
 const checked = computed(() => row.value.last_tested_at ?? row.value.last_test?.checked_at)
 const verdict = computed(() => !row.value.last_test ? 'Untested' : row.value.last_test.ok ? 'Passed' : 'Failed')
 const error = computed(() => row.value.last_test?.ok === false ? credentialVerificationMessage(row.value.last_test) : '')
@@ -74,7 +75,10 @@ async function choose(value: string) {
               {{ active.label }}
             </button>
             <small v-if="active.identity">{{ active.identity }}</small>
-            <small class="method">{{ active.method }}</small>
+            <small
+              class="method"
+              :class="{ 'reserve-identity': reserveIdentity }"
+            >{{ active.method }}</small>
           </div>
           <div class="status">
             <StatusBadge
@@ -214,6 +218,8 @@ ul, .account-row { display: flex; flex: 1; flex-direction: column; min-width: 0;
 .account-name { min-height: 24px; max-width: 100%; font-size: 14px; font-weight: 555; text-align: left; overflow-wrap: anywhere; }
 .account-name:hover, .check-result button:hover, a:hover { text-decoration: underline; text-underline-offset: 3px; }
 small { display: block; margin-top: 1px; color: var(--muted); font-size: 12.5px; }
+/* Keep the footer still if another choice needs a separate identity line. */
+.reserve-identity { min-height: calc(2lh + 1px); }
 .status { max-width: 122px; text-align: right; }
 .status :deep(.ui-badge) { max-width: 100%; white-space: normal; }
 .projects, .profile { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; color: var(--muted); min-height: 24px; font-size: 13px; }

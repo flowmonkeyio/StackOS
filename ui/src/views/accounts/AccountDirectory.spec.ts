@@ -77,6 +77,126 @@ afterEach(() => {
 })
 
 describe.each([false, true])('Service directory, project scope %s', project => {
+  it('shows two Telegram accounts immediately and keeps the chosen identity on the card', async () => {
+    const methods = [
+      { key: 'tdlib-user-session', label: 'User account', config: { account_kind: 'user' } },
+      { key: 'tdlib-bot-token', label: 'Bot', config: { account_kind: 'bot' } },
+    ]
+    const telegram = authProvider('telegram', 'Telegram', 'tdlib', methods)
+    const accounts = methods.map(({ key }, i) => ({
+      ...account(i + 1, i ? 'Telegram - Northshore - Bot' : 'Telegram - @Avery_Northshore'),
+      provider_key: telegram.key, auth_method_key: key, auth_type: key,
+      account: { display_name: i ? '@northshore_bot' : '@Avery_Northshore' },
+    }))
+    const { calls } = await open(project, url =>
+      url === globalUrl || url === projectUrl ? json({ providers: [telegram], accounts }) : undefined)
+    const before = calls.slice()
+    const trigger = page().get<HTMLButtonElement>('section[aria-label="Telegram"] button[role=combobox]')
+    expect(trigger.attributes('title')).toBeUndefined()
+    expect(page().get('.identity').text().match(/@Avery_Northshore/g)).toHaveLength(1)
+    trigger.element.focus()
+    await trigger.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(page().find('.ui-select__search').exists()).toBe(false)
+    expect(options()).toHaveLength(2)
+    expect(document.activeElement).toBe(trigger.element)
+    const [user, bot] = options()
+    expect(user!.attributes('aria-selected')).toBe('true')
+    expect(user!.text().match(/@Avery_Northshore/g)).toHaveLength(1)
+    expect(user!.get('.choice-details').text()).toBe('User account')
+    expect(bot!.get('.choice-details').text()).toBe('@northshore_bot')
+    expect(user!.get('.sr-only').text()).toBe('Connected · Untested')
+    expect(page().get('[role=listbox]').html()).not.toContain('cred_private_')
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    expect(trigger.attributes('aria-activedescendant')).toBe(bot!.attributes('id'))
+    await trigger.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger.element)
+    expect(options()).toHaveLength(0)
+    expect(page().get('.account-name').text()).toBe(accounts[1]!.display_name)
+    expect(page().get('.identity').text()).toContain('@northshore_bot')
+    expect(page().get('.status').text()).toContain('Connected')
+    expect(page().get('.check-result').text()).toContain('Untested')
+    expect(page().get('button[aria-label^="Manage "]').attributes('aria-label')).toBe('Manage ' + accounts[1]!.display_name)
+    await trigger.trigger('click')
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(options()).toHaveLength(0)
+    expect(document.activeElement).toBe(trigger.element)
+    expect(calls).toEqual(before)
+  })
+
+  it('offers search at six matches and direct choices at five in the same service', async () => {
+    const accounts = Array.from({ length: 6 }, (_, i) => account(i + 1, i ? 'Desk ' + i : 'Studio'))
+    await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
+    await switcher().trigger('click')
+    const query = page().get<HTMLInputElement>('input[aria-label="Search options"]')
+    expect(query.attributes('placeholder')).toBe('Search accounts')
+    await query.setValue('cred_private')
+    expect(options()).toHaveLength(0)
+    await query.setValue('Untested')
+    expect(options()).toHaveLength(6)
+    await query.trigger('keydown', { key: 'Escape' })
+    await search().setValue('Desk')
+    await switcher().trigger('click')
+    expect(options()).toHaveLength(5)
+    expect(page().find('.ui-select__search').exists()).toBe(false)
+  })
+
+  it.each([
+    [6, 5, 'search'], [5, 6, 'list'], [6, 1, 'search'], [6, 0, 'search'], [5, 0, 'list'],
+    [6, 6, 'search'], [5, 5, 'list'], [6, 5, 'outside'], [6, 5, 'closed'],
+  ] as const)('preserves focus when a refresh changes %i choices to %i with focus on %s', async (before, after, focus) => {
+    const records = (size: number) => [...Array.from({ length: size }, (_, i) => account(i + 1)), linear]
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    let hold = false
+    await open(project, url => {
+      if (hold && url === (project ? projectUrl : globalUrl)) return pending
+      if (url === globalUrl || url === projectUrl) return json({ providers, accounts: records(before) })
+    })
+    hold = true
+    button('Refresh').element.focus()
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    switcher().element.focus()
+    if (focus !== 'closed') {
+      await switcher().trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(options()).toHaveLength(before)
+      if (before > 5) {
+        const query = page().get<HTMLInputElement>('.ui-select__search input')
+        expect(document.activeElement).toBe(query.element)
+        await query.setValue('Workspace 6')
+        expect(options()).toHaveLength(1)
+      }
+      if (focus === 'outside') {
+        await search().trigger('pointerdown')
+        search().element.focus()
+      }
+    }
+    const previous = document.activeElement
+    finish(json({ providers, accounts: records(after) }))
+    await flushPromises()
+    if (before === after) {
+      expect(document.activeElement).toBe(previous)
+      expect(options()).toHaveLength(before > 5 ? 1 : before)
+      return
+    }
+    expect(page().find('.ui-select__menu').exists()).toBe(false)
+    if (focus === 'outside') {
+      expect(document.activeElement).toBe(search().element)
+    } else if (after > 1) {
+      expect(document.activeElement === switcher().element, document.activeElement?.tagName).toBe(true)
+      await switcher().trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(options()).toHaveLength(after)
+      expect(page().find('.ui-select__search').exists()).toBe(after > 5)
+    } else {
+      const expected = after ? card().get('h3').element : page().get('section[aria-label=Linear] h3').element
+      expect(document.activeElement === expected, document.activeElement?.tagName).toBe(true)
+    }
+  })
+
   it('finds one disambiguated display name and ignores fragments of hidden references', async () => {
     const accounts = Array.from({ length: 20 }, (_, i) => ({
       ...account(i + 1, 'Shared'), credential_ref: 'cred_90185_' + i,

@@ -17,6 +17,7 @@ const emit = defineEmits<{ add: [provider: string]; choose: [value: string] }>()
 const name = computed(() => serviceName(props.group))
 const label = computed(() => props.project ? 'Add ' + name.value + ' connection' : 'Add another ' + name.value + ' Account')
 const count = computed(() => props.choices.length + ' accounts')
+const searchable = computed(() => props.choices.length > 5)
 const options = computed(() => props.choices.map(({ value, label, searchText }) => ({ value, label, searchText })))
 const accounts = computed(() => new Map(props.choices.map(choice => [choice.value, choice])))
 const others = computed(() => props.choices.filter(item => item.value !== props.active.value && item.needsAttention).length)
@@ -45,18 +46,18 @@ function choose(value: string | number | null) {
       <div class="service-meta">
         <UiSelect
           v-if="choices.length > 1"
+          :key="searchable ? 'search' : 'list'"
           :model-value="active.value"
           :options="options"
           :disabled="disabled"
           :aria-label="'Switch ' + name + ' account · ' + count + ' · ' + active.label + (others ? ' · ' + warning : '')"
-          :title="others ? warning : 'Switch account'"
           size="sm"
           :block="false"
           :menu-min-width="364"
           :search-value="false"
-          searchable
+          :searchable="searchable"
           fit-options
-          :search-placeholder="'Find a ' + name + ' account'"
+          search-placeholder="Search accounts"
           empty-label="No matching accounts"
           @update:model-value="choose"
         >
@@ -76,22 +77,33 @@ function choose(value: string | number | null) {
             </span>
           </template>
           <template #option="{ option, selected }">
-            <span class="block font-medium">{{ option.label }}</span>
-            <span
-              class="mt-0.5 block text-[12.5px] font-normal"
-              :class="selected ? 'text-accent-fg' : 'text-fg-muted'"
-            >{{ accounts.get(String(option.value))?.details }}</span>
-            <span
-              v-if="accounts.get(String(option.value))?.needsAttention"
-              class="mt-1 flex items-center gap-1 text-xs"
-              :class="selected ? 'text-accent-fg' : 'text-warning-fg'"
-            >
-              <UiIcon
-                name="alert-triangle"
-                class="size-3.5"
-                aria-hidden="true"
-              />
-              Needs attention
+            <span class="account-choice">
+              <span
+                class="choice-icon"
+                :class="selected ? 'bg-bg-surface' : 'bg-bg-surface-alt text-fg-muted'"
+              >
+                <UiIcon
+                  :name="accounts.get(String(option.value))?.icon"
+                  class="size-4"
+                />
+              </span>
+              <span class="min-w-0">
+                <span class="choice-name">{{ option.label }}</span>
+                <span class="choice-details">
+                  {{ accounts.get(String(option.value))?.details }}
+                  <span
+                    v-if="accounts.get(String(option.value))?.needsAttention"
+                    class="inline-flex items-center gap-1 align-top font-medium text-warning-fg"
+                  >
+                    <UiIcon
+                      name="alert-triangle"
+                      class="size-3.5"
+                    />
+                    Needs attention
+                  </span>
+                </span>
+                <span class="sr-only">{{ accounts.get(String(option.value))?.spokenState }}</span>
+              </span>
             </span>
           </template>
         </UiSelect>
@@ -136,6 +148,10 @@ function choose(value: string | number | null) {
   padding-left: 9px;
 }
 .service-meta :deep(.ui-select__button:enabled:hover) { background: var(--hover); }
+.account-choice { display: flex; align-items: center; gap: 10px; }
+.choice-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; }
+.choice-name { display: block; font-size: 14px; font-weight: 555; line-height: 19px; }
+.choice-details { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 12.5px; font-weight: 425; line-height: 16px; margin-top: 1px; }
 h3 { font-size: 16px; letter-spacing: -.025em; font-weight: 575; line-height: 1.27; text-wrap: balance; }
 small { font-size: 12px; color: var(--muted); }
 @container service (max-width: 370px) {

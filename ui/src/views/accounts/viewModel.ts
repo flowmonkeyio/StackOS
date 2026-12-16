@@ -51,12 +51,23 @@ export type AccountOption = {
   label: string
   value: string
   method: string
+  icon: 'chip' | 'user' | 'key'
   identity: string
   details: string
+  spokenState: string
   needsAttention: boolean
   searchText: string
   projects: { id: number; name: string }[]
   uses: CommunicationAccountUse[]
+}
+
+function distinctIdentity(row: AccountRow) {
+  const identity = accountLabel(row).trim()
+  const name = row.display_name.trim()
+  if (identity === name) return ''
+  // Match a whole handle, never a prefix of another handle or part of an email.
+  if (identity.startsWith('@') && name.toLowerCase().split(/[\s(),;:·|]+/).includes(identity.toLowerCase())) return ''
+  return identity
 }
 
 // Assign duplicate names a stable local number across filtering and reordering.
@@ -84,19 +95,32 @@ export function accountOptions(
     }
     for (const matches of names.values()) {
       matches.sort((a, b) => a.credential_id - b.credential_id || a.id.localeCompare(b.id))
+      const differentStatuses = new Set(matches.map(connectionStatusKey)).size > 1
+      const differentResults = new Set(matches.map(row => row.last_test?.ok)).size > 1
       matches.forEach((row, index) => {
         const label = matches.length > 1 ? row.display_name + ' · ' + (index + 1) : row.display_name
         const method = group.provider ? methodLabel(group.provider, row.auth_method_key) : formatAuthType(row.auth_type)
-        const identity = accountLabel(row) === row.display_name ? '' : accountLabel(row)
+        const kind = group.provider?.auth_methods?.find(item => item.key === row.auth_method_key)?.config?.account_kind
+        const icon = kind === 'bot' ? 'chip' : kind === 'user' ? 'user' : 'key'
+        const identity = distinctIdentity(row)
         const projects = row.project_ids.map(id => ({ id, name: projectName(id) }))
         const uses = profiles.get(row.id) ?? []
         const needsAttention = accountRowNeedsAttention(row) ||
           uses.some(item => item.attention_required || item.profile_enabled && item.binding_state !== 'ready')
-        const status = resolveStatus('connection', connectionStatusKey(row)).label
+        const statusKey = connectionStatusKey(row)
+        const status = resolveStatus('connection', statusKey).label
         const result = !row.last_test ? 'Untested' : row.last_test.ok ? 'Test passed' : 'Test failed'
-        const details = [identity, method, status, result].filter(Boolean).join(' · ')
-        const searchText = [details, ...projects.map(project => project.name), ...uses.map(item => item.profile_display_name)].join(' ')
-        options.set(row.id, { row, label, value: row.id, method, identity, details, needsAttention, searchText, projects, uses })
+        // The card shows both states. Repeat only exceptions or differences between namesakes.
+        const showStatus = differentStatuses || statusKey !== 'connected'
+        const showResult = differentResults || row.last_test?.ok === false
+        const showMethod = !row.display_name.split(/\s+[-–—·|]\s+/).includes(method) && method !== identity
+        const details = [showMethod && method, identity, showStatus && status, showResult && result].filter(Boolean).join(' · ')
+        const spokenState = [!showStatus && status, !showResult && result].filter(Boolean).join(' · ')
+        const searchText = [
+          [identity, method, status, result].filter(Boolean).join(' · '), needsAttention && 'Needs attention',
+          ...projects.map(project => project.name), ...uses.map(item => item.profile_display_name),
+        ].filter(Boolean).join(' ')
+        options.set(row.id, { row, label, value: row.id, method, icon, identity, details, spokenState, needsAttention, searchText, projects, uses })
       })
     }
   }

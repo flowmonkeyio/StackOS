@@ -90,6 +90,16 @@ function retry(event: MouseEvent) {
   emit('retry')
 }
 onBeforeUpdate(() => {
+  // A refresh may replace the picker when its search field appears or
+  // disappears. The portaled search and its trigger control the same list.
+  const active = document.activeElement
+  if (active?.getAttribute('role') === 'combobox') {
+    const trigger = inventory.value?.querySelector<HTMLButtonElement>('.service-head button[role="combobox"]:is(:focus, [aria-expanded="true"])')
+    if (trigger && trigger.getAttribute('aria-controls') === active.getAttribute('aria-controls')) {
+      const restore = rememberFocus(trigger, true)
+      void nextTick(() => { if (!trigger.isConnected) restore?.() })
+    }
+  }
   if (busy.value) return
   for (const [provider, id] of preferences.value) {
     if (options.value.get(id)?.row.provider_key !== provider) preferences.value.delete(provider)
@@ -104,9 +114,11 @@ onUpdated(() => {
 })
 // Account controls are keyed by identity. Keep the service heading as a safe
 // keyboard destination when a read or a detach removes the original control.
-function rememberFocus(button: EventTarget | null) {
-  if (!(button instanceof HTMLButtonElement) || document.activeElement !== button || !inventory.value?.contains(button)) return
-  const heading = button.closest('.provider')?.querySelector('h3')
+function rememberFocus(button: EventTarget | null, picker = false) {
+  if (!(button instanceof HTMLButtonElement) || (!picker && document.activeElement !== button) || !inventory.value?.contains(button)) return
+  const service = button.closest('.provider')
+  const heading = service?.querySelector('h3')
+  const neighbor = picker && (service?.nextElementSibling ?? service?.previousElementSibling)?.querySelector('h3')
   return (afterClose = false) => {
     // The closing confirmation or drawer may still hold focus between the
     // overlay's leave hook and the browser's blur of its inert content.
@@ -115,8 +127,11 @@ function rememberFocus(button: EventTarget | null) {
     if (active !== document.body && !leaving) return
     if (!inventory.value?.isConnected || inventory.value.closest('[hidden],[inert],[aria-hidden="true"]') ||
       !canFocusControl(inventory.value)) return
+    const replacement = picker && service?.querySelector<HTMLButtonElement>('.service-head button[role="combobox"]:enabled')
     if (button.isConnected && !button.disabled) button.focus({ preventScroll: true })
+    else if (replacement && replacement.isConnected) replacement.focus({ preventScroll: true })
     else if (heading?.isConnected) heading.focus({ preventScroll: true })
+    else if (neighbor && neighbor.isConnected) neighbor.focus({ preventScroll: true })
     else focusSearch()
   }
 }
