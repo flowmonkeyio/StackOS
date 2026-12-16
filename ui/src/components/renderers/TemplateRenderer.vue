@@ -36,8 +36,10 @@ const grants = computed(() => {
   if (!Array.isArray(declarations)) return groups
   for (const entry of declarations) {
     if (!entry || typeof entry.step_id !== 'string') continue
-    const tools = Array.isArray(entry.tools) ? entry.tools : [entry.tool]
-    for (const tool of tools) {
+    // The grant declaration accepts all three fields together. An otherwise
+    // identical tool in another entry can have its own scope constraints.
+    const tools = [entry.tool, entry.tool_name, entry.tools].flat()
+    for (const tool of new Set(tools)) {
       if (typeof tool !== 'string' || !tool) continue
       const names = groups.get(entry.step_id) ?? []
       names.push(tool)

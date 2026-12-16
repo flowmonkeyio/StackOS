@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { IntegrationAvailability } from './viewModel'
@@ -10,10 +10,11 @@ interface IntegrationInventory {
 
 /** Feature-local inventory: unrelated catalog consumers do not fetch availability. */
 export function useIntegrationAvailability() {
-  const accepted = ref<IntegrationAvailability[]>([])
+  const accepted = shallowRef<IntegrationAvailability[]>([])
+  const owner = shallowRef<(slug: string) => boolean>(() => true)
   const readAt = ref<Date | null>(null)
   const scope = ref<() => boolean>(() => true)
-  const items = computed(() => scope.value() ? accepted.value : [])
+  const items = computed(() => scope.value() ? accepted.value.filter(item => owner.value(item.plugin_slug)) : [])
   const loading = ref(false)
   const error = ref(false)
   let generation = 0
@@ -28,7 +29,7 @@ export function useIntegrationAvailability() {
     error.value = false
   }
 
-  async function refresh(projectId: number, isCurrent = () => true): Promise<void> {
+  async function refresh(projectId: number, isCurrent = () => true, authorized: (slug: string) => boolean = () => true): Promise<void> {
     if (project !== projectId || !scope.value()) reset()
     project = projectId
     scope.value = isCurrent
@@ -47,7 +48,8 @@ export function useIntegrationAvailability() {
         error.value = true
         return
       }
-      accepted.value = result.items
+      owner.value = authorized
+      accepted.value = result.items.filter(item => authorized(item.plugin_slug))
       readAt.value = new Date()
     } catch (cause) {
       if (request !== generation || !isCurrent()) return

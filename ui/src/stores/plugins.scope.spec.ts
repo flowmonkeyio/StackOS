@@ -71,9 +71,9 @@ it('keeps accepted Home account summaries during refresh, coalesces reads, and c
 describe('shared catalog authorization lifetime', () => {
   function catalogResponse(input: RequestInfo | URL) {
     const url = String(input)
-    if (url.includes('/plugins?')) return json([{ slug: 'engineering', enabled_for_project: true }])
-    if (url.endsWith('action.list/call')) return json({ items: [{ key: 'build' }], count: 1 })
-    return json([{ key: 'catalog-row' }])
+    if (url.includes('/plugins?')) return json([{ id: 1, slug: 'engineering', enabled_for_project: true }])
+    if (url.endsWith('action.list/call')) return json({ items: [{ plugin_slug: 'engineering', key: 'build' }], count: 1 })
+    return json([{ plugin_id: 1, plugin_slug: 'engineering', key: 'catalog-row' }])
   }
 
   it.each([401, 403, 404])('invalidates accepted catalog on HTTP %s and permits an authorized empty retry', async status => {

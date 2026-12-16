@@ -44,6 +44,33 @@ export interface ProviderDirectoryItem {
 
 export type CatalogSort = 'name' | 'actions'
 
+export type CatalogVisit = {
+  projectId: number
+  pluginId: number
+  path: string
+  href: string
+  slug: string
+  search: string
+  sort: CatalogSort
+  only: boolean
+  trigger: string
+  scroll: number
+  top: number
+  drawer?: number
+}
+
+export function catalogVisit(value: unknown, projectId: number, slug?: string) {
+  const visit = value as CatalogVisit | undefined
+  if (!visit || visit.projectId !== projectId || typeof visit.slug !== 'string' || !visit.slug || (slug && visit.slug !== slug)
+    || !Number.isSafeInteger(visit.pluginId) || visit.href !== domainLocation(projectId, visit.slug) || typeof visit.path !== 'string'
+    || visit.path.split(/[?#]/)[0] !== `/projects/${projectId}/plugins`
+    || !['open', 'identity', 'details'].includes(visit.trigger)
+    || typeof visit.search !== 'string' || !['name', 'actions'].includes(visit.sort) || typeof visit.only !== 'boolean'
+    || !Number.isFinite(visit.scroll) || !Number.isFinite(visit.top)
+    || (visit.trigger !== 'open' && !Number.isFinite(visit.drawer))) return
+  return visit
+}
+
 export function buildPluginDirectory(
   plugins: SchemaPluginOut[],
   providers: SchemaProviderOut[],

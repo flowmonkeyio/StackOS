@@ -69,7 +69,7 @@ describe('PluginsView directory', () => {
             created_at: '2026-07-11T00:00:00Z',
             updated_at: '2026-07-11T00:00:00Z',
           },
-          { id: 2, slug: 'seo', name: 'Other tools', description: 'Uses utils guides.', version: '1.0.0', source: 'builtin', enabled_for_project: false },
+          { id: 2, slug: 'seo', name: 'Other tools', description: 'Uses utils guides.', version: '1.0.0', source: 'builtin', enabled_for_project: true },
         ])
       }
       if (url === '/api/v1/providers?project_id=1') {

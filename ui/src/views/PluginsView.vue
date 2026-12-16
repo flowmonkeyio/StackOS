@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
@@ -11,7 +11,7 @@ import { isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import CatalogTable from './plugins/CatalogTable.vue'
 import {
-  buildPluginDirectory, buildProviderDirectory, filterAndSortPlugins, filterAndSortProviders, type CatalogSort,
+  buildPluginDirectory, buildProviderDirectory, catalogVisit, filterAndSortPlugins, filterAndSortProviders, pluginHref, type CatalogSort,
 } from './plugins/viewModel'
 import { useIntegrationAvailability } from './plugins/useIntegrationAvailability'
 
@@ -20,6 +20,8 @@ const {
   plugins, providers, actions, capabilities, catalogLoading: loading, catalogError: error, catalogReadAt,
 } = storeToRefs(catalog)
 const route = useRoute()
+const router = useRouter()
+const history = router.options.history
 const { projectId } = useProjectRouteScope(route)
 const loaded = computed(() => catalog.catalogLoaded && projectId.value === catalog.pluginProjectId)
 const connectionsHref = computed(() => `/projects/${projectId.value}/connections?section=services`)
@@ -89,10 +91,53 @@ function showServices(slug: string, trigger: string, scroll: number) {
   table.value?.resetScroll()
 }
 
+function open(event: MouseEvent, href: string) {
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  void router.push(href)
+}
+// Record a successful directory → domain transition before Vue unmounts the
+// table. A drawer already owns a visit, which the shell reuses for this push.
+const remove = router.afterEach((to, from, failure) => {
+  if (failure || history.location !== to.fullPath || from.path !== `/projects/${projectId.value}/plugins`) return
+  const plugin = plugins.value.find(row => row.slug === to.params.pluginSlug && pluginHref(projectId.value, row) === to.fullPath)
+  if (!plugin) return
+  const position = table.value?.capture(plugin.slug)
+  if (!position) return
+  const catalogOrigin = {
+    ...position, path: from.fullPath, href: to.fullPath, projectId: projectId.value, pluginId: plugin.id, slug: plugin.slug,
+    search: search.value, sort: sort.value, only: only.value,
+  }
+  to.meta.catalogOrigin = catalogOrigin
+  history.replace(to.fullPath, { ...history.state, catalogOrigin })
+})
+onBeforeUnmount(remove)
+
+let returning = catalogVisit(route.meta.catalogReturn, projectId.value)
+const returnCurrent = returning && catalog.capturePluginScope(projectId.value, returning.slug)
+async function restoreDirectory() {
+  const visit = returning
+  if (!visit || !active || visit.path !== route.fullPath || history.location !== visit.path || !loaded.value) return
+  returning = undefined
+  if (!returnCurrent?.() || search.value || sort.value !== 'name' || only.value) return
+  if (!plugins.value.some(row => row.id === visit.pluginId && row.slug === visit.slug && pluginHref(projectId.value, row) === visit.href)) return
+  services.value = false
+  servicePluginSlug.value = ''
+  search.value = visit.search
+  sort.value = visit.sort
+  only.value = visit.only
+  await nextTick()
+  if (active && returnCurrent() && history.location === visit.path) table.value?.restore(visit)
+}
+
 let active = true
-function checkAvailability(id: number) {
+function captureOwners(id: number) {
+  const owners = new Map(catalog.enabledPlugins.map(plugin => [plugin.slug, catalog.capturePluginScope(id, plugin.slug)]))
+  return (slug: string) => !!owners.get(slug)?.()
+}
+function checkAvailability(id: number, owners = captureOwners(id)) {
   const scope = catalog.capturePluginScope(id)
-  return inventory.refresh(id, () => active && scope() && catalog.pluginProjectId === id && projectId.value === id)
+  return inventory.refresh(id, () => active && scope() && catalog.pluginProjectId === id && projectId.value === id, owners)
 }
 const { refresh } = useProjectScopedLoader({
   projectId,
@@ -106,8 +151,13 @@ const { refresh } = useProjectScopedLoader({
       const ready = await catalog.refreshPlugins(id, { silent: true })
       if (!ready || !scope() || !active || projectId.value !== id) return read
     }
-    await Promise.all([read, checkAvailability(id)])
+    const owners = captureOwners(id)
+    const changed = cold ? false : catalog.refreshPlugins(id, { silent: true })
+      .then(ready => ready && catalog.enabledPlugins.some(plugin => !owners(plugin.slug)))
+    const [, , newOwner] = await Promise.all([read, checkAvailability(id, owners), changed])
+    if (active && newOwner && loaded.value && !error.value && !availabilityError.value) await checkAvailability(id)
     if (!loaded.value) context.value = undefined
+    else await restoreDirectory()
   },
   onScopeExit() { active = false; inventory.reset() },
 })
@@ -272,6 +322,7 @@ const { refresh } = useProjectScopedLoader({
         :checking="checking"
         :availability-error="availabilityError"
         :read-at="readAt"
+        @open="open"
         @show-services="showServices"
         @retry="checkAvailability(projectId)"
       />

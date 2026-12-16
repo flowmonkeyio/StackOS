@@ -8,8 +8,32 @@ import {
   type SchemaLoadedWorkflowTemplate,
 } from '@/api'
 import TemplateRenderer from './TemplateRenderer.vue'
+import { workflow } from '@/views/plugin-domain/testSupport'
 
 describe('TemplateRenderer', () => {
+  it.each([
+    [{ tool: 'decision.record' }, ['decision.record']],
+    [{ tool_name: 'artifact.read' }, ['artifact.read']],
+    [{ tools: 'learning.create' }, ['learning.create']],
+    [{ tool: ['decision.record', 'learning.create'], tool_name: ['artifact.read', 'learning.create'], tools: ['decision.record', 'artifact.create'] },
+      ['decision.record', 'learning.create', 'artifact.read', 'artifact.create']],
+  ] as const)('counts explicit stage tools in declaration order and deduplicates within each entry %o', async (entry, names) => {
+    const template = workflow()
+    template.spec.metadata_json = { mcp_tool_grants: [
+      { step_id: 'prepare', ...entry }, { step_id: 'prepare', tool: 'decision.record' },
+    ] }
+    const wrapper = mount(TemplateRenderer, { props: { template }, global: { stubs: { teleport: true, RouterLink: true } } })
+    const section = wrapper.findAll('button').find(button => button.text().startsWith('Grants and actions'))!
+    const declared = [...names, 'decision.record']
+    expect(section.text()).toBe('Grants and actions' + declared.length)
+    await section.trigger('click')
+    expect(wrapper.get('[role="dialog"] article code').text()).toBe(declared.join(', '))
+    await wrapper.get('[role="dialog"] article button').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain(declared.join(', '))
+    expect(wrapper.get('[role="dialog"]').text()).not.toContain('tracker.')
+    wrapper.unmount()
+  })
+
   it('renders reusable workflow structure and not action payloads', async () => {
     const template: SchemaLoadedWorkflowTemplate = {
       summary: {

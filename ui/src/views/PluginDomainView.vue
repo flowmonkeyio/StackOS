@@ -12,12 +12,27 @@ import LibraryBrowser from './library/LibraryBrowser.vue'
 import type { LibraryQuery } from './library/viewModel'
 import DomainWorkflows from './plugin-domain/DomainWorkflows.vue'
 import { domainLocation } from './plugin-domain/viewModel'
+import { catalogVisit } from './plugins/viewModel'
 
 const route = useRoute()
 const router = useRouter()
 const { projectId } = useProjectRouteScope(route)
 const slug = computed(() => String(route.params.pluginSlug ?? ''))
+const history = router.options.history
+const visit = catalogVisit(history.state.catalogOrigin, projectId.value, slug.value)
+const origin = visit && visit.href === route.fullPath && history.location === visit.href &&
+  (history.state.back === visit.path || (history.state.back === undefined && route.meta.catalogOrigin === visit)) ? visit : undefined
+function back(event: MouseEvent, navigate: (event: MouseEvent) => unknown) {
+  if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (!origin || origin.href !== route.fullPath || history.location !== origin.href) {
+    navigate(event)
+    return
+  }
+  event.preventDefault()
+  router.back()
+}
 const catalog = useStackOsCatalogStore()
+const originCurrent = origin && catalog.capturePluginScope(projectId.value, origin.slug)
 const plugin = computed(() => catalog.pluginProjectId === projectId.value
   ? catalog.plugins.find(item => item.slug === slug.value) : undefined)
 const enabled = computed(() => plugin.value && isProjectPluginEnabled(plugin.value))
@@ -82,6 +97,9 @@ function enter(id: number) {
 const domainRoute = route.matched[route.matched.length - 1]
 const remove = router.afterEach((to, from, failure) => {
   if (failure) return
+  if (origin && originCurrent?.() && from.fullPath === origin.href && to.fullPath === origin.path && history.location === origin.path) {
+    to.meta.catalogReturn = origin
+  }
   if (!domainRoute || !to.matched.includes(domainRoute)) { generation++; return }
   const next = projectIdFromRoute(to) ?? Number.NaN
   if (next !== projectIdFromRoute(from) || to.params.pluginSlug !== from.params.pluginSlug) enter(next)
@@ -94,7 +112,8 @@ onBeforeUnmount(() => { generation++; remove() })
   <UiPageShell class="domain-page">
     <RouterLink
       v-slot="{ href, navigate }"
-      :to="`/projects/${projectId}/plugins`"
+      :to="origin && origin.href === route.fullPath ? origin.path : `/projects/${projectId}/plugins`"
+      replace
       custom
     >
       <UiButton
@@ -102,7 +121,7 @@ onBeforeUnmount(() => { generation++; remove() })
         size="sm"
         icon-left="chevron-left"
         :href="href"
-        @click="navigate"
+        @click="back($event, navigate)"
       >Back to Plugins</UiButton>
     </RouterLink>
     <ProjectPageHeader

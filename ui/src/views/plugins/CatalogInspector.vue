@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import ProviderMark from '@/components/domain/ProviderMark.vue'
 import { UiBadge, UiButton, UiCallout, UiDescriptionList, UiIcon, UiSidePanel } from '@/components/ui'
 import { formatAuthType } from '@/lib/stackos/providerPresentation'
@@ -16,9 +16,14 @@ const props = defineProps<{
   availabilityError: boolean
   readAt: Date | null
   connectionsHref: string
+  restoreScroll?: number
 }>()
-const emit = defineEmits<{ close: []; showServices: []; retry: [] }>()
+const emit = defineEmits<{ close: []; showServices: []; retry: []; open: [event: MouseEvent, href: string] }>()
 const panel = ref<InstanceType<typeof UiSidePanel>>()
+defineExpose({ scroll: () => panel.value?.body?.scrollTop ?? 0 })
+onMounted(() => {
+  if (props.restoreScroll != null && panel.value?.body) panel.value.body.scrollTop = props.restoreScroll
+})
 const plugin = computed(() => props.item.plugin)
 const status = computed(() => pluginEnablement(plugin.value))
 const href = computed(() => pluginHref(props.projectId, plugin.value))
@@ -247,6 +252,8 @@ async function returnToPlugin() {
         v-if="!service && href"
         variant="primary"
         :href="href"
+        :data-autofocus="restoreScroll != null ? '' : undefined"
+        @click="emit('open', $event, href)"
       >
         Open {{ plugin.slug === 'finance' ? 'Finance' : plugin.name }}
       </UiButton>

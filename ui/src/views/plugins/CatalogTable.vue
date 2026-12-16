@@ -7,7 +7,7 @@ import { formatAuthType } from '@/lib/stackos/providerPresentation'
 import { isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
 import CatalogInspector from './CatalogInspector.vue'
 import IntegrationAvailability from './IntegrationAvailability.vue'
-import { pluginEnablement, pluginHref, type PluginDirectoryItem, type ProviderDirectoryItem } from './viewModel'
+import { pluginEnablement, pluginHref, type PluginDirectoryItem, type ProviderDirectoryItem, type CatalogVisit } from './viewModel'
 
 const props = defineProps<{
   projectId: number
@@ -19,10 +19,16 @@ const props = defineProps<{
   availabilityError: boolean
   readAt: Date | null
 }>()
-const emit = defineEmits<{ showServices: [slug: string, trigger: string, scroll: number]; retry: [] }>()
+const emit = defineEmits<{
+  showServices: [slug: string, trigger: string, scroll: number]
+  retry: []
+  open: [event: MouseEvent, href: string]
+}>()
 const viewport = ref<HTMLElement>()
-const picked = ref<{ slug: string; trigger: string; key?: string }>()
-const plugin = computed(() => props.plugins.find(row => row.plugin.slug === picked.value?.slug))
+const inspector = ref<InstanceType<typeof CatalogInspector>>()
+const picked = ref<{ slug: string; id: number; enabled: boolean; trigger: string; key?: string; drawer?: number }>()
+const plugin = computed(() => props.plugins.find(row => row.plugin.slug === picked.value?.slug && row.plugin.id === picked.value.id
+  && isProjectPluginEnabled(row.plugin) === picked.value.enabled))
 const related = computed(() => props.providers.filter(row => row.plugin.slug === picked.value?.slug))
 const provider = computed(() => related.value.find(row => row.provider.key === picked.value?.key))
 const pluginRows = computed(() => props.plugins.map(item => ({
@@ -32,8 +38,11 @@ const pluginRows = computed(() => props.plugins.map(item => ({
   repair: item.integrations.some(entry => entry.state === 'repair_required'),
 })))
 
+function choose(item: PluginDirectoryItem['plugin'], trigger: string, key?: string) {
+  picked.value = { slug: item.slug, id: item.id, enabled: isProjectPluginEnabled(item), trigger, key }
+}
 function inspect(item: ProviderDirectoryItem) {
-  picked.value = { slug: item.plugin.slug, trigger: 'service', key: item.provider.key }
+  choose(item.plugin, 'service', item.provider.key)
 }
 function showServices(slug: string) {
   const trigger = picked.value?.trigger ?? 'services'
@@ -43,15 +52,31 @@ function showServices(slug: string) {
 function resetScroll() {
   if (viewport.value) viewport.value.scrollTop = 0
 }
-function restore(context: { slug: string; scroll: number; trigger: string }) {
+function opener(slug: string, trigger: string) {
+  return [...viewport.value?.querySelectorAll<HTMLElement>('[data-trigger]') ?? []]
+    .find(node => node.dataset.slug === slug && node.dataset.trigger === trigger)
+}
+function capture(slug: string) {
+  if (!viewport.value || props.services) return
+  const trigger = picked.value?.slug === slug ? picked.value.trigger : 'open'
+  const target = opener(slug, trigger)
+  if (!target) return
+  return { trigger, scroll: viewport.value.scrollTop, top: target.getBoundingClientRect().top, drawer: inspector.value?.scroll() }
+}
+function restore(context: Pick<CatalogVisit, 'slug' | 'scroll' | 'trigger'> | CatalogVisit) {
   const list = viewport.value
   if (!list) return
   list.scrollTop = context.scroll
-  const target = [...list.querySelectorAll<HTMLButtonElement>('[data-trigger]')]
-    .find(node => node.dataset.slug === context.slug && node.dataset.trigger === context.trigger)
+  const target = opener(context.slug, context.trigger)
   ;(target ?? list).focus({ preventScroll: true })
+  if (!target || !('pluginId' in context)) return
+  const delta = target.getBoundingClientRect().top - context.top
+  if (delta) window.scrollBy({ top: delta, behavior: 'instant' })
+  if (context.trigger !== 'open') {
+    picked.value = { slug: context.slug, id: context.pluginId, enabled: true, trigger: context.trigger, drawer: context.drawer }
+  }
 }
-defineExpose({ restore, resetScroll })
+defineExpose({ capture, restore, resetScroll })
 </script>
 
 <template>
@@ -93,7 +118,7 @@ defineExpose({ restore, resetScroll })
               class="identity focus-ring"
               data-trigger="identity"
               :data-slug="item.slug"
-              @click="picked = { slug: item.slug, trigger: 'identity' }"
+              @click="choose(item, 'identity')"
             >
               <span class="plugin-icon"><UiIcon
                 :name="pluginSectionIcon(item.slug)"
@@ -163,6 +188,9 @@ defineExpose({ restore, resetScroll })
                 size="sm"
                 icon-right="arrow-up-right"
                 :href="href"
+                data-trigger="open"
+                :data-slug="item.slug"
+                @click="emit('open', $event, href)"
               >
                 {{ item.slug === 'finance' ? 'Open Finance' : 'Open' }}
                 <span
@@ -176,7 +204,7 @@ defineExpose({ restore, resetScroll })
                 :aria-label="'Details for ' + item.name"
                 data-trigger="details"
                 :data-slug="item.slug"
-                @click="picked = { slug: item.slug, trigger: 'details' }"
+                @click="choose(item, 'details')"
               />
             </div>
           </td>
@@ -254,6 +282,8 @@ defineExpose({ restore, resetScroll })
   </div>
   <CatalogInspector
     v-if="picked && plugin && (!picked.key || provider)"
+    ref="inspector"
+    :restore-scroll="picked.drawer"
     :item="plugin"
     :provider="provider"
     :providers="related"
@@ -262,6 +292,8 @@ defineExpose({ restore, resetScroll })
     :checking="checking"
     :availability-error="availabilityError"
     :read-at="readAt"
+    @vue:before-unmount="picked = undefined"
+    @open="(event, href) => emit('open', event, href)"
     @close="picked = undefined"
     @show-services="showServices(plugin.plugin.slug)"
     @retry="emit('retry')"
