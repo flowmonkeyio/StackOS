@@ -1,3 +1,4 @@
+import * as finance from '@/lib/finance'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -94,6 +95,12 @@ function projection(args: Record<string, unknown>, vendor = 'Synthetic vendor') 
     comparison: null,
   }
 }
+async function openReview(wrapper: Awaited<ReturnType<typeof mounted>>['wrapper']) {
+  if (!wrapper.find('[aria-label="Agent finance analysis"]').exists()) {
+    await wrapper.get('[data-test="review-finance"]').trigger('click')
+    await flushPromises()
+  }
+}
 async function mounted(query = '') {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -146,7 +153,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.resetAllMocks()
   vi.unstubAllGlobals()
-  vi.useRealTimers()
+  vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
 describe('Finance management', () => {
@@ -193,7 +200,7 @@ describe('Finance management', () => {
     const filters = wrapper.getComponent({ name: 'FinanceFilters' })
     filters.vm.$emit('apply', { ...filters.props('query'), start: '2026-11-01', end: '2026-11-30' })
     await flushPromises()
-    expect(wrapper.get('main[aria-label="Finance selected view"]').attributes('aria-busy')).toBe(
+    expect(wrapper.get('section[aria-label="Finance selected view"]').attributes('aria-busy')).toBe(
       'true',
     )
     expect(wrapper.get('[data-test="finance-pending"]').classes()).toContain('min-h-[440px]')
@@ -209,9 +216,11 @@ describe('Finance management', () => {
   })
   it('keeps source internals out of ordinary views and offers review setup only on Overview', async () => {
     const { wrapper } = await mounted()
-    const review = wrapper.get('details[aria-label="Agent finance analysis"]')
-    expect(review.attributes('open')).toBeUndefined()
-    expect(review.get('summary').text()).toContain('Review finances')
+    expect(wrapper.find('[aria-label="Agent finance analysis"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="review-finance"]').text()).toBe('Review finances')
+    await openReview(wrapper)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Review finances')
+    await wrapper.get('[aria-label="Close panel"]').trigger('click')
     for (const label of ['Overview', 'Expenses & income', 'Reports']) {
       await wrapper
         .findAll('button')
@@ -602,9 +611,10 @@ describe('Finance management', () => {
       return basics(name, args)
     })
     const { wrapper } = await mounted('?analysis=703')
+    await openReview(wrapper)
     await wrapper.get('[data-test="inspect-finance-request"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="dialog"]').text()).toContain('Older Finance request')
+    expect(wrapper.findAll('[role="dialog"]').at(-1)!.text()).toContain('Older Finance request')
     expect(callOperation).toHaveBeenCalledWith('agentRequest.get', {
       project_id: 1,
       request_id: 703,
@@ -637,9 +647,10 @@ describe('Finance management', () => {
         return basics(name, args)
       })
       const { wrapper, router } = await mounted('?analysis=702')
+      await openReview(wrapper)
       await wrapper.get('[data-test="inspect-finance-request"]').trigger('click')
       await flushPromises()
-      const dialog = wrapper.get('[role="dialog"]')
+      const dialog = wrapper.findAll('[role="dialog"]').at(-1)!
       expect(dialog.text()).toContain('Original Finance review')
       expect(dialog.text()).toContain(status)
       expect(dialog.text()).toContain('No linked run')
@@ -654,8 +665,11 @@ describe('Finance management', () => {
     },
   )
   it('loads the complete calendar year, applies shortcuts once and restores the default on project remount', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date('2026-10-14T12:00:00Z'))
+    // Freeze the business date only. The dialog's capture and form submit use a live event clock.
+    const original = finance.timeframe
+    vi.spyOn(finance, 'timeframe').mockImplementation((preset) =>
+      original(preset, new Date('2026-10-14T12:00:00Z')),
+    )
     const { wrapper, router } = await mounted()
     expect(wrapper.find('[aria-label="Reporting setup"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Reporting setup needed')
@@ -780,6 +794,7 @@ describe('Finance management', () => {
         return basics(name, args)
       })
       const { wrapper } = await mounted('?analysis=7')
+      await openReview(wrapper)
       const overview = wrapper.get('section[aria-label="AI categories and concerns"]').text()
       expect(overview).toContain('Check the original purpose')
       expect(overview).toContain('Attention: watch')
@@ -835,10 +850,11 @@ describe('Finance management', () => {
         : basics(name, args),
     )
     const { wrapper } = await mounted()
+    await openReview(wrapper)
     expect(wrapper.find('section[aria-label="AI categories and concerns"]').exists()).toBe(false)
     await wrapper
       .findAll('[aria-label="Agent finance analysis"] button')
-      .find((button) => button.text() === 'Request category and concern review')!
+      .find((button) => button.text() === 'Request review')!
       .trigger('click')
     await flushPromises()
     const requests = vi
@@ -1191,6 +1207,15 @@ describe('Finance management', () => {
       'project breakdown',
       'Finance trend',
     ]) {
+      wrapper
+        .findAllComponents({ name: 'UiSelect' })
+        .find(
+          (field) =>
+            field.attributes('aria-label') === 'Group contributions by' ||
+            field.props('options').some((option: { value: string }) => option.value === 'date'),
+        )!
+        .vm.$emit('update:modelValue', label === 'Finance trend' ? 'date' : label.split(' ')[0])
+      await flushPromises()
       const table = wrapper.get(`table[aria-label="${label}"]`)
       expect(table.findAll('th').map((header) => header.text())).toContain('Spend contribution')
       expect(table.findAll('th').map((header) => header.text())).toContain('Revenue contribution')
@@ -1456,9 +1481,10 @@ describe('Finance management', () => {
       return response
     })
     const { wrapper, router } = await mounted()
+    await openReview(wrapper)
     await wrapper
       .findAll('button')
-      .find((b) => b.text() === 'Request category and concern review')!
+      .find((b) => b.text() === 'Request review')!
       .trigger('click')
     await flushPromises()
     await wrapper.get('[data-test="refresh-finance"]').trigger('click')
@@ -1470,7 +1496,7 @@ describe('Finance management', () => {
     )
     await wrapper
       .findAll('button')
-      .find((b) => b.text() === 'Request new category and concern review')!
+      .find((b) => b.text() === 'Request new review')!
       .trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.query.analysis).toBe('2')
@@ -1508,14 +1534,11 @@ describe('Finance management', () => {
       return { data: { agent_request: queue.get(key) } }
     })
     const { wrapper } = await mounted()
+    await openReview(wrapper)
     const submit = () =>
       wrapper
         .findAll('button')
-        .find((b) =>
-          /^(Request (new )?category and concern review|Retry original analysis request)$/.test(
-            b.text(),
-          ),
-        )!
+        .find((b) => /^(Request (new )?review|Retry original analysis request)$/.test(b.text()))!
         .trigger('click')
     await submit()
     await flushPromises()
@@ -1556,14 +1579,11 @@ describe('Finance management', () => {
         }
       })
       const { wrapper } = await mounted()
+      await openReview(wrapper)
       const submit = () =>
         wrapper
           .findAll('button')
-          .find((b) =>
-            /^(Request (new )?category and concern review|Retry original analysis request)$/.test(
-              b.text(),
-            ),
-          )!
+          .find((b) => /^(Request (new )?review|Retry original analysis request)$/.test(b.text()))!
           .trigger('click')
       await submit()
       await flushPromises()
@@ -1571,6 +1591,7 @@ describe('Finance management', () => {
         const filters = wrapper.getComponent({ name: 'FinanceFilters' })
         filters.vm.$emit('apply', { ...filters.props('query'), q: 'private-current-search' })
         await flushPromises()
+        await openReview(wrapper)
         await wrapper
           .findAll('[role="combobox"]')
           .find((c) => c.text().includes('Categories and concerns'))!
@@ -1588,10 +1609,10 @@ describe('Finance management', () => {
       await flushPromises()
       expect(attempts).toHaveLength(2)
       expect(attempts[1]).toEqual(attempts[0])
+      await openReview(wrapper)
       expect(wrapper.text()).toContain('Request 7 ·')
       expect(wrapper.text()).not.toContain('Review complete')
-      if (change === 'source')
-        expect(wrapper.text()).toContain('Previous review · data changed')
+      if (change === 'source') expect(wrapper.text()).toContain('Previous review · data changed')
       wrapper.unmount()
     },
   )
@@ -1622,14 +1643,11 @@ describe('Finance management', () => {
         }
       })
       const { wrapper, router } = await mounted()
+      await openReview(wrapper)
       const submit = () =>
         wrapper
           .findAll('button')
-          .find((b) =>
-            /^(Request (new )?category and concern review|Retry original analysis request)$/.test(
-              b.text(),
-            ),
-          )!
+          .find((b) => /^(Request (new )?review|Retry original analysis request)$/.test(b.text()))!
           .trigger('click')
       await submit()
       await flushPromises()
@@ -1647,6 +1665,7 @@ describe('Finance management', () => {
       await flushPromises()
       expect(attempts).toHaveLength(2)
       expect(attempts[1]).toEqual(attempts[0])
+      await openReview(wrapper)
       expect(wrapper.text()).toContain('Request 7 ·')
       wrapper.unmount()
     },
@@ -1669,10 +1688,11 @@ describe('Finance management', () => {
       }
     })
     const { wrapper, router } = await mounted()
+    await openReview(wrapper)
     const submit = () =>
       wrapper
         .findAll('button')
-        .find((button) => button.text() === 'Request category and concern review')!
+        .find((button) => button.text() === 'Request review')!
         .trigger('click')
     await submit()
     await flushPromises()
@@ -1680,6 +1700,7 @@ describe('Finance management', () => {
     await router.push('/projects/2/finance')
     await flushPromises()
     expect(wrapper.text()).not.toContain('Analysis request submission is unverified')
+    await openReview(wrapper)
     await submit()
     await flushPromises()
     expect(attempts[1]).toMatchObject({
@@ -1689,6 +1710,7 @@ describe('Finance management', () => {
     expect(attempts[1]!.message_key).not.toBe(attempts[0]!.message_key)
     await router.push('/projects/1/finance')
     await flushPromises()
+    await openReview(wrapper)
     expect(wrapper.text()).toContain('Analysis request submission is unverified')
     await wrapper
       .findAll('button')
@@ -1730,9 +1752,10 @@ describe('Finance management', () => {
         return basics(name, args)
       })
       const { wrapper } = await mounted()
+      await openReview(wrapper)
       await wrapper
         .findAll('button')
-        .find((b) => b.text() === 'Request category and concern review')!
+        .find((b) => b.text() === 'Request review')!
         .trigger('click')
       await flushPromises()
       await wrapper.get('[data-test="refresh-finance"]').trigger('click')
@@ -1779,18 +1802,17 @@ describe('Finance management', () => {
       return basics(name, args)
     })
     const { wrapper } = await mounted()
+    await openReview(wrapper)
     await wrapper
       .findAll('button')
-      .find((b) => b.text() === 'Request category and concern review')!
+      .find((b) => b.text() === 'Request review')!
       .trigger('click')
     await flushPromises()
     generation = 2
     await wrapper.get('[data-test="refresh-finance"]').trigger('click')
     await flushPromises()
-    for (const label of [
-      'Request category and concern review',
-      'Retry original analysis request',
-    ]) {
+    await openReview(wrapper)
+    for (const label of ['Request review', 'Retry original analysis request']) {
       const button = wrapper.findAll('button').find((b) => b.text() === label)!
       expect(button.attributes('disabled')).toBeDefined()
       await button.trigger('click')
@@ -1839,9 +1861,10 @@ describe('Finance management', () => {
         return response
       })
       const { wrapper } = await mounted()
+      await openReview(wrapper)
       await wrapper
         .findAll('button')
-        .find((b) => b.text() === 'Request category and concern review')!
+        .find((b) => b.text() === 'Request review')!
         .trigger('click')
       await flushPromises()
       currentSnapshot = { ...snapshot, revision: 2, sha256: 'b'.repeat(64) }
@@ -1869,7 +1892,7 @@ describe('Finance management', () => {
       expect(
         wrapper
           .findAll('button')
-          .find((b) => b.text() === 'Request new category and concern review')!
+          .find((b) => b.text() === 'Request new review')!
           .attributes('disabled'),
       ).toBeUndefined()
       wrapper.unmount()
@@ -1920,6 +1943,7 @@ describe('Finance management', () => {
         return basics(name, args)
       })
       const { wrapper } = await mounted('?analysis=7')
+      await openReview(wrapper)
       await wrapper
         .findAll('button')
         .find((b) => b.text() === 'Overview')!
@@ -1934,8 +1958,7 @@ describe('Finance management', () => {
         `Request 7 · ${state === 'current' ? 'resolved' : 'run-created'}`,
       )
       expect(wrapper.text()).not.toContain('Request 7 · new')
-      if (state !== 'run-started')
-        expect(wrapper.text()).not.toContain('Review in progress')
+      if (state !== 'run-started') expect(wrapper.text()).not.toContain('Review in progress')
       expect(wrapper.text()).toContain('2026-09-01')
       expect(wrapper.text()).toContain('2026-09-30')
       const calls = vi.mocked(callOperation).mock.calls
@@ -1982,10 +2005,13 @@ describe('Finance management', () => {
         .trigger('click')
       const label = {
         markdown: 'View report',
-        csv: 'Export CSV',
-        json: 'Export JSON',
+        csv: 'Prepare CSV',
+        json: 'Prepare JSON',
       }[format]!
-      if (format !== 'markdown') await wrapper.get('[data-test="export-finance"]').trigger('click')
+      if (format !== 'markdown') {
+        await wrapper.get('[data-test="export-finance"]').trigger('click')
+        await wrapper.get(`input[type="radio"][value="${format}"]`).setValue()
+      }
       await wrapper
         .findAll('button')
         .find((b) => b.text() === label)!
@@ -2067,9 +2093,10 @@ describe('Finance management', () => {
         .mock.calls.filter((c) => c[0] === 'finance.query')
         .at(-1)![1]
       const before = vi.mocked(callOperation).mock.calls.length
+      await openReview(wrapper)
       await wrapper
         .findAll('button')
-        .find((b) => b.text() === 'Request category and concern review')!
+        .find((b) => b.text() === 'Request review')!
         .trigger('click')
       await flushPromises()
       expect(vi.mocked(callOperation).mock.calls.slice(before)).toHaveLength(0)
@@ -2086,9 +2113,10 @@ describe('Finance management', () => {
       delete remaining.project_id
       delete remaining.response_mode
       expect(cleared).toMatchObject(remaining)
+      await openReview(wrapper)
       await wrapper
         .findAll('button')
-        .find((b) => b.text() === 'Request category and concern review')!
+        .find((b) => b.text() === 'Request review')!
         .trigger('click')
       await flushPromises()
       expect(queued).toEqual(remaining)
@@ -2124,13 +2152,14 @@ describe('Finance management', () => {
       throw new Error(`Unexpected operation ${name}`)
     })
     const { wrapper } = await mounted()
+    await openReview(wrapper)
     await wrapper
       .findAll('button')
       .find((button) => button.text() === 'Overview')!
       .trigger('click')
     await wrapper
       .findAll('button')
-      .find((button) => button.text() === 'Request category and concern review')!
+      .find((button) => button.text() === 'Request review')!
       .trigger('click')
     await flushPromises()
     expect(Object.keys(metadata).sort()).toEqual(
@@ -2298,6 +2327,280 @@ describe('Finance management', () => {
     await flushPromises()
     expect(statuses).toBe(1)
     expect(wrapper.text()).toContain('USD 5,000.00')
+    wrapper.unmount()
+  })
+})
+
+describe('Finance access and loading in the console', () => {
+  it.each([
+    'source_required',
+    'unknown_source',
+    'invalid_candidate',
+    'stale_snapshot',
+    'access_denied',
+  ])('handles %s at the actual preview boundary', async (code) => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const { wrapper } = await mounted()
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.record.preview')
+        throw new ApiError(
+          'Preview failed',
+          code === 'access_denied' ? 403 : code === 'stale_snapshot' ? 409 : 422,
+          { detail: 'Check supplied facts', data: { finance_code: code } },
+        )
+      return original(name, args)
+    })
+    await wrapper.get('[role="tablist"]').findAll('button')[1]!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'New expense or income')!
+      .trigger('click')
+    await wrapper.get('[data-test="date"]').setValue('2026-01-08')
+    await wrapper.get('[data-test="amount"]').setValue('450.00')
+    await wrapper.get('[data-test="reason"]').setValue('Keep this source note')
+    await wrapper.get('[data-test="preview-edit"]').trigger('click')
+    await flushPromises()
+    if (code === 'access_denied') {
+      expect(wrapper.find('[data-test="reason"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Synthetic vendor')
+    } else {
+      expect(wrapper.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+        'Keep this source note',
+      )
+      expect(wrapper.text()).toContain('Synthetic vendor')
+      if (code === 'stale_snapshot') {
+        expect(wrapper.get('[data-test="preview-edit"]').attributes('disabled')).toBeDefined()
+        await wrapper
+          .findAll('button')
+          .find((b) => b.text() === 'Refresh current source')!
+          .trigger('click')
+        expect(wrapper.text()).toContain('Discard unsaved changes?')
+        await wrapper
+          .findAll('button')
+          .find((b) => b.text() === 'Keep editing')!
+          .trigger('click')
+        expect(wrapper.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+          'Keep this source note',
+        )
+      } else {
+        expect(wrapper.get('[role="dialog"] [role="alert"]').text()).toMatch(/source|note|details/i)
+        expect(wrapper.get('[data-test="preview-edit"]').attributes('disabled')).toBeUndefined()
+      }
+    }
+    expect(
+      vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'finance.record.commit'),
+    ).toHaveLength(0)
+    wrapper.unmount()
+  })
+  it('re-reads scoped review history after filtering and isolates a missing contextual request', async () => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const request = {
+      id: 81,
+      project_id: 1,
+      status: 'new',
+      metadata_json: {
+        metadata_json: {
+          workspace_ref: access.workspace_ref,
+          query: { start: '2026-01-01', end: '2026-12-31' },
+        },
+      },
+    }
+    let missing = true
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'agentRequest.list') return { items: missing ? [] : [request] }
+      if (name === 'agentRequest.get') {
+        if (missing) throw new ApiError('Request unavailable', 404, 'Not found')
+        return request
+      }
+      if (name === 'finance.report.render') return { state: 'awaiting_agent', request_id: 81 }
+      return original(name, args)
+    })
+    const { wrapper } = await mounted('?analysis=81')
+    expect(wrapper.text()).toContain('USD 90,071,992,547,409.93')
+    await openReview(wrapper)
+    missing = false
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Refresh Finance requests')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Awaiting review')
+    await wrapper.get('[aria-label="Close panel"]').trigger('click')
+    const filters = wrapper.getComponent({ name: 'FinanceFilters' })
+    filters.vm.$emit('apply', { ...filters.props('query'), q: 'Vendor' })
+    await flushPromises()
+    await openReview(wrapper)
+    expect(wrapper.text()).toContain('Previous analysis requests')
+    expect(wrapper.text()).toContain('Request 81')
+    missing = true
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Refresh analysis status')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Awaiting review')
+    expect(wrapper.text()).toContain('Refresh Finance requests')
+    expect(wrapper.text()).toContain('USD 90,071,992,547,409.93')
+    wrapper.unmount()
+  })
+
+  it.each(['still present', 'superseded', 'retired'])(
+    'returns focus after a verified edit if the inspected record is %s',
+    async (state) => {
+      const original = vi.mocked(callOperation).getMockImplementation()!
+      const { wrapper } = await mounted()
+      await wrapper.get('[role="tablist"]').findAll('button')[1]!.trigger('click')
+      const row = wrapper.get<HTMLTableRowElement>('table[aria-label="Finance records"] tbody tr')
+      const frame = wrapper.get<HTMLElement>('section[aria-label="Finance selected view"]')
+      Object.defineProperty(frame.element, 'offsetHeight', { value: 920 })
+      const tableFrame = row.element.closest('table')!.parentElement!
+      tableFrame.scrollTop = 205
+      tableFrame.scrollLeft = 32
+      row.element.focus()
+      await row.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      const panel = wrapper.getComponent({ name: 'FinanceRecordPanel' })
+      expect(panel.props('recordRef')).toBe('receipt:one')
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
+        if (name === 'finance.query') {
+          const result = projection(args)
+          if (state !== 'still present') result.rows[0]!.record_ref = 'receipt:replacement'
+          return { data: result }
+        }
+        return original(name, args)
+      })
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      panel.vm.$emit('saved', {
+        changed_refs: [
+          'correction:one',
+          state === 'superseded' ? 'receipt:replacement' : 'receipt:outside',
+          'decision:one',
+        ],
+        reread_result: 'verified',
+      })
+      await wrapper.vm.$nextTick()
+      expect(frame.element.style.minHeight).toBe('920px')
+      expect(wrapper.text()).not.toContain('Synthetic vendor')
+      await flushPromises()
+      expect(frame.element.style.minHeight).toBe('')
+      const currentTable = wrapper.get('table[aria-label="Finance records"]').element.parentElement!
+      expect(currentTable.scrollTop).toBe(205)
+      expect(currentTable.scrollLeft).toBe(32)
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
+      expect(document.activeElement).toBe(
+        wrapper.get(
+          state === 'retired' ? '.ledger h2' : 'table[aria-label="Finance records"] tbody tr',
+        ).element,
+      )
+      wrapper.unmount()
+    },
+  )
+
+  it('keeps known amounts readable but disables writes after a same-query failure until local retry', async () => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const { wrapper } = await mounted()
+    await wrapper.get('[role="tablist"]').findAll('button')[1]!.trigger('click')
+    const oldRow = wrapper.get('table[aria-label="Finance records"] tbody tr').element
+    let fail = true
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.query' && fail) throw new Error('Offline')
+      return original(name, args)
+    })
+    await wrapper.get('[data-test="refresh-finance"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('table[aria-label="Finance records"] tbody tr').element).toBe(oldRow)
+    expect(wrapper.text()).toContain('Showing the last loaded selection')
+    const create = () =>
+      wrapper.findAll('button').find((b) => b.text() === 'New expense or income')!
+    expect(create().attributes('disabled')).toBeDefined()
+    await wrapper.get('table[aria-label="Finance records"] tbody tr').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    fail = false
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(create().attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Showing the last loaded selection')
+    wrapper.unmount()
+  })
+
+  it('retires displayed private reports when export is revoked without changing storage', async () => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const revoke = vi.fn()
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static override createObjectURL = vi.fn(() => 'blob:private-report')
+        static override revokeObjectURL = revoke
+      },
+    )
+    let restrict = false
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.status' && restrict)
+        return { data: { project_id: 1, access: [{ ...access, modes: ['read'] }] } }
+      if (name === 'finance.report.render')
+        return {
+          state: 'current',
+          snapshot,
+          content_type: 'text/markdown',
+          content_base64: btoa('Private summary'),
+        }
+      return original(name, args)
+    })
+    const { wrapper } = await mounted()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Reports')!
+      .trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'View report')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Private summary')
+    restrict = true
+    await wrapper.get('[data-test="refresh-finance"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Private summary')
+    expect(wrapper.find('a[download]').exists()).toBe(false)
+    expect(revoke).toHaveBeenCalledWith('blob:private-report')
+    expect(wrapper.text()).toContain('Report access required')
+    wrapper.unmount()
+  })
+
+  it('removes findings immediately on request selection and rejects a mismatched queue read', async () => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const items = [12, 13].map((id) => ({
+      id,
+      project_id: 1,
+      status: 'resolved',
+      metadata_json: { metadata_json: { workspace_ref: access.workspace_ref, query: {} } },
+    }))
+    let respond!: (value: unknown) => void
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'agentRequest.list') return { items }
+      if (name === 'agentRequest.get')
+        return args.request_id === 12
+          ? items[0]
+          : new Promise((resolve) => {
+              respond = resolve
+            })
+      if (name === 'finance.report.render')
+        return { state: 'current', request_id: 12, report: 'Findings for twelve' }
+      return original(name, args)
+    })
+    const { wrapper } = await mounted('?analysis=12')
+    const review = wrapper.getComponent({ name: 'FinanceAnalysisReview' })
+    expect(review.props('analysis')).toMatchObject({ report: 'Findings for twelve' })
+    review.vm.$emit('selectRequest', '13')
+    await flushPromises()
+    expect(review.props('analysis')).toBeNull()
+    expect(review.props('analysisLoading')).toBe(true)
+    respond({ ...items[1], project_id: 2 })
+    await flushPromises()
+    expect(review.props('analysis')).toBeNull()
+    expect(
+      vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'finance.report.render'),
+    ).toHaveLength(1)
     wrapper.unmount()
   })
 })
