@@ -132,6 +132,7 @@ for (const relativePath of [
   "assets/stackos-icon.icns",
   "assets/stackos-icon.png",
   "src/main.js",
+  "src/launch.css",
   "src/preload.js",
   "src/service.js",
   "src/updates.js",
@@ -167,6 +168,7 @@ mustContain("src/main.js", "sandbox: true");
 mustContain("src/main.js", "nativeTheme.shouldUseDarkColors");
 mustContain("src/main.js", "prefers-color-scheme: dark");
 mustContain("src/main.js", "prefers-reduced-motion: reduce");
+mustContain("src/launch.css", "prefers-reduced-motion: no-preference");
 mustContain("src/main.js", '<html lang="en">');
 mustContain("src/main.js", 'data-loading-track role="progressbar"');
 mustContain("src/main.js", 'data-loading-phase aria-live="polite"');

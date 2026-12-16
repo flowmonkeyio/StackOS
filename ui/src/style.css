@@ -3,6 +3,7 @@
 
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
+@import '../../desktop/src/launch.css';
 
 @import 'tailwindcss' source(none);
 @config '../tailwind.config.js';

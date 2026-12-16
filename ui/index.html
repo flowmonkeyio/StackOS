@@ -49,14 +49,17 @@
   </head>
   <body class="bg-bg-app text-fg-default antialiased">
     <div id="app">
-      <main class="console-launch">
-        <div class="console-launch__panel">
+      <main class="console-launch launch-screen">
+        <div class="console-launch__panel launch-content">
           <img src="/favicon.png" width="45" height="45" alt="" />
-          <h1>Starting StackOS</h1>
-          <div class="console-launch__progress" aria-hidden="true"></div>
-          <div role="status" aria-labelledby="startup-phase">
+          <div class="launch-mark" aria-hidden="true">
+            <i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i>
+          </div>
+          <h1>StackOS</h1>
+          <div class="launch-phase" role="status" aria-labelledby="startup-phase">
             <p id="startup-phase">Connecting to the local service…</p>
           </div>
+          <div class="console-launch__progress launch-track" aria-hidden="true"></div>
           <template>
             <p role="alert">Check that the local service is running, then try again.</p>
             <button type="button" class="focus-ring min-h-10 justify-self-start rounded-full px-5 font-medium [background:var(--active-ink)] text-[color:var(--on-button)] hover:[background:var(--color-accent-primary-hover)]">Retry</button>

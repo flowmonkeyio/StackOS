@@ -1,0 +1,192 @@
+/* Self-contained for Electron's first document and the console's HTML entry.
+   Removing the track on a failed entry restores the standard recovery panel. */
+.launch-mark { display: none; }
+
+.launch-screen:has(.launch-track) {
+  --launch-light: light-dark(#ff9c5226, #ff69221f);
+  --launch-ink: light-dark(#242421, #f8f7f2);
+  --launch-line: light-dark(#8b65534a, #f6cdb342);
+  display: grid;
+  grid-template-columns: minmax(0, 540px);
+  place-content: center;
+  min-height: 100dvh;
+  padding: 24px 18px;
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  background:
+    radial-gradient(ellipse 51% 50% at 46% 53%, var(--launch-light), transparent 88%),
+    radial-gradient(ellipse at 50% 35%, light-dark(white, #262622), transparent 80%),
+    var(--bg);
+}
+
+/* A family of contour lines rises toward the sides, clear of the wordmark. */
+.launch-screen:has(.launch-track)::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 68%;
+  z-index: -1;
+  background: radial-gradient(ellipse 53% 58% at 50% 52%, transparent 40%, var(--launch-line) 95%);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 600' preserveAspectRatio='none'%3E%3Cg fill='none' stroke='black' stroke-width='.9'%3E%3Cg id='a'%3E%3Cpath d='M-10 73C250 75 310 434 688 412S1180 59 1450 20M-10 93C247 89 319 450 688 424S1182 72 1450 39M-10 113C244 103 328 466 688 436S1184 85 1450 58M-10 133C241 117 337 482 688 448S1186 98 1450 77'/%3E%3C/g%3E%3Cuse href='%23a' transform='translate(0 80) scale(1 .93)'/%3E%3Cuse href='%23a' transform='translate(0 154) scale(1 .86)'/%3E%3Cuse href='%23a' transform='translate(0 222) scale(1 .79)'/%3E%3Cuse href='%23a' transform='translate(0 284) scale(1 .72)'/%3E%3Cuse href='%23a' transform='translate(0 341) scale(1 .65)'/%3E%3Cuse href='%23a' transform='translate(0 393) scale(1 .58)'/%3E%3Cuse href='%23a' opacity='.85' transform='translate(0 440) scale(1 .51)'/%3E%3Cuse href='%23a' opacity='.68' transform='translate(0 481) scale(1 .44)'/%3E%3Cuse href='%23a' opacity='.56' transform='translate(0 517) scale(1 .37)'/%3E%3Cuse href='%23a' opacity='.4' transform='translate(0 547) scale(1 .3)'/%3E%3Cuse href='%23a' opacity='.26' transform='translate(0 572) scale(1 .23)'/%3E%3C/g%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+@media (max-width: 680px), (max-height: 480px) {
+  .launch-screen:has(.launch-track)::before {
+    background: radial-gradient(ellipse 340px 320px at 50% 52%, transparent 40%, var(--launch-line) 95%);
+  }
+}
+
+.launch-screen:has(.launch-track) .launch-content {
+  display: grid;
+  justify-items: center;
+  padding: 0;
+  gap: 0;
+  text-align: center;
+  background: none;
+  color: var(--launch-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.launch-screen:has(.launch-track) img { display: none; }
+
+/* The five silhouettes follow the proportions of stackos-splash.png. */
+.launch-screen:has(.launch-track) .launch-mark {
+  display: block;
+  position: relative;
+  font-size: clamp(94px, min(43vw, 23dvh), 198px);
+  width: 1em;
+  height: 1.175em;
+  margin-bottom: .22em;
+}
+
+.launch-mark::before {
+  content: '';
+  position: absolute;
+  inset: 95% 8% -8%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, light-dark(#24170d55, #000c), transparent 70%);
+  filter: blur(.024em);
+}
+
+.launch-stone {
+  position: absolute;
+  border-radius: 48% 52% 54% 46% / 58% 54% 46% 42%;
+  background:
+    radial-gradient(ellipse at 31% -20%, #ffffffc9, transparent 60%),
+    linear-gradient(158deg, #d4d6d9, #94979e 42%, #52565d 76%, #34363b);
+  box-shadow:
+    inset 0 .009em .006em #fffd,
+    inset .008em 0 .02em #fffa,
+    inset -.018em -.028em .04em #16151980,
+    0 .018em .026em #110d0d4d,
+    0 .045em .075em #170b0b26;
+}
+
+.launch-stone::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: .75;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='7' fill='none' stroke-width='.55'%3E%3Cpath stroke='white' stroke-opacity='.24' d='M1 .5h43M48 2h22M27 3.5h16M5 6h58'/%3E%3Cpath stroke='black' stroke-opacity='.16' d='M4 2h23M32 1.4h27M13 4.4h51M52 6.6h14'/%3E%3C/svg%3E");
+}
+
+.launch-stone:nth-child(1) {
+  inset: 0 35% 84% 31%;
+  --delay: 160ms;
+}
+
+.launch-stone:nth-child(2) {
+  inset: 17.4% 13% 68.5% 15%;
+  border-radius: 46% 54% 47% 53% / 55% 44% 56% 45%;
+  --delay: 120ms;
+}
+
+.launch-stone:nth-child(3) {
+  inset: 33.3% 29% 48% 30%;
+  background:
+    radial-gradient(ellipse at 80% 113%, #ff9957b0, transparent 48%),
+    linear-gradient(165deg, #dbdfe4, #777c83 44%, #36373e 83%);
+  --delay: 80ms;
+}
+
+.launch-stone:nth-child(4) {
+  inset: 55.3% -2% 21.4% 0;
+  rotate: -17deg;
+  border-radius: 55% 45% 46% 54% / 59% 42% 58% 41%;
+  background:
+    radial-gradient(ellipse at 28% 0, #ffd896, transparent 52%),
+    linear-gradient(160deg, #ffa054, #ff7028 45%, #eb430b 78%, #b62704);
+  box-shadow:
+    inset 0 .009em .006em #fff2d2,
+    inset .01em 0 .022em #ffbc78,
+    inset -.016em -.024em .036em #9021008c,
+    0 .02em .03em #5f180744,
+    0 .055em .11em #ff620338;
+  --delay: 40ms;
+}
+
+.launch-stone:nth-child(5) {
+  inset: 84% 24% 1% 23%;
+  border-radius: 53% 47% 48% 52% / 59% 62% 38% 41%;
+  background: linear-gradient(164deg, #ffbe87 -12%, #979496 34%, #4a4b50 66%, #202126);
+  --delay: 0ms;
+}
+
+.launch-screen:has(.launch-track) h1 {
+  font: 650 clamp(34px, 5.6dvh, 48px)/1.1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: -.04em;
+}
+
+.launch-phase {
+  margin-top: 12px;
+  min-height: 22px;
+  font-size: 15px;
+  line-height: 22px;
+  letter-spacing: -.012em;
+  font-weight: 450;
+  color: var(--muted);
+}
+
+.launch-track {
+  margin-top: 20px;
+  width: min(232px, 84%);
+  height: 4px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: light-dark(#dcd8d3, #4a4743);
+}
+
+.launch-track .fill,
+.console-launch__progress::before {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(95deg, var(--orange), #ff9446);
+}
+
+.console-launch__progress::before {
+  content: '';
+  width: 34%;
+  margin: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .launch-arrival .launch-stone {
+    animation: launch-settle 340ms cubic-bezier(.16, 1, .3, 1) var(--delay) backwards;
+  }
+  .console-launch__progress::before {
+    animation: launch-check 1.3s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes launch-settle {
+  from { translate: 0 -.13em; opacity: .42; }
+}
+
+@keyframes launch-check {
+  from { transform: translateX(-96%); }
+  to { transform: translateX(96%); }
+}
