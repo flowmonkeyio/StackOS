@@ -419,6 +419,19 @@ function onMenuKeydown(event: KeyboardEvent): void {
   }
 }
 
+function keepSearchFocus(event: MouseEvent): void {
+  if (!props.searchable || event.button !== 0 || document.activeElement?.id !== searchInputId.value) return
+  const target = event.target
+  if (!(target instanceof Element) || target.closest('input, button')) return
+  const list = listRef.value
+  // The native scrollbar and the gaps between options share the list as their target.
+  if (list && target === list && list.offsetWidth > list.clientWidth) {
+    const x = event.clientX - list.getBoundingClientRect().left - list.clientLeft
+    if (x < 0 || x >= list.clientWidth) return
+  }
+  event.preventDefault()
+}
+
 function onPointerDown(event: PointerEvent): void {
   if (!open.value || !isTopOverlay(overlayEntry)) return
   const root = rootRef.value
@@ -527,6 +540,7 @@ onBeforeUnmount(() => {
         ref="menuRef"
         class="ui-select__menu fixed flex flex-col overflow-x-hidden overflow-y-hidden rounded-[14px] border border-subtle bg-bg-surface p-[5px] text-left text-[13px] font-[440] text-fg-default shadow-md"
         :style="menuStyle"
+        @mousedown="keepSearchFocus"
       >
         <div
           v-if="searchable"

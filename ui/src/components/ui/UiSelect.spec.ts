@@ -182,10 +182,50 @@ describe('UiSelect', () => {
     expect(document.body.style.overflow).not.toBe('hidden')
   })
 
+  it('preserves search focus on menu spacing without interrupting editing, clearing or scrolling', async () => {
+    const wrapper = mount(UiSelect, { props: { searchable: true, options: ['Alpha', 'Alpine'] }, attachTo: document.body })
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      const input = menu.get<HTMLInputElement>('input')
+      const list = menu.get<HTMLElement>('[role="listbox"]').element
+      Object.defineProperties(list, { clientWidth: { value: 189 }, offsetWidth: { value: 200 } })
+      vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, 90, 200, 160))
+      const mouseDown = (target: Element, clientX = 100) => {
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX })
+        target.dispatchEvent(event)
+        return event
+      }
+      await input.setValue('Al')
+      input.element.setSelectionRange(0, 1)
+      // jsdom does not perform the browser's default focus transfer on mousedown.
+      for (const target of [menu.element, menu.get('.ui-select__search').element, menu.get('.ui-input').element, list]) {
+        expect(mouseDown(target).defaultPrevented).toBe(true)
+      }
+      expect(mouseDown(input.element).defaultPrevented).toBe(false)
+      expect(mouseDown(list, 235).defaultPrevented).toBe(false)
+      expect(list.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }))).toBe(true)
+      expect(document.activeElement).toBe(input.element)
+      expect([input.element.selectionStart, input.element.selectionEnd]).toEqual([0, 1])
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(input.attributes('aria-activedescendant')).toContain('option-1')
+      await menu.get('[aria-label="Clear input"]').trigger('click')
+      expect(input.element.value).toBe('')
+      expect(document.activeElement).toBe(input.element)
+      expect(wrapper.emitted('change')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('closes on outside pointer without stealing its destination, and standalone menus do not lock the page', async () => {
     const wrapper = mount(UiSelect, { props: { options: ['A', 'B'] }, attachTo: document.body })
     await wrapper.get('button').trigger('click')
     expect(document.body.style.overflow).not.toBe('hidden')
+    const menu = document.querySelector('.ui-select__menu')!
+    expect(menu.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))).toBe(true)
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await flushPromises()
     expect(document.querySelector('[role="listbox"]')).toBeNull()
