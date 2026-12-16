@@ -21,7 +21,7 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
     :style="{ '--ticket-status-color': `var(--color-${isBlocked ? 'warning' : state.tone}-default)` }"
     :class="[
       `ticket-graph-node--status-${data.status}`,
-      { 'ticket-graph-node--blocked': isBlocked, 'ticket-graph-node--active': !!data.activeExecution, 'ticket-graph-node--recent': data.recentlyUpdated },
+      { 'ticket-graph-node--blocked': isBlocked, 'ticket-graph-node--active': !!data.activeExecution, 'ticket-graph-node--recent': data.recentlyUpdated, 'ticket-graph-node--automated': data.taskAutomated },
     ]"
   >
     <Handle
@@ -104,22 +104,106 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
 </template>
 
 <style scoped>
-.ticket-graph-node { position: relative; box-sizing: border-box; width: var(--tracker-ticket-node-width, 328px); height: var(--tracker-ticket-node-height, 224px); padding: 15px 16px 56px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); box-shadow: var(--shadow-xs); }
-.ticket-graph-node::before { content: ''; position: absolute; inset: 16px auto 16px 0; width: 4px; border-radius: 99px; background: var(--ticket-status-color); pointer-events: none; }
-.ticket-graph-node::after { content: ''; position: absolute; inset: -1px; z-index: 1; border: 1px solid var(--color-border-default); border-radius: inherit; pointer-events: none; }
-.ticket-graph-node--active::after { border-color: var(--color-border-focus); }
-.ticket-graph-node:hover { box-shadow: var(--shadow-sm); }
-.ticket-graph-node--active { border-color: var(--color-border-focus); }
-.ticket-graph-node__top { display: flex; height: 20px; min-width: 0; align-items: center; gap: 6px; }
-.ticket-graph-node__key { min-width: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 13px; }
+.ticket-graph-node {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--tracker-ticket-node-width, 328px);
+  height: var(--tracker-ticket-node-height, 224px);
+  padding: 14px 16px 56px;
+  --ticket-outline: color-mix(in srgb, var(--ticket-relation, var(--ticket-status-color)) 36%, var(--line-strong));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--ticket-relation, var(--panel)) 6%, var(--panel));
+  box-shadow: inset 0 0 0 var(--ticket-border, 1px) var(--ticket-outline);
+}
+.ticket-graph-node--active { --ticket-outline: var(--blue); }
+.ticket-graph-node:hover { --ticket-outline: var(--faint); }
+.ticket-graph-node__top {
+  display: flex;
+  height: 24px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.ticket-graph-node__key {
+  min-width: 0;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--ticket-label-size, 13px);
+  font-variant-numeric: tabular-nums;
+}
+.ticket-graph-node__top .ui-badge { font-size: var(--ticket-label-size, 12px); }
 .ticket-graph-node__floating-state { flex: none; margin-left: auto; }
-.ticket-graph-node__handle { z-index: 2; width: 9px; height: 9px; border: 1px solid var(--color-border-strong); background: var(--color-bg-surface); }
-.ticket-graph-node__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; height: 40px; margin-top: 9px; color: var(--color-fg-strong); font-size: 16px; letter-spacing: -.022em; font-weight: var(--fw-semibold); line-height: 20px; }
-.ticket-graph-node__subtitle { height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 13px; line-height: 19px; }
-.ticket-graph-node__usage { margin-top: 8px; }
-.ticket-graph-node__footer { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; border-top: 1px solid var(--color-border-default); padding: 0 16px; }
+.ticket-graph-node__handle {
+  z-index: 2;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--ticket-relation, var(--faint));
+  background: var(--panel);
+}
+.ticket-graph-node__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+  color: var(--text);
+  font-size: var(--ticket-title-size, 18px);
+  letter-spacing: -.022em;
+  font-weight: var(--ticket-title-weight, 590);
+  line-height: 1.2;
+}
+.ticket-graph-node__subtitle {
+  margin-top: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--ticket-label-size, 13px);
+  line-height: 19px;
+}
+/* The automated footprint stays stable while offscreen metrics are retired. */
+.ticket-graph-node--automated .ticket-graph-node__title {
+  -webkit-line-clamp: 2;
+  height: 42px;
+  line-height: 21px;
+  margin-top: 6px;
+}
+.ticket-graph-node--automated .ticket-graph-node__subtitle { margin-top: 1px; }
+.ticket-graph-node__usage { margin-top: 4px; }
+.ticket-graph-node__footer {
+  position: absolute;
+  inset: auto 0 0;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 0 16px;
+}
 .ticket-graph-node__execution { width: 100%; }
-.ticket-graph-node__blocked { position: absolute; bottom: -10px; left: 20px; right: 20px; z-index: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: fit-content; max-width: calc(100% - 40px); margin: 0 auto; padding: 3px 8px; border: 1px solid var(--color-warning-default); border-radius: var(--radius-full); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 12px; line-height: 14px; }
-.ticket-graph-node__blocked:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
-:global(.tracker-node-active) .ticket-graph-node { box-shadow: 0 0 0 2px var(--color-accent-subtle); }
+.ticket-graph-node__blocked {
+  position: absolute;
+  bottom: -11px;
+  left: 20px;
+  right: 20px;
+  z-index: 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: fit-content;
+  max-width: calc(100% - 40px);
+  margin: 0 auto;
+  padding: 3px 9px;
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-full);
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: var(--ticket-label-size, 12px);
+  line-height: 16px;
+}
+.ticket-graph-node__blocked:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>

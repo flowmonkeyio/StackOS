@@ -4,7 +4,7 @@ import { Background, Controls, MiniMap, VueFlow } from '@xyflow/vue'
 import type { EdgeMouseEvent, NodeMouseEvent, Viewport, VueFlowInstance } from '@xyflow/vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
-import { UiButton, UiEmptyState, UiLoadingState } from '@/components/ui'
+import { UiButton, UiEmptyState, UiIcon, UiLoadingState } from '@/components/ui'
 import TrackerGraphFilters from './TrackerGraphFilters.vue'
 import {
   TRACKER_TICKET_NODE_HEIGHT,
@@ -78,6 +78,24 @@ const DEFAULT_VIEWPORT: Viewport = { x: 48, y: 72, zoom: 0.68 }
 // Share the same floor for initial and explicit Fit, including wide graphs on a phone.
 const MIN_GRAPH_ZOOM = 0.01
 const initialViewportValue = computed(() => props.initialViewport ?? DEFAULT_VIEWPORT)
+const overview = computed(() => initialViewportValue.value.zoom < 0.65)
+const selectedId = computed(() => props.selectedTicket ? `ticket:${props.selectedTicket.key}` : null)
+const ticketNumber = computed(() => {
+  if (!selectedId.value) return null
+  const id = props.flow.nodes.find(node => node.id === selectedId.value)?.data.raw?.id
+  return typeof id === 'number' ? id : null
+})
+// The session lists prerequisites first when present. Use the graph direction
+// for the arrow so singular counts and localized labels behave identically.
+const hasPrerequisite = computed(() => props.flow.edges.some(edge =>
+  edge.target === selectedId.value && edge.data?.kind === 'dependency',
+))
+
+function miniMapColor(node: { id: string }): string {
+  if (node.id === selectedId.value) return 'var(--accent)'
+  return node.id === props.currentNodeId ? 'var(--chart-tickets)' : 'var(--faint)'
+}
+
 const flowCssVariables = {
   '--tracker-ticket-node-width': `${TICKET_NODE_WIDTH}px`,
   '--tracker-ticket-node-height': `${TICKET_NODE_HEIGHT}px`,
@@ -105,8 +123,15 @@ const fitViewOptions = {
     const selection = frame.querySelector('.tracker-graph-selection')?.getBoundingClientRect()
     const minimap = frame.querySelector('.vue-flow__minimap')?.getBoundingClientRect()
     const controls = frame.querySelector('.vue-flow__controls')?.getBoundingClientRect()
-    if (selection?.height) space.top += selection.bottom - canvas.top
     if (minimap?.width) space.right += canvas.right - minimap.left
+    if (selection?.height) {
+      // Take the smaller share of the canvas for the top-right inspector.
+      // A tall inspector shares the minimap's edge on shallow canvases.
+      const top = selection.bottom - canvas.top
+      const right = canvas.right - selection.left
+      if (right * canvas.height < top * canvas.width) space.right = Math.max(space.right, right + gap)
+      else space.top += top
+    }
     if (controls?.width) {
       if (controls.width > controls.height) space.bottom += canvas.bottom - controls.top
       else space.left += controls.right - canvas.left
@@ -217,6 +242,11 @@ function onCanvasMount(): void {
   initialViewportRenderKey = ''
 }
 
+function onCanvasClick(event: MouseEvent): void {
+  if (event.target instanceof Element && event.target.closest('.tracker-graph-selection')) return
+  emit('graphCanvasClick', event)
+}
+
 function onGraphKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Enter' && event.key !== ' ') return
   const target = event.target
@@ -251,6 +281,10 @@ onMounted(() => {
     aria-label="Task dependency graph"
   >
     <div class="tracker-flow-shell__controls">
+      <div class="tracker-flow-shell__stats">
+        <span>{{ ticketStatLabel }}</span>
+        <span>{{ edgeStatLabel }}</span>
+      </div>
       <TrackerGraphFilters
         :key="activeTaskTitle"
         :status-rows="statusRows"
@@ -268,14 +302,10 @@ onMounted(() => {
       >
         Clear
       </UiButton>
-      <div class="tracker-flow-shell__stats">
-        <span>{{ ticketStatLabel }}</span>
-        <span>{{ edgeStatLabel }}</span>
-      </div>
       <UiButton
         v-if="currentNodeId"
-        class="ml-auto"
-        variant="ghost"
+        class="tracker-flow-shell__current"
+        icon-left="arrow-up-right"
         title="Focus current ticket"
         size="sm"
         :disabled="loading"
@@ -300,7 +330,7 @@ onMounted(() => {
       v-else
       class="tracker-flow-frame"
       :class="{ 'tracker-flow-frame--settled': viewportSettled }"
-      @click.capture="$emit('graphCanvasClick', $event)"
+      @click.capture="onCanvasClick"
       @keydown.capture="onGraphKeydown"
     >
       <VueFlow
@@ -308,11 +338,12 @@ onMounted(() => {
         ref="canvas"
         :key="flowRenderKey"
         class="tracker-flow"
-        :class="{ 'tracker-flow--settled': viewportSettled }"
+        :class="{ 'tracker-flow--settled': viewportSettled, 'tracker-flow--overview': overview }"
         :style="flowCssVariables"
         :nodes="flow.nodes"
         :edges="flow.edges"
         :default-viewport="initialViewportValue"
+        attribution-position="bottom-left"
         :fit-view="false"
         :min-zoom="MIN_GRAPH_ZOOM"
         :max-zoom="1.5"
@@ -336,10 +367,19 @@ onMounted(() => {
             :metrics-visible="demanded.has(nodeProps.data.itemKey)"
           />
         </template>
-        <Background color="var(--color-border-subtle)" />
+        <Background
+          :gap="overview ? 36 : 22"
+          :size="overview ? 3 : 1.8"
+          color="color-mix(in srgb, var(--faint) 36%, transparent)"
+        />
         <MiniMap
           pannable
           zoomable
+          :width="184"
+          :height="108"
+          :node-border-radius="36"
+          :node-color="miniMapColor"
+          mask-stroke-color="var(--line-strong)"
         />
         <Controls
           :show-interactive="false"
@@ -353,39 +393,24 @@ onMounted(() => {
         />
         <div
           v-if="selectionVisible"
-          class="tracker-graph-selection"
+          class="tracker-graph-selection nowheel nopan"
+          role="group"
+          :aria-label="selectionLabel"
           @pointerdown.stop
           @mousedown.stop
         >
-          <div class="grid min-w-0 gap-1">
-            <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <p class="t-overline text-fg-subtle">
-                {{ selectionLabel }}
-              </p>
-              <StatusBadge
-                v-if="selectedTicket"
-                domain="tracker"
-                :status="selectedTicket.status"
-              />
-            </div>
-            <p class="truncate text-sm font-medium text-fg-strong">
-              {{ selectedTicket?.title ?? 'Dependency context' }}
-            </p>
-            <p class="tracker-graph-selection__meta text-2xs text-fg-muted">
-              <span
-                v-if="selectedTicket"
-                class="font-mono"
-              >{{ selectedTicket.key }}</span>
-              <span v-if="selectedEdgeLabel">{{ selectedEdgeLabel }}</span>
-              <span
-                v-for="stat in selectionStats"
-                :key="stat"
-              >{{ stat }}</span>
-              <span v-if="selectedTicket?.assignee">Owner {{ selectedTicket.assignee }}</span>
-              <span v-if="selectedTicket?.run_plan_id">Run {{ selectedTicket.run_plan_id }}</span>
-            </p>
+          <div class="tracker-graph-selection__identity">
+            <span>{{ selectionLabel }}<span
+              v-if="ticketNumber !== null"
+              class="font-mono"
+            > #{{ ticketNumber }}</span></span>
+            <StatusBadge
+              v-if="selectedTicket"
+              domain="tracker"
+              :status="selectedTicket.status"
+            />
           </div>
-          <div class="tracker-graph-selection__actions flex flex-none items-center gap-1.5">
+          <div class="tracker-graph-selection__actions">
             <UiButton
               v-if="selectedTicket"
               variant="primary"
@@ -401,6 +426,29 @@ onMounted(() => {
             >
               Clear
             </UiButton>
+          </div>
+          <h2 class="tracker-graph-selection__title">
+            {{ selectedTicket?.title ?? 'Dependency context' }}
+          </h2>
+          <div class="tracker-graph-selection__meta">
+            <span
+              v-if="selectedTicket"
+              class="font-mono"
+            >{{ selectedTicket.key }}</span>
+            <span v-if="selectedEdgeLabel">{{ selectedEdgeLabel }}</span>
+            <span
+              v-for="(stat, index) in selectionStats"
+              :key="stat"
+              class="tracker-graph-selection__stat"
+            >
+              <UiIcon
+                name="arrow-right"
+                :class="index === 0 && hasPrerequisite ? 'is-upstream' : 'is-downstream'"
+              />
+              {{ stat }}
+            </span>
+            <span v-if="selectedTicket?.assignee">Owner {{ selectedTicket.assignee }}</span>
+            <span v-if="selectedTicket?.run_plan_id">Run {{ selectedTicket.run_plan_id }}</span>
           </div>
         </div>
       </VueFlow>
@@ -418,68 +466,98 @@ onMounted(() => {
   border-radius: var(--radius);
   background: var(--panel);
   isolation: isolate;
+  container-type: inline-size;
 }
+
 .tracker-flow-shell__controls {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 8px;
   align-items: center;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line);
+  padding: 4px var(--inset) 12px;
   color: var(--muted);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .tracker-flow-shell__controls :deep(.ui-button) {
   font-size: 13px;
-  min-height: 34px;
-  padding-inline: 13px;
+  min-height: 32px;
+  padding-inline: 12px;
 }
-
+.tracker-flow-shell__controls :deep(.ui-button:not([data-variant="link"])) {
+  color: var(--text);
+}
 .tracker-flow-shell__stats {
   display: flex;
   flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-inline-end: auto;
   align-items: center;
-  justify-content: flex-end;
-  column-gap: 8px;
-  row-gap: 2px;
 }
-
+.tracker-flow-shell__stats > span + span {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
 .tracker-flow-shell__stats > span + span::before {
-  content: '·';
-  margin-right: 8px;
-  color: var(--color-fg-subtle);
+  content: '';
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--faint);
 }
 
 .tracker-graph-selection {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  inset: 12px 12px auto auto;
   z-index: 8;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  max-width: min(520px, calc(100% - 24px));
-  gap: 12px;
-  border: 1px solid var(--color-border-default);
-  border-radius: 16px;
+  gap: 4px 12px;
+  width: fit-content;
+  max-width: min(640px, calc(100% - 24px));
+  max-height: min(46%, calc(100% - 72px));
+  padding: 8px 12px 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
   background: var(--panel);
-  box-shadow: var(--shadow-md);
-  padding: 12px 14px;
-  max-height: calc(100% - 24px);
   overflow: auto;
   overflow-wrap: anywhere;
+  overscroll-behavior: contain;
   pointer-events: auto;
 }
-
+.tracker-graph-selection__identity,
 .tracker-graph-selection__meta {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 8px;
-  row-gap: 2px;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
 }
+.tracker-graph-selection__identity { font-weight: var(--fw-medium); }
+.tracker-graph-selection__actions { display: flex; align-items: center; gap: 4px; }
+.tracker-graph-selection__actions .ui-button { padding-inline: 12px; }
+.tracker-graph-selection__title {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 16px;
+  line-height: 1.32;
+  font-weight: 590;
+  letter-spacing: var(--tracking-tight);
+  text-wrap: pretty;
+}
+.tracker-graph-selection__meta { grid-column: 1 / -1; gap: 4px 14px; }
+.tracker-graph-selection__stat { display: inline-flex; align-items: center; gap: 4px; }
+.tracker-graph-selection__stat svg { width: 14px; height: 14px; stroke-width: 2; }
+.tracker-graph-selection__stat .is-upstream { color: var(--amber); transform: rotate(180deg); }
+.tracker-graph-selection__stat .is-downstream { color: var(--green); }
 
 .tracker-flow-frame {
+  container: graph / size;
   position: relative;
   flex: 1 1 0;
   width: 100%;
@@ -495,7 +573,6 @@ onMounted(() => {
   flex: 1 1 auto;
   min-height: 0;
   align-items: center;
-  background: var(--color-bg-surface-alt);
 }
 
 .tracker-flow-frame--settled {
@@ -507,180 +584,184 @@ onMounted(() => {
   position: relative;
   width: 100%;
   height: 100%;
-  background: var(--color-bg-surface-alt);
+  --xy-background-color: color-mix(in srgb, var(--bg) 68%, var(--panel));
+  --xy-attribution-background-color: var(--panel);
 }
-
-.tracker-flow :deep(.vue-flow__edges) {
-  z-index: 1;
+.tracker-flow-loading,
+.tracker-flow-frame {
+  border: 1px solid var(--line);
+  border-radius: 0 0 var(--radius) var(--radius);
+  overflow: hidden;
+  background: var(--bg);
 }
-
-.tracker-flow :deep(.vue-flow__nodes) {
-  z-index: 20 !important;
-}
-
-.tracker-flow :deep(.vue-flow__node) {
-  border-radius: var(--radius-md);
-}
-
-.tracker-flow :deep(.vue-flow__node[data-id^="ticket:"]),
-.tracker-flow :deep(.vue-flow__edge) {
-  cursor: pointer;
-}
-
-.tracker-flow :deep(.vue-flow__edge:focus-visible .vue-flow__edge-path) {
-  stroke: var(--color-border-focus);
-  stroke-width: 2;
-}
-
-.tracker-flow :deep(.vue-flow__node.selected),
-.tracker-flow :deep(.vue-flow__node:focus) {
-  outline: none;
-  border-radius: var(--radius-md);
-  box-shadow: none;
-}
-
+.tracker-flow :deep(.vue-flow__edge),
+.tracker-flow :deep(.vue-flow__node[data-id^="ticket:"]) { cursor: pointer; }
+.tracker-flow :deep(.vue-flow__node) { border-radius: var(--radius-md); }
 .tracker-flow :deep(.vue-flow__node:focus-visible) {
-  outline: 2px solid var(--color-border-focus);
-  outline-offset: 2px;
+  outline: 3px solid var(--focus);
+  outline-offset: 5px;
+}
+.tracker-flow--overview {
+  --ticket-title-size: 20px;
+  --ticket-title-weight: 640;
+  --ticket-label-size: 14px;
+  --ticket-border: 2px;
+  --ticket-selection: 4px;
 }
 
-/* Zoom controls — small icon buttons on the surface material. */
+/* Keep the two directional paths distinct without changing the layout or hit regions. */
+.tracker-flow :deep(.tracker-node-upstream) { --ticket-relation: var(--amber); }
+.tracker-flow :deep(.tracker-node-downstream) { --ticket-relation: var(--green); }
+.tracker-flow :deep(.tracker-node-upstream .ticket-graph-node),
+.tracker-flow :deep(.tracker-node-downstream .ticket-graph-node) {
+  --ticket-outline: color-mix(in srgb, var(--ticket-relation) 72%, var(--line));
+}
+.tracker-flow :deep(.tracker-node-selected .ticket-graph-node) {
+  --ticket-relation: var(--focus);
+  outline: var(--ticket-selection, 3px) solid var(--focus);
+  outline-offset: 2px;
+  background: var(--panel);
+}
+
+.tracker-flow :deep(.vue-flow__edge-path) {
+  vector-effect: non-scaling-stroke;
+}
+.tracker-flow :deep(.tracker-edge-muted) {
+  --color-border-strong: var(--text);
+}
+.tracker-flow :deep(.tracker-edge-active) {
+  --color-accent-primary: var(--focus);
+}
+/* Vue Flow applies the graph projection's default strokes inline. */
+.tracker-flow :deep(.tracker-edge-highlighted .vue-flow__edge-path) {
+  stroke-width: 1.65px !important;
+}
+.tracker-flow :deep(.tracker-edge-active .vue-flow__edge-path),
+.tracker-flow :deep(.vue-flow__edge:is(:hover, :focus-visible) .vue-flow__edge-path) {
+  stroke-width: 2.25px !important;
+  stroke: var(--focus) !important;
+  opacity: 1 !important;
+}
+
 .tracker-flow :deep(.vue-flow__controls) {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 5px;
-  border-radius: 99px;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 44px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-full);
   background: var(--panel);
-  box-shadow: var(--shadow-xs);
+  box-shadow: none;
 }
-
 .tracker-flow :deep(.vue-flow__controls-button) {
   box-sizing: border-box;
   width: 36px;
   height: 36px;
   padding: 10px;
   border: 0;
-  border-radius: 50%;
-  background: var(--panel);
+  border-radius: var(--radius-full);
+  background: transparent;
   color: var(--text);
+  transition: background-color var(--duration-fast);
 }
-
 .tracker-flow :deep(.vue-flow__controls-button svg) {
+  max-width: 14px;
+  max-height: 14px;
   fill: currentColor;
 }
-
-.tracker-flow :deep(.vue-flow__controls-button:hover) {
-  border-color: var(--color-border-strong);
-  background: var(--color-bg-surface-alt);
-  color: var(--color-fg-default);
+.tracker-flow :deep(.vue-flow__controls-button:enabled:hover) { background: var(--hover); }
+.tracker-flow :deep(.vue-flow__controls-button:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
 }
-
-/* Minimap — surface material with sunken viewport mask. */
+.tracker-flow :deep(.vue-flow__controls-button:disabled) {
+  color: var(--color-fg-disabled);
+  cursor: not-allowed;
+}
+.tracker-flow :deep(.vue-flow__attribution) {
+  margin: 10px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+.tracker-flow :deep(.vue-flow__attribution a) {
+  display: block;
+  padding-inline: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 24px;
+}
+.tracker-flow :deep(.vue-flow__attribution a:is(:hover, :focus-visible)) {
+  color: var(--text);
+  text-decoration: underline;
+}
 .tracker-flow :deep(.vue-flow__minimap) {
   overflow: hidden;
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background-color: var(--color-bg-surface);
-  box-shadow: var(--shadow-xs);
+  background: var(--panel);
 }
-
 .tracker-flow :deep(.vue-flow__minimap-mask) {
-  fill: color-mix(in srgb, var(--color-bg-sunken) 72%, transparent);
-}
-
-.tracker-flow :deep(.vue-flow__minimap-node) {
-  fill: var(--color-border-strong);
-  stroke: none;
-}
-
-:deep(.tracker-node-highlighted .ticket-graph-node) {
-  border-color: var(--color-border-strong);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-border-strong) 18%, transparent);
-}
-
-:deep(.tracker-node-upstream .ticket-graph-node) {
-  border-color: color-mix(in srgb, var(--color-warning-default) 58%, var(--color-border-subtle));
-  background: color-mix(in srgb, var(--color-warning-default) 6%, var(--color-bg-surface));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning-default) 18%, transparent);
-}
-
-:deep(.tracker-node-downstream .ticket-graph-node) {
-  border-color: color-mix(in srgb, var(--color-success-default) 52%, var(--color-border-subtle));
-  background: color-mix(in srgb, var(--color-success-default) 6%, var(--color-bg-surface));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-success-default) 16%, transparent);
-}
-
-:deep(.tracker-node-selected .ticket-graph-node) {
-  animation: none;
-  border-color: var(--color-accent-primary);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-surface);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--color-accent-primary) 22%, transparent),
-    var(--shadow-md);
-}
-
-:deep(.tracker-node-muted) {
-  opacity: 1;
-}
-:deep(.tracker-node-muted .ticket-graph-node) {
-  background: color-mix(in srgb, var(--panel) 55%, var(--bg));
-  box-shadow: none;
-}
-:deep(.tracker-node-muted .ticket-graph-node__title) {
-  color: var(--muted);
-}
-
-:deep(.tracker-edge-dependency .vue-flow__edge-path) {
-  stroke: color-mix(in srgb, var(--color-border-strong) 70%, var(--color-bg-surface));
-  stroke-width: 1.2;
-}
-
-:deep(.tracker-edge-highlighted .vue-flow__edge-path) {
-  stroke: var(--color-border-strong);
-  stroke-width: 1.2;
-}
-
-:deep(.tracker-edge-upstream .vue-flow__edge-path) {
-  stroke: color-mix(in srgb, var(--color-warning-default) 76%, var(--color-fg-muted));
-  stroke-width: 1.2;
-}
-
-:deep(.tracker-edge-downstream .vue-flow__edge-path) {
-  stroke: color-mix(in srgb, var(--color-success-default) 72%, var(--color-fg-muted));
-  stroke-width: 1.2;
-}
-
-:deep(.tracker-edge-muted .vue-flow__edge-path) {
-  opacity: 0.2;
-}
-
-:deep(.tracker-edge-active .vue-flow__edge-path),
-:deep(.tracker-edge-active.selected .vue-flow__edge-path) {
-  stroke: var(--color-accent-primary);
-  stroke-width: 1.2;
-}
-
-.tracker-graph-selection .t-overline, .tracker-graph-selection__meta { font-size: 12px; text-transform: none; letter-spacing: normal; }
-.tracker-graph-selection .truncate { font-size: 15px; font-weight: 595; }
-@media (max-width: 940px) {
-  .tracker-flow-shell { flex-basis: clamp(420px, 100dvh - 360px, 850px); }
-}
-@media (max-width: 720px), (max-height: 685px) {
-  .tracker-flow :deep(.vue-flow__controls) { flex-direction: row; margin: 10px; }
-}
-@media (max-width: 600px) {
-  .tracker-flow-shell { flex-basis: clamp(420px, 100dvh - 335px, 720px); }
-  .tracker-flow-shell__controls { gap: 6px; padding: 10px 12px; }
-  .tracker-flow-shell__stats { order: 3; width: 100%; justify-content: flex-start; font-size: 12px; }
-  .tracker-graph-selection { top: 8px; right: 8px; left: 8px; max-width: none; gap: 6px; display: grid; grid-template-columns: minmax(0,1fr) auto; padding: 10px; }
-  .tracker-graph-selection > .grid { display: contents; }
-  .tracker-graph-selection .truncate { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14px; }
-  .tracker-graph-selection__meta { grid-column: 1/-1; }
-  .tracker-graph-selection__actions { grid-area: 1/2/3/3; display: grid; gap: 4px; }
+  fill: color-mix(in srgb, var(--line-strong) 54%, transparent);
 }
 @media (max-width: 1399px) {
   .tracker-flow :deep(.vue-flow__minimap) { display: none; }
+}
+@media (max-width: 940px) {
+  /* Keep an upper selection, a centered ticket at Current zoom, and the
+     bottom controls available together on short, narrow screens. */
+  .tracker-flow-shell { flex-basis: clamp(600px, 100dvh - 250px, 850px); }
+}
+@media (max-width: 400px) {
+  .tracker-flow-shell { flex-basis: max(660px, 100dvh - 180px); }
+}
+@media (max-width: 720px), (max-height: 685px) {
+  .tracker-flow :deep(.vue-flow__controls) { flex-direction: row; margin: 10px; }
+  .tracker-flow :deep(.vue-flow__attribution) { margin: 0 0 21px 140px; }
+  .tracker-graph-selection { inset: 8px 8px auto auto; padding: 6px 10px 8px 12px; gap: 3px 8px; }
+  .tracker-graph-selection__title { font-size: 15px; }
+}
+@media (min-width: 941px) and (max-height: 750px) {
+  .tracker-flow-shell__controls { padding-block: 0 8px; }
+}
+/* Keep a centered ticket clear at Current zoom. This uses the canvas after
+   the actual task title, usage and controls have taken their space. */
+@container graph (min-width: 650px) and (max-height: 466px) {
+  .tracker-graph-selection {
+    inset: 8px 8px auto auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: min(272px, calc(50% - 154px));
+    max-height: calc(100% - 16px);
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  .tracker-graph-selection__title { font-size: 15px; }
+  .tracker-graph-selection__identity,
+  .tracker-graph-selection__meta { gap: 2px 10px; line-height: 1.35; }
+  .tracker-graph-selection__actions {
+    order: 1;
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
+  }
+  @container graph (max-width: 800px) {
+    .tracker-graph-selection { padding-inline: 10px; gap: 5px; }
+  }
+  @media (min-width: 1400px) {
+    .tracker-graph-selection { max-height: calc(100% - 148px); }
+  }
+}
+@container (max-width: 600px) {
+  .tracker-flow-shell__controls { gap: 6px; padding-block: 0 10px; justify-content: space-between; }
+  .tracker-flow-shell__controls :deep(.ui-button) { min-height: 36px; padding-inline: 10px; }
+  .tracker-flow-shell__stats { width: 100%; font-size: 12px; }
+  .tracker-graph-selection { inset-inline: 8px; width: auto; max-width: none; }
+  .tracker-graph-selection__identity { gap: 4px; }
+  .tracker-graph-selection__meta { gap: 2px 10px; }
+  .tracker-graph-selection__actions { gap: 0; }
+  .tracker-graph-selection__actions .ui-button { padding-inline: 9px; }
 }
 </style>

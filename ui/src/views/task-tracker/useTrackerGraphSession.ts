@@ -287,8 +287,9 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
   )
   const selectionStats = computed(() => {
     const stats = []
-    if (relationFocus.value.upstreamNodeIds.size) {
-      stats.push(`${relationFocus.value.upstreamNodeIds.size} dependencies`)
+    const dependencies = relationFocus.value.upstreamNodeIds.size
+    if (dependencies) {
+      stats.push(`${dependencies} ${pluralize('dependency', dependencies)}`)
     }
     if (relationFocus.value.downstreamNodeIds.size) {
       stats.push(`${relationFocus.value.downstreamNodeIds.size} unblocked next`)
