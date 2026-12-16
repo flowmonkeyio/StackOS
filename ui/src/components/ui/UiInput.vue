@@ -3,10 +3,12 @@
   Supports size, prefix/suffix slots, invalid/disabled/readonly states.
 -->
 <script setup lang="ts">
-import { computed, inject, ref, useAttrs } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, useAttrs, useId } from 'vue'
 import type { ComputedRef } from 'vue'
 
 import UiIcon from './UiIcon.vue'
+import UiDateCalendar from './UiDateCalendar.vue'
+import { calendarDate, displayDay, parseDay } from './calendarDay'
 
 defineOptions({ inheritAttrs: false })
 
@@ -24,6 +26,8 @@ export interface UiInputProps {
   /** Stretch to fill parent. */
   block?: boolean
   id?: string
+  min?: string | number
+  max?: string | number
   /** ARIA — wired automatically by UiFormField. */
   ariaDescribedby?: string
 }
@@ -36,6 +40,8 @@ const props = withDefaults(defineProps<UiInputProps>(), {
   block: true,
   clearable: undefined,
   id: undefined,
+  min: undefined,
+  max: undefined,
   ariaDescribedby: undefined,
 })
 
@@ -51,14 +57,19 @@ const input = ref<HTMLInputElement | null>(null)
 const attrs = useAttrs()
 const field = inject<{
   id: ComputedRef<string>
+  label: ComputedRef<string | undefined>
   describedBy: ComputedRef<string | undefined>
   invalid: ComputedRef<boolean>
   required: ComputedRef<boolean>
+  setInputError: (message: string) => void
 } | null>('uiFormField', null)
 
 const controlId = computed(() => props.id ?? field?.id.value)
-const controlDescribedBy = computed(() => props.ariaDescribedby ?? field?.describedBy.value)
-const controlInvalid = computed(() => props.invalid || field?.invalid.value)
+const controlDescribedBy = computed(() => [
+  props.ariaDescribedby ?? field?.describedBy.value,
+  warning.value ? field?.describedBy.value ?? warningId : null,
+].filter((id, index, ids) => id && ids.indexOf(id) === index).join(' ') || undefined)
+const controlInvalid = computed(() => props.invalid || field?.invalid.value || !!warning.value)
 const controlRequired = computed(() => props.required || field?.required.value)
 
 const sizeClass = computed(
@@ -70,14 +81,106 @@ const sizeClass = computed(
     })[props.size],
 )
 
+const calendar = ref<InstanceType<typeof UiDateCalendar> | null>(null)
+const warningId = `date-${useId()}-warning`
+const dateDraft = ref<string | null>(null)
+const touched = ref(false)
+const dateValue = computed(() => String(props.modelValue ?? ''))
+const earliest = computed(() => calendarDate(String(props.min)) ? String(props.min) : '0001-01-01')
+const latest = computed(() => calendarDate(String(props.max)) ? String(props.max) : '9999-12-31')
+const dateError = computed(() => {
+  if (props.type !== 'date') return ''
+  const value = dateDraft.value === null ? dateValue.value : parseDay(dateDraft.value)
+  if (!value) return controlRequired.value ? 'Enter a date.' : ''
+  if (!calendarDate(value)) return /^\d{4}-\d{2}-\d{2}$/.test(value) ? 'Invalid date.' : 'Use MM/DD/YYYY.'
+  if (value < earliest.value) return `Enter ${displayDay(earliest.value)} or later.`
+  if (value > latest.value) return `Enter ${displayDay(latest.value)} or earlier.`
+  return ''
+})
+const warning = computed(() => touched.value ? dateError.value : '')
+
+function resetDate() {
+  dateDraft.value = null
+  touched.value = false
+}
+
+// Preserve an unfinished edit across refreshes of the same value.
+let previous = props.modelValue
+let previousType = props.type
+onBeforeUpdate(() => {
+  if (previous !== props.modelValue || previousType !== props.type) {
+    if (previousType === 'date') field?.setInputError('')
+    resetDate()
+    previous = props.modelValue
+    previousType = props.type
+  }
+})
+function syncValidity() {
+  if (props.type !== 'date') return
+  input.value?.setCustomValidity(dateError.value)
+  field?.setInputError(warning.value)
+}
+function onInvalid(event: Event) {
+  if (props.type !== 'date') return
+  event.preventDefault()
+  touched.value = true
+  input.value?.focus({ preventScroll: true })
+}
+onMounted(syncValidity)
+onUpdated(syncValidity)
+onBeforeUnmount(() => {
+  if (props.type === 'date') field?.setInputError('')
+})
+
+function selectDate(value: string) {
+  if (props.readonly || props.disabled || input.value?.matches(':disabled')) return
+  resetDate()
+  if (value === dateValue.value) return
+  emit('update:modelValue', value)
+  emit('change', value)
+}
+function commitDate() {
+  if (dateDraft.value === null) return
+  touched.value = true
+  if (!dateError.value) selectDate(parseDay(dateDraft.value))
+}
+function dateKey(event: KeyboardEvent) {
+  if (props.type !== 'date' || props.disabled || props.readonly || event.isComposing) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (dateDraft.value === null) calendar.value?.open(input.value)
+    else {
+      // Finish typing before the portal takes focus and causes a native blur.
+      commitDate()
+      void nextTick(() => calendar.value?.open(input.value))
+    }
+  } else if (event.key === 'Enter' && dateDraft.value !== null) {
+    event.preventDefault()
+    commitDate()
+  } else if (event.key === 'Escape' && dateDraft.value !== null) {
+    event.preventDefault()
+    event.stopPropagation()
+    resetDate()
+  }
+}
+
 function onInput(ev: Event) {
   const target = ev.target as HTMLInputElement
+  if (props.type === 'date') {
+    if (!props.readonly && !target.matches(':disabled')) {
+      dateDraft.value = target.value
+      touched.value = false
+      syncValidity()
+    }
+    return
+  }
   const value =
     props.type === 'number' ? (target.value === '' ? null : Number(target.value)) : target.value
   emit('update:modelValue', value)
 }
 
 function onChange(ev: Event) {
+  if (props.type === 'date') return commitDate()
   const target = ev.target as HTMLInputElement
   const value =
     props.type === 'number' ? (target.value === '' ? null : Number(target.value)) : target.value
@@ -85,7 +188,8 @@ function onChange(ev: Event) {
 }
 
 function clear() {
-  emit('update:modelValue', '')
+  if (props.type === 'date') selectDate('')
+  else emit('update:modelValue', '')
   emit('clear')
   input.value?.focus({ preventScroll: true })
 }
@@ -96,6 +200,7 @@ function clear() {
     :class="[
       'ui-input inline-flex min-w-0 max-w-full items-center font-[440] leading-[1.45] border text-fg-default transition-colors duration-fast focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus',
       type === 'search' ? 'rounded-[13px]' : 'rounded-[10px]',
+      type === 'date' && 'ui-input--date flex-wrap',
       controlInvalid ? 'border-danger' : 'border-default hover:border-strong',
       disabled || readonly ? 'bg-bg-sunken' : 'bg-bg-surface',
       disabled && 'cursor-not-allowed opacity-55',
@@ -113,9 +218,12 @@ function clear() {
       v-bind="attrs"
       :id="controlId"
       ref="input"
-      :type="type"
-      :value="modelValue ?? ''"
-      :placeholder="placeholder"
+      :key="type === 'date' ? 'date' : 'plain'"
+      :type="type === 'date' ? 'text' : type"
+      :min="min"
+      :max="max"
+      :value="type === 'date' ? dateDraft ?? displayDay(dateValue) : modelValue ?? ''"
+      :placeholder="placeholder ?? (type === 'date' ? 'MM/DD/YYYY' : undefined)"
       :disabled="disabled"
       :readonly="readonly"
       :required="controlRequired"
@@ -124,7 +232,9 @@ function clear() {
       class="ui-input__field self-stretch flex-1 min-w-0 border-0 bg-transparent text-fg-default outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-fg-disabled"
       @input="onInput"
       @change="onChange"
-      @blur="$emit('blur', $event)"
+      @keydown="dateKey"
+      @invalid="onInvalid"
+      @blur="commitDate(); $emit('blur', $event)"
       @focus="$emit('focus', $event)"
     >
     <button
@@ -140,12 +250,28 @@ function clear() {
         class="size-3.5"
       />
     </button>
+    <UiDateCalendar
+      v-if="type === 'date'"
+      ref="calendar"
+      :value="dateValue"
+      :min="earliest"
+      :max="latest"
+      :label="field?.label.value"
+      :disabled="disabled || readonly"
+      @select="selectDate"
+    />
     <span
       v-if="$slots.suffix"
       class="ui-input__suffix flex items-center text-fg-subtle pl-1.5"
     >
       <slot name="suffix" />
     </span>
+    <span
+      v-if="warning && !field"
+      :id="warningId"
+      class="basis-full pb-1 text-xs text-danger-fg"
+      role="alert"
+    >{{ warning }}</span>
   </div>
 </template>
 
@@ -156,6 +282,15 @@ function clear() {
   appearance: none;
 }
 .ui-input__field[type="number"] { appearance: textfield; }
+.ui-input--date {
+  padding-inline: 10px 2px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.ui-input--date .ui-input__field { min-height: 30px; }
+@media (max-width: 480px) {
+  .ui-input--date { padding-inline-start: 8px; font-size: 12px; }
+}
 @media (max-width: 740px), (pointer: coarse) {
   .ui-input { min-height: 39px; }
   .ui-input__clear { width: 32px; height: 32px; }

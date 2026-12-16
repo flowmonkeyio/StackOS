@@ -91,6 +91,39 @@ async function choose(select: VueWrapper, label: string) {
 }
 
 describe('compact Finance filters', () => {
+  it('keeps the period editor open across calendar interactions and applies only valid ISO dates', async () => {
+    const filters = render()
+    await filters.get('[data-test="finance-period"]').trigger('click')
+    const from = filters.get<HTMLInputElement>('[data-test="filter-start"]')
+    const through = filters.get<HTMLInputElement>('[data-test="filter-end"]')
+    const dialog = new DOMWrapper(document.body)
+    expect(from.element.type).toBe('text')
+    expect(from.element.value).toBe('09/01/2026')
+    await from.setValue('09/31/2026')
+    await filters.get('[data-test="apply-finance-period"]').trigger('click')
+    expect(filters.emitted('apply')).toBeUndefined()
+    expect(from.attributes('aria-invalid')).toBe('true')
+    await from.setValue('9/2/2026')
+    through.element.focus()
+    await through.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(dialog.findAll('[role="dialog"]')).toHaveLength(2)
+    await dialog.get('[aria-label="Choose a date"]').trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(through.element)
+    expect(dialog.findAll('[role="dialog"]')).toHaveLength(1)
+    const trigger = filters.findAll('button[aria-haspopup="dialog"]').at(-1)!
+    await trigger.trigger('click')
+    const day = dialog.get('[aria-label="Tuesday, September 29, 2026"]')
+    await day.trigger('mousedown')
+    await day.trigger('click')
+    expect(document.activeElement).toBe(trigger.element)
+    expect(through.element.value).toBe('09/29/2026')
+    expect(filters.emitted('apply')).toBeUndefined()
+    await filters.get('[data-test="apply-finance-period"]').trigger('click')
+    expect(filters.emitted('apply')).toHaveLength(1)
+    expect(applied(filters)).toMatchObject({ start: '2026-09-02', end: '2026-09-29', offset: 0 })
+  })
+
   it('keeps the closed toolbar compact with one period, filter picker and report options', async () => {
     const filters = render({}, { showSearch: false })
     expect(filters.get('[data-test="finance-period"]').text()).toBe('Last month')

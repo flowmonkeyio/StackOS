@@ -8,7 +8,7 @@
     </UiFormField>
 -->
 <script setup lang="ts">
-import { computed, provide, useId } from 'vue';
+import { computed, provide, ref, useId } from 'vue';
 
 import UiIcon from './UiIcon.vue';
 
@@ -44,13 +44,17 @@ const id = computed(() => props.inputId ?? `ff-${autoId}`);
 const helpId = computed(() => `${id.value}-help`);
 const errorId = computed(() => `${id.value}-err`);
 
-const describedBy = computed(() => props.error ? errorId.value : props.help ? helpId.value : undefined);
+const inputError = ref('');
+const message = computed(() => inputError.value || props.error);
+const describedBy = computed(() => message.value ? errorId.value : props.help ? helpId.value : undefined);
 
 // Provide to child inputs that opt in via inject('uiFormField').
 provide('uiFormField', {
   id,
+  label: computed(() => props.label),
   describedBy,
-  invalid: computed(() => !!props.error),
+  invalid: computed(() => !!message.value),
+  setInputError: (value: string) => { inputError.value = value; },
   required: computed(() => !!props.required),
 });
 </script>
@@ -106,18 +110,18 @@ provide('uiFormField', {
       <slot
         :id="id"
         :described-by="describedBy"
-        :invalid="!!error"
+        :invalid="!!message"
         :required="!!required"
       />
       <p
-        v-if="help && !error"
+        v-if="help && !message"
         :id="helpId"
         class="text-xs text-fg-muted"
       >
         {{ help }}
       </p>
       <p
-        v-if="error"
+        v-if="message"
         :id="errorId"
         class="text-xs text-danger-fg flex items-start gap-1"
         role="alert"
@@ -126,7 +130,7 @@ provide('uiFormField', {
           name="alert-triangle"
           class="ui-form-field__error-icon mt-0.5 shrink-0"
         />
-        <span>{{ error }}</span>
+        <span>{{ message }}</span>
       </p>
     </div>
   </div>

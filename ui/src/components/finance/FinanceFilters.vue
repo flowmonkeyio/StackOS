@@ -270,7 +270,7 @@ onBeforeUpdate(() => {
           </UiButton>
         </template>
         <form
-          class="space-y-3 p-3"
+          class="grid gap-2 px-3 py-1"
           aria-label="Finance period"
           @submit.prevent="applyPeriod"
         >
@@ -283,7 +283,7 @@ onBeforeUpdate(() => {
               @update:model-value="setPreset"
             />
           </UiFormField>
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid min-h-[88px] grid-cols-2 items-start gap-3">
             <UiFormField
               label="From"
               :error="periodError"

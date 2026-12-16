@@ -27,11 +27,19 @@ const period = computed(() => {
   const length = (Date.parse(props.filters.end_date) - Date.parse(props.filters.start_date)) / 86_400_000 + 1
   return presets.some(item => item.value === String(length)) ? String(length) : 'custom'
 })
-function setPeriod(value: string | number | null): void {
-  if (!value || value === 'custom') return
+function periodStart(value: string): string | null {
   const end = new Date(`${props.filters.end_date}T12:00:00Z`)
   end.setUTCDate(end.getUTCDate() - Number(value) + 1)
-  emit('filters', { start_date: end.toISOString().slice(0, 10) })
+  return end.getUTCFullYear() >= 1 ? end.toISOString().slice(0, 10) : null
+}
+const periodOptions = computed(() => presets.map(option => ({
+  ...option,
+  disabled: option.value !== 'custom' && !periodStart(option.value),
+})))
+function setPeriod(value: string | number | null): void {
+  if (!value || value === 'custom') return
+  const start = periodStart(String(value))
+  if (start) emit('filters', { start_date: start })
 }
 function setDate(field: 'start_date' | 'end_date', value: string | number | null): void { emit('filters', { [field]: String(value ?? '') }) }
 </script>
@@ -60,7 +68,8 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         <UiFormField label="Period">
           <UiSelect
             :model-value="period"
-            :options="presets"
+            :options="periodOptions"
+            :disabled="!filters.end_date"
             @update:model-value="setPeriod"
           />
         </UiFormField>
@@ -195,10 +204,9 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
 
 <style scoped>
 .agent-activity { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-.agent-activity__header { display: flex; align-items: end; gap: 16px; }
+.agent-activity__header { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
 .agent-activity__heading { margin-right: auto; flex: none; }
-.agent-activity__dates { display: flex; gap: 8px; flex: none; }
-.agent-activity__dates > * { width: 135px; }
+.agent-activity__dates { display: grid; width: min(421px, 100%); grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .agent-activity__trends { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
 .agent-activity__analysis { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(340px, 1fr); align-items: stretch; gap: 16px; }
 .agent-activity__breakdown { min-width: 0; padding: 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); }
@@ -212,5 +220,8 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
 .agent-activity__row-value { flex: none; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 .agent-activity__track { display: block; height: 5px; margin-top: 10px; border-radius: var(--radius-full); background: var(--color-border-default); }
 .agent-activity__track > span { display: block; height: 100%; border-radius: inherit; }
-@media (max-width: 1100px) { .agent-activity__header { flex-wrap: wrap; } }
+@media (max-width: 760px) {
+  .agent-activity__dates { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agent-activity__dates > :first-child { grid-column: 1 / -1; }
+}
 </style>

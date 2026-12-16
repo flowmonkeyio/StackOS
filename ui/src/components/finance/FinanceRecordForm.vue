@@ -52,6 +52,8 @@ const emit = defineEmits<{
             type="date"
             min="0001-01-01"
             max="9999-12-31"
+            :disabled="saving || uncertain"
+            @input="(preview || previewing) && emit('change')"
             @update:model-value="emit('change')"
           />
         </UiFormField>

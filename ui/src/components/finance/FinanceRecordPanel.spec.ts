@@ -63,7 +63,7 @@ describe('reviewed save and private originals', () => {
     await panel.get('[data-test="reason"]').setValue('Sourced correction')
     await panel.get('form').trigger('submit'); await flushPromises()
     await panel.setProps({ authorityCurrent: false })
-    expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('2026-09-01')
+    expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('09/01/2026')
     expect(panel.get('[data-test="preview-edit"]').attributes('disabled')).toBeDefined()
     expect(panel.get('fieldset').attributes('disabled')).toBeUndefined()
     expect(panel.text()).not.toContain('This record is read-only here.')
@@ -73,7 +73,7 @@ describe('reviewed save and private originals', () => {
     finishPreview({ data: { preview_digest: 'b'.repeat(64), source_snapshot: snapshot, state: 'valid' } }); await flushPromises()
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
     await panel.setProps({ authorityCurrent: true })
-    expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('2026-09-01')
+    expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('09/01/2026')
     expect(panel.get('[data-test="preview-edit"]').attributes('disabled')).toBeUndefined()
     panel.unmount()
   })
@@ -572,7 +572,7 @@ describe('sourced finance editor', () => {
     })
     await flushPromises()
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(true)
-    expect((panel.get('[data-test="date"]').element as HTMLInputElement).value).toBe('2026-09-01')
+    expect((panel.get('[data-test="date"]').element as HTMLInputElement).value).toBe('09/01/2026')
     expect((panel.get('[data-test="reason"]').element as HTMLTextAreaElement).value).toBe(
       'Keep this sourced draft',
     )
@@ -715,6 +715,43 @@ describe('canonical precision and correction history', () => {
       attachTo: document.body,
       global: { stubs: { teleport: true } },
     })
+
+  it('uses the selected date and retires a reviewed or pending save on the first draft edit', async () => {
+    let reply!: (value: unknown) => void
+    vi.mocked(callOperation)
+      .mockResolvedValueOnce({ data: knownDetail })
+      .mockResolvedValueOnce(previewResult)
+      .mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    const panel = mountPanel()
+    await flushPromises()
+    await panel.get('[data-test="edit-record"]').trigger('click')
+    const input = panel.get<HTMLInputElement>('[data-test="date"]')
+    expect(input.element.required).toBe(true)
+    expect(input.element.value).toBe('01/01/0001')
+    await panel.get('[data-test="reason"]').setValue('Check the source calendar date')
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await panel.get('[aria-label="Tuesday, January 2, 1"]').trigger('click')
+    await panel.get('[data-test="preview-edit"]').trigger('click')
+    await flushPromises()
+    expect(vi.mocked(callOperation).mock.calls.at(-1)![1].fields).toEqual({ date: '0001-01-02' })
+    expect(panel.find('[data-test="save-edit"]').exists()).toBe(true)
+    input.element.value = '02/'
+    await input.trigger('input')
+    expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
+    await panel.get('[data-test="preview-edit"]').trigger('click')
+    expect(vi.mocked(callOperation).mock.calls).toHaveLength(2)
+    await input.setValue('02/29/2024')
+    await panel.get('[data-test="preview-edit"]').trigger('click')
+    expect(vi.mocked(callOperation).mock.calls.at(-1)![1].fields).toEqual({ date: '2024-02-29' })
+    await input.setValue('02/29/2023')
+    reply(previewResult)
+    await flushPromises()
+    expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
+    expect(input.element.value).toBe('02/29/2023')
+    expect(input.element.validity.valid).toBe(false)
+    expect(vi.mocked(callOperation).mock.calls).toHaveLength(3)
+    panel.unmount()
+  })
   const canonicalReporting = {
     treatment: 'expense',
     economic_event_ref: 'event:approved',
