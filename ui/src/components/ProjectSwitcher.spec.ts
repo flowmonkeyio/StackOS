@@ -37,11 +37,13 @@ const sample: Project[] = [
 ]
 
 describe('ProjectSwitcher', () => {
-  it('moves the row by arrows or Alt shortcuts, never through a filtered sequence', async () => {
+  it('keeps drag handles and Alt shortcuts without arrow buttons and disables reordering when filtered', async () => {
     const wrapper = renderSwitcher([sample[0], { ...sample[1], is_active: true }])
     await wrapper.setProps({ orderReady: true })
     await wrapper.get('button').trigger('click')
-    await wrapper.get('[aria-label="Move Alpha down"]').trigger('click')
+    expect(wrapper.find('[data-step]').exists()).toBe(false)
+    expect(wrapper.findAll('.project-grip')).toHaveLength(2)
+    await wrapper.get('[data-project-select="1"]').trigger('keydown', { key: 'ArrowDown', altKey: true })
     await wrapper.get('[data-project-select="2"]').trigger('keydown', { key: 'Home', altKey: true })
     expect(wrapper.emitted('move')).toEqual([
       [{ itemKey: '1', anchorKey: '2', placement: 'after' }],

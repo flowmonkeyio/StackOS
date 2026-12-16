@@ -369,6 +369,18 @@ describe('Usage detail actions', () => {
       summary, loading: false, error: null, filters: { ...localActivityFilters(), group_by: summary.group_by },
     } })
   }
+  it('removes the footer after a refresh and keeps retry available on failure', async () => {
+    const wrapper = report()
+    expect(wrapper.text()).not.toContain('Automated work ·')
+    expect(wrapper.find('.usage-note').exists()).toBe(false)
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.get('.usage-note').text()).toContain('Updating usage')
+    await wrapper.setProps({ loading: false, error: 'Refresh failed' })
+    await wrapper.get('.usage-status button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    await wrapper.setProps({ error: null })
+    expect(wrapper.find('.usage-note').exists()).toBe(false)
+  })
   it('opens the weighted denominator and all six exact daily metrics and keeps empty token days separate', async () => {
     const wrapper = report()
     await wrapper.get('[aria-label="How first-review acceptance is calculated"]').trigger('click')

@@ -37,14 +37,14 @@ describe('Usage display data', () => {
     expect(rows[0]!.label).toContain('Fixture project')
   })
 
-  it('discloses missing receipts, undated attempts and unknown cache splits only when applicable', () => {
+  it('keeps only undated attempts and unknown cache splits in the report notes', () => {
     const summary = agentStatsFixture()
     expect(usageNotes(summary)).toEqual([])
-    summary.undated.launch_attempts = 2
     summary.totals.coverage.usage_unavailable_attempts = 1
+    expect(usageNotes(summary)).toEqual([])
+    summary.undated.launch_attempts = 2
     summary.totals.reported_usage.input_with_unknown_cache = 1_234
     expect(usageNotes(summary)).toEqual([
-      'Usage missing for 1 attempt.',
       'All includes 1,234 input tokens with unknown cache split. The chart shows available splits.',
       '2 attempts have no recorded start date and are excluded from this range.',
     ])

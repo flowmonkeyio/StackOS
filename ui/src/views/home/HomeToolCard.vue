@@ -104,9 +104,6 @@ function share(value: number) {
   if (value < 100 && value > 99.99) return '>99.99%'
   return percent.format(value) + '%'
 }
-function fill(remaining: number, part: number) {
-  return Math.max(0, Math.min(1, remaining * 0.4 - part + 1)) * 100 + '%'
-}
 </script>
 
 <template>
@@ -244,7 +241,7 @@ function fill(remaining: number, part: number) {
         v-for="(meter, index) in meters"
         :key="index"
         class="app-meter"
-        :class="{ low: meter.remaining_percent < 10, empty: meter.remaining_percent === 0 }"
+        :class="{ low: meter.remaining_percent < 10 }"
       >
         <div class="meter-heading">
           <span :title="meter.scope">{{ scopeLabel(meter.scope) }}</span>
@@ -269,13 +266,23 @@ function fill(remaining: number, part: number) {
             aria-valuemax="100"
             :aria-valuenow="meter.remaining_percent"
             :aria-valuetext="share(meter.remaining_percent) + ' left, ' + share(100 - meter.remaining_percent) + ' used'"
-            class="segments"
+            class="level"
+            :style="{
+              '--remaining': meter.remaining_percent + '%',
+              '--wave': Math.min(1, Math.max(0.16, meter.remaining_percent / 16)),
+            }"
           >
-            <i
-              v-for="n in 40"
-              :key="n"
-              :style="{ '--fraction': fill(meter.remaining_percent, n) }"
-            />
+            <svg
+              v-if="meter.remaining_percent > 0"
+              viewBox="0 0 100 100"
+              aria-hidden="true"
+            >
+              <path
+                class="crest"
+                d="M0 0 C34 -17 63 17 100 0 V110 H0Z"
+              />
+              <path d="M0 9 C34 -8 63 26 100 9 V110 H0Z" />
+            </svg>
           </div>
           <span :class="{ 'sr-only': !detail }">{{ share(100 - meter.remaining_percent) }} used</span>
         </div>
@@ -304,7 +311,7 @@ function fill(remaining: number, part: number) {
 }
 .overview.compact { padding-block: 0; background: transparent; justify-content: center; }
 .detail { padding: 0; background: transparent; height: auto; gap: 20px; }
-header, .identity, .host-actions, .meter-heading, .reset, .meter-value { display: flex; align-items: center; gap: 8px; }
+header, .identity, .host-actions, .reset { display: flex; align-items: center; gap: 8px; }
 header { justify-content: space-between; gap: 6px; min-height: var(--tool-header, 38px); }
 .identity { position: relative; flex: none; min-width: 0; max-width: 100%; gap: 6px; }
 h3 { font-size: 14px; letter-spacing: -.025em; font-weight: 555; line-height: 1.25; }
@@ -333,60 +340,70 @@ img { border-radius: 5px; }
 .detail .account-picker button { padding-inline: 10px; background: var(--soft); text-align: left; }
 .detail .account-picker button:hover { background: var(--hover); }
 .app-limits { display: grid; flex: 1; }
-.app-meter { display: grid; align-content: center; min-height: var(--tool-window, 74px); --fill: var(--chart-green); font-variant-numeric: tabular-nums; }
+.app-meter { display: grid; align-content: center; min-height: var(--tool-window, 74px); font-variant-numeric: tabular-nums; }
+.app-meter:not(.waiting) {
+  --level-size: 36px;
+  grid-template-columns: var(--level-size) max-content minmax(0, 1fr);
+  align-items: center; gap: 2px 9px; font-size: 12px; line-height: 1.18;
+}
+.meter-heading, .meter-value { display: contents; }
+.meter-heading > span:first-child { grid-area: 1/3; text-align: right; font-weight: 500; text-wrap: balance; }
 .reset, .meter-value > span { font-size: 12px; color: var(--muted); font-weight: 440; }
-.reset { gap: 6px; }
-.meter-value { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr) minmax(76px, max-content); gap: 13px; line-height: 1.25; }
-.meter-value strong { font-size: 21.5px; font-weight: 570; letter-spacing: -.035em; white-space: nowrap; }
-.meter-value em { font-style: normal; letter-spacing: -.01em; font-size: 13px; font-weight: 490; }
-.meter-value > span { text-align: right; }
-.segments { display: flex; gap: clamp(1px, .43cqw, 3px); width: 100%; height: 18px; }
-.segments i { flex: 1; background: var(--line-strong); border-radius: 3px; overflow: hidden; }
-.segments i::before { display: block; content: ''; width: var(--fraction); height: 100%; background: var(--fill); }
-.low { --fill: var(--orange); }
-.low strong { color: var(--accent); }
-.low:not(.empty) .segments i:first-child::before { min-width: 1px; }
-.overview .app-meter { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 1px 6px; font-size: 12px; line-height: 1.18; }
-.overview .app-meter.waiting { grid-template-columns: minmax(0, 1fr); }
-.overview .app-meter + .app-meter { margin-top: 4px; }
-.overview .reset time { white-space: nowrap; }
-.overview .meter-heading { display: contents; }
-.overview .meter-heading > span:first-child { grid-area: 1/2; text-align: right; font-weight: 500; text-wrap: balance; }
-.overview .reset { grid-column: 1 / -1; }
-.overview .reset .ui-icon { display: none; }
-.overview .meter-value { display: contents; }
-.overview .meter-value strong { grid-area: 1/1; font-size: 20px; line-height: 1.15; }
-.overview .meter-value em { font-size: 12px; }
+.reset { grid-area: 2/2/3/-1; gap: 5px; }
+.reset time { white-space: nowrap; }
+.meter-value strong { grid-area: 1/2; font-size: 20px; font-weight: 570; letter-spacing: -.035em; line-height: 1.15; white-space: nowrap; }
+.meter-value em { font-style: normal; letter-spacing: -.01em; font-size: 12px; font-weight: 490; }
+.level {
+  grid-area: 1/1/3/2; position: relative; width: var(--level-size); aspect-ratio: 1;
+  overflow: hidden; border-radius: 24%; color: var(--chart-green);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.level::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit;
+  border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
+}
+.level svg {
+  display: block; width: 100%; height: 100%; overflow: visible; fill: currentColor;
+  /* Flatten the wave near zero so a tiny reading stays distinct from a low one. */
+  transform-origin: top;
+  transform: translateY(min(calc(100% - var(--remaining)), calc(100% - 1.5px))) scaleY(var(--wave));
+  transition: transform 240ms ease-out;
+}
+.level .crest { fill: color-mix(in srgb, currentColor 58%, white); }
+.level[aria-valuenow="100"] { background: color-mix(in srgb, currentColor 58%, white); }
+.low strong { color: var(--amber); }
+.low .level { color: color-mix(in srgb, var(--amber) 78%, var(--orange)); }
+@media (prefers-reduced-motion: reduce) {
+  .level svg { transition: none; }
+}
+.overview .app-meter:only-child { --level-size: 41px; }
 .overview .app-meter:only-child strong { font-size: 26px; }
-.overview .segments { grid-column: 1/-1; height: 6px; gap: 2px; }
-.host-card:first-child .overview:not(.compact) {
-  --warm: hsl(from var(--orange) h 86% 36%);
-  --muted: var(--on-orange);
-  --soft: var(--warm);
-  --hover: color-mix(in srgb, var(--warm) 75%, var(--color-bg-provider-inverse));
-  --line-strong: color-mix(in srgb, var(--on-orange) 32%, transparent);
-  --accent: var(--on-orange);
-  --amber: var(--on-orange);
-  --color-danger-fg: var(--on-orange);
-  --color-border-focus: var(--on-orange);
-  color: var(--on-orange);
-  background: radial-gradient(ellipse at 100% 0%, hsl(from var(--orange) h 96% 42%), transparent 48%),
-    linear-gradient(155deg, var(--warm) 10%, hsl(from var(--orange) h 93% 41%));
-}
-.host-card:first-child .overview .app-meter { --fill: var(--on-orange); }
-.host-card:first-child .overview .account-picker button:not(:hover) { background: color-mix(in srgb, var(--warm) 75%, transparent); }
+.overview .app-meter + .app-meter { margin-top: 4px; }
+.overview .reset .ui-icon { display: none; }
 .detail .app-limits { border-radius: 14px; background: var(--soft); padding-inline: clamp(12px, 2.65cqw, 18px); }
-.detail .app-meter { padding-block: 12px; }
+.detail .app-meter { padding-block: 14px; }
+.detail .app-meter:not(.waiting) { --level-size: 42px; gap: 4px 12px; font-size: 13.5px; }
 .detail .app-meter + .app-meter { border-top: 1px solid var(--line-strong); }
-.detail .meter-heading { flex-wrap: wrap; justify-content: space-between; font-size: 13.5px; font-weight: 520; margin-bottom: 6px; line-height: 1.35; }
-@container limit (max-width: 515px) {
-  .detail .meter-value { grid-template-columns: minmax(79px, max-content) minmax(0, 1fr) minmax(69px, max-content); gap: 9px; }
+.detail .meter-value strong { font-size: 22px; }
+.detail .meter-value > span { grid-area: 2/3; text-align: right; }
+.detail .reset { grid-column-end: 3; }
+@container limit (width < 383px) {
+  .detail .app-meter:not(.waiting) { --level-size: 36px; gap: 3px 8px; }
   .detail .meter-value strong { font-size: 19px; }
-  .detail h3 { font-size: 15px; }
+  .detail .meter-value > span { grid-area: 1/3; }
+  .detail .meter-heading > span:first-child { grid-area: 2/2/3/-1; text-align: left; }
+  .detail .reset { grid-area: 3/2/4/-1; }
 }
-@container limit (max-width: 383px) {
-  .detail .meter-value { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px; }
-  .detail .segments { order: 3; min-width: 100%; height: 14px; }
+@container limit (width < 242px) {
+  .overview .app-meter:not(.waiting) { --level-size: 32px; column-gap: 7px; }
+  .overview .app-meter:only-child strong { font-size: 22px; }
+  .overview .meter-value strong { font-size: 18px; }
+}
+@container limit (width < 212px) {
+  .overview .app-meter:not(.waiting) { grid-template-columns: 32px minmax(0, 1fr); }
+  .overview .meter-heading > span:first-child { grid-area: 2/2; text-align: left; line-height: 1.1; }
+  .overview .reset { grid-area: 3/2; }
+  .overview .level { grid-row: 1/4; }
 }
 @container limit (max-width: 200px) {
   .overview .identity { gap: 5px; }
@@ -394,24 +411,18 @@ img { border-radius: 5px; }
   .overview .account-picker button { padding-inline: 1px; }
   .overview.compact h3 { font-size: 12px; }
 }
-@container limit (width < 188px) {
-  .overview .meter-value strong { font-size: 18px; }
-  .overview .app-meter:only-child strong { font-size: 22px; }
-}
-@container limit (width < 172px) {
-  .overview .segments { gap: 1px; }
+@container limit (width < 193px) {
   .overview .reset { gap: 4px; }
   .overview .reset:has(.reset-label) .ui-icon { display: block; }
   .overview .reset-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+}
+@container limit (width < 172px) {
+  .overview .reset { grid-column: 1/-1; }
+  .overview .level { grid-row: 1/3; }
 }
 @container limit (max-width: 150px) {
   .overview h3 { font-size: 12px; }
   .overview .identity { flex: 0 1 auto; }
   .overview .host-actions { flex: none; max-width: 36px; }
-}
-/* Match the stacked window reservation in HomeAgentHostStatus. */
-@container allowances (302px <= width < 380px) {
-  .overview .app-meter:not(.waiting) { grid-template-columns: minmax(0, 1fr); }
-  .overview .meter-heading > span:first-child { grid-area: 2/1; text-align: left; }
 }
 </style>

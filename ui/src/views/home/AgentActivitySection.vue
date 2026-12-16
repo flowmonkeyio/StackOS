@@ -2,7 +2,6 @@
 import { computed, nextTick, onBeforeUpdate, ref } from 'vue'
 import { UiFormField, UiInput, UiSelect, UiSkeleton } from '@/components/ui'
 import { canFocusControl, modalRoot } from '@/components/ui/overlayStack'
-import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { deliveryMetrics } from '@/lib/deliveryTrends'
 import type { AgentStats, AgentStatsFilters, UsageField } from '@/lib/agentActivity'
 import AgentActivityChart from './AgentActivityChart.vue'
@@ -228,10 +227,10 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
       </div>
     </div>
     <div
+      v-if="error || loading"
       class="usage-note"
       :class="{ 'usage-failure': error && !summary }"
     >
-      <span v-if="summary">Automated work · {{ filters.timezone }} · Updated {{ formatAbsoluteDateTime(summary.as_of) }}</span>
       <UsageStatus
         :error="error"
         :loading="loading"
@@ -280,7 +279,7 @@ h2 { font-size: 28px; font-weight: 560; letter-spacing: -.034em; line-height: 1.
 .trend-placeholder { min-height: 188px; }
 .analysis-placeholder { min-height: 392px; gap: 13px; }
 .token-placeholders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; --control-height: 58px; }
-.usage-note { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: calc(6px - var(--space)); min-height: 32px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.usage-note { margin-top: calc(6px - var(--space)); }
 .usage-failure { margin: 0; border-radius: var(--radius); padding: var(--inset); background: var(--panel); }
 .usage-coverage { color: var(--muted); font-size: 12px; margin-top: calc(3px - var(--space)); }
 @container usage (max-width: 1230px) {
@@ -297,7 +296,6 @@ h2 { font-size: 28px; font-weight: 560; letter-spacing: -.034em; line-height: 1.
 @container usage (max-width: 894px) {
   .agent-activity__trends { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space); }
   .agent-activity__analysis { grid-template-columns: minmax(0, 1fr); }
-  .usage-note { align-items: start; flex-direction: column; justify-content: start; min-height: 56px; }
   .analysis-placeholder { min-height: 350px; }
   .analysis-placeholder:last-child { min-height: 388px; }
   .token-placeholders { --control-height: 38px; }
@@ -315,7 +313,6 @@ h2 { font-size: 28px; font-weight: 560; letter-spacing: -.034em; line-height: 1.
   .agent-activity__trends { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .analysis-placeholder:last-child { min-height: 396px; }
   .token-placeholders { --control-height: 54px; gap: 4px; }
-  .usage-note { min-height: 84px; }
 }
 @container usage (max-width: 370px) {
   .trend-placeholder { min-height: 176px; padding: 12px; }

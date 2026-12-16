@@ -74,10 +74,8 @@ export function reportDays(summary: AgentStats) {
 
 export function usageNotes(summary: AgentStats): string[] {
   const notes = []
-  const missing = summary.totals.coverage.usage_unavailable_attempts
   const unknown = summary.totals.reported_usage.input_with_unknown_cache
   const undated = summary.undated.launch_attempts
-  if (missing) notes.push(`Usage missing for ${missing} ${missing === 1 ? 'attempt' : 'attempts'}.`)
   if (unknown) notes.push(`All includes ${formatTokens(unknown, false)} input tokens with unknown cache split. The chart shows available splits.`)
   if (undated) notes.push(`${undated} ${undated === 1 ? 'attempt has' : 'attempts have'} no recorded start date and ${undated === 1 ? 'is' : 'are'} excluded from this range.`)
   return notes

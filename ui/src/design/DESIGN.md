@@ -310,7 +310,7 @@ A warm gray canvas separates white panels in daylight. At night the panels turn 
 
 Use `--active-ink` over its `--button` base for a primary button or a selected destination. Buttons use `--on-button`. Selected routes use `--nav-ink`. On hover a primary button uses `--color-accent-primary-hover`, a blend of 90% button color and 10% label color. `--teal` supplies neutral link ink despite its name.
 
-`--accent` provides the caret, selected option text and low allowance figures on neutral surfaces. Use `--focus` for keyboard outlines. `--orange` colors notification dots and low meters and sets the hue of the first allowance tile.
+`--accent` provides the caret and selected option text. Use `--focus` for keyboard outlines, `--orange` for notification dots and `--amber` for low allowance figures.
 
 ### Neutral
 
@@ -326,12 +326,11 @@ Read color within its chart. Striped coral means Stops in Delivery activity and 
 
 | Meter | Measured share | Remaining track |
 | --- | --- | --- |
-| Tool allowance on a neutral surface | `--chart-green` for the share left, `--orange` below 10% with `--accent` text | `--line-strong` |
-| First allowance tile | `--on-orange` at every balance | `--on-orange` at 32% opacity |
+| Tool allowance | Mint liquid with a pale crest. Use amber below 10%. | Neutral well with a fine outline |
 | Active tasks | `--chart-tickets` for completed tickets | `--chart-lite` |
 | Work board | `--orange` for completed tickets | `--line` |
 
-The first metered tile on the dashboard derives its warm gradient from the theme’s `--orange` hue. A radial highlight at the top right fades over a 155° linear gradient. Keep labels, values and focus outlines white across the entire surface, including the highlight. The treatment stays in the first position as balances change. Connection status has its own dot and accessible label.
+Every tool uses the same neutral surface. Use the level of the liquid to compare balances. The dot beside the tool mark indicates connection status and has its own accessible label.
 
 ## Typography
 
@@ -425,7 +424,7 @@ Pair a `rounded-lg` surface with a `rounded-md` inset. Use `rounded-sm` on a tex
 
 **Ticket progress.** [`TicketProgress`](../components/domain/TicketProgress.vue) pairs a tabular completed/total fraction with a continuous 6px bar on Overview, Home and Work. An empty track represents zero completed tickets out of a positive total. Omit the track for zero total. Keep missing counts distinct from measured zero.
 
-**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) places the host mark and account control above its model windows. Each window shows the balance, scope, Pacific reset or unavailable message, and 40 segments. Fill the last segment proportionally. Keep a 1px minimum for a tiny positive share and leave zero empty. Preserve the full scope and both remaining and used values in the meter’s accessible text.
+**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) pairs a square liquid meter with each balance, scope and Pacific reset on the dashboard and in tool details. Leave zero empty, keep a visible edge for tiny positive readings and fill the well at 100%. Move the surface only when the reading changes and respect reduced motion. Preserve the full scope and both remaining and used values in the meter’s accessible text.
 
 Dashboard tracks are 6px tall with 2px gaps, narrowing to 1px gaps below 172px of tile content. Use the larger single-window figure when only one balance is present. Below 188px, use 22px for a single balance and 18px for multiple balances. A host without meters keeps a compact status row. The inspector shows the full scope, used percentage and a larger 18px track. At 383px or less the track moves below the values and becomes 14px tall.
 

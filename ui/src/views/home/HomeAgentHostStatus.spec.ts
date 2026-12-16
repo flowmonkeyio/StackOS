@@ -292,7 +292,9 @@ describe('native account picker', () => {
       for (const surface of [card, detail]) {
         expect(surface.findAll('[role="meter"]').map(el => el.attributes('aria-label')))
           .toEqual(meters.map(m => 'Antigravity ' + m.scope + ' allowance remaining'))
-        expect(surface.findAll('[role="meter"] i')).toHaveLength(80)
+        expect(surface.findAll('[role="meter"] svg[aria-hidden="true"]')).toHaveLength(2)
+        expect(surface.findAll('[role="meter"]').map(el => el.attributes('aria-valuetext')))
+          .toEqual(['0.12% left, 99.88% used', '100% left, 0% used'])
       }
     } finally { wrapper.unmount() }
   })

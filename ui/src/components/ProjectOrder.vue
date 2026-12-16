@@ -121,7 +121,7 @@ onUpdated(() => { if (pendingFocus) restore() })
           </template>
         </UiDropdownMenu>
         <div
-          v-if="ordered && items.length > 1"
+          v-if="!picker && ordered && items.length > 1"
           class="order-steps"
         >
           <button
@@ -164,10 +164,8 @@ onUpdated(() => { if (pendingFocus) restore() })
 .order-steps .row-action { width: 30px; height: 32px; }
 .picker { margin-inline: -6px; }
 .picker .ordered-row { border-radius: 13px; gap: 2px; padding-inline: 2px; }
-.picker.editable .ordered-row { grid-template-columns: 28px minmax(0,1fr) 32px 30px; }
+.picker.editable .ordered-row { grid-template-columns: 28px minmax(0, 1fr) 32px; }
 .picker .ordered-row:has([aria-current=true]) { background: var(--soft); }
-.picker .order-steps { flex-direction: column; gap: 0; }
-.picker .order-steps .row-action { height: 28px; }
 @container (max-width: 1040px) {
   .project-order:not(.picker) .ordered-row { align-items: start; padding-block: 13px; }
 }
