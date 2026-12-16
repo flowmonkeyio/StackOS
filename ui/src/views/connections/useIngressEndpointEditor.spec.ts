@@ -55,8 +55,12 @@ describe('ingress mutation authority and readback presentation', () => {
       const pending = deferred()
       vi.mocked(callOperation).mockReturnValueOnce(pending.promise)
       // Local-tunnel configure has a second write, which must also stay fenced.
-      state.form.value.driver = 'local-tunnel'
+      if (action === 'configure') {
+        state.openPanel()
+        state.form.value.driver = 'local-tunnel'
+      }
       const write = action === 'configure' ? state.save() : state.sync(action === 'confirmManualUpdate' ? manualRoute : undefined)
+      expect(callOperation).toHaveBeenLastCalledWith(`ingressEndpoint.${action}`, expect.objectContaining({ project_id: 1 }))
       let expected = accepted
       if (transition === 'denial') {
         vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Permission revoked', 403, {}))

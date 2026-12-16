@@ -15,13 +15,40 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function mountEditor<T>(create: () => T) {
+  let result!: T
+  const wrapper = mount(defineComponent({ setup() {
+    result = create()
+    return () => null
+  } }))
+  return { wrapper, result }
+}
+
 describe('Connections compatible read lifetimes', () => {
+  it('searches every project page and rejects foreign or interrupted continuation without mixing records', async () => {
+    const { wrapper, result: topology } = mountEditor(() => useCommunicationTopology(computed(() => 1)))
+    try {
+      const first = { items: [{ record_id: 12, project_id: 1, key: 'first' }], next_cursor: 12 }
+      vi.mocked(callOperation).mockResolvedValueOnce(first)
+        .mockResolvedValueOnce({ items: [{ record_id: 13, project_id: 1, key: 'later' }] })
+      await topology.load('profiles')
+      expect(callOperation).toHaveBeenLastCalledWith('communicationProfile.list', { project_id: 1, after_id: 12, limit: 50 })
+      expect(topology.profiles.value.map(row => row.key)).toEqual(['first', 'later'])
+      vi.mocked(callOperation).mockResolvedValueOnce(first)
+        .mockResolvedValueOnce({ items: [{ record_id: 14, project_id: 2, key: 'other' }] })
+      await topology.load('profiles')
+      expect(topology.states.value.profiles.message?.text).toContain('another project')
+      expect(topology.states.value.profiles.message?.text).toContain('Showing data from')
+      expect(topology.profiles.value.map(row => row.key)).toEqual(['first', 'later'])
+      vi.mocked(callOperation).mockResolvedValueOnce(first).mockRejectedValueOnce(new ApiError('Denied', 403, {}))
+      await topology.load('profiles')
+      expect(topology.profiles.value).toEqual([])
+      expect(topology.states.value.profiles.message?.text).not.toContain('Showing data from')
+    } finally { wrapper.unmount() }
+  })
+
   it.each([true, false])('keeps initial successful empty siblings known through partial failure (failure first: %s)', async failureFirst => {
-    let topology!: ReturnType<typeof useCommunicationTopology>
-    const wrapper = mount(defineComponent({ setup() {
-      topology = useCommunicationTopology(computed(() => 1))
-      return () => null
-    } }))
+    const { wrapper, result: topology } = mountEditor(() => useCommunicationTopology(computed(() => 1)))
     try {
       const target = deferred<never>(), siblings = deferred<never>()
       vi.mocked(callOperation).mockImplementation(name => name === 'communicationTarget.list' ? target.promise : siblings.promise)
@@ -54,11 +81,7 @@ describe('Connections compatible read lifetimes', () => {
   })
 
   it('clears only denied topology sources and ignores an older result after denial', async () => {
-    let topology!: ReturnType<typeof useCommunicationTopology>
-    const wrapper = mount(defineComponent({ setup() {
-      topology = useCommunicationTopology(computed(() => 1))
-      return () => null
-    } }))
+    const { wrapper, result: topology } = mountEditor(() => useCommunicationTopology(computed(() => 1)))
     try {
       vi.mocked(callOperation).mockResolvedValue({ items: [{ key: 'accepted' }] })
       await topology.load()
@@ -77,12 +100,8 @@ describe('Connections compatible read lifetimes', () => {
     } finally { wrapper.unmount() }
   })
   it.each([true, false])('retains all four collections through pending and partial failure (failure first: %s)', async failureFirst => {
-    let topology!: ReturnType<typeof useCommunicationTopology>
     const id = ref(1)
-    const wrapper = mount(defineComponent({ setup() {
-      topology = useCommunicationTopology(computed(() => id.value))
-      return () => null
-    } }))
+    const { wrapper, result: topology } = mountEditor(() => useCommunicationTopology(computed(() => id.value)))
     try {
       vi.mocked(callOperation).mockResolvedValue({ items: [{ key: 'accepted' }] })
       await topology.load()
@@ -132,12 +151,8 @@ describe('Connections compatible read lifetimes', () => {
   })
 
   it('retains ingress through failed refresh and suppresses scope-exit results', async () => {
-    let ingress!: ReturnType<typeof useIngressEndpointEditor>
     const id = ref(1)
-    const wrapper = mount(defineComponent({ setup() {
-      ingress = useIngressEndpointEditor({ projectId: computed(() => id.value), busyAction: ref(null), onTopologyChanged: vi.fn() })
-      return () => null
-    } }))
+    const { wrapper, result: ingress } = mountEditor(() => useIngressEndpointEditor({ projectId: computed(() => id.value), busyAction: ref(null), onTopologyChanged: vi.fn() }))
     vi.mocked(callOperation).mockResolvedValue({ endpoint: null, routes: [], ready: false })
     await ingress.load()
     const accepted = ingress.status.value
@@ -159,11 +174,7 @@ describe('Connections compatible read lifetimes', () => {
   })
 
   it('clears denied ingress and rejects a late earlier read without losing its error', async () => {
-    let ingress!: ReturnType<typeof useIngressEndpointEditor>
-    const wrapper = mount(defineComponent({ setup() {
-      ingress = useIngressEndpointEditor({ projectId: computed(() => 1), busyAction: ref(null), onTopologyChanged: vi.fn() })
-      return () => null
-    } }))
+    const { wrapper, result: ingress } = mountEditor(() => useIngressEndpointEditor({ projectId: computed(() => 1), busyAction: ref(null), onTopologyChanged: vi.fn() }))
     try {
       vi.mocked(callOperation).mockResolvedValue({ endpoint: { key: 'private-A' }, routes: [], ready: true })
       await ingress.load()

@@ -6,11 +6,14 @@ import { formatApiError } from '@/lib/client'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import {
   compareConnections,
-  connectionNeedsAttention,
+  accountRowNeedsAttention,
   connectionStatusKey,
   serviceName,
 } from './formatters'
 import type { ConnectionRow, MessageMap, ServiceGroup } from './types'
+import type { ShallowUnwrapRef } from 'vue'
+
+export type ConnectionCredentials = ShallowUnwrapRef<ReturnType<typeof useConnectionCredentials>>
 
 export function useConnectionCredentials(projectId: ComputedRef<number>) {
   const catalogStore = useStackOsCatalogStore()
@@ -19,15 +22,26 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     authStatus,
     accountsLoading,
     accountsError,
+    accountsReadAt,
     authLoading,
     authError,
+    authReadAt,
   } = storeToRefs(catalogStore)
-  const loading = computed(() => authLoading.value || accountsLoading.value)
-  const error = computed(() => authError.value ?? accountsError.value)
   const mountedProjectId = projectId.value
-  onBeforeUnmount(() => catalogStore.releaseAuth(mountedProjectId))
+  const initializing = ref(!globalAccountsStatus.value)
+  const loading = computed(() => initializing.value || authLoading.value || accountsLoading.value)
+  const ready = computed(() => !!globalAccountsStatus.value && !!authStatus.value &&
+    catalogStore.connectionProjectId === projectId.value && projectId.value === mountedProjectId)
+  const error = computed(() => authError.value ?? accountsError.value)
+  let retired = false
+  let generation = 0
+  onBeforeUnmount(() => {
+    retired = true
+    catalogStore.releaseAuth(mountedProjectId)
+  })
 
   const attachPanelOpen = ref(false)
+  const attachVisit = ref(0)
   const selectedAccountRef = ref('')
   const providerFilter = ref('')
   const busyAction = ref<string | null>(null)
@@ -57,7 +71,7 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     () => new Set(connections.value.map((connection) => connection.credential_ref)),
   )
   const availableAccounts = computed(() =>
-    allAccounts.value.filter(
+    ready.value ? allAccounts.value.filter(
       (account) =>
         // An Account may be attached alongside any number of Accounts from the
         // same provider. The only duplicate we exclude is this exact Account.
@@ -66,23 +80,13 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
         (!providerFilter.value || account.provider_key === providerFilter.value) &&
         account.revoked_at === null &&
         account.status !== 'revoked',
-    ),
-  )
-  const accountOptions = computed(() =>
-    availableAccounts.value.map((account) => ({
-      value: account.credential_ref,
-      label: account.display_name,
-      group: providerByKey.value.get(account.provider_key)?.name ?? account.provider_key,
-    })),
+    ) : [],
   )
   const activeConnections = computed(() =>
     connections.value.filter((connection) => connection.revoked_at === null),
   )
   const connectedConnections = computed(() =>
     activeConnections.value.filter((connection) => connectionStatusKey(connection) === 'connected'),
-  )
-  const attentionConnections = computed(() =>
-    activeConnections.value.filter(connectionNeedsAttention),
   )
   const serviceGroups = computed<ServiceGroup[]>(() => {
     const grouped = new Map<string, ConnectionRow[]>()
@@ -99,21 +103,32 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
       }))
       .sort((left, right) => {
         const attentionDiff =
-          Number(!left.connections.some(connectionNeedsAttention)) -
-          Number(!right.connections.some(connectionNeedsAttention))
+          Number(!left.connections.some(accountRowNeedsAttention)) -
+          Number(!right.connections.some(accountRowNeedsAttention))
         if (attentionDiff !== 0) return attentionDiff
         return serviceName(left).localeCompare(serviceName(right))
       })
   })
-  const connectedServiceCount = computed(
-    () => new Set(connectedConnections.value.map((connection) => connection.provider_key)).size,
-  )
 
-  async function load(): Promise<void> {
-    await Promise.all([
-      catalogStore.refreshAccounts(),
-      catalogStore.refreshAuth(projectId.value),
-    ])
+  async function load(related?: () => Promise<void>): Promise<void> {
+    if (retired || projectId.value !== mountedProjectId) return
+    const request = ++generation
+    const previous = catalogStore.connectionProjectId
+    if (previous !== null && previous !== mountedProjectId) catalogStore.releaseAuth(previous)
+    const cold = !globalAccountsStatus.value
+    const inventory = catalogStore.refreshAccounts()
+    // On a new installation these all depend on the same first provider sync.
+    // A failed read still lets the other, independently authorized reads run.
+    if (cold) await inventory
+    if (retired || request !== generation || projectId.value !== mountedProjectId) return
+    initializing.value = false
+    await Promise.all([inventory, catalogStore.refreshAuth(mountedProjectId), related?.()])
+    if (retired || request !== generation) return
+    if (!ready.value) {
+      closeAttachPanel()
+      pendingDetach.value = null
+      connectionMessages.value = {}
+    }
   }
 
   function selectAccount(credentialRef: string): void {
@@ -128,10 +143,17 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     selectedAccountRef.value = credentialRef
   }
 
-  function openAddConnection(providerKey?: string): void {
+  function openAddConnection(providerKey?: string, credentialRef?: string): void {
+    if (!ready.value || busyAction.value) return
+    attachVisit.value += 1
     providerFilter.value = providerKey ?? ''
-    const first = availableAccounts.value[0]
-    selectAccount(first?.credential_ref ?? '')
+    const selected = credentialRef
+      ? availableAccounts.value.find(row => row.credential_ref === credentialRef)
+      : availableAccounts.value.length === 1 ? availableAccounts.value[0] : null
+    selectAccount(selected?.credential_ref ?? '')
+    if (credentialRef && !selected) {
+      connectionMessages.value[''] = { tone: 'warning', text: 'That Account is no longer available to attach. Choose another Account.' }
+    } else delete connectionMessages.value['']
     attachPanelOpen.value = true
   }
 
@@ -143,7 +165,11 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
 
   async function attachSelectedAccount(): Promise<void> {
     const credentialRef = selectedAccountRef.value
-    if (!credentialRef) return
+    if (!credentialRef || busyAction.value || !ready.value || retired) return
+    if (!availableAccounts.value.some(row => row.credential_ref === credentialRef)) {
+      connectionMessages.value[credentialRef] = { tone: 'warning', text: 'Choose an available Account again.' }
+      return
+    }
     busyAction.value = `${credentialRef}:attach`
     try {
       await catalogStore.attachAccount(projectId.value, credentialRef)
@@ -171,7 +197,8 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
 
   async function confirmDetach(): Promise<void> {
     const connection = pendingDetach.value
-    if (!connection) return
+    if (!connection || !ready.value || busyAction.value || retired ||
+        !activeConnections.value.some(row => row.credential_ref === connection.credential_ref)) return
     busyAction.value = `${connection.credential_ref}:detach`
     try {
       await catalogStore.detachAccount(projectId.value, connection.credential_ref)
@@ -190,6 +217,17 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
   }
 
   return {
+    projectId,
+    attachVisit,
+    initializing,
+    ready,
+    authReadAt,
+    accountsReadAt,
+    accountsError,
+    authError,
+    authLoading,
+    accountsLoading,
+    providerByKey,
     authStatus,
     loading,
     error,
@@ -201,12 +239,9 @@ export function useConnectionCredentials(projectId: ComputedRef<number>) {
     pendingDetach,
     connections,
     availableAccounts,
-    accountOptions,
     activeConnections,
     connectedConnections,
-    attentionConnections,
     serviceGroups,
-    connectedServiceCount,
     load,
     openAddConnection,
     closeAttachPanel,

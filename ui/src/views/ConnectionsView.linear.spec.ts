@@ -7,6 +7,7 @@ import {
   authConnection,
   authProvider,
   catalogJson,
+  clickButton,
   interactiveMethod,
   json,
   mountConnections,
@@ -131,7 +132,9 @@ describe('ConnectionsView Linear presentation', () => {
     await router.isReady()
 
     const wrapper = mountConnections(router)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Capability readiness'))
+    await vi.waitFor(() => expect(wrapper.find('[aria-label^="Manage "]').exists()).toBe(true))
+    await clickButton(wrapper, 'Manage')
+    await vi.waitFor(() => expect(wrapper.get('[role="dialog"]').text()).toContain('Capability readiness'))
 
     expect(
       wrapper.get('img[src="/images/integrations/linear-logo-white.png"]').attributes('src'),
@@ -142,7 +145,7 @@ describe('ConnectionsView Linear presentation', () => {
     expect(wrapper.text()).toContain('expires')
     expect(wrapper.text()).toContain('Connect with Linear')
 
-    expect(wrapper.text()).toContain('Manage Account')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Edit settings')
     expect(wrapper.text()).toContain('Detach')
     expect(wrapper.text()).not.toContain('Reconnect guidance')
     expect(postedBodies).not.toContainEqual({ credential_ref: 'cred_linear' })

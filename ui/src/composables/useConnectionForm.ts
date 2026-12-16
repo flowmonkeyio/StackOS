@@ -121,6 +121,14 @@ export function useConnectionForm() {
     displayNameByForm.value = { ...displayNameByForm.value, [key]: '' }
   }
 
+  /** A draft belongs to one open drawer, including visits to other methods. */
+  function resetForms(): void {
+    selectedProviderKey.value = ''
+    selectedMethodByProvider.value = {}
+    fieldsByForm.value = {}
+    displayNameByForm.value = {}
+  }
+
   function clearProviderForms(providerKey: string): void {
     const prefix = `${providerKey}:`
     fieldsByForm.value = Object.fromEntries(
@@ -165,6 +173,7 @@ export function useConnectionForm() {
     setDisplayNameValue,
     setSelectedProvider,
     clearForm,
+    resetForms,
     clearProviderForms,
     populateForm,
   }

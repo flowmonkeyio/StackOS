@@ -62,8 +62,10 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   const authStatus = ref<SchemaAuthStatusOut | null>(null)
   const accountsLoading = ref(false)
   const accountsError = ref<string | null>(null)
+  const accountsReadAt = ref<string | null>(null)
   const authLoading = ref(false)
   const authError = ref<string | null>(null)
+  const authReadAt = ref<string | null>(null)
   const actions = ref<SchemaActionListItemOut[]>([])
   const catalogLoading = ref(false)
   const catalogLoaded = ref(false)
@@ -77,6 +79,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   let accountRefreshSequence = 0
   const authRequests = createProjectRequestGate(() => {
     authStatus.value = null
+    authReadAt.value = null
     connectionProjectId.value = null
     authLoading.value = false
     authError.value = null
@@ -233,7 +236,11 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         `/api/v1/projects/${projectId}/connections/accounts`,
       )
       if (!request.isCurrent()) return
+      if (status.project_id != null && status.project_id !== projectId) {
+        throw new Error('The service list belongs to another project. Refresh Connections.')
+      }
       authStatus.value = status
+      authReadAt.value = new Date().toISOString()
       connectionProjectId.value = projectId
       authError.value = null
     } catch (err) {
@@ -241,6 +248,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         authError.value = formatApiError(err, 'failed to load connections')
         if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
           authStatus.value = null
+          authReadAt.value = null
           authRequests.invalidate()
           authLoading.value = false
         }
@@ -251,21 +259,31 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     }
   }
 
-  async function refreshAccounts(options: { silent?: boolean } = {}): Promise<void> {
+  // The first full inventory also initializes provider catalogs. Share it
+  // across a quick route change. Mutation readbacks always start a new read.
+  let firstAccountsRead: Promise<void> | null = null
+  function refreshAccounts(options: { silent?: boolean } = {}): Promise<void> {
+    if (globalAccountsStatus.value || options.silent) return readAccounts()
+    firstAccountsRead ??= readAccounts().finally(() => { firstAccountsRead = null })
+    return firstAccountsRead
+  }
+
+  async function readAccounts(): Promise<void> {
     const requestSequence = ++accountRefreshSequence
-    void options
     accountsLoading.value = true
     try {
       const status = await apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts')
       if (requestSequence !== accountRefreshSequence) return
       authProviders.value = status.providers
       globalAccountsStatus.value = status
+      accountsReadAt.value = new Date().toISOString()
       accountsError.value = null
     } catch (err) {
       if (requestSequence === accountRefreshSequence) {
         accountsError.value = formatApiError(err, 'failed to load accounts')
-        if (err instanceof ApiError && [401, 403].includes(err.status)) {
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
           globalAccountsStatus.value = null
+          accountsReadAt.value = null
           authProviders.value = []
         }
       }
@@ -279,6 +297,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     if (connectionProjectId.value !== projectId) return
     authRequests.invalidate()
     authStatus.value = null
+    authReadAt.value = null
     connectionProjectId.value = null
     authLoading.value = false
     authError.value = null
@@ -389,6 +408,18 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         method: 'POST',
       },
     )
+    // A test is independent of Account status. Keep its confirmed result even
+    // if the following inventory refresh fails and we retain the older snapshot.
+    const result = response.data
+    if (result.credential_ref === credentialRef) {
+      for (const snapshot of [globalAccountsStatus.value, authStatus.value]) {
+        const account = snapshot?.accounts.find(row => row.credential_ref === credentialRef)
+        if (!account || account.provider_key !== result.provider_key || account.revoked_at) continue
+        if (account.last_tested_at && Date.parse(account.last_tested_at) > Date.parse(result.checked_at)) continue
+        account.last_test = result
+        account.last_tested_at = result.checked_at
+      }
+    }
     await refreshAccounts({ silent: true })
     return response
   }
@@ -427,6 +458,10 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
       `/api/v1/projects/${projectId}/connections/accounts/${encodeURIComponent(credentialRef)}`,
       { method: 'POST' },
     )
+    if (response.data.credential_ref !== credentialRef) {
+      await refreshAccountReadbacks(projectId, isCurrentScope)
+      throw new Error('Could not verify the selected Account. Check the current project connections.')
+    }
     if (isCurrentScope()) authRequests.invalidateOperation('connections')
     if (isCurrentScope() && authStatus.value) {
       authStatus.value.accounts = [
@@ -434,7 +469,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         response.data,
       ]
     }
-    if (globalAccountsStatus.value) {
+    if (isCurrentScope() && globalAccountsStatus.value) {
       globalAccountsStatus.value.accounts = globalAccountsStatus.value.accounts.map(row =>
         row.credential_ref === credentialRef ? response.data : row)
     }
@@ -452,11 +487,15 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
       `/api/v1/projects/${projectId}/connections/accounts/${encodeURIComponent(credentialRef)}`,
       { method: 'DELETE' },
     )
+    if (response.data.credential_ref !== credentialRef) {
+      await refreshAccountReadbacks(projectId, isCurrentScope)
+      throw new Error('Could not verify the selected Account. Check the current project connections.')
+    }
     if (isCurrentScope()) authRequests.invalidateOperation('connections')
     if (isCurrentScope() && authStatus.value) {
       authStatus.value.accounts = authStatus.value.accounts.filter(row => row.credential_ref !== credentialRef)
     }
-    if (globalAccountsStatus.value) {
+    if (isCurrentScope() && globalAccountsStatus.value) {
       globalAccountsStatus.value.accounts = globalAccountsStatus.value.accounts.map(row =>
         row.credential_ref === credentialRef ? response.data : row)
     }
@@ -533,8 +572,10 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     authStatus,
     accountsLoading,
     accountsError,
+    accountsReadAt,
     authLoading,
     authError,
+    authReadAt,
     releaseAuth,
     actions,
     catalogLoading,
