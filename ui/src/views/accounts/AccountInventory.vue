@@ -7,11 +7,12 @@ import {
 import { canFocusControl, modalRoot, onModalChange } from '@/components/ui/overlayStack'
 import { useProjectsStore } from '@/stores/projects'
 import { connectionActionKey } from '../connections/formatters'
+import type { ServiceGroup } from '../connections/types'
 import type { ConnectionCredentials } from '../connections/useConnectionCredentials'
 import type { AccountCredentials, AccountRow } from './useAccountCredentials'
 import AccountFilters from './AccountFilters.vue'
 import AccountServiceCard from './AccountServiceCard.vue'
-import { accountGroups, accountOptions, categoryOptions, currentOption, filterAccounts } from './viewModel'
+import { accountGroups, accountOptions, categoryOptions, currentOption, filterAccounts, type AccountOption } from './viewModel'
 
 const props = defineProps<{ editor: AccountCredentials; connections?: ConnectionCredentials }>()
 const emit = defineEmits<{ add: [provider?: string]; retry: [] }>()
@@ -38,7 +39,9 @@ function projectName(id: number) {
 }
 const options = computed(() => accountOptions(groups.value,
   props.connections ? [] : props.editor.communicationAccountUses, projectName, messages.value, props.editor.accountTests))
-const preferences = ref(new Map<string, string>())
+// A fresh selection can target the same saved ID once it starts matching again.
+type Choice = { value: string }
+const preferences = ref(new Map<string, Choice>())
 // Attention decides the first visible account once. A later warning belongs
 // on the switcher and must not silently retarget Test or Manage.
 const defaults = computed<Map<string, string>>(previous => {
@@ -57,29 +60,44 @@ const visible = computed(() => filterAccounts(groups.value, search.value, catego
 const choices = computed(() => search.value || category.value
   ? filterAccounts(groups.value, search.value, category.value, '', null, options.value).flatMap(group => group.connections)
   : rows.value)
-const cards = computed(() => visible.value.map(group => {
-  const matches = group.connections.map(row => options.value.get(row.id)!)
-  const pin = keepVisible.value
-  const current = pin && options.value.get(pin)?.row.provider_key === group.providerKey
-    ? pin : preferences.value.get(group.providerKey) ?? defaults.value.get(group.providerKey)
-  return { group, matches, active: currentOption(matches, current)! }
-}))
+const filters = computed(() => [search.value, category.value, status.value])
+type Card = { group: ServiceGroup; matches: AccountOption[]; active: AccountOption; choice?: Choice }
+// Resolve the directory even when the grid is empty, so missing accounts
+// and revoked access retire the old selection before a subsequent read.
+const directory = computed<{ cards: Card[]; total: number; filters: string[] }>(previous => {
+  const displayed = new Map(previous?.filters === filters.value
+    ? previous.cards.map(card => [card.group.providerKey, card]) : [])
+  const cards = visible.value.map(group => {
+    const key = group.providerKey
+    const matches = group.connections.map(row => options.value.get(row.id)!)
+    const choice = preferences.value.get(key)
+    const last = displayed.get(key)
+    // Keep the current match across reads, even if a hidden preference starts
+    // matching again. A new filter or an explicit choice starts a fresh selection.
+    const retained = last && (!choice || last.choice === choice)
+      ? matches.find(item => item.value === last.active.value) : undefined
+    const active = matches.find(item => item.value === keepVisible.value) ?? retained ??
+      currentOption(matches, choice?.value ?? defaults.value.get(key))!
+    return { group, matches, active, choice }
+  })
+  return { cards, total: defaults.value.size, filters: filters.value }
+})
 const count = computed(() => visible.value.reduce((sum, group) => sum + group.connections.length, 0))
 const serviceCount = computed(() => {
-  const total = groups.value.length
-  const shown = visible.value.length
+  const { total, cards } = directory.value
+  const shown = cards.length
   return (shown === total ? total : shown + ' of ' + total) + (total === 1 ? ' service' : ' services')
 })
 function filtersChanged() {
   const saved = keepVisible.value && options.value.get(keepVisible.value)
-  if (saved) preferences.value.set(saved.row.provider_key, saved.value)
+  if (saved) preferences.value.set(saved.row.provider_key, { value: saved.value })
   pinned.value = null
   props.editor.clearSavedRef()
 }
 function choose(provider: string, value: string) {
   if (!available.value || options.value.get(value)?.row.provider_key !== provider) return
   if (keepVisible.value && options.value.get(keepVisible.value)?.row.provider_key === provider) filtersChanged()
-  preferences.value.set(provider, value)
+  preferences.value.set(provider, { value })
 }
 function focusSearch() {
   const target = inventory.value?.querySelector<HTMLElement>('input[type="search"]') ??
@@ -111,8 +129,8 @@ onBeforeUpdate(() => {
     }
   }
   if (busy.value) return
-  for (const [provider, id] of preferences.value) {
-    if (options.value.get(id)?.row.provider_key !== provider) preferences.value.delete(provider)
+  for (const [provider, choice] of preferences.value) {
+    if (options.value.get(choice.value)?.row.provider_key !== provider) preferences.value.delete(provider)
   }
   if (pinned.value && !options.value.has(pinned.value)) pinned.value = null
 })
@@ -177,7 +195,7 @@ async function test(row: AccountRow, button: EventTarget | null) {
   <section
     ref="inventory"
     class="inventory"
-    :class="{ directory: cold || (rows.length && loaded), global: !connections }"
+    :class="{ directory: (directory.total && loaded) || cold, global: !connections }"
     :aria-label="connections ? 'Services' : 'Accounts by service'"
   >
     <UiLoadingState
@@ -330,7 +348,7 @@ async function test(row: AccountRow, button: EventTarget | null) {
         class="service-grid"
       >
         <AccountServiceCard
-          v-for="{ group, active, matches } in cards"
+          v-for="{ group, active, matches } in directory.cards"
           :key="group.providerKey"
           :group="group"
           :choices="matches"

@@ -147,6 +147,90 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     expect(options().find(option => option.text().includes('Beta'))!.text()).toContain('Needs attention')
   })
 
+  it.each(['search', 'status', 'combined'])('keeps a %s match through refresh when a sibling gains a warning', async filter => {
+    const alpha = { ...account(1, 'Alpha'), last_test: priorPass }
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let warning = false
+    const { calls } = await open(project, url => {
+      if (url === globalUrl || url === projectUrl) return json({
+        providers, accounts: [alpha, beta, warning ? { ...gamma, setup_required: true } : gamma, linear],
+      })
+    })
+    const active = () => card().get('.account-name').text()
+    expect(active()).toBe('Alpha')
+    if (filter === 'combined') {
+      await button('Service category').trigger('click')
+      await options().find(option => option.text() === 'Research')!.trigger('click')
+      expect(page().find('section[aria-label=Linear]').exists()).toBe(false)
+    }
+    if (filter !== 'status') await search().setValue('Desk')
+    if (filter !== 'search') await statusButton('Untested').trigger('click')
+    expect(active()).toBe('Desk Beta')
+    warning = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('Desk Beta')
+    expect(switcher().attributes('aria-label')).toContain('1 other account needs attention')
+    expect(card().get('.actions button[aria-label^="Manage "]').attributes('aria-label')).toBe('Manage Desk Beta')
+    if (filter !== 'status') await search().setValue('')
+    if (filter !== 'search') await statusButton('All accounts').trigger('click')
+    expect(active()).toBe('Alpha')
+    expect(calls.some(url => url.endsWith('/test'))).toBe(false)
+  })
+
+  it.each([false, true])('does not jump to a newly matching preference on refresh (explicit %s)', async explicit => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let accounts = [alpha, beta, gamma]
+    await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
+    const active = () => card().get('.account-name').text()
+    const choose = async (name: string) => {
+      await switcher().trigger('click')
+      await options().find(option => option.get('.choice-name').text() === name)!.trigger('click')
+      await flushPromises()
+    }
+    if (explicit) await choose('Alpha')
+    await search().setValue('Desk')
+    expect(active()).toBe('Desk Beta')
+    accounts = [{ ...alpha, display_name: 'Desk Alpha' }, beta, gamma]
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('Desk Beta')
+    if (explicit) await choose('Desk Alpha')
+    else await search().setValue('')
+    expect(active()).toBe('Desk Alpha')
+    await search().setValue('Gamma')
+    expect(active()).toBe('Desk Gamma')
+    await search().setValue('')
+    expect(active()).toBe('Desk Alpha')
+  })
+
+  it.each(['no matches', 'empty inventory', 'access loss'])('retires a filtered match after %s', async loss => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let state = 'initial'
+    await open(project, url => {
+      if (url !== globalUrl && url !== projectUrl) return
+      if (state === 'access loss') return json({ detail: 'Unavailable' }, 403)
+      const accounts = state === 'no matches' ? [alpha] : state === 'empty inventory' ? [] :
+        [alpha, beta, { ...gamma, setup_required: state === 'restored' }]
+      return json({ providers, accounts })
+    })
+    await search().setValue('Desk')
+    expect(card().get('.account-name').text()).toBe('Desk Beta')
+    state = loss
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(page().find('.account-name').exists()).toBe(false)
+    state = 'restored'
+    await button(loss === 'access loss' ? 'Retry' : 'Refresh').trigger('click')
+    await flushPromises()
+    expect(card().get('.account-name').text()).toBe('Desk Gamma')
+  })
+
   it('offers search at six matches and direct choices at five in the same service', async () => {
     const accounts = Array.from({ length: 6 }, (_, i) => account(i + 1, i ? 'Desk ' + i : 'Studio'))
     await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
