@@ -169,6 +169,14 @@ mustContain("src/main.js", "nativeTheme.shouldUseDarkColors");
 mustContain("src/main.js", "prefers-color-scheme: dark");
 mustContain("src/main.js", "prefers-reduced-motion: reduce");
 mustContain("src/launch.css", "prefers-reduced-motion: no-preference");
+mustContain("../ui/index.html", "if (window.stackosDesktop) document.documentElement.dataset.launchHost = 'desktop'");
+const nativeHandoff = readText("src/main.js")
+  .match(/showStartupProgress\("Opening your workspace\.\.\.",\s*(\d+)\)/)?.[1];
+const desktopFill = readText("src/launch.css")
+  .match(/\[data-launch-host="desktop"\] \.console-launch__progress::before\s*\{[^}]*?width:\s*(\d+)%/)?.[1];
+if (!nativeHandoff || desktopFill !== nativeHandoff) {
+  fail("The desktop console entry fill must match the final native startup milestone");
+}
 mustContain("src/main.js", '<html lang="en">');
 mustContain("src/main.js", 'data-loading-track role="progressbar"');
 mustContain("src/main.js", 'data-loading-phase aria-live="polite"');

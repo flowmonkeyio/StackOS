@@ -161,10 +161,11 @@
 
 .launch-track .fill,
 .console-launch__progress::before {
+  --launch-fill: linear-gradient(95deg, var(--orange), #ff9446);
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(95deg, var(--orange), #ff9446);
+  background: var(--launch-fill);
 }
 
 .console-launch__progress::before {
@@ -173,12 +174,24 @@
   margin: auto;
 }
 
+/* Keep the last native milestone in place while the console waits for a reply. */
+[data-launch-host="desktop"] .console-launch__progress::before {
+  width: 94%;
+  margin: 0;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .launch-arrival .launch-stone {
     animation: launch-settle 340ms cubic-bezier(.16, 1, .3, 1) var(--delay) backwards;
   }
   .console-launch__progress::before {
     animation: launch-check 1.3s ease-in-out infinite alternate;
+  }
+  [data-launch-host="desktop"] .console-launch__progress::before {
+    background:
+      linear-gradient(105deg, transparent 42%, #fff6 50%, transparent 58%) 100% 0 / 250% 100% no-repeat,
+      var(--launch-fill);
+    animation: launch-sheen 1.7s ease-in-out infinite;
   }
 }
 
@@ -189,4 +202,8 @@
 @keyframes launch-check {
   from { transform: translateX(-96%); }
   to { transform: translateX(96%); }
+}
+
+@keyframes launch-sheen {
+  to { background-position: 0 0, 0 0; }
 }

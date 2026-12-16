@@ -16,6 +16,7 @@
         }
         document.documentElement.dataset.theme = theme
         document.documentElement.style.colorScheme = theme
+        if (window.stackosDesktop) document.documentElement.dataset.launchHost = 'desktop'
       }
       // Vite moves the entry into the head. A failed fetch can finish before
       // the launch panel is parsed, or before Vue can mount its own recovery.
