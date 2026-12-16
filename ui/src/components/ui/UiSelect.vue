@@ -551,7 +551,7 @@ onBeforeUnmount(() => {
           :id="listboxId"
           ref="listRef"
           role="listbox"
-          class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
+          class="grid min-h-0 min-w-0 auto-rows-max grid-cols-[minmax(0,1fr)] content-start gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
           :aria-labelledby="controlId"
         >
           <template

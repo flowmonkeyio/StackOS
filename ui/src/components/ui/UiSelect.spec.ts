@@ -207,6 +207,50 @@ describe('UiSelect', () => {
     wrapper.unmount()
   })
 
+  it('keeps grouped multiline options at their content height in a scrolling menu', async () => {
+    const wrapper = mount(UiSelect, {
+      props: {
+        options: Array.from({ length: 72 }, (_, value) => ({
+          value, label: `Account ${value}`, group: value < 36 ? 'Personal' : 'Team',
+        })),
+        modelValue: 10,
+        searchable: true,
+        fitOptions: true,
+      },
+      slots: {
+        option: `<template #option="{ option, selected }">
+          <span class="grid">
+            <strong>{{ option.label }}</strong>
+            <span>Connected · Last test completed</span>
+            <span v-if="selected">Needs attention</span>
+          </span>
+        </template>`,
+      },
+      attachTo: document.body,
+    })
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      const list = menu.get('[role="listbox"]')
+      const search = menu.get<HTMLInputElement>('input')
+      expect(list.findAll('[role="option"]')).toHaveLength(72)
+      expect(list.get('[aria-selected="true"]').text()).toContain('Needs attention')
+      // The grid must scroll at intrinsic row heights, even when the menu's flex column shrinks.
+      expect(list.classes()).toEqual(expect.arrayContaining(['auto-rows-max', 'content-start', 'overflow-y-auto']))
+      await search.trigger('keydown', { key: 'End' })
+      expect(search.attributes('aria-activedescendant')).toBe(list.findAll('[role="option"]').at(-1)!.attributes('id'))
+      await search.setValue('Account 71')
+      expect(list.findAll('[role="option"]')).toHaveLength(1)
+      expect(list.text()).toContain('Team')
+      await search.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('change')).toEqual([[71]])
+      expect(document.activeElement).toBe(wrapper.get('button').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('wraps long option content instead of allowing horizontal menu overflow', async () => {
     const wrapper = mount(UiSelect, {
       props: {
