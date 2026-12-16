@@ -5,6 +5,7 @@ defineProps<{
   connections: boolean
   count: number
   attention: number
+  untested: number
   categories: { value: string; label: string }[]
 }>()
 defineEmits<{ filter: [] }>()
@@ -19,10 +20,37 @@ const statuses = [
 </script>
 
 <template>
-  <header class="inventory-head">
-    <div class="flex flex-wrap items-center gap-2">
+  <header :class="connections ? 'directory-head' : 'inventory-head'">
+    <div
+      v-if="connections"
+      class="status-filters"
+      role="group"
+      aria-label="Connection status filters"
+    >
+      <h2 class="sr-only">
+        Services
+      </h2>
+      <UiButton
+        v-for="choice in [
+          { value: '', label: 'All accounts', total: count },
+          { value: 'untested', label: 'Untested', total: untested },
+          { value: 'attention', label: 'Needs attention', total: attention },
+        ]"
+        :key="choice.value"
+        size="sm"
+        :variant="status === choice.value ? 'primary' : 'ghost'"
+        :aria-pressed="status === choice.value"
+        @click="$emit('filter'); status = status === choice.value ? '' : choice.value"
+      >
+        {{ choice.label }} <span>{{ choice.total }}</span>
+      </UiButton>
+    </div>
+    <div
+      v-else
+      class="flex flex-wrap items-center gap-2"
+    >
       <h2 class="t-h2">
-        {{ connections ? 'Services' : 'Accounts by service' }}
+        Accounts by service
       </h2>
       <span class="tabular-nums text-fg-muted">{{ count }}</span>
       <UiButton
@@ -37,8 +65,7 @@ const statuses = [
       </UiButton>
     </div>
     <div
-      class="filters"
-      :class="{ local: connections }"
+      :class="connections ? 'service-search' : 'filters'"
       role="search"
       :aria-label="connections ? 'Service filters' : 'Account filters'"
     >
@@ -81,12 +108,24 @@ const statuses = [
 .inventory-head .attention { background: var(--accent-bg); color: var(--accent); }
 .inventory-head .attention:is(:hover,[aria-pressed=true]) { background: var(--button); color: var(--on-button); }
 .filters { display: grid; grid-template-columns: 255px repeat(2, 162px); gap: 8px; }
-.filters.local { grid-template-columns: 255px 176px; }
+.status-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; background: var(--panel); border-radius: 24px; padding: 4px; }
+.status-filters button { font-size: 13px; min-height: 32px; padding-inline: 12px; }
+.status-filters button[aria-pressed=false] { color: var(--muted); }
+.status-filters button[aria-pressed=false]:hover { color: var(--text); }
+.status-filters button span { margin-left: 4px; font-variant-numeric: tabular-nums; }
+@container (max-width: 420px) {
+  .status-filters { width: 100%; }
+  .status-filters button { flex: auto; padding-inline: 7px; }
+}
+@container (max-width: 350px) {
+  .status-filters { display: grid; grid-template-columns: 1fr 1fr; border-radius: var(--radius); }
+  .status-filters button:last-child { grid-column: 1/-1; }
+}
 
 @container (max-width: 945px) { .inventory-head { padding: 18px; } }
 @container (max-width: 655px) {
-  .filters, .filters.local { width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .filters > :first-child, .filters.local > * { grid-column: 1/-1; }
+  .filters { width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .filters > :first-child { grid-column: 1/-1; }
 }
 @container (max-width: 515px) { .inventory-head { padding: 16px; } }
 @container (max-width: 360px) { .filters { grid-template-columns: minmax(0,1fr); } }

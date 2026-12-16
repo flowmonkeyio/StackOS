@@ -70,6 +70,142 @@ describe('ConnectionsView provider readiness', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([[1, 4], [14, 18]])('loads a grid before revealing service and account totals (%i, %i)', async (services, total) => {
+    const pending = deferred<Response>()
+    const providers = Array.from({ length: services }, (_, i) => authProvider('provider-' + i, 'Provider ' + i, 'api-key'))
+    const accounts = Array.from({ length: total }, (_, i) => authConnection({
+      revokedAt: null, credentialRef: 'account-' + i, providerKey: 'provider-' + i % services, label: 'Account ' + i,
+    }))
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url === '/api/v1/auth/accounts') return json({ project_id: null, providers, accounts })
+      if (url === '/api/v1/projects/1/connections/accounts') return pending.promise
+      return catalogJson(url) ?? json({})
+    }) as typeof fetch
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/connections', component: ConnectionsView }],
+    })
+    await router.push('/projects/1/connections')
+    const wrapper = mountConnections(router)
+    await vi.waitFor(() => expect(useStackOsCatalogStore().authLoading).toBe(true))
+    const tab = wrapper.get('#cs-subnav-services')
+    const inventory = wrapper.get('section[aria-label="Services"]')
+    expect(tab.text()).toBe('Services')
+    expect(inventory.findAll('[role="status"]')).toHaveLength(1)
+    expect(inventory.get('[role="status"]').attributes('aria-label')).toBe('Loading connections')
+    expect(inventory.find('button,input').exists()).toBe(false)
+    expect(inventory.find('.directory-head .ui-skeleton').exists()).toBe(true)
+    expect(inventory.findAll('.service-grid[aria-hidden="true"] > .provider .ui-skeleton').length).toBeGreaterThan(4)
+    pending.resolve(json({ project_id: 1, providers, accounts }))
+    await vi.waitFor(() => expect(inventory.findAll('.account-name')).toHaveLength(total))
+    expect(inventory.find('.ui-loading-state').exists()).toBe(false)
+    expect(tab.text().replaceAll(' ', '')).toBe('Services' + services)
+    expect(inventory.findAll('.service-grid > .provider')).toHaveLength(services)
+    expect(inventory.get('[aria-pressed="true"]').text().replaceAll(' ', '')).toBe('Allaccounts' + total)
+    await inventory.get('input[type="search"]').setValue('Account 0')
+    expect(inventory.findAll('.account-name')).toHaveLength(1)
+    expect(tab.text().replaceAll(' ', '')).toBe('Services' + services)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['project', 'recover'], ['accounts', 'recover'], ['project', 'again'], ['accounts', 'again'],
+    ['project', 'search'], ['accounts', 'switch'], ['project', 'navigate'],
+  ])('handles retained %s data when Retry ends with %s', async (source, outcome) => {
+    const pending = deferred<Response>()
+    const providers = [authProvider('firecrawl', 'Firecrawl', 'api-key')]
+    const accounts = ['Team one', 'Team two', 'Other'].map(label => authConnection({
+      revokedAt: null, credentialRef: label, label,
+    }))
+    const snapshot = { project_id: 1, providers, accounts }
+    let reads = 0
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      const project = url === '/api/v1/projects/1/connections/accounts'
+      if (!project && url !== '/api/v1/auth/accounts') return catalogJson(url) ?? json({})
+      if (project === (source === 'project')) {
+        if (++reads === 2) return json({ detail: 'Unavailable' }, 503)
+        if (reads === 3) return pending.promise
+      }
+      return json(snapshot)
+    }) as typeof fetch
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/connections', component: ConnectionsView }],
+    })
+    await router.push('/projects/1/connections')
+    const wrapper = mountConnections(router, document.body)
+    await vi.waitFor(() => expect(wrapper.findAll('.account-name')).toHaveLength(3))
+    const search = wrapper.get<HTMLInputElement>('input[aria-label="Find a service or account"]')
+    await search.setValue('Team')
+    await clickButton(wrapper, 'Refresh')
+    const retryButton = () => wrapper.findAll('button').find(button => button.text() === 'Retry')
+    await vi.waitFor(() => expect(retryButton()).toBeDefined())
+    const retry = retryButton()!
+    retry.element.focus()
+    await retry.trigger('click')
+    await vi.waitFor(() => expect(reads).toBe(3))
+    expect(retry.element.disabled).toBe(true)
+    retry.element.blur()
+    expect(wrapper.findAll('.account-name')).toHaveLength(2)
+    expect(wrapper.find('.directory-loading').exists()).toBe(false)
+    if (outcome === 'search') search.element.focus()
+    if (outcome === 'switch') await router.push('/projects/1/connections?section=bots')
+    if (outcome === 'navigate') await router.push('/projects/1/connections?section=services')
+    pending.resolve(outcome === 'again' ? json({ detail: 'Unavailable again' }, 503) : json(snapshot))
+    await vi.waitFor(() => expect(useStackOsCatalogStore().authLoading || useStackOsCatalogStore().accountsLoading).toBe(false))
+    expect(search.element.value).toBe('Team')
+    expect(wrapper.findAll('.account-name')).toHaveLength(2)
+    expect(reads).toBe(3)
+    if (outcome === 'again') expect(document.activeElement).toBe(retryButton()?.element)
+    else if (outcome === 'search') expect(document.activeElement).toBe(search.element)
+    else if (outcome === 'recover') expect(document.activeElement).toBe(wrapper.get('#cs-subnav-services').element)
+    else expect(document.activeElement).toBe(document.body)
+    wrapper.unmount()
+  })
+
+  it.each(['Refresh', 'search'])('retains the filter and restores only pending focus to %s after refresh', async (target) => {
+    const pending = deferred<Response>()
+    const providers = [authProvider('firecrawl', 'Firecrawl', 'api-key')]
+    const snapshot = (label: string) => ({
+      project_id: 1, providers, accounts: [authConnection({ revokedAt: null, label })],
+    })
+    let reads = 0
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url === '/api/v1/auth/accounts') return json(snapshot('Team account'))
+      if (url === '/api/v1/projects/1/connections/accounts') {
+        return ++reads === 1 ? json(snapshot('Team account')) : pending.promise
+      }
+      return catalogJson(url) ?? json({})
+    }) as typeof fetch
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/connections', component: ConnectionsView }],
+    })
+    await router.push('/projects/1/connections')
+    const wrapper = mountConnections(router, document.body)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Team account'))
+    const search = wrapper.get<HTMLInputElement>('input[aria-label="Find a service or account"]')
+    await search.setValue('Team')
+    const refresh = wrapper.findAll('button').find(button => button.text() === 'Refresh')!
+    refresh.element.focus()
+    await refresh.trigger('click')
+    await vi.waitFor(() => expect(refresh.element.disabled).toBe(true))
+    // Browsers drop focus while the button is disabled. Model that in jsdom.
+    refresh.element.blur()
+    if (target === 'search') search.element.focus()
+    expect(wrapper.text()).toContain('Team account')
+    pending.resolve(json(snapshot('Team workspace')))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Team workspace'))
+    expect(reads).toBe(2)
+    expect(search.element.value).toBe('Team')
+    expect(refresh.element.disabled).toBe(false)
+    expect(document.activeElement === (target === 'Refresh' ? refresh.element : search.element)).toBe(true)
+    wrapper.unmount()
+  })
+
   it('renders manifest-driven capabilities and setup guidance without provider-specific UI', async () => {
     const provider = authProvider(
       'crm-provider',
