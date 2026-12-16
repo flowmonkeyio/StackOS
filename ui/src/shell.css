@@ -81,8 +81,14 @@
 .workspace main { width: 100%; min-width: 0; position: relative; }
 .rail { position: sticky; top: 16px; display: flex; flex-direction: column; gap: var(--rail-gap); align-self: start; }
 @media (min-width: 941px) {
-  .rail { max-height: calc(100dvh - 2 * var(--edge) - var(--mast-height) - var(--mast-gap)); }
+  .rail {
+    --rail-height: round(down, 100dvh - 2 * var(--edge) - var(--mast-height) - var(--mast-gap), 1px);
+    max-height: var(--rail-height);
+  }
   .rail-content { display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: thin; }
+}
+@media (min-width: 941px) and (min-height: 760px) {
+  .rail-content { overflow: clip; }
 }
 .project-box { position: relative; flex: none; }
 .rail-content { min-height: 0; border-radius: 22px; background: var(--panel); padding: 10px; }

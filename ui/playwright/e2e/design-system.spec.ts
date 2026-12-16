@@ -68,21 +68,39 @@ test('an expanded project menu keeps both ends reachable without extending the W
   const toggle = rail.getByRole('button', { name: 'Enabled plugins' })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const last = rail.getByRole('link', { name: 'Plugin 24' })
-  await expect(last).toBeAttached()
-  for (const [width, height] of [[960, 608], [1140, 865], [1600, 900], [1920, 1080]] as const) {
+  const home = rail.getByRole('link', { name: 'Home', exact: true })
+  const projects = rail.getByRole('link', { name: 'Projects', exact: true })
+  const sizes = [[960, 608], [1140, 865], [1600, 900], [1920, 1080]] as const
+  // Keep focus through resize. Refocusing would let the browser mask a clipped link.
+  await last.focus()
+  for (const [width, height] of sizes) {
     await fits(page, width, height)
-    await last.focus()
+    await expect(last).toBeFocused()
     await expect(last).toBeInViewport({ ratio: 0.99 })
     await expect(rail.getByRole('button', { name: /Switch project/ })).toBeInViewport({ ratio: 0.99 })
-    await expect(rail.getByRole('link', { name: 'Projects', exact: true })).toBeInViewport({ ratio: 0.99 })
+    await expect(projects).toBeInViewport({ ratio: 0.99 })
     await expect(rail.getByRole('button', { name: 'Local service' })).toBeInViewport({ ratio: 0.99 })
-    await rail.getByRole('link', { name: 'Home', exact: true }).focus()
-    await expect(rail.getByRole('link', { name: 'Home', exact: true })).toBeInViewport({ ratio: 0.99 })
     expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
+  }
+  await home.focus()
+  for (const [width, height] of sizes) {
+    await fits(page, width, height)
+    await expect(home).toBeFocused()
+    await expect(home).toBeInViewport({ ratio: 0.99 })
+  }
+  await page.goto(base + '/plugins/page-23')
+  await expect(last).toHaveAttribute('aria-current', 'page')
+  await expect(last).toBeInViewport({ ratio: 0.99 })
+  await projects.focus()
+  for (const height of [760, 759, 815, 608]) {
+    await fits(page, 1280, height)
+    await expect(last).toBeInViewport({ ratio: 0.99 })
+    await expect(projects).toBeFocused()
+    expect(await page.evaluate(() => scrollY)).toBe(0)
   }
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await rail.getByRole('link', { name: 'Home', exact: true }).click()
+  await home.click()
   await expect(page).toHaveURL(daemon.origin + base)
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await fits(page, 390, 844)

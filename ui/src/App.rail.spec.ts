@@ -20,7 +20,7 @@ const project = {
   niche: null, locale: 'en-US', schedule_json: null, created_at: '2026-01-01', updated_at: '2026-01-01',
 }
 
-async function open(path: string, held: string) {
+async function open(path: string, held: string, attachTo?: HTMLElement) {
   const pinia = createPinia()
   const projects = useProjectsStore(pinia)
   projects.items = [project]
@@ -49,13 +49,58 @@ async function open(path: string, held: string) {
     if (input.includes('/operations/')) return json({ items: [], next_cursor: null })
     return json([])
   }))
-  const wrapper = mount(App, { global: { plugins: [router, pinia], stubs: { DesktopUpdatePrompt: true } } })
+  const wrapper = mount(App, { attachTo, global: { plugins: [router, pinia], stubs: { DesktopUpdatePrompt: true } } })
   await flushPromises()
   return { wrapper, router, requests, release }
 }
 
 describe('initial desktop navigation', () => {
   afterEach(() => vi.unstubAllGlobals())
+
+  it('keeps focus ahead of selection when the rail changes size, and only moves the overflowing panel', async () => {
+    const resizes = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private resize: () => void) {}
+      observe(target: Element) { resizes.set(target, this.resize) }
+      disconnect() { for (const [el, fn] of resizes) if (fn === this.resize) resizes.delete(el) }
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const { wrapper, release } = await open('/projects/1/tasks', discovery, host)
+    const nav = wrapper.get<HTMLElement>('.rail-content').element
+    try {
+      release(json([plugin()]))
+      await flushPromises()
+      const plugins = wrapper.get<HTMLElement>('#enabled-plugins').element
+      const focused = wrapper.get<HTMLElement>('#enabled-plugins a').element
+      const active = wrapper.get<HTMLElement>('.rail-content a[aria-current="page"]').element
+      const outside = wrapper.get<HTMLElement>('.rail-about a').element
+      const box = (node: HTMLElement, y: number, height: number, content = height) => {
+        node.getBoundingClientRect = () => new DOMRect(0, y, 180, height)
+        Object.defineProperties(node, { clientHeight: { value: height, configurable: true }, scrollHeight: { value: content, configurable: true } })
+      }
+      box(nav, 100, 500)
+      box(plugins, 500, 100, 300)
+      box(focused, 630, 30)
+      focused.focus()
+      resizes.get(nav)!()
+      expect(plugins.scrollTop).toBe(60)
+      expect(nav.scrollTop).toBe(0)
+      expect(document.activeElement).toBe(focused)
+
+      box(nav, 100, 300, 700)
+      box(plugins, 500, 300)
+      resizes.get(nav)!()
+      expect(nav.scrollTop).toBe(260)
+      expect(document.activeElement).toBe(focused)
+
+      outside.focus()
+      box(active, 40, 30)
+      resizes.get(nav)!()
+      expect(nav.scrollTop).toBe(200)
+      expect(document.activeElement).toBe(outside)
+    } finally { wrapper.unmount(); host.remove() }
+    expect(resizes.has(nav)).toBe(false)
+  })
 
   it('does not load the hidden navigation during connection recovery with a retained selection', async () => {
     const { requests, wrapper } = await open('/auth-error', discovery)

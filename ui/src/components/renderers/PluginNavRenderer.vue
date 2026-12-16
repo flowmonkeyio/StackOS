@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUpdated, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUpdated, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { UiIcon, UiLoadingState } from '@/components/ui'
 import { hasIcon } from '@/components/ui/icons'
@@ -31,12 +31,16 @@ function isItemActive(item: StackOsNavItem) {
 }
 const links = ref<HTMLElement>()
 let selected: HTMLElement | null = null
+let resize: ResizeObserver | undefined
 function revealSelection() {
   if (props.compact || !links.value) return
   const active = links.value.querySelector<HTMLElement>('a[aria-current="page"]')
   if (active === selected) return
   selected = active
-  if (!active) return
+  reveal(active)
+}
+function reveal(active: HTMLElement | null) {
+  if (!active || !links.value) return
   // Only move the navigation scroller. A deep link must not scroll the page.
   const plugins = active.closest<HTMLElement>('#enabled-plugins')
   const panel = plugins && plugins.scrollHeight > plugins.clientHeight ? plugins : links.value.parentElement
@@ -46,7 +50,15 @@ function revealSelection() {
   if (row.top < bounds.top) panel.scrollTop += row.top - bounds.top
   else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom
 }
-onMounted(revealSelection)
+onMounted(() => {
+  revealSelection()
+  const panel = links.value?.parentElement
+  if (props.compact || !panel || typeof ResizeObserver === 'undefined') return
+  // Resizing can switch the scroller even when the selected route is unchanged.
+  resize = new ResizeObserver(() => reveal(links.value?.querySelector<HTMLElement>(':focus') ?? selected))
+  resize.observe(panel)
+})
+onBeforeUnmount(() => resize?.disconnect())
 onUpdated(revealSelection)
 </script>
 
@@ -161,9 +173,19 @@ a.selected .ui-icon { color: inherit; }
 @media (max-width: 1200px) {
   a, .plugin-trigger { font-size: 13px; gap: 9px; padding: 8px 11px; }
 }
-@media (min-width: 941px) and (max-height: 940px) {
-  section + section { margin-top: 6px; padding-top: 6px; }
-  a, h2, .plugin-trigger { min-height: 32px; padding-block: 5px; }
+@media (min-width: 941px) {
+  /* Size rows and dividers together so a taller rail can't hide another link.
+     Keep each step on a whole pixel for native scroll handoff. */
+  .project-links:not(.compact) {
+    --rail-row: clamp(29px, round(down, var(--rail-height) / 25 - 1px, 1px), 38px);
+    --section-gap: clamp(5px, var(--rail-row) - 25px, 10px);
+  }
+  .project-links:not(.compact) section + section { margin-top: var(--section-gap); padding-top: var(--section-gap); }
+  .project-links:not(.compact) :is(a, h2, .plugin-trigger) {
+    min-height: var(--rail-row);
+    line-height: 20px;
+    padding-block: 4px;
+  }
 }
 /* With room for several plugin rows, keep the core links and disclosure
    stationary. On short desktops the containing navigation scrolls as one. */
