@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount } from 'vue'
 import { UiCallout, UiConfirmDialog } from '@/components/ui'
 import { useRunAbort } from '@/composables/useRunAbort'
 
+defineProps<{ refreshing?: boolean }>()
 const { selected, open, pending, error, outcome, retryStop, abort, close, retire } = useRunAbort()
 const description = computed(() => `${selected.value?.title ?? ''}. ${selected.value?.automated
   ? 'Stops only StackOS-owned automated invocations. External agent sessions stay open.'
@@ -18,7 +19,7 @@ onBeforeUnmount(() => retire())
     :confirm-label="outcome ? 'Done' : pending ? 'Aborting…' : error ? 'Retry abort' : 'Abort run'"
     :hide-cancel="Boolean(outcome)"
     :cancel-label="retryStop ? 'Close' : 'Cancel'"
-    :loading="pending"
+    :loading="pending || (refreshing && !!error)"
     :tone="outcome ? 'primary' : 'danger'"
     @update:model-value="!$event && close()"
     @confirm="outcome ? close() : abort()"

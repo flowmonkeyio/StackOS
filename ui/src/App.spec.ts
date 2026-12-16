@@ -123,6 +123,39 @@ describe('App', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('skips to main without a fragment visit and restores its active control after Search and Help', async () => {
+    const { wrapper, router, dialog } = await tools()
+    const origin = '/accounts?tab=services#settings'
+    router.addRoute({ path: '/accounts', component: { template: '<button>Refresh</button>' } })
+    try {
+      await router.push(origin)
+      await flushPromises()
+      const skip = wrapper.get<HTMLAnchorElement>('a[href="#cs-main"]').element
+      const main = wrapper.get<HTMLElement>('#cs-main').element
+      main.scrollIntoView = vi.fn()
+      skip.focus()
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+      skip.dispatchEvent(click)
+      expect(click.defaultPrevented).toBe(true)
+      expect(document.activeElement).toBe(main)
+      expect(main.scrollIntoView).toHaveBeenCalledOnce()
+      const refresh = main.querySelector('button')!
+      refresh.focus()
+      for (const shortcut of [{ key: 'k', metaKey: true }, { key: '?' }]) {
+        refresh.dispatchEvent(new KeyboardEvent('keydown', { ...shortcut, bubbles: true }))
+        await flushPromises()
+        expect(dialog().element.contains(document.activeElement)).toBe(true)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushPromises()
+        expect(document.activeElement).toBe(refresh)
+        expect(router.currentRoute.value.fullPath).toBe(origin)
+      }
+      router.back()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks')
+    } finally { wrapper.unmount() }
+  })
+
   it('opens a matching task with the keyboard without changing the rail or leaving a duplicate history visit', async () => {
     const { wrapper, router, reads, dialog } = await tools()
     try {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, provide, ref } from 'vue'
 import type { SchemaSetupAttempt } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { ProjectPageHeader } from '@/components/domain'
@@ -7,6 +7,7 @@ import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import RunAbortDialog from '@/components/domain/RunAbortDialog.vue'
 import { UiButton, UiCheckbox, UiDialog, UiIcon, UiLoadingState, UiPageShell, UiSkeleton } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
+import { runAbortPageKey, useRunAbort } from '@/composables/useRunAbort'
 import { useProjectSetup } from './useProjectSetup'
 import { setupRows } from './viewModel'
 import SetupProgress from './SetupProgress.vue'
@@ -55,11 +56,28 @@ const recoveryMessage = computed(() => {
     ? 'Completed results are kept. Files may already have changed. Set up again when you are ready; the agent will check the current guidance.'
     : 'This earlier setup is retained as history. Review its recovery information before starting new setup.'
 })
-const abortTarget = computed(() => work.value?.can_cancel && !writing.value && !readError.value ? {
-  projectId: projectId.value, runPlanId: work.value.run_plan_id,
-  title: attempt.value?.mode === 'update' ? 'Project workflow update' : 'Project setup',
-  status: work.value.run_status, automated: true,
-} : null)
+const stateHeading = ref<HTMLElement | null>(null)
+const abortTarget = computed(() => {
+  const run = work.value
+  if (!state.value?.eligible || !run || attempt.value?.project_id !== projectId.value || writing.value || readError.value) return null
+  // An aborted plan loses can_cancel before the managed stop is confirmed.
+  // RunAbortAction keeps only a submitted result or retry and hides the trigger.
+  if (!run.can_cancel && run.run_status !== 'aborted') return null
+  return {
+    projectId: projectId.value, runPlanId: run.run_plan_id, taskKey: run.task_key,
+    title: attempt.value.mode === 'update' ? 'Project workflow update' : 'Project setup',
+    status: run.run_status, automated: true,
+  }
+})
+const { reconcile } = useRunAbort()
+// After submission the page owns reconciliation and focus if the menu disappears.
+const abortPage = {
+  current: () => abortTarget.value,
+  refresh: setup.refreshAfterAbort,
+  restoreFocus: () => stateHeading.value?.focus({ preventScroll: true }),
+}
+provide(runAbortPageKey, abortPage)
+
 const cancelTarget = ref<SchemaSetupAttempt | null>(null)
 const externalWorkStopped = ref(false)
 const launch = ref<{ key?: string; all?: boolean } | null>(null)
@@ -81,7 +99,6 @@ async function startedAgain(): Promise<void> {
   await nextTick()
   stateHeading.value?.focus({ preventScroll: true })
 }
-const stateHeading = ref<HTMLElement | null>(null)
 async function sendAnswer(snapshot: SchemaSetupAttempt, text: string): Promise<boolean> {
   const sent = await setup.answer(snapshot, text)
   await nextTick()
@@ -269,7 +286,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
             </RouterLink>
             <RunAbortAction
               :target="abortTarget"
-              @refresh="refresh"
+              @vue:before-update="reconcile(abortPage.current)"
             />
             <UiButton
               v-if="attempt && !work && (['queued', 'running', 'needs_input'].includes(attempt.status) || attempt.managed?.slot_reserved) && !attempt.managed?.cancel_requested"
@@ -409,8 +426,9 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
       @started="startedAgain"
     />
     <RunAbortDialog
-      v-if="work && !readError"
-      :key="work.run_plan_id"
+      v-if="abortTarget"
+      :key="`${attempt?.attempt_ref}:${attempt?.request_id}:${abortTarget.runPlanId}`"
+      :refreshing="running"
     />
     <UiDialog
       v-if="state && !readError && cancelTarget && cancelTarget.request_id === attempt?.request_id"

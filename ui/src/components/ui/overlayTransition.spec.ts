@@ -29,6 +29,95 @@ const cases = [
 ] as const
 
 describe('overlay transitions', () => {
+  it.each([
+    ['UiSidePanel', 'ui-sidepanel-slide'],
+    ['UiDialog', 'ui-dialog-slide'],
+  ])('enters an already-open %s on each visit and traps Tab before the first paint', async (component, transition) => {
+    const wrapper = mount({
+      components: { UiDialog, UiSidePanel },
+      data: () => ({ visit: 0, open: false }),
+      template: `<button @click="visit++; open = true">Open</button>
+        <${component} :key="visit" v-model="open" title="Options">
+          <input data-autofocus>
+        </${component}>`,
+    }, { attachTo: document.body, global: { stubs: { transition: false } } })
+    try {
+      const trigger = wrapper.get('button').element
+      trigger.focus()
+      let previous: Element | undefined
+      for (let visit = 0; visit < 2; visit++) {
+        trigger.click()
+        await nextTick()
+        await nextTick()
+        if (previous) expect(previous.isConnected).toBe(false)
+        const input = document.activeElement as HTMLInputElement
+        expect(input.matches('input[data-autofocus]')).toBe(true)
+        expect(input.value).toBe('')
+        const frame = input.closest('[role=dialog]')!
+        expect(frame.parentElement!.classList).toContain(transition + '-enter-from')
+        expect(frame.parentElement!.classList).toContain(transition + '-enter-active')
+        input.value = 'First draft'
+        const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+        input.dispatchEvent(tab)
+        expect(tab.defaultPrevented).toBe(true)
+        expect(document.activeElement).toBe(frame.querySelector('button'))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await nextTick()
+        expect(document.activeElement).toBe(trigger)
+        expect(frame.hasAttribute('inert')).toBe(true)
+        previous = frame.parentElement!
+        expect(previous.isConnected).toBe(true)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('replaces a leaving child and its scrim while keeping the active parent and its draft', async () => {
+    const wrapper = mount({
+      components: { UiDialog, UiSidePanel },
+      data: () => ({ confirm: false, detail: false }),
+      template: `<UiSidePanel :model-value="true" title="Editor">
+          <input aria-label="Draft">
+          <button data-autofocus @click="confirm = true">Confirm</button>
+          <button data-detail @click="detail = true">Details</button>
+        </UiSidePanel>
+        <UiDialog v-model="confirm" title="Confirm" />
+        <UiSidePanel v-model="detail" title="Details" />`,
+    }, { attachTo: document.body, global: { stubs: { transition: false } } })
+    try {
+      await nextTick()
+      const details = document.querySelector<HTMLButtonElement>('[data-detail]')!
+      const parent = details.closest<HTMLElement>('[role=dialog]')!
+      const draft = parent.querySelector('input')!
+      draft.value = 'Unsubmitted'
+      const confirm = parent.querySelector<HTMLButtonElement>('[data-autofocus=""]')!
+      expect(document.activeElement).toBe(confirm)
+      confirm.click()
+      await nextTick()
+      await nextTick()
+      const scrim = document.activeElement!.closest('.ui-dialog__overlay')!
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      expect(scrim.isConnected).toBe(true)
+      expect(document.activeElement).toBe(confirm)
+      details.focus()
+      details.click()
+      await nextTick()
+      await nextTick()
+      expect(scrim.isConnected).toBe(false)
+      expect(parent.isConnected).toBe(true)
+      expect(draft.value).toBe('Unsubmitted')
+      expect(document.activeElement?.closest('[role=dialog]')?.querySelector('h2')?.textContent).toBe('Details')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      await nextTick()
+      expect(document.activeElement).toBe(details)
+      expect(document.body.style.overflow).toBe('hidden')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('restores a reused surface after leave cancellation without enabling previously inert content', async () => {
     const action = vi.fn()
     const wrapper = mount({

@@ -5,6 +5,22 @@
   margin: auto;
   padding: var(--edge);
 }
+.skip-link {
+  position: fixed;
+  z-index: var(--z-toast);
+  top: var(--edge);
+  left: var(--edge);
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  padding: 9px 18px;
+  border-radius: var(--radius-full);
+  background: var(--button);
+  color: var(--on-button);
+  font-weight: 520;
+  box-shadow: var(--shadow);
+}
+.skip-link:not(:focus) { clip-path: inset(50%); }
 .mast {
   min-height: var(--shelf);
   display: grid;

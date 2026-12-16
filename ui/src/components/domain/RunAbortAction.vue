@@ -6,12 +6,14 @@ import { canAbortRun, runAbortPageKey, useRunAbort, type RunAbortTarget } from '
 
 const props = withDefaults(defineProps<{
   target: RunAbortTarget | null
+  /** Row-owned reads report whether the refreshed projection was accepted. */
+  refreshAfterAbort?: () => Promise<boolean>
   /** Board task actions share the same menu even when no run is available. */
   items?: DropdownItem[]
   label?: string
   /** Footer consumers open inward; other consumers keep their existing placement. */
   placement?: UiDropdownMenuProps['placement']
-}>(), { placement: 'bottom-end', items: () => [], label: undefined })
+}>(), { placement: 'bottom-end', items: () => [], label: undefined, refreshAfterAbort: undefined })
 const emit = defineEmits<{ refresh: [] }>()
 const { pending, show, reconcile, retire } = useRunAbort()
 const page = inject(runAbortPageKey, null)
@@ -23,7 +25,7 @@ const menuItems = computed<DropdownItem[]>(() => canAbortRun(props.target) ? [
   { key: 'abort', label: pending.value ? 'Aborting…' : 'Abort run', tone: 'danger', disabled: pending.value, onSelect: select },
 ] : props.items)
 function select() {
-  show(current, () => emit('refresh'), page)
+  show(current, props.refreshAfterAbort ?? (() => emit('refresh')), page)
 }
 </script>
 

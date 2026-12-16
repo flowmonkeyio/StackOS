@@ -188,11 +188,81 @@ describe('Work run abort ownership', () => {
       expect(reads.some(([, args]) => args.task_index_only)).toBe(true)
       if (origin === 'detail') expect(reads.some(([, args]) => args.task_key === running.key)).toBe(true)
       if (origin.startsWith('board')) expect(wrapper.find('[aria-label="Aborted"] .tracker-board__card').exists()).toBe(origin === 'board-visible')
-      mocks.callOperation.mockResolvedValueOnce(success)
+      const read = mocks.callOperation.getMockImplementation()!
+      mocks.callOperation.mockImplementation((name, ...args) => name === 'runPlan.abort' ? success : read(name, ...args))
       await button('Retry abort').trigger('click')
       await flushPromises()
       expect(calls().map(([, args]) => [args.project_id, args.run_plan_id])).toEqual([[7, 502], [7, 502]])
       expect(popup().text()).toContain('automated work stopped')
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['board', 'graph', 'detail'])('retires the %s stop retry after the same task reopens', async origin => {
+    const { wrapper } = await open(origin)
+    try {
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockRejectedValueOnce(conflict())
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      expect(button('Retry abort')).toBeTruthy()
+      dataMock([running], [ticketA], true, 3)
+      await update()
+      await button('Retry abort')?.trigger('click')
+      expect(calls()).toHaveLength(1)
+      expect(useRunAbort().selected.value).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['board', 'graph', 'detail'])('checks the latest %s state before retrying an unconfirmed stop', async origin => {
+    const { wrapper } = await open(origin)
+    try {
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockRejectedValueOnce(conflict())
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      const before = mocks.callOperation.mock.calls.length
+      dataMock([running], [ticketA], true, 3)
+      await button('Retry abort').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation.mock.calls[before]).toMatchObject(['tracker.get', { task_index_only: true }, expect.anything()])
+      expect(calls()).toHaveLength(1)
+      expect(useRunAbort().open.value).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('waits for a queued tracker update before a held retry can write', async () => {
+    const { wrapper } = await open('board')
+    try {
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockRejectedValueOnce(conflict())
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      const previous = mocks.callOperation.getMockImplementation()!
+      dataMock([running], [ticketA], true, 3)
+      const latest = mocks.callOperation.getMockImplementation()!
+      let finishCheck!: () => void
+      let finishUpdate!: () => void
+      const check = new Promise<void>(resolve => { finishCheck = resolve })
+      const changed = new Promise<void>(resolve => { finishUpdate = resolve })
+      let reads = 0
+      mocks.callOperation.mockImplementation(async (name, args, ...rest) => {
+        if (name === 'tracker.get' && args.task_index_only) {
+          if (++reads === 1) { await check; return previous(name, args, ...rest) }
+          await changed
+        }
+        return latest(name, args, ...rest)
+      })
+      await button('Retry abort').trigger('click')
+      await update()
+      finishCheck()
+      await flushPromises()
+      const pending = useRunAbort().pending.value
+      finishUpdate()
+      await flushPromises()
+      expect(pending).toBe(true)
+      expect(reads).toBe(2)
+      expect(calls()).toHaveLength(1)
+      expect(useRunAbort().open.value).toBe(false)
     } finally { wrapper.unmount() }
   })
 

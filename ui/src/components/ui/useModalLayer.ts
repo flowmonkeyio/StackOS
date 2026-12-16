@@ -1,6 +1,24 @@
 import './modalLayer.css'
 import { nextTick, onBeforeUnmount, ref, useTemplateRef } from 'vue'
-import { closeOverlay, isTopOverlay, openOverlay, type OverlayEntry } from './overlayStack'
+import { closeOverlay, isTopOverlay, openOverlay, overlayTransition, type OverlayEntry } from './overlayStack'
+
+// A keyed visit has a new Vue Transition and cannot finish the previous
+// instance's leave. Track only unmounted modal backdrops, never live parents
+// or independently portaled menus.
+const leavingModals = new Set<Element>()
+export const modalTransition = {
+  ...overlayTransition,
+  onLeave(element: Element) {
+    leavingModals.add(element)
+  },
+  onAfterLeave(element: Element) {
+    leavingModals.delete(element)
+  },
+  onLeaveCancelled(element: Element) {
+    leavingModals.delete(element)
+    overlayTransition.onLeaveCancelled(element)
+  },
+}
 
 const controls = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,[tabindex]'
 
@@ -119,6 +137,9 @@ export function useModalLayer(
   async function mounted() {
     const active = entry
     if (!active || !frame.value || !overlay.value) return
+    // Keep the old click shield until the new backdrop can take its place.
+    for (const backdrop of leavingModals) backdrop.remove()
+    leavingModals.clear()
     overlay.value.style.zIndex = String(active.layer)
     frame.value.style.zIndex = String(active.layer + 1)
     if (isPrompt() && active.parent?.lockScroll) overlay.value.setAttribute('data-contextual', '')

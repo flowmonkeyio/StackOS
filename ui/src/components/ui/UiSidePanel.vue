@@ -7,8 +7,7 @@
 import { computed, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
-import { overlayTransition } from './overlayStack';
-import { useModalLayer } from './useModalLayer';
+import { modalTransition, useModalLayer } from './useModalLayer';
 
 export interface UiSidePanelProps {
   /** Only for a panel whose open and close already traverse Vue Router history. */
@@ -70,7 +69,8 @@ const descriptionId = computed(() =>
   <Teleport to="body">
     <transition
       name="ui-sidepanel-slide"
-      v-bind="overlayTransition"
+      appear
+      v-bind="modalTransition"
     >
       <div
         v-if="modelValue"
