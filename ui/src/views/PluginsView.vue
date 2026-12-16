@@ -35,7 +35,7 @@ const services = ref(!!servicePluginSlug.value)
 const table = ref<InstanceType<typeof CatalogTable>>()
 const context = shallowRef<{
   projectId: number; search: string; sort: CatalogSort; only: boolean; scroll: number; top: number
-  slug: string; trigger: string
+  slug: string; trigger: string; current: () => boolean
 }>()
 const viewOptions = [{ key: 'plugins', label: 'Plugins' }, { key: 'providers', label: 'Services' }]
 const sortOptions = [{ value: 'name', label: 'Name' }, { value: 'actions', label: 'Most actions' }]
@@ -74,17 +74,24 @@ async function setView(key: string) {
   context.value = undefined
   clear()
   services.value = target
-  if (previous && !target && previous.projectId === projectId.value) {
-    search.value = previous.search
-    only.value = previous.only
-    sort.value = previous.sort
-    await nextTick()
-    table.value?.restore(previous)
-    if (window.scrollY !== previous.top) window.scrollTo(0, previous.top)
-  } else table.value?.resetScroll()
+  if (!previous || target || previous.projectId !== projectId.value || !previous.current()) {
+    if (previous) sort.value = 'name'
+    table.value?.resetScroll()
+    return
+  }
+  search.value = previous.search
+  only.value = previous.only
+  sort.value = previous.sort
+  await nextTick()
+  if (!active || !previous.current() || services.value) return
+  table.value?.restore(previous)
+  if (window.scrollY !== previous.top) window.scrollTo(0, previous.top)
 }
 function showServices(slug: string, trigger: string, scroll: number) {
-  context.value = { projectId: projectId.value, search: search.value, sort: sort.value, only: only.value, scroll, top: window.scrollY, slug, trigger }
+  context.value = {
+    projectId: projectId.value, search: search.value, sort: sort.value, only: only.value, scroll, top: window.scrollY, slug, trigger,
+    current: catalog.capturePluginScope(projectId.value, slug),
+  }
   clear()
   services.value = true
   servicePluginSlug.value = slug
@@ -103,9 +110,10 @@ const remove = router.afterEach((to, from, failure) => {
   const plugin = plugins.value.find(row => row.slug === to.params.pluginSlug && pluginHref(projectId.value, row) === to.fullPath)
   if (!plugin) return
   const position = table.value?.capture(plugin.slug)
-  if (!position) return
+  const scopeId = catalog.pluginScopeId(projectId.value, plugin.slug)
+  if (!position || !scopeId) return
   const catalogOrigin = {
-    ...position, path: from.fullPath, href: to.fullPath, projectId: projectId.value, pluginId: plugin.id, slug: plugin.slug,
+    ...position, scopeId, path: from.fullPath, href: to.fullPath, projectId: projectId.value, pluginId: plugin.id, slug: plugin.slug,
     search: search.value, sort: sort.value, only: only.value,
   }
   to.meta.catalogOrigin = catalogOrigin
@@ -114,12 +122,15 @@ const remove = router.afterEach((to, from, failure) => {
 onBeforeUnmount(remove)
 
 let returning = catalogVisit(route.meta.catalogReturn, projectId.value)
-const returnCurrent = returning && catalog.capturePluginScope(projectId.value, returning.slug)
+function cancelReturn() {
+  returning = undefined
+}
 async function restoreDirectory() {
   const visit = returning
   if (!visit || !active || visit.path !== route.fullPath || history.location !== visit.path || !loaded.value) return
-  returning = undefined
-  if (!returnCurrent?.() || search.value || sort.value !== 'name' || only.value) return
+  const current = () => active && returning === visit && history.location === visit.path &&
+    catalog.pluginScopeId(projectId.value, visit.slug) === visit.scopeId
+  if (!current()) return
   if (!plugins.value.some(row => row.id === visit.pluginId && row.slug === visit.slug && pluginHref(projectId.value, row) === visit.href)) return
   services.value = false
   servicePluginSlug.value = ''
@@ -127,7 +138,9 @@ async function restoreDirectory() {
   sort.value = visit.sort
   only.value = visit.only
   await nextTick()
-  if (active && returnCurrent() && history.location === visit.path) table.value?.restore(visit)
+  if (!current()) return
+  cancelReturn()
+  table.value?.restore(visit)
 }
 
 let active = true
@@ -156,15 +169,24 @@ const { refresh } = useProjectScopedLoader({
       .then(ready => ready && catalog.enabledPlugins.some(plugin => !owners(plugin.slug)))
     const [, , newOwner] = await Promise.all([read, checkAvailability(id, owners), changed])
     if (active && newOwner && loaded.value && !error.value && !availabilityError.value) await checkAvailability(id)
-    if (!loaded.value) context.value = undefined
-    else await restoreDirectory()
+    if (!loaded.value && context.value) {
+      context.value = undefined
+      clear()
+      sort.value = 'name'
+    } else await restoreDirectory()
   },
   onScopeExit() { active = false; inventory.reset() },
 })
 </script>
 
 <template>
-  <UiPageShell>
+  <UiPageShell
+    @click.capture="cancelReturn"
+    @input.capture="cancelReturn"
+    @focusin.capture="cancelReturn"
+    @keydown.capture="cancelReturn"
+    @wheel.capture.passive="cancelReturn"
+  >
     <ProjectPageHeader
       title="Plugins"
       :project-id="projectId"

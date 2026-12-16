@@ -47,6 +47,7 @@ export type CatalogSort = 'name' | 'actions'
 export type CatalogVisit = {
   projectId: number
   pluginId: number
+  scopeId: string
   path: string
   href: string
   slug: string
@@ -62,6 +63,7 @@ export type CatalogVisit = {
 export function catalogVisit(value: unknown, projectId: number, slug?: string) {
   const visit = value as CatalogVisit | undefined
   if (!visit || visit.projectId !== projectId || typeof visit.slug !== 'string' || !visit.slug || (slug && visit.slug !== slug)
+    || typeof visit.scopeId !== 'string' || !visit.scopeId
     || !Number.isSafeInteger(visit.pluginId) || visit.href !== domainLocation(projectId, visit.slug) || typeof visit.path !== 'string'
     || visit.path.split(/[?#]/)[0] !== `/projects/${projectId}/plugins`
     || !['open', 'identity', 'details'].includes(visit.trigger)

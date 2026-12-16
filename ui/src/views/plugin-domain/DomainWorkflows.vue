@@ -37,29 +37,38 @@ function destination(key: string, stage?: string) {
   return { path, query, state: { domainOrigin: { path: route.fullPath, href, key, projectId: props.projectId } } }
 }
 
-interface Visit extends WorkflowOrigin { top: number; offset: number; search: string; target?: string }
+interface Visit extends WorkflowOrigin { scopeId: string; top: number; offset: number; search: string; target?: string }
+let returning = history.state.domainVisit as Visit | undefined
+if (returning && history.location === route.fullPath) history.replace(route.fullPath, { ...history.state, domainVisit: null })
+function cancelReturn() {
+  returning = undefined
+}
 function remember(event: MouseEvent, key: string, stage?: string) {
   if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
   if (!(event.currentTarget instanceof HTMLElement) || history.location !== route.fullPath) return
+  const scopeId = catalog.pluginScopeId(props.projectId, props.slug)
+  if (!scopeId || !current.value()) return
   const domainVisit = {
     ...destination(key, stage).state.domainOrigin,
+    scopeId,
     target: event.currentTarget.dataset.target,
     top: event.currentTarget.getBoundingClientRect().top, offset: list.value?.scrollTop ?? 0, search: search.value,
   }
   history.replace(route.fullPath, { ...history.state, domainVisit })
 }
 async function restore(id: number) {
-  const visit = history.state.domainVisit as Visit | undefined
+  const visit = returning
   if (!visit || visit.projectId !== props.projectId || visit.path !== route.fullPath || history.location !== route.fullPath ||
+      !visit.scopeId || visit.scopeId !== catalog.pluginScopeId(props.projectId, props.slug) ||
       !Number.isFinite(visit.top) || !Number.isFinite(visit.offset) || typeof visit.search !== 'string' ||
       !workflows.value.some(item => item.key === visit.key)) return
   search.value = visit.search
   await nextTick()
-  if (id !== generation || !current.value() || history.location !== visit.path) return
+  if (returning !== visit || id !== generation || !current.value() || history.location !== visit.path) return
+  cancelReturn()
   const link = [...list.value?.querySelectorAll('a') ?? []].find(item =>
     item.dataset.key === visit.key && item.dataset.target === visit.target && item.getAttribute('href') === history.createHref(visit.href))
   if (!link || !list.value) return
-  history.replace(route.fullPath, { ...history.state, domainVisit: null })
   list.value.scrollTop = visit.offset
   link.focus({ preventScroll: true })
   const delta = link.getBoundingClientRect().top - visit.top
@@ -125,7 +134,7 @@ async function refresh() {
 }
 
 const loading = computed(() => pending.value || previewLoading.value)
-defineExpose({ refresh, loading, error })
+defineExpose({ refresh, loading, error, cancelReturn })
 void refresh()
 onBeforeUnmount(() => { generation++ })
 </script>

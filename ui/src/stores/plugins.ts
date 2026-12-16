@@ -97,7 +97,12 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   let pendingPlugins: { projectId: number; promise: Promise<boolean> } | null = null
   // A project can stay selected while a single plugin loses access. Its next
   // authorization must not revive readers that belonged to the old one.
-  const pluginScopes = shallowReactive(new Map<string, { id: number }>())
+  const pluginScopes = shallowReactive(new Map<string, { id: number; scopeId: string }>())
+  // Browser history clones values. Keep an identity for the same lifetime as
+  // the live owner so a remount cannot adopt a newly enabled plugin's scope.
+  function pluginScopeId(projectId: number, slug: string) {
+    if (projectRequests.captureScope(projectId)()) return pluginScopes.get(slug)?.scopeId
+  }
   function capturePluginScope(projectId: number, slug?: string) {
     const current = projectRequests.captureScope(projectId)
     if (!slug) return current
@@ -196,7 +201,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         actions.value = actions.value.filter(row => row.plugin_slug !== slug)
       }
       for (const [slug, id] of enabled) {
-        if (!pluginScopes.has(slug)) pluginScopes.set(slug, { id })
+        if (!pluginScopes.has(slug)) pluginScopes.set(slug, { id, scopeId: crypto.randomUUID() })
       }
       plugins.value = pluginRows
       pluginProjectId.value = projectId
@@ -647,6 +652,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     enabledPlugins,
     refreshPlugins,
     capturePluginScope,
+    pluginScopeId,
     retainPluginProject,
     refresh,
     refreshAuth,

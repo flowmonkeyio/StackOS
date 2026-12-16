@@ -1,26 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
 import { withDialogHistory } from '@/lib/dialogHistory'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import PluginsView from '../PluginsView.vue'
 import PluginDomainView from '../PluginDomainView.vue'
-import { page, plugin } from '../plugin-domain/testSupport'
+import WorkflowDetailView from '../WorkflowDetailView.vue'
+import { page, plugin, workflow } from '../plugin-domain/testSupport'
 
 const directory = '/projects/1/plugins'
 const domain = directory + '/engineering'
+const detail = domain + '/workflows/engineering.tracked-delivery'
 function json(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 }
-async function open(path = directory) {
+async function open(path = directory, web = false) {
   const data = { change: '', failServices: false, failStatus: false, hold: '' }
   let finish!: () => void
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo) => {
     const url = String(input)
     const plugins = [
-      { ...plugin('engineering', ['saved']), id: data.change === 'replace' ? 7 : 1, enabled_for_project: data.change !== 'disable' },
-      { ...plugin('branding', ['saved']), id: 2 },
+      { ...plugin('engineering', ['workflows', 'saved']), id: data.change === 'replace' ? 7 : 1, enabled_for_project: data.change !== 'disable' },
+      { ...plugin('branding', ['saved'], data.change !== 'other'), id: 2 },
     ].filter(item => data.change !== 'missing' || item.slug !== 'engineering')
     const rows = plugins.filter(item => item.enabled_for_project).map(item => ({
       id: item.id + 30, plugin_id: item.id, plugin_slug: item.slug, key: 'metrics',
@@ -28,7 +30,11 @@ async function open(path = directory) {
       auth_type: 'none',
     }))
     let result: Response
-    if (url.includes('/plugins?')) result = json(plugins)
+    if (url.includes('/plugins?')) result = data.change === 'deny' ? json({ detail: 'Access denied' }, 403) : json(plugins)
+    else if (url.includes('/workflow-templates?')) result = json({ templates: [
+      workflow().summary, { ...workflow('engineering.other').summary, name: 'Another' },
+    ] })
+    else if (url.includes('/workflow-templates/')) result = json(workflow())
     else if (url.includes('/providers?')) result = data.failServices ? json({ detail: 'Services unavailable' }, 503) : json(rows)
     else if (url.includes('/capabilities?')) result = json(rows.map(row => ({ ...row, name: row.name + ' capability' })))
     else if (url.endsWith('action.list/call')) result = json({ count: rows.length, items: rows.map(row =>
@@ -42,9 +48,12 @@ async function open(path = directory) {
     if (data.hold && url.includes(data.hold)) await new Promise<void>(resolve => { finish = resolve })
     return result
   }))
-  const router = createRouter({ history: withDialogHistory(createMemoryHistory()), routes: [
+  if (web) window.history.replaceState(null, '', path)
+  const router = createRouter({ history: withDialogHistory(web ? createWebHistory() : createMemoryHistory()), routes: [
     { path: '/projects/:id/plugins', component: PluginsView },
     { path: '/projects/:id/plugins/:pluginSlug', component: PluginDomainView },
+    { path: '/projects/:id/plugins/:pluginSlug/workflows/:templateKey', component: WorkflowDetailView },
+    { path: '/projects/:id/setup', component: { template: '<div />' } },
     { path: '/projects/:id/library', component: { template: '<div />' } },
   ] })
   await router.push(path)
@@ -64,7 +73,15 @@ async function open(path = directory) {
   async function services() {
     await wrapper.findAll('[role="tab"]').find(row => row.text() === 'Services')!.trigger('click')
   }
-  return { router, wrapper, catalog, data, refresh, resume, services }
+  async function fromDetails() {
+    await wrapper.get('input[type="search"]').setValue('Engineering')
+    await wrapper.get('[aria-label="Details for Engineering"]').trigger('click')
+    await flushPromises()
+    await new DOMWrapper(document.body).get(`[role="dialog"] a[href="${domain}"]`).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(domain)
+  }
+  return { router, wrapper, catalog, data, refresh, resume, services, fromDetails }
 }
 
 describe('Catalog scope and domain navigation', () => {
@@ -81,12 +98,8 @@ describe('Catalog scope and domain navigation', () => {
   })
 
   it.each(['disable', 'replace'])('does not restore the old inspection after %s while visiting the domain', async change => {
-    const { router, wrapper, catalog, data } = await open()
-    await wrapper.get('input[type="search"]').setValue('Engineering')
-    await wrapper.get('[aria-label="Details for Engineering"]').trigger('click')
-    await flushPromises()
-    await new DOMWrapper(document.body).get(`[role="dialog"] a[href="${domain}"]`).trigger('click')
-    await flushPromises()
+    const { router, wrapper, catalog, data, fromDetails } = await open()
+    await fromDetails()
     data.change = change
     await catalog.refreshPlugins(1)
     await flushPromises()
@@ -96,6 +109,109 @@ describe('Catalog scope and domain navigation', () => {
     expect(router.currentRoute.value.fullPath).toBe(directory)
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe('')
+  })
+
+  it.each(['Services', 'clear search', 'reset switch', 'focus'])('preserves a newer %s choice while the directory is returning', async choice => {
+    const { router, wrapper, data, fromDetails, services, resume } = await open()
+    await fromDetails()
+    data.hold = '/providers?'
+    router.back()
+    await flushPromises()
+    const input = wrapper.get<HTMLInputElement>('input[type="search"]')
+    if (choice === 'Services') await services()
+    else if (choice === 'focus') input.element.focus()
+    else if (choice === 'clear search') {
+      await input.setValue('branding')
+      await input.setValue('')
+    } else {
+      await wrapper.get('[role="switch"]').trigger('click')
+      await wrapper.get('[role="switch"]').trigger('click')
+    }
+    const focused = document.activeElement
+    await resume()
+    expect(wrapper.find('[aria-label="Service catalog"]').exists()).toBe(choice === 'Services')
+    expect(input.element.value).toBe('')
+    expect(document.activeElement).toBe(focused)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it.each(['unchanged', 'other', 'disable', 'deny'])('validates the original domain and directory visits after %s in workflow', async change => {
+    const { router, wrapper, catalog, data, fromDetails } = await open(directory, true)
+    async function back(path: string) {
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(path))
+      await flushPromises()
+    }
+    try {
+      await fromDetails()
+      await wrapper.get('input[type="search"]').setValue('Tracked')
+      const link = `a[href="${detail}"]`
+      await wrapper.get(link).trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe(detail)
+      const valid = change === 'unchanged' || change === 'other'
+      const original = catalog.capturePluginScope(1, 'engineering')
+      if (change !== 'unchanged') {
+        for (const state of [change, '']) {
+          data.change = state
+          await wrapper.get('[aria-label="Refresh workflow"]').trigger('click')
+          await flushPromises()
+          expect(original()).toBe(valid)
+        }
+      }
+      expect(catalog.enabledPlugins.some(item => item.slug === 'engineering')).toBe(true)
+      await back(domain)
+      expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe(valid ? 'Tracked' : '')
+      expect(document.activeElement === wrapper.get(link).element).toBe(valid)
+      await back(directory)
+      expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe(valid ? 'Engineering' : '')
+      expect(!!document.querySelector('[role="dialog"]')).toBe(valid)
+    } finally {
+      router.options.history.destroy()
+    }
+  })
+
+  it('keeps the newer domain section and its focus when workflows arrive late', async () => {
+    const { router, wrapper, data, fromDetails, resume } = await open(directory, true)
+    try {
+      await fromDetails()
+      await wrapper.get('input[type="search"]').setValue('Tracked')
+      await wrapper.get(`a[href="${detail}"]`).trigger('click')
+      await flushPromises()
+      data.hold = '/workflow-templates?'
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(domain))
+      await flushPromises()
+      const saved = wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Saved information')!
+      await saved.trigger('click')
+      await resume()
+      expect(saved.attributes('aria-selected')).toBe('true')
+      expect(wrapper.get<HTMLInputElement>('[aria-label="Search workflows"]').element.value).toBe('')
+      expect(document.activeElement?.getAttribute('href')).not.toBe(detail)
+    } finally {
+      router.options.history.destroy()
+    }
+  })
+
+  it.each(['unchanged', 'disable', 'deny', 'replace'])('checks the originating plugin after %s during service browsing', async change => {
+    const { wrapper, data, refresh } = await open()
+    await wrapper.get('input[type="search"]').setValue('Engineering')
+    await wrapper.get('[aria-label="Sort catalog"]').trigger('click')
+    await new DOMWrapper(document.body).findAll('[role="option"]').find(row => row.text() === 'Most actions')!.trigger('click')
+    await wrapper.get('[data-trigger="services"]').trigger('click')
+    expect(wrapper.get('[aria-label="Service catalog"]').text()).toContain('Original service')
+    data.change = change
+    await refresh()
+    if (change === 'disable' || change === 'deny') {
+      data.change = ''
+      await refresh()
+    }
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === 'Plugins')!.trigger('click')
+    await flushPromises()
+    const valid = change === 'unchanged'
+    expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe(valid ? 'Engineering' : '')
+    expect(wrapper.get('[aria-label="Sort catalog"]').text()).toBe(valid ? 'Most actions' : 'Name')
+    expect(document.activeElement?.getAttribute('data-trigger') === 'services').toBe(valid)
   })
 
   it('does not reopen a nested service after a plugin disable and reauthorization', async () => {

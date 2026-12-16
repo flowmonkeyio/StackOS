@@ -32,7 +32,6 @@ function back(event: MouseEvent, navigate: (event: MouseEvent) => unknown) {
   router.back()
 }
 const catalog = useStackOsCatalogStore()
-const originCurrent = origin && catalog.capturePluginScope(projectId.value, origin.slug)
 const plugin = computed(() => catalog.pluginProjectId === projectId.value
   ? catalog.plugins.find(item => item.slug === slug.value) : undefined)
 const enabled = computed(() => plugin.value && isProjectPluginEnabled(plugin.value))
@@ -97,7 +96,8 @@ function enter(id: number) {
 const domainRoute = route.matched[route.matched.length - 1]
 const remove = router.afterEach((to, from, failure) => {
   if (failure) return
-  if (origin && originCurrent?.() && from.fullPath === origin.href && to.fullPath === origin.path && history.location === origin.path) {
+  if (origin && catalog.pluginScopeId(projectId.value, origin.slug) === origin.scopeId &&
+      from.fullPath === origin.href && to.fullPath === origin.path && history.location === origin.path) {
     to.meta.catalogReturn = origin
   }
   if (!domainRoute || !to.matched.includes(domainRoute)) { generation++; return }
@@ -109,7 +109,14 @@ onBeforeUnmount(() => { generation++; remove() })
 </script>
 
 <template>
-  <UiPageShell class="domain-page">
+  <UiPageShell
+    class="domain-page"
+    @click.capture="workflows?.cancelReturn()"
+    @input.capture="workflows?.cancelReturn()"
+    @focusin.capture="workflows?.cancelReturn()"
+    @keydown.capture="workflows?.cancelReturn()"
+    @wheel.capture.passive="workflows?.cancelReturn()"
+  >
     <RouterLink
       v-slot="{ href, navigate }"
       :to="origin && origin.href === route.fullPath ? origin.path : `/projects/${projectId}/plugins`"
