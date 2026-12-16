@@ -7,6 +7,51 @@ import UiDialog from './UiDialog.vue'
 
 describe('UiSelect', () => {
   it.each([
+    { selected: 0, searchable: false, heights: [71.875, 54.375] },
+    { selected: 1, searchable: false, heights: [71.875, 54.375] },
+    { selected: 1, searchable: true, heights: [71.875, 54.375, 54.375] },
+  ])('keeps every fitting row at fractional zoom with option $selected active and search $searchable', async ({ selected, searchable, heights }) => {
+    const options = heights.map((_, i) => `Account ${i}`)
+    const wrapper = mount(UiSelect, {
+      props: { options, modelValue: options[selected], searchable, fitOptions: true },
+      attachTo: document.body,
+    })
+    try {
+      vi.stubGlobal('innerHeight', 768)
+      const frame = searchable ? 62.8 : 11.8
+      const offset = (i: number) => heights.slice(0, i).reduce((sum, h) => sum + h + 2, 0)
+      const content = offset(heights.length) - 2
+      // At 110% the list and last option report the same edge a few millionths of a pixel apart.
+      const menu = () => document.querySelector<HTMLElement>('.ui-select__menu')!
+      const available = () => Math.min(content - 0.00002, parseFloat(menu().style.maxHeight) - frame)
+      const listTop = () => parseFloat(menu().style.top) + frame - 5.9
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('button[role="combobox"]')) return new DOMRect(24, 670, 364, 39)
+        if (this.matches('.ui-select__menu')) return new DOMRect(24, parseFloat(this.style.top), 364, frame + available())
+        if (this.matches('[role="listbox"]')) return new DOMRect(24, listTop(), 364, available())
+        if (this.matches('[role="option"]')) {
+          const i = Number(this.id.split('-').at(-1))
+          return new DOMRect(24, listTop() + offset(i) - this.parentElement!.scrollTop, 364, heights[i])
+        }
+        return new DOMRect()
+      })
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => Math.round(frame + available()))
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => Math.round(available()))
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(Math.round(content))
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const list = menu().querySelector<HTMLElement>('[role="listbox"]')!
+      expect(list.clientHeight).toBe(list.scrollHeight)
+      expect(list.scrollTop).toBeCloseTo(0)
+      expect(menu().getBoundingClientRect().bottom).toBeCloseTo(666)
+    } finally {
+      wrapper.unmount()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
     // All rows plus 8px of padding fit. Shrinking the list would add a scrollbar and rewrap a title.
     { available: 268.25, fitted: 321, scroll: 0 },
     // Three rows span 210px but the padded viewport only has 206px for options.
@@ -318,7 +363,7 @@ describe('UiSelect', () => {
         options: [{ value: 'slack-bot', label: 'Slack Bot' }],
       },
       slots: {
-        selected: '<template #selected="{ option }"><strong class="selected-custom">{{ option.label }} selected</strong></template>',
+        selected: '<template #selected="{ option }"><strong class="selected-custom" :title="option.label">{{ option.label }} selected</strong></template>',
         option: '<template #option="{ option }"><span class="option-custom">Icon · {{ option.label }}</span></template>',
       },
       global: { stubs: { teleport: true } },
@@ -326,9 +371,11 @@ describe('UiSelect', () => {
     })
 
     expect(wrapper.get('.selected-custom').text()).toBe('Slack Bot selected')
+    expect(wrapper.get('.selected-custom').attributes('title')).toBe('Slack Bot')
 
     await wrapper.get('[role="combobox"]').trigger('click')
     expect(wrapper.get('.option-custom').text()).toBe('Icon · Slack Bot')
+    expect(wrapper.get('[role="option"]').attributes('title')).toBeUndefined()
     wrapper.unmount()
   })
 

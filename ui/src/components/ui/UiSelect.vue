@@ -263,9 +263,10 @@ function placeMenu(): void {
   const gap = 4
   const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin)
   const above = Math.max(0, rect.top - gap - margin)
-  const frame = menuRef.value.offsetHeight - listRef.value.clientHeight
+  const menuHeight = menuRef.value.getBoundingClientRect().height
+  const overflow = listRef.value.scrollHeight - listRef.value.clientHeight
   const limit = props.fitOptions ? fittedHeight ?? window.innerHeight : 288
-  const desired = Math.min(limit, frame + listRef.value.scrollHeight)
+  const desired = Math.min(limit, menuHeight + overflow)
   const upwards = desired > below && above > below
   const maxHeight = Math.min(limit, upwards ? above : below)
   const height = Math.min(desired, maxHeight)
@@ -294,7 +295,14 @@ async function fitOpeningRows() {
   const list = listRef.value
   const menu = menuRef.value
   const active = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
-  if (!list || !menu || !active) return
+  if (!list || !menu || !active || !list.clientHeight) return
+  // At fractional zoom the last row and list can report slightly different
+  // coordinates for the same edge. Never shrink an already fitting list.
+  if (list.scrollHeight <= list.clientHeight) {
+    fittedHeight = Math.ceil(menu.getBoundingClientRect().height)
+    placeMenu()
+    return
+  }
   const bounds = optionViewport(list)
   const selected = active.getBoundingClientRect()
   if (!selected.height || selected.height > bounds.height) return
@@ -596,7 +604,7 @@ onBeforeUnmount(() => {
               role="option"
               tabindex="-1"
               :aria-selected="isSelected(option)"
-              :title="option.label"
+              :title="$slots.option ? undefined : option.label"
               :disabled="option.disabled"
               :class="[
                 'focus-ring-inset flex min-h-[35px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-[9px] px-2.5 py-2 text-left text-[13.5px] leading-[1.4]',
