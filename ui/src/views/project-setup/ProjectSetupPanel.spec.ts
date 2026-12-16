@@ -63,6 +63,10 @@ function button(label: string) { return wrapper!.findAll('button').find(item => 
 const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.start', 'projectSetup.answer', 'projectSetup.continue', 'projectSetup.cancel', 'runPlan.abort'].includes(name))
 
 const stopped = { data: { id: 42, project_id: 1, status: 'aborted', cancellation: { status: 'managed_stopped' } } }
+const unconfirmed = () => new ApiError('Stop not confirmed', 409, {
+  detail: 'Managed process termination could not be confirmed.',
+  data: { run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+})
 function setAbortedProjection(busy: boolean) {
   state = {
     ...state,
@@ -107,10 +111,7 @@ describe('setup abort projection', () => {
       expect.soft(dialog().exists() && dialog().text().includes('Aborting…')).toBe(true)
       expect.soft(dialog().exists() && dialog().element.contains(document.activeElement)).toBe(true)
     }
-    finish(new ApiError('Stop not confirmed', 409, {
-      detail: 'Managed process termination could not be confirmed.',
-      data: { run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
-    }))
+    finish(unconfirmed())
     await flushPromises()
     expect(wrapper!.find(trigger).exists()).toBe(false)
     expect(button('Resume setup').attributes('disabled')).toBeDefined()
@@ -128,6 +129,88 @@ describe('setup abort projection', () => {
     expect(dialog().exists()).toBe(false)
     expect(wrapper!.find(trigger).exists()).toBe(false)
     expect(document.activeElement).toBe(wrapper!.get('#setup-state-heading').element)
+  })
+
+  it.each(['retry', 'success', 'late conflict'])('retires the %s when the same attempt resumes with its original plan', async phase => {
+    const finish = await submitAbort()
+    setAbortedProjection(false)
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    if (phase !== 'late conflict') {
+      finish(phase === 'retry' ? unconfirmed() : stopped)
+      await flushPromises()
+    }
+    expect(dialog().text()).toContain(phase === 'late conflict' ? 'Aborting…' : phase === 'retry' ? 'Retry abort' : 'automated work stopped')
+    state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    if (phase === 'late conflict') {
+      finish(unconfirmed())
+      await flushPromises()
+    }
+    await button('Retry abort')?.trigger('click')
+    expect(writes()).toHaveLength(1)
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.text()).toContain('Setup is queued')
+    expect(wrapper!.find(trigger).exists()).toBe(true)
+  })
+
+  it.each(['retry', 'success'])('supersedes an older visibility poll before showing %s', async phase => {
+    const finish = await submitAbort()
+    const prior = state
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(prior) }))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    const calls = vi.mocked(callOperation).mock.calls.length
+    setAbortedProjection(false)
+    state.current_attempt = { ...state.current_attempt!, revision: 9 }
+    finish(phase === 'retry' ? unconfirmed() : stopped)
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(vi.mocked(callOperation).mock.calls.slice(calls)).toEqual([['projectSetup.get', { project_id: 1 }]])
+    expect(wrapper!.text()).toContain('Setup was cancelled')
+    expect(wrapper!.find(trigger).exists()).toBe(false)
+    expect(dialog().text()).toContain(phase === 'retry' ? 'Retry abort' : 'automated work stopped')
+  })
+
+  it.each(['retry', 'success'])('keeps %s pending until the first post-abort read, then discards it for resumed work', async phase => {
+    const finish = await submitAbort()
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(state) }))
+    finish(phase === 'retry' ? unconfirmed() : stopped)
+    await flushPromises()
+    const pending = dialog().text().includes('Aborting…')
+    await button('Retry abort')?.trigger('click')
+    state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    release()
+    await flushPromises()
+    expect(writes()).toHaveLength(1)
+    expect(pending).toBe(true)
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.find(trigger).exists()).toBe(true)
+  })
+
+  it('continues observing resumed setup while an obsolete poll is still outstanding', async () => {
+    const finish = await submitAbort()
+    const prior = state
+    let release!: () => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(prior) }))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    setAbortedProjection(false)
+    finish(unconfirmed())
+    await flushPromises()
+    expect(dialog().text()).toContain('Retry abort')
+    state = { ...state, current_attempt: attemptFixture({ revision: 8 }), work: workFixture() }
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.text()).toContain('Setup is queued')
+    expect(writes()).toHaveLength(1)
   })
 
   it('does not retain a retry for an unconfirmed stop in another project', async () => {

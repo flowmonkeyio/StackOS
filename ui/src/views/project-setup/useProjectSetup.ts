@@ -65,6 +65,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   function clearLaunchError() { launchError.value = null }
   const error = computed(() => actionError.value || readError.value)
   const writing = ref(false)
+  const checkingAbort = ref(false)
   let revision = 0
   let disposed = false
 
@@ -81,7 +82,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   }
 
   async function load(reconciling = false): Promise<void> {
-    if (writing.value && !reconciling) return
+    if ((writing.value || checkingAbort.value) && !reconciling) return
     const current = revision
     const id = projectId.value
     // After a conflict keep checking full details while the dialog is open.
@@ -98,7 +99,33 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
       if (!retire(cause)) readError.value = setupErrorMessage(cause, 'Project setup could not be loaded.')
     }
   }
-  const { refresh, running } = usePolling(load)
+  // A superseded poll must not keep a later visibility refresh from observing
+  // resumed work. The revision check in load still excludes its late response.
+  let releasePoll: (() => void) | undefined
+  const { refresh, running: polling } = usePolling(async () => {
+    const superseded = new Promise<void>(resolve => { releasePoll = resolve })
+    try {
+      await Promise.race([load(), superseded])
+    } finally {
+      releasePoll = undefined
+    }
+  })
+  const running = computed(() => polling.value || checkingAbort.value)
+
+  // A visibility poll may have read the live plan before the abort committed.
+  // Supersede it and read the current projection even while that poll is busy.
+  async function refreshAfterAbort(): Promise<boolean> {
+    if (disposed || writing.value || checkingAbort.value) return false
+    const current = ++revision
+    releasePoll?.()
+    checkingAbort.value = true
+    try {
+      await load(true)
+      return !disposed && current === revision && !readError.value
+    } finally {
+      checkingAbort.value = false
+    }
+  }
   onBeforeUnmount(() => {
     const last = receivedState.value
     if (app && last) retainedReminders.set(app, {
@@ -267,7 +294,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
 
   return {
     state, attempt, work, workLink, canStart, ready, preparationOnly, attemptStatus, writing, running,
-    error, readError, launchError, clearLaunchError, retire, refresh, dismiss, start, answer, continueSetup, cancel,
+    error, readError, launchError, clearLaunchError, retire, refresh, refreshAfterAbort, dismiss, start, answer, continueSetup, cancel,
     actionLabel, reminder, reminderUpdateCount, opensLaunch,
   }
 }

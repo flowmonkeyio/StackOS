@@ -73,7 +73,7 @@ const { reconcile } = useRunAbort()
 // After submission the page owns reconciliation and focus if the menu disappears.
 const abortPage = {
   current: () => abortTarget.value,
-  refresh,
+  refresh: setup.refreshAfterAbort,
   restoreFocus: () => stateHeading.value?.focus({ preventScroll: true }),
 }
 provide(runAbortPageKey, abortPage)

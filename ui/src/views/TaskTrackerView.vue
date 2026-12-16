@@ -72,9 +72,7 @@ function inspectResult(source: LibrarySource): void {
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
-const reconcileRun = provideTaskRunAbort(tasks, () => {
-  void load({ refocus: false, restartStream: false, forceDetail: true })
-}, () => {
+const reconcileRun = provideTaskRunAbort(tasks, () => load({ refocus: false, restartStream: false, forceDetail: true }), () => {
   if (!currentScope()) return
   if (detailTaskKey.value) taskDialog.value?.focusTitle?.()
   else if (viewMode.value === 'board') boardPanel.value?.focusBoard?.()

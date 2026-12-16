@@ -196,6 +196,22 @@ describe('Work run abort ownership', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each(['board', 'graph', 'detail'])('retires the %s stop retry after the same task reopens', async origin => {
+    const { wrapper } = await open(origin)
+    try {
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockRejectedValueOnce(conflict())
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      expect(button('Retry abort')).toBeTruthy()
+      dataMock([running], [ticketA], true, 3)
+      await update()
+      await button('Retry abort')?.trigger('click')
+      expect(calls()).toHaveLength(1)
+      expect(useRunAbort().selected.value).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['removed', 'failed', 'replaced', 'denied'])('retires a pending Work run that is %s before a late stop conflict', async boundary => {
     const { wrapper } = await open('board')
     try {

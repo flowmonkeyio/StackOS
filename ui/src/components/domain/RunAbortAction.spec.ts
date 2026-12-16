@@ -15,13 +15,13 @@ const popup = () => new DOMWrapper(document.body)
 let dispose = () => {}
 afterEach(() => { dispose(); useRunAbort().close(); document.body.innerHTML = ''; call.mockReset() })
 
-async function render(automated = false, placement?: UiDropdownMenuProps['placement'], keyboard = false) {
+async function render(automated = false, placement?: UiDropdownMenuProps['placement'], keyboard = false, refreshAfterAbort?: () => Promise<boolean>) {
   const selected = ref<RunAbortTarget | null>({ ...target, automated })
   const refresh = vi.fn(() => { if (selected.value) selected.value.status = 'aborted' })
   const wrapper = mount(defineComponent({
     components: { RunAbortAction, RunAbortDialog },
-    setup: () => ({ selected, refresh, placement }),
-    template: '<RunAbortAction :target="selected" :placement="placement" @refresh="refresh" /><RunAbortDialog />',
+    setup: () => ({ selected, refresh, placement, refreshAfterAbort }),
+    template: '<RunAbortAction :target="selected" :placement="placement" :refresh-after-abort="refreshAfterAbort" @refresh="refresh" /><RunAbortDialog />',
   }), { attachTo: document.body })
   dispose = () => wrapper.unmount()
   await wrapper.get('button[aria-label^="Run actions"]').trigger('click')
@@ -118,6 +118,63 @@ describe('shared Abort run action', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     expect(wrapper.find('button[aria-label^="Run actions"]').exists()).toBe(false)
     expect(popup().text()).toContain(automated ? 'automated work stopped' : 'No managed invocation was stopped')
+  })
+
+  it.each([true, false])('requires an accepted row refresh before retry, even after an earlier abort event (accepted=%s)', async accepted => {
+    let release!: (accepted: boolean) => void
+    const read = vi.fn(() => new Promise<boolean>(resolve => { release = resolve }))
+    const { selected, refresh } = await render(true, undefined, false, read)
+    call.mockRejectedValueOnce(new ApiError('Conflict', 409, {
+      detail: 'Stop not confirmed',
+      data: { run_plan_id: 123, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+    }))
+    await confirm().trigger('click')
+    selected.value!.status = 'aborted'
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(popup().text()).toContain('Aborting…')
+    await useRunAbort().abort()
+    expect(call).toHaveBeenCalledTimes(1)
+    release(accepted)
+    await flushPromises()
+    expect(useRunAbort().open.value).toBe(accepted)
+    expect(popup().text().includes('Retry abort')).toBe(accepted)
+    if (accepted) {
+      // A stale DOM click must still check the current row before Vue updates.
+      selected.value!.status = 'in-progress'
+      await useRunAbort().abort()
+      expect(useRunAbort().open.value).toBe(false)
+      expect(call).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('discards an accepted stop when the row refresh rejects', async () => {
+    const read = vi.fn().mockRejectedValueOnce(new ApiError('Revoked', 403, null))
+    const { refresh } = await render(true, undefined, false, read)
+    call.mockResolvedValueOnce({ data: { id: 123, project_id: 7, status: 'aborted', cancellation: { status: 'managed_stopped' } } })
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(useRunAbort().open.value).toBe(false)
+    expect(useRunAbort().outcome.value).toBeNull()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an ordinary failed abort retryable only while a fresh read still shows live work', async () => {
+    const read = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const { refresh } = await render(true, undefined, false, read)
+    call.mockRejectedValue(new ApiError('Service unavailable', 503, { detail: 'Service unavailable' }))
+    await confirm().trigger('click')
+    await flushPromises()
+    expect(popup().text()).toContain('Service unavailable')
+    await popup().findAll('button').find(button => button.text() === 'Retry abort')!.trigger('click')
+    await flushPromises()
+    expect(useRunAbort().open.value).toBe(false)
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('shows unconfirmed-stop errors after the canonical abort and can retry the same identity', async () => {

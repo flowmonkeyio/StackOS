@@ -27,9 +27,10 @@ const error = ref<string | null>(null)
 const outcome = ref<string | null>(null)
 const retryStop = ref(false)
 type CurrentRun = () => RunAbortTarget | null
+type RefreshRun = () => void | Promise<boolean>
 interface AbortOwner {
   current: CurrentRun
-  refresh: () => void
+  refresh: RefreshRun
   restoreFocus?: () => void
 }
 interface AbortPrompt extends AbortOwner {
@@ -39,7 +40,7 @@ export const runAbortPageKey: InjectionKey<AbortOwner> = Symbol('run-abort-page'
 
 /** Board rows can move or be filtered out as soon as the daemon commits
  * the abort. The page's unfiltered index still owns the exact same run. */
-export function provideTaskRunAbort(tasks: Readonly<Ref<TrackerTask[]>>, refresh: () => void, restoreFocus: () => void) {
+export function provideTaskRunAbort(tasks: Readonly<Ref<TrackerTask[]>>, refresh: RefreshRun, restoreFocus: () => void) {
   const { reconcile, retire } = useRunAbort()
   const current = () => {
     const target = selected.value
@@ -57,6 +58,25 @@ function unconfirmedStop(err: unknown, target: RunAbortTarget) {
     && data.status === 'aborted' && data.cancellation?.status === 'stop_unconfirmed'
 }
 
+async function submitAbort(target: RunAbortTarget) {
+  try {
+    const { data } = await callOperation<{ data: { id?: number; project_id?: number; status?: string; cancellation: { status: string } } }>('runPlan.abort', {
+      project_id: target.projectId, run_plan_id: target.runPlanId,
+      reason: 'Aborted by operator from the local console.', actor: 'local-console',
+    })
+    if ((data.id !== undefined && data.id !== target.runPlanId) || (data.project_id !== undefined && data.project_id !== target.projectId)
+      || (data.status !== undefined && data.status !== 'aborted') || !['managed_stopped', 'state_only'].includes(data.cancellation?.status)) return null
+    const message = data.cancellation.status === 'managed_stopped'
+      ? 'StackOS-owned automated work stopped.'
+      : 'No managed invocation was stopped. External agent sessions remain open.'
+    return { outcome: message, error: null, retryStop: false }
+  } catch (err) {
+    const retry = unconfirmedStop(err, target)
+    if (err instanceof ApiError && !retry && [401, 403, 404, 409].includes(err.status)) return null
+    return { outcome: null, error: formatApiError(err, 'Abort failed. Retry to check this run again.'), retryStop: retry }
+  }
+}
+
 let prompt: AbortPrompt | null = null
 const key = computed(() => selected.value ? `${selected.value.projectId}:${selected.value.runPlanId}` : '')
 const pending = computed(() => pendingRuns.has(key.value))
@@ -66,7 +86,7 @@ export function canAbortRun(target: RunAbortTarget | null): target is RunAbortTa
 }
 
 export function useRunAbort() {
-  function show(current: CurrentRun, refresh: () => void, page: AbortOwner | null) {
+  function show(current: CurrentRun, refresh: RefreshRun, page: AbortOwner | null) {
     const target = current()
     if (!canAbortRun(target) || pending.value || pendingRuns.has(`${target.projectId}:${target.runPlanId}`)) return
     prompt = { current, refresh, page }
@@ -96,9 +116,12 @@ export function useRunAbort() {
     const target = selected.value
     // A confirmed abort can report its outcome. Only an unconfirmed managed
     // stop may be retried after the daemon already marked this run aborted.
+    // Reopening a plan preserves its identifiers. An observed abort is a
+    // one-way transition for this prompt, even before its reply arrives.
     const retainAborted = next?.status === 'aborted' && (pending.value || outcome.value || retryStop.value)
     if (!next || next.projectId !== target?.projectId || next.runPlanId !== target.runPlanId ||
       next.taskKey !== target.taskKey || next.taskId !== target.taskId ||
+      (target.status === 'aborted' && next.status !== 'aborted') ||
       next.automated !== target.automated || (!canAbortRun(next) && !retainAborted)) {
       retire()
     } else if (next.title !== target.title || next.status !== target.status) {
@@ -124,39 +147,35 @@ export function useRunAbort() {
     error.value = null
     outcome.value = null
     try {
-      const response = await callOperation<{ data: { id?: number; project_id?: number; status?: string; cancellation: { status: string } } }>('runPlan.abort', {
-        project_id: target.projectId, run_plan_id: target.runPlanId,
-        reason: 'Aborted by operator from the local console.', actor: 'local-console',
-      })
+      const result = await submitAbort(target)
       if (prompt !== submission) return false
-      const { id, project_id, status } = response.data
-      if ((id !== undefined && id !== target.runPlanId) || (project_id !== undefined && project_id !== target.projectId)
-        || (status !== undefined && status !== 'aborted')) {
+      // Keep the confirmation locked through a fresh owner read. Neither the
+      // response alone nor a retained row proves that this plan is still aborted.
+      if (!result) retire()
+      let refreshed: boolean | void
+      try {
+        refreshed = await submission.refresh()
+      } catch {
+        // Read owners present their own errors. A rejected read cannot prove
+        // whether a retained run is still a valid target.
+        if (prompt === submission) retire()
+        return false
+      }
+      await nextTick()
+      if (prompt !== submission || !result) return false
+      reconcile(submission.current)
+      if (prompt !== submission) return false
+      const expectsAbort = !!result.outcome || result.retryStop
+      if (refreshed === false || (selected.value?.status === 'aborted') !== expectsAbort) {
         retire()
         return false
       }
-      retryStop.value = false
-      outcome.value = response.data.cancellation.status === 'managed_stopped'
-        ? 'StackOS-owned automated work stopped.'
-        : 'No managed invocation was stopped. External agent sessions remain open.'
-      return true
-    } catch (err) {
-      if (prompt !== submission) return false
-      if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
-        retire()
-        submission.refresh()
-        return false
-      }
-      retryStop.value = unconfirmedStop(err, target)
-      error.value = formatApiError(err, 'Abort failed. Retry to check this run again.')
-      return false
+      retryStop.value = result.retryStop
+      error.value = result.error
+      outcome.value = result.outcome
+      return !!result.outcome
     } finally {
       pendingRuns.delete(requestKey)
-      // Canonical state may already be aborted after an unconfirmed stop.
-      if (prompt === submission) {
-        reconcile(submission.current)
-        submission.refresh()
-      }
     }
   }
   return { selected, open, pending, error, outcome, retryStop, abort, show, close, reconcile, retire }
