@@ -181,6 +181,63 @@ describe('native account picker', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('keeps each model and window concise after loading while announcing and inspecting the full scope', async () => {
+    const meters = [
+      { scope: 'Gemini Models · Weekly · Weekly Limit Remaining (gemini-weekly)', remaining_percent: 0.12, resets_at: '2099-01-01T00:00:00Z' },
+      { scope: 'Claude and GPT models · Weekly · Weekly Limit Remaining (3p-weekly)', remaining_percent: 100, resets_at: null },
+    ]
+    globalThis.fetch = vi.fn(async url => String(url).includes('subscriptions')
+      ? json({ checked_at: new Date().toISOString(), readings: { antigravity: { plan: null, meters } } })
+      : json(inventory())) as typeof fetch
+    const store = useHomeSubscriptions()
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const loading = store.load(true)
+      await wrapper.vm.$nextTick()
+      const card = wrapper.get('li[aria-label="Antigravity"]')
+      expect(card.findAll('.app-meter')).toHaveLength(2)
+      expect(card.text()).toContain('Checking quota')
+      await loading
+      await wrapper.setProps({ subscriptions: store.subscriptions })
+      expect(card.findAll('.meter-heading > span:first-child').map(el => el.text()))
+        .toEqual(['Gemini Models · Weekly', 'Claude and GPT models · Weekly'])
+      expect(card.findAll('.meter-value strong').map(el => el.text())).toEqual(['0.12% left', '100% left'])
+      expect(card.findAll('.meter-value > span').map(el => el.text())).toEqual(['99.88% used', '0% used'])
+      expect(card.get('time').attributes('datetime')).toBe(meters[0]!.resets_at)
+      expect(card.findAll('.reset')[1]!.text()).toBe('Reset unavailable')
+      await card.get('[aria-label="Manage Antigravity"]').trigger('click')
+      const detail = new DOMWrapper(document.body).get('[role="dialog"]')
+      expect(detail.findAll('.meter-heading > span:first-child').map(el => el.text())).toEqual(meters.map(m => m.scope))
+      for (const surface of [card, detail]) {
+        expect(surface.findAll('[role="meter"]').map(el => el.attributes('aria-label')))
+          .toEqual(meters.map(m => 'Antigravity ' + m.scope + ' allowance remaining'))
+        expect(surface.findAll('[role="meter"] i')).toHaveLength(80)
+      }
+    } finally { wrapper.unmount() }
+  })
+
+  it('preserves distinct bucket identities and unfamiliar scope text when a short name would be ambiguous', async () => {
+    const scopes = [
+      'Preview · Weekly · Weekly Limit Remaining (tier-one)',
+      'Preview · Weekly · Weekly Limit Remaining (tier-two)',
+      'Trial · Weekly',
+      'Trial · Weekly · Weekly Limit Remaining (extra)',
+      'Preview · Weekly · Reserved models (team)',
+      'Long-model-name-that-enters-one-long-unusual-word-on-compact-panels',
+    ]
+    globalThis.fetch = vi.fn(async () => json(inventory())) as typeof fetch
+    useHomeSubscriptions().subscriptions.readings.antigravity = {
+      plan: null, meters: scopes.map(scope => ({ scope, remaining_percent: 0, resets_at: null })),
+    }
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const card = wrapper.get('li[aria-label="Antigravity"]')
+      expect(card.findAll('.meter-heading > span:first-child').map(el => el.text())).toEqual(scopes)
+    } finally { wrapper.unmount() }
+  })
+
   it.each([null, 'codex', 'claude-code', 'grok'])('keeps six optional cards and adopts only %s', async host => {
     globalThis.fetch = vi.fn(async url => String(url).includes('adoptAccount')
       ? json({ detail: 'Sign in', data: { code: 'identity_unverified', identity_status: 'needs_sign_in' } }, 400)

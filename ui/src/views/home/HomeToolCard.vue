@@ -22,6 +22,15 @@ defineEmits<{ inspect: [] }>()
 const key = computed(() => props.host.host_key)
 const status = computed(() => agentHostPresentation(props.host))
 const meters = computed(() => props.reading?.meters ?? [])
+function scopeLabel(scope: string) {
+  if (props.detail) return scope
+  // A repeated window adds no information unless the bucket distinguishes siblings.
+  const label = scope.replace(/^([^·]+ · ([^·]+)) · \2 Limit Remaining \([^()]+\)$/, '$1')
+  if (label === scope) return scope
+  const shared = meters.value.some(({ scope: other }) =>
+    other !== scope && (other === label || other.startsWith(label + ' · ')))
+  return shared ? scope : label
+}
 const compact = computed(() => !meters.value.length && !props.pending)
 const note = computed(() => {
   if (status.value.state === 'connected') return ''
@@ -216,7 +225,7 @@ function fill(remaining: number, part: number) {
         :class="{ low: meter.remaining_percent < 10, empty: meter.remaining_percent === 0 }"
       >
         <div class="meter-heading">
-          <span>{{ meter.scope }}</span>
+          <span :title="meter.scope">{{ scopeLabel(meter.scope) }}</span>
           <span class="reset">
             <UiIcon
               name="clock"
@@ -305,6 +314,10 @@ img { border-radius: 6px; }
 .app-meter { display: grid; align-content: center; padding-block: 12px; min-height: var(--tool-window, 74px); --fill: var(--chart-green); }
 .app-meter + .app-meter { border-top: 1px solid var(--line-strong); }
 .meter-heading { flex-wrap: wrap; justify-content: space-between; font-size: 13.5px; font-weight: 520; margin-bottom: 6px; line-height: 1.35; }
+/* A second line for a narrow reset fits the same centered row as its skeleton.
+   Longer or unfamiliar scopes can still wrap and grow naturally. */
+.app-cell:not(.detail) .app-meter { padding-block: 4px; }
+.app-cell:not(.detail) .meter-heading { row-gap: 0; line-height: 1.25; }
 .reset, .meter-value > span { font-size: 12px; color: var(--muted); font-weight: 440; }
 .reset { gap: 6px; }
 .meter-value { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr) minmax(76px, max-content); gap: 13px; line-height: 1.25; font-variant-numeric: tabular-nums; }
