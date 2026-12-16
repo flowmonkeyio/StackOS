@@ -36,6 +36,7 @@ colors:
   focus-dark: '#ff9467'
   orange: '#f26435'
   orange-dark: '#ff794a'
+  on-orange: '#fff'
   green: '#11754d'
   green-dark: '#75dfab'
   green-bg: '#e8faef'
@@ -142,6 +143,18 @@ typography:
     fontSize: 21.5px
     fontWeight: 570
     lineHeight: 1.25
+    letterSpacing: -0.035em
+  allowance-compact:
+    fontFamily: '"Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+    fontSize: 20px
+    fontWeight: 570
+    lineHeight: 1.15
+    letterSpacing: -0.035em
+  allowance-single:
+    fontFamily: '"Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+    fontSize: 26px
+    fontWeight: 570
+    lineHeight: 1.15
     letterSpacing: -0.035em
 rounded:
   xs: 5px
@@ -253,6 +266,11 @@ components:
     textColor: '{colors.text}'
     rounded: '{rounded.menu}'
     padding: 0 clamp(12px, 2.65cqw, 18px)
+  allowance-compact:
+    backgroundColor: '{colors.soft}'
+    textColor: '{colors.text}'
+    rounded: '{rounded.menu}'
+    padding: 7px 10px
 ---
 
 # Design System: StackOS console
@@ -263,7 +281,7 @@ components:
 
 ### Identity
 
-Start with the allowance a tool has left, find the task that needs attention, then follow it to a ticket. Returning should put the operator back at the record they opened. The top bar holds app pages. The chooser and the rail below it identify the project.
+Scan current work, tool allowances and delivery together. Open a task to inspect its tickets, then return to the same row. The top bar holds app pages. The chooser and the rail below it identify the project.
 
 A warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. A reset time belongs beside its allowance, a completion count beside its segments and a recovery action beside the failed read.
 
@@ -286,13 +304,13 @@ A warm gray canvas separates white panels in daylight. At night the panels turn 
 
 ### Color usage
 
-[`colors_and_type.css`](./colors_and_type.css) defines the two themes. [Tailwind](../../tailwind.config.js) exposes the semantic utilities. [`tokens.ts`](./tokens.ts) mirrors the shared values. Keep these sources aligned when changing a token. The frontmatter pairs the light name with a `-dark` entry for the same property on `html[data-theme="dark"]`. Unpaired destructive action colors are shared.
+[`colors_and_type.css`](./colors_and_type.css) defines the two themes. [Tailwind](../../tailwind.config.js) exposes the semantic utilities. [`tokens.ts`](./tokens.ts) mirrors the shared values. Keep these sources aligned when changing a token. The frontmatter pairs the light name with a `-dark` entry for the same property on `html[data-theme="dark"]`. Both themes share `--on-orange` and the destructive action colors.
 
 ### Primary
 
 Use `--active-ink` over its `--button` base for a primary button or a selected destination. Buttons use `--on-button`. Selected routes use `--nav-ink`. On hover a primary button uses `--color-accent-primary-hover`, a blend of 90% button color and 10% label color. `--teal` supplies neutral link ink despite its name.
 
-`--accent` provides the caret, selected option text and low allowance figures. Use `--focus` for keyboard outlines. Reserve the brighter `--orange` for marks such as a notification dot or a low meter.
+`--accent` provides the caret, selected option text and low allowance figures on neutral surfaces. Use `--focus` for keyboard outlines. `--orange` colors notification dots and low meters and sets the hue of the first allowance tile.
 
 ### Neutral
 
@@ -308,9 +326,12 @@ Read color within its chart. Striped coral means Stops in Delivery activity and 
 
 | Meter | Measured share | Remaining track |
 | --- | --- | --- |
-| Tool allowance | `--chart-green` for the share left, `--orange` below 10% | `--line-strong` |
+| Tool allowance on a neutral surface | `--chart-green` for the share left, `--orange` below 10% with `--accent` text | `--line-strong` |
+| First allowance tile | `--on-orange` at every balance | `--on-orange` at 32% opacity |
 | Active tasks | `--chart-tickets` for completed tickets | `--chart-lite` |
 | Work board | `--orange` for completed tickets | `--line` |
+
+The first metered tile on the dashboard derives its warm gradient from the theme’s `--orange` hue. A radial highlight at the top right fades over a 155° linear gradient. Keep labels, values and focus outlines white across the entire surface, including the highlight. The treatment stays in the first position as balances change. Connection status has its own dot and accessible label.
 
 ## Typography
 
@@ -319,7 +340,7 @@ Inter Variable carries headings, controls, dates and tabular figures. Use JetBra
 ### Hierarchy
 
 - **Page title** uses `t-h1`. At a viewport width of 740px or less it becomes 28px and `t-h2` becomes 18px. Balance headings and allow long names to wrap.
-- **Sections** use `t-h2` and `t-h3`. Overview uses 20px headings for AI tool connections and Active tasks. The Usage heading steps from 28px to 24px at 760px.
+- **Sections** use `t-h2` and `t-h3`. On a wide dashboard, Current work, Delivery activity and Active tasks use 20px headings. AI tool connections uses 16px with 12px captions. The Usage heading steps from 28px to 24px at 760px.
 - **Body** uses `t-body`. Use `text-sm` for supporting copy and `font-mono text-xs` for technical values. `UiFormField` supplies the field label. Keep the page description within 74ch.
 - **Numbers** use tabular figures. Keep a measurement beside its label and allow inspection of an exact value when the visible number is abbreviated.
 
@@ -343,7 +364,17 @@ Use the 4px spacing scale for local groups. Reach for `gap-2` between related co
 | Up to 940px | App pages take a second row. The chooser stays visible alongside **Project pages**, which opens the navigation drawer. |
 | Up to 550px | App groups use 45px. The App label disappears at 450px and the brand name at 360px. |
 
-Feature layouts measure the available **container** after navigation and gutters. [Tool allowances](../views/home/HomeAgentHostStatus.vue) form two columns above 707px. [Active tasks](../views/home/ActiveTaskList.vue) puts supporting panels below the list, side by side from 730px. At 1110px or wider, seven or more records before filtering put the list in the first two thirds and the supporting panels in the last third. Typing a search leaves that division intact.
+Above 940px, the [dashboard header](../views/home/HomeDashboard.vue) and project chooser both use `--project-chooser-height` as their 58px minimum. Use `--rail-gap` below both, 14px normally and 9px on short desktop windows. This aligns the first row with the navigation panel. Let a wrapped header grow naturally.
+
+Measure the [dashboard grid](../views/home/ActiveTaskList.vue) after navigation and gutters. Keep the columns stable as task counts and filters change.
+
+| Dashboard width | Reading order |
+| --- | --- |
+| 1100px and wider | Current work, AI tool connections and Delivery activity align across the first row. Local service sits below Current work. The task list spans the other two columns. |
+| 680px to below 1100px | Tools and delivery share the first row. Work controls, the task list and Local service each use the full width below. |
+| Below 680px | Stack tools, work controls, tasks, delivery and Local service in that order. |
+
+[AI tool connections](../views/home/HomeAgentHostStatus.vue) measures its own content width. Use two equal columns with an 8px gap from 302px, one column below. Reserve 53px per window. From 302px to below 380px, put the model scope below the balance and reserve 77px per window for both loading and measured states. Below 340px, give the check time and reset zone separate lines.
 
 [Usage](../views/home/AgentActivitySection.vue) shows six trends above the chart and breakdown. At 894px of available width the trends use three columns and the analysis stacks. A viewport of 760px or less uses two trend columns.
 
@@ -384,7 +415,9 @@ Pair a `rounded-lg` surface with a `rounded-md` inset. Use `rounded-sm` on a tex
 
 **Cards and lists.** `UiCard` defaults to a flat compact surface. Comfortable density uses 20px padding. Use `UiPanel` or `UiSectionHeader` for a subgroup. `DataTable` pairs a sticky header with 13px vertical cell padding, a soft hover and a selection tint. Keep sorting, accessible row actions and current selection available in the narrow layout.
 
-**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) renders each reported window with 40 segments, the remaining and used percentages and a reset in Pacific time or an unavailable message. Keep full scope names accessible. A tool without a reported allowance retains its status.
+**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) places the host mark and account control above its model windows. Each window shows the balance, scope, Pacific reset or unavailable message, and 40 segments. Fill the last segment proportionally. Keep a 1px minimum for a tiny positive share and leave zero empty. Preserve the full scope and both remaining and used values in the meter’s accessible text.
+
+Dashboard tracks are 6px tall with 2px gaps, narrowing to 1px gaps below 172px of tile content. Use the larger single-window figure when only one balance is present. Below 188px, use 22px for a single balance and 18px for multiple balances. A host without meters keeps a compact status row. The inspector shows the full scope, used percentage and a larger 18px track. At 383px or less the track moves below the values and becomes 14px tall.
 
 **Project setup.** [`SetupProgress`](../views/project-setup/SetupProgress.vue) uses one segment per workflow. Solid ink counts verified results. Blue marks queued or active work, striped orange marks available updates and gray marks unverified results. Put the current question before the result history and an individual update action beside the eligible workflow.
 

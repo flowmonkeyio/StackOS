@@ -27,7 +27,7 @@ existing owner and reuse the shared primitives for presentation.
 | `UiConfirmDialog` | builds on Dialog; accessible explanation and supplemental slot in body above cancel/confirm actions |
 | `UiSidePanel` | Viewport-clamped, 480px default. Shared overlay stack and scrollable body. |
 | `UiDropdownMenu` | keyboard arrows; sections; optional `portalTarget` for viewport-clamped actions inside scrolling lists |
-| `UiPopover` | trigger or external-element anchor; viewport flip/clamp, scroll/resize placement and focus return |
+| `UiPopover` | Trigger or external anchor. Repositions on scroll and resize, including late content changes observed on the panel. Respects scrollbar gutters and restores focus. |
 | `UiReorderList`, `UiReorderHandle` | neutral vertical neighbor intents, handle/menu alternatives, insertion feedback, gesture-scoped edge scroll and cleanup |
 | `UiTooltip` | hover + focus |
 | `UiCard` | density compact/comfortable; optional padding; no nested cards |
@@ -165,6 +165,8 @@ above the new limit while future admissions wait. Other projects are unaffected.
 Opening fetches fresh scoped capacity; visibility-aware polling and exposed
 refresh reload counts only while open, without loading Board or Graph task data.
 Closed controls make no capacity reads, including on scope or visibility changes.
+Keep the narrow table’s visually hidden header positioned inside its own
+scroll region so it cannot add a second scroll range to the popover.
 
 | Component | Notes |
 |---|---|
@@ -241,12 +243,19 @@ exception is signed off.
 
 ## View decomposition pattern
 
-`HomeDashboard` composes the header, applicable project reminder, AI tool
-connections, active tasks with queue controls, delivery activity and Local
-service, then Usage. The route view supplies Connected tools. The two dashboards
-share structure and retain independent scopes. Manage in `HomeSystemStatusCard`
-opens the Local service inspector. Desktop-only lifecycle controls remain
-disabled and explained in the browser.
+`HomeDashboard` renders the header and reporting period control for Overview
+and project Home. Each route keeps its own scope. The dashboard supplies
+`HomeAgentHostStatus`, `DeliveryActivity` and
+`HomeSystemStatusCard` through slots in `ActiveTaskList`. Manage opens the Local
+service inspector. Desktop-only controls stay disabled and explained in the
+browser. Usage follows the dashboard and each route supplies Connected tools.
+
+`HomeWorkSummary` uses the same task counts and status filter as the list.
+In progress, Stopped, Waiting and All select rows. `DeliveryCapacityControl`
+owns Task queues independently. The wide Overview summary links first-review
+acceptance to Usage and shows the accepted and reviewed counts. Project Home
+uses that slot for its setup reminder. Search and filtering preserve the
+dashboard columns and every matching row remains reachable.
 
 Both Home pages mount `views/home/ActiveTaskList.vue`, whose single
 `useActiveTasks` scope supplies the canonical task projection (including
@@ -348,12 +357,15 @@ responsive scheduling disabled. Comparable, changed live data receives one
 changes and pointer/focus inspection do not restart motion. Work is bounded by
 displayed daily buckets, not receipt histories. Pointer/focus selection does not rebuild geometry.
 Hover and keyboard focus (Left/Right, Home/End, Escape) expose exact values in
-the same visible tooltip. Home has no Daily values or Token details expansion.
+the same visible tooltip. Pointer inspection requires a visible canvas and a
+painted date axis matching the current data and plot dimensions. Ignore clicks
+before paint, during a stale layout or after a touch scrub. A click selects
+the day under the pointer, even if the keyboard had selected a different day.
 `UsageRanking` shows up to four identities with a measured share bar and
 a value per row. Its searchable Token breakdown panel shows all rows,
 exact names, values and shares. Changing the token metric updates the ranking.
 `UsageDaily` owns the daily Tokens and Delivery tables, first-review explanation
-and selected day. Enter opens the selected day from the chart. Previous and
+and selected day. Enter or Space opens the focused day from the chart. Previous and
 Next preserve the same panel. Closing returns focus and scroll to the opener.
 The six delivery trends reflow at narrower widths, with the analysis stacking
 below. This section adds no polling or per-widget requests.
@@ -547,14 +559,33 @@ manifest.
 
 Agent host marks have their own existing owner in
 `ui/src/lib/stackos/agentIdentity.ts`, shared by Overview connection cards and
-Work board owners. `HomeAgentHostStatus` renders the reported host list.
-`HomeToolCard` presents each reported model window separately in the dashboard
-and inspector. Use the reported remaining and used values and a 40-segment
-meter. Round reset timestamps to the nearest minute before Pacific conversion,
-preserving the exact value in `time[datetime]`. Invalid and missing times remain
-unavailable. Tool status remains visible without a reported allowance.
-The signed-in tool supplies quota windows and plan. The Grok
-mark in `ui/public/images/grok.png` is the unchanged 192px icon published by
+Work board owners. `HomeAgentHostStatus` combines host status, account inventory
+and allowances. `HomeToolCard` renders each model window on the dashboard and in
+the inspector. The signed-in tool supplies the plan and remaining percentage.
+Compute used as the complement. Round resets to the nearest minute before
+Pacific conversion, retaining the original instant in `time[datetime]`. Show
+past resets in the past tense and missing or invalid times as unavailable.
+
+`useHomeSubscriptions` owns the shared `hostMcp.subscriptions` read.
+`subscriptionCache.ts` validates a versioned `stackos:home-subscriptions` record
+in local storage. For each known host it keeps only the account reference
+(null for native selection), revision, original check time and meter scopes,
+remaining percentages and reset times. Keep credentials, account labels,
+inventory, plans, diagnostics and raw responses out of storage.
+
+- On a cold start, reserve the tool windows with skeletons. Valid saved
+  measurements appear immediately while the first probe runs. Show the
+  original Pacific check time and include the date for earlier days.
+  Connection status and account actions require their own current data.
+- A transient failure keeps the previous readings with a warning and retry.
+  An explicit null reading can retain a host’s meters only for the same
+  account and revision. Keep its own previous timestamp when other hosts update.
+- A host refusal, an account change or a new account revision clears that
+  host’s old reading. If a newer selection arrives first, wait for inventory
+  to confirm it. A denied subscription read clears the shared snapshot and
+  invalidates pending replies.
+
+The Grok mark in `ui/public/images/grok.png` is the unchanged 192px icon published by
 [grok.com](https://grok.com/images/android-chrome-192x192.png), retrieved
 2026-10-29 (SHA-256
 `768cbbf7a7528d6e7b3af8112d7cde43eb6c9c8989ad9b06be8047dae1227463`).
@@ -658,7 +689,7 @@ Use these shared primitives when changing an existing view.
 | View | Primary primitives | Feature and domain components |
 | --- | --- | --- |
 | Projects | UiPageHeader, UiSegmentedControl, UiInput, UiSelect | HomeProjectsSection, ProjectOrder |
-| Overview and project Home | UiPageHeader, UiButton, UiPopover, UiSidePanel | HomeDashboard, HomeAgentHostStatus, ActiveTaskList, AgentActivitySection, HomeConnectionsSection |
+| Overview and project Home | UiPageHeader, UiButton, UiPopover, UiSidePanel | HomeDashboard, HomeWorkSummary, HomeAgentHostStatus, HomeToolCard, DeliveryActivity, ActiveTaskList, AgentActivitySection, HomeConnectionsSection |
 | Work | UiSegmentedControl, UiFilterBar, UiReorderList, UiDialog, UiSidePanel | TrackerBoardPanel, TaskTrackerCommandPanel, TrackerGraphPanel, AgentUsageSummary |
 | Automations and Runs | TabBar, UiSwitch, UiDropdownMenu, UiSidePanel, UiConfirmDialog | SchedulesTab, ScheduledRuns, ScheduleList, AgentUsageSummary, RunAbortAction |
 | Spend | UiMetricCard, UiLoadingState | ProjectPageHeader, SpendHistory, SpendVendors |

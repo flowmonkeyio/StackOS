@@ -16,7 +16,7 @@ prototypes stay outside production routes.
 
 ## 2. Visual language
 
-- Use warm canvas, raised neutral surfaces and ink for primary actions and selected navigation. Coral identifies the StackOS mark, focus and specific data series. Reserve semantic status tones for the conditions they describe.
+- Use a warm canvas, raised neutral surfaces and ink for primary actions and selected navigation. Coral identifies the StackOS mark, focus and specific data series. The first allowance tile uses a warm gradient in both themes. Its position carries no status meaning.
 - Use Inter for interface text and JetBrains Mono for identifiers or technical values. Keep numbers tabular where columns update. Let names and labels wrap before reducing type.
 - Group related navigation and actions in compact rounded controls. Give panels and fields distinct surfaces and radii. Reserve elevation for actual depth, especially menus, dialogs and drawers.
 - Local chart legends define each series. Daily tokens uses ink Input, striped coral Cache and ochre Output. Pair marks with labels, exact counts and a keyboard path to the table. Distinguish measured zero from unavailable coverage.
@@ -45,7 +45,9 @@ surface and its foreground in both themes.
 - `App.vue` owns the masthead, document scroll and current project rail. The masthead places the brand beside App navigation and utilities. Overview, Accounts, Backups and Patterns work without a selected project. Projects opens the directory at `/?view=projects`. Backups retains `/setup`.
 - The chooser sits above Home, Work, Automations, Library and Finance. **Setup** holds Connections, Spend, Agents and Plugins. **Enabled plugins** expands on request. Finance remains visible before enablement and owns setup. Plugins is a service catalog. Domain pages own their workflows and scoped Library links.
 - The document centers within 2060px. Each page fills the remaining width. The rail sticks when it fits and moves with the page when it grows. Keep Projects and Local service reachable on short displays. At 940px and below, put App navigation on its own row and expose project links through **Project pages**.
-- Overview and project Home lead with AI tool connections, then active tasks, queues, delivery activity and Local service. Usage follows with six delivery trends, the daily chart and a ranked breakdown. Keep project visibility, date, task and queue filters in their own scopes. A task opens its graph.
+- Overview and project Home share a dashboard. Give the project its name once in the heading. Align the first row with the navigation below the chooser when the header fits on one line. Let longer names and actions wrap.
+- At desktop widths, group Current work, AI tool connections and Delivery activity across the top. Place Local service beside the full task list. As space narrows, keep the work filters and Task queues together above the list. Follow the [dashboard layout](../ui/src/design/DESIGN.md#layout) for the column changes.
+- Changing the reporting period updates Delivery activity and Usage. Tool balances keep their own check times, and task membership and lifetime values keep their own scope. A task opens its graph. Preserve the search, filters, scroll position and focus on return.
 - Work owns results and history in context. Library owns saved information and files. Finance requests remain inspectable at their origin even without a task. Use shared renderers for workflows, run plans, resources, artifacts, context, action schemas and plugin navigation. Keep execution in its registered operation path.
 - Patterns uses the app-wide `/patterns` list and `/patterns/:patternId` reader. Search, scope and freeform tags combine through the bounded catalog operation. Source badges come from server metadata. Preserve sanitized Markdown, dirty draft protection and deletion confirmation.
 - Use the page header for title, scope, contextual return and utilities. Allow actions to wrap without squeezing labels. Reserve independent scrolling for the relevant table, lane, inspector or other bounded content. Preserve selection and page width during empty, error and refresh states.
@@ -84,10 +86,13 @@ Escape closes the menu first, and Tab/Shift+Tab continue from its logical trigge
 in the parent dialog. Search, grouped/disabled options, slots and right metadata
 retain the same contract. Standalone menus do not lock page scrolling.
 
-`UiPopover` also joins this stack without locking page scroll. Its portaled
-select descendants share logical pointer ownership, so interacting with search
-or options stays inside the parent; menu-first Escape and final trigger focus
-follow the same opening order.
+`UiPopover` joins the stack without locking page scroll. Keep the panel 4px
+from its anchor when space permits. Flip to the other side if it fits there,
+then clamp both axes to the client area with 8px margins, excluding scrollbars.
+Recheck placement when content arrives, the anchor or viewport resizes, or
+the page scrolls. Keep long content scrollable and every action reachable.
+Portaled selects share pointer ownership with the panel. Escape closes the
+menu first and focus returns to the opener when the panel closes.
 
 **UiSidePanel.** A right-edge panel defaults to 480px. Choose the size for the content and clamp to the viewport. Keep its body scrollable between the header and footer. Add Account and Connection drawers reserve both footer action slots across steps.
 
@@ -199,7 +204,7 @@ valid read keeps its announced phase until a response arrives.
 
 - ❌ Marketing hero sections with oversized type or background gradients.
 - ❌ Cards inside cards. Panels inside cards is fine. Cards inside panels is fine.
-- Avoid decorative gradients and glass backgrounds. Preserve the tokenized active ink surface and chart patterns.
+- Avoid decorative gradients and glass backgrounds. Preserve active ink, the first allowance tile and the chart patterns.
 - ❌ Emoji as status indicators.
 - ❌ Hand-rolled icon SVG when `UiIcon` / Heroicons ships one.
 - ❌ Two primary buttons in one cluster.

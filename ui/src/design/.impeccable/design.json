@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-16T11:12:31Z",
+  "generatedAt": "2026-12-16T18:04:16Z",
   "title": "Design System: StackOS console",
   "extensions": {
     "colorMeta": {
@@ -512,6 +512,21 @@
           "#f0825c",
           "#fdb69e",
           "#ffe9e2"
+        ]
+      },
+      "on-orange": {
+        "role": "primary",
+        "displayName": "Allowance highlight foreground",
+        "canonical": "#fff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
         ]
       },
       "green": {
@@ -1034,8 +1049,16 @@
         "purpose": "Short state or metadata on a small chip."
       },
       "allowance": {
-        "displayName": "Allowance remaining",
-        "purpose": "The share left for one reporting window."
+        "displayName": "Inspector allowance",
+        "purpose": "Balance alongside the larger track and used percentage."
+      },
+      "allowance-compact": {
+        "displayName": "Dashboard allowance",
+        "purpose": "Balance for each window when a tool reports several."
+      },
+      "allowance-single": {
+        "displayName": "Single dashboard allowance",
+        "purpose": "Balance when a tool reports one window."
       }
     },
     "shadows": [
@@ -1151,16 +1174,20 @@
         "value": "680px"
       },
       {
-        "name": "allowances-container-single-max",
-        "value": "707px"
+        "name": "allowances-container-pair-min",
+        "value": "302px"
+      },
+      {
+        "name": "allowances-container-inline-scope-min",
+        "value": "380px"
       },
       {
         "name": "dashboard-container-pair-min",
-        "value": "730px"
+        "value": "680px"
       },
       {
         "name": "dashboard-container-split-min",
-        "value": "1110px"
+        "value": "1100px"
       },
       {
         "name": "usage-container-stack-max",
@@ -1262,17 +1289,17 @@
       "css": ".ds-app{box-sizing:border-box;container-type:inline-size;display:flex;align-items:center;gap:2px;height:var(--shelf, 56px);padding:7px;background:var(--panel, #fff);border-radius:60px;font:445 14px/1.48 var(--font-sans, \"Inter Variable\", \"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif);letter-spacing:-.016em;max-width:100%}.ds-label{padding:0 17px 0 12px;border-right:1px solid var(--line-strong, #dcdcd8);margin-right:8px;color:var(--faint, #6b6c66);font-weight:490}.ds-page{flex:1;display:inline-flex;justify-content:center;align-items:center;height:100%;font-size:clamp(14px,1.08vw,17px);padding:0 clamp(12px,1.14vw,22px);border-radius:40px;color:var(--muted, #5f605a);text-decoration:none}.ds-page:hover,.ds-page:active{background:var(--soft, #f6f6f6);color:var(--text, #20211b)}.ds-page[aria-current=page]{background:var(--active-ink, radial-gradient(ellipse at 39% 0%, #4e4b43 0%, #2d2b24 38%, #1e1e19 80%) var(--button, #202019));color:var(--nav-ink, #fff)}.ds-page:focus-visible{outline:3px solid var(--color-border-focus, var(--focus, #b4411c));outline-offset:2px}@media (prefers-reduced-motion:no-preference){.ds-page{transition:color var(--duration-fast, 120ms) var(--easing-standard, cubic-bezier(.18, .76, .22, 1)),background-color var(--duration-fast, 120ms) var(--easing-standard, cubic-bezier(.18, .76, .22, 1))}}@container (max-width:550px){.ds-page{font-size:13px;padding:0 9px}}@container (max-width:450px){.ds-label{display:none}.ds-page{padding:0 6px}}@container (max-width:360px){.ds-page{font-size:12px;padding:0 4px}}"
     },
     {
-      "name": "Tool allowance card",
+      "name": "First tool allowance",
       "kind": "card",
-      "refersTo": "allowance",
-      "description": "One illustrative weekly window with a measured share and no reported reset.",
-      "html": "<article class=\"ds-card\"><header class=\"ds-header\"><h3 class=\"ds-title\">Example tool</h3><button type=\"button\" aria-label=\"Manage example tool\" class=\"ds-inspect\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m4.5 19.5 15-15m0 0H8.25m11.25 0v11.25\"/></svg></button></header><div class=\"ds-meter\"><div class=\"ds-scope\">Weekly<span class=\"ds-reset\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z\"/></svg>Reset unavailable</span></div><div class=\"ds-row\"><strong class=\"ds-amount\">45% <span class=\"ds-unit\">left</span></strong><div class=\"ds-track\" role=\"meter\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"45\" aria-valuetext=\"45% left\" aria-label=\"Example tool weekly allowance remaining\"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class=\"ds-used\">55% used</span></div></div></article>",
-      "css": ".ds-card{box-sizing:border-box;display:flex;flex-direction:column;gap:13px;padding:14px;background:var(--panel, #fff);border-radius:var(--radius, 20px);container-type:inline-size;min-width:0;overflow-wrap:anywhere;font:425 13px/20px var(--font-sans, \"Inter Variable\", \"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif);letter-spacing:-.016em;font-variant-numeric:tabular-nums;color:var(--text, #20211b)}.ds-header,.ds-scope,.ds-reset{display:flex;align-items:center;justify-content:space-between;gap:8px}.ds-header{min-height:38px;gap:10px}.ds-title{font-size:16px;letter-spacing:-.025em;font-weight:565;line-height:1.25;margin:0}.ds-inspect{display:grid;place-items:center;background:var(--soft, #f6f6f6);color:var(--muted, #5f605a);border-radius:99px;min-height:32px;min-width:32px;border:0;padding:0;cursor:pointer}.ds-inspect:hover,.ds-inspect:active{background:var(--hover, #eeeeec);color:var(--text, #20211b)}.ds-inspect:focus-visible{outline:3px solid var(--color-border-focus, var(--focus, #b4411c));outline-offset:2px}@media (prefers-reduced-motion:no-preference){.ds-inspect{transition:color var(--duration-fast, 120ms) var(--easing-standard, cubic-bezier(.18, .76, .22, 1)),background-color var(--duration-fast, 120ms) var(--easing-standard, cubic-bezier(.18, .76, .22, 1))}}.ds-meter{display:grid;align-content:center;box-sizing:border-box;background:var(--soft, #f6f6f6);border-radius:14px;padding:4px clamp(12px,2.65cqw,18px);min-height:74px}.ds-scope{flex-wrap:wrap;row-gap:0;font-size:13.5px;font-weight:520;margin-bottom:6px;line-height:1.25}.ds-reset,.ds-used{font-size:12px;color:var(--muted, #5f605a);font-weight:440}.ds-reset{gap:6px}.ds-row{display:grid;align-items:center;grid-template-columns:minmax(90px,max-content) minmax(0,1fr) minmax(76px,max-content);gap:13px;line-height:1.25}.ds-amount{font:570 21.5px/1.25 var(--font-sans, \"Inter Variable\", \"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif);letter-spacing:-0.035em;font-variant-numeric:tabular-nums;white-space:nowrap}.ds-unit{font-weight:490;letter-spacing:-.01em;font-size:13px}.ds-used{text-align:right}.ds-track{display:flex;gap:clamp(1px,.43cqw,3px);width:100%;height:18px}.ds-track i{display:block;flex:1;background:var(--line-strong, #dcdcd8);border-radius:3px}.ds-track i:nth-child(-n+18){background:var(--chart-green, #2da97d)}@container (max-width:515px){.ds-row{grid-template-columns:minmax(79px,max-content) minmax(0,1fr) minmax(69px,max-content);gap:9px}.ds-amount{font-size:19px}.ds-unit{font-size:12px}.ds-title{font-size:15px}}@container (max-width:383px){.ds-row{grid-template-columns:minmax(74px,max-content) minmax(0,1fr) minmax(64px,max-content);gap:6px}.ds-used,.ds-reset{font-size:11px}.ds-amount{font-size:18px}.ds-scope{font-size:12.5px;gap:3px}.ds-track{gap:1px;height:16px}}@container (max-width:320px){.ds-header{flex-wrap:wrap}}@container (max-width:302px){.ds-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:7px}.ds-track{order:3;min-width:100%;height:14px}.ds-reset{gap:4px}}"
+      "refersTo": "allowance-compact",
+      "description": "Illustrative dashboard tile with a partially filled segment and no reported reset.",
+      "html": "<article class=\"ds-card\"><h3 class=\"ds-title\"><button type=\"button\" class=\"ds-inspect\" aria-label=\"Manage example tool\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"m4.5 19.5 15-15m0 0H8.25m11.25 0v11.25\"/></svg>Example tool</button></h3><div class=\"ds-meter\"><strong class=\"ds-amount\">46.25% <span class=\"ds-unit\">left</span></strong><span class=\"ds-scope\">Weekly</span><span class=\"ds-reset\">Reset unavailable</span><div class=\"ds-track\" role=\"meter\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"46.25\" aria-valuetext=\"46.25% left, 53.75% used\" aria-label=\"Example tool Weekly allowance remaining\"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div></article>",
+      "css": ".ds-card{--ds-orange:var(--orange,#f26435);--ds-warm:hsl(from var(--ds-orange) h 86% 36%);box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:7px 10px;border-radius:14px;container-type:inline-size;min-width:0;overflow-wrap:anywhere;color:var(--on-orange,#fff);background:radial-gradient(ellipse at 100% 0%,hsl(from var(--ds-orange) h 96% 42%),transparent 48%),linear-gradient(155deg,var(--ds-warm) 10%,hsl(from var(--ds-orange) h 93% 41%));font:425 12px/1.18 var(--font-sans,\"Inter Variable\",\"Inter\",-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,\"Helvetica Neue\",Arial,sans-serif);letter-spacing:-.016em;font-variant-numeric:tabular-nums}.ds-title{margin:0;font-size:14px;line-height:1.25;letter-spacing:-.025em;font-weight:555}.ds-inspect{display:inline-flex;align-items:center;gap:6px;font:inherit;letter-spacing:inherit;min-height:26px;color:inherit;background:transparent;border:0;padding:0;border-radius:6px;cursor:pointer}.ds-inspect:hover,.ds-inspect:active{text-decoration:underline;text-underline-offset:3px}.ds-inspect:focus-visible{outline:2px solid currentColor}.ds-meter{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;align-content:center;gap:1px 6px;min-height:53px}.ds-amount{font-size:26px;line-height:1.15;font-weight:570;letter-spacing:-.035em;white-space:nowrap}.ds-unit{font-size:12px;font-weight:490;letter-spacing:-.01em}.ds-scope{text-align:right;font-weight:500;text-wrap:balance}.ds-reset{grid-column:1/-1;font-weight:440}.ds-track{grid-column:1/-1;display:flex;gap:2px;height:6px}.ds-track i{flex:1;border-radius:3px;background:color-mix(in srgb,currentColor 32%,transparent)}.ds-track i:nth-child(-n+18){background:currentColor}.ds-track i:nth-child(19){overflow:hidden}.ds-track i:nth-child(19)::before{display:block;content:\"\";height:100%;width:50%;background:currentColor}@container (max-width:200px){.ds-title{font-size:13px}}@container (width < 188px){.ds-amount{font-size:22px}}@container (width < 172px){.ds-track{gap:1px}}@container (width < 166px){.ds-meter{grid-template-columns:minmax(0,1fr);min-height:77px}.ds-scope{text-align:left}}@media (max-width:740px),(pointer:coarse){.ds-inspect{min-height:36px}}"
     }
   ],
   "narrative": {
     "northStar": "Daily operations review",
-    "overview": "Start with the allowance a tool has left, find the task that needs attention, then follow it to a ticket. Returning should put the operator back at the record they opened. The top bar holds app pages. The chooser and the rail below it identify the project.\n\nA warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. A reset time belongs beside its allowance, a completion count beside its segments and a recovery action beside the failed read.",
+    "overview": "Scan current work, tool allowances and delivery together. Open a task to inspect its tickets, then return to the same row. The top bar holds app pages. The chooser and the rail below it identify the project.\n\nA warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. A reset time belongs beside its allowance, a completion count beside its segments and a recovery action beside the failed read.",
     "keyCharacteristics": [
       "App navigation and project navigation have separate places.",
       "High contrast marks the selected destination in both themes.",
