@@ -35,3 +35,8 @@ html,
 #cs-main {
   scrollbar-gutter: stable;
 }
+
+/* Center the static entry on the same viewport as the desktop splash. */
+html:has(> body > #app > .console-launch) {
+  scrollbar-gutter: auto;
+}

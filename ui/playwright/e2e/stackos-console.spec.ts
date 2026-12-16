@@ -1,5 +1,16 @@
+import type { Page } from '@playwright/test'
 import { createProject, expect, expectHttpError, test } from '../helpers'
 import { consoleRoutes, visit } from '../routes'
+
+async function expectCenteredLaunch(page: Page) {
+  const offset = await page.locator('.console-launch__panel').evaluate(panel => {
+    const rect = panel.getBoundingClientRect()
+    return Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2)
+  })
+  expect(offset).toBeLessThanOrEqual(1)
+  // Overlay scrollbars can hide a reserved gutter in the geometry check.
+  await expect(page.locator('html')).toHaveCSS('scrollbar-gutter', 'auto')
+}
 
 test('walks the built app and project routes and returns from a workflow', async ({ page, daemon }) => {
   const project = await createProject(daemon, { name: 'Console Project', slug: 'console-project', domain: 'console.example.com' })
@@ -14,6 +25,7 @@ test('walks the built app and project routes and returns from a workflow', async
 })
 
 test('announces each blocked startup phase and recovers to the requested screen', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 608 })
   let connect!: () => void
   const pendingAuth = new Promise<void>(resolve => { connect = resolve })
   let release!: () => void
@@ -31,18 +43,22 @@ test('announces each blocked startup phase and recovers to the requested screen'
   await page.goto('/?view=projects', { waitUntil: 'domcontentloaded' })
   const status = page.getByRole('status')
   await expect(status).toHaveAccessibleName('Connecting to the local service…')
+  await expectCenteredLaunch(page)
   await page.locator('.console-launch img').dispatchEvent('error')
   await page.locator('script[type="module"][src]').dispatchEvent('error')
   await expect(status).toHaveAccessibleName('Connecting to the local service…')
   await expect(page.getByRole('button')).toHaveCount(0)
   connect()
   await expect(status).toHaveAccessibleName('Loading projects…')
+  await expectCenteredLaunch(page)
   await expect(page.getByRole('button')).toHaveCount(0)
   release()
   await expect(page.getByRole('heading', { name: 'Could not load projects' })).toBeVisible()
+  await expect(page.locator('html')).toHaveCSS('scrollbar-gutter', 'stable')
   await expect(page.getByText('Fixture outage')).toHaveCount(0)
   await page.getByRole('button', { name: /Retry/ }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible()
+  await expect(page.locator('#cs-main')).toHaveCSS('scrollbar-gutter', 'stable')
 })
 
 test('a failed entry recovers at the same deep link without mistaking a late icon error for launch failure', async ({ page, daemon }) => {
@@ -56,6 +72,7 @@ test('a failed entry recovers at the same deep link without mistaking a late ico
     await page.goto(path)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(page.getByRole('heading', { name: 'Could not load StackOS' })).toBeVisible()
+    await expectCenteredLaunch(page)
     await expect(page.getByRole('alert')).toContainText('local service')
     await expect(page.getByText('Private failure details')).toHaveCount(0)
     await expect(page.locator('.console-launch__progress')).toHaveCount(0)
