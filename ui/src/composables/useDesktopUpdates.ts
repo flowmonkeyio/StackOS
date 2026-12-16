@@ -14,12 +14,14 @@ export function useDesktopUpdates() {
   const dismissedVersion = ref(readDismissedVersion())
   const dismissedThisSession = ref(false)
   let pollTimer: ReturnType<typeof setTimeout> | null = null
+  let disposed = false
+  let pollGeneration = 0
 
   const version = computed(() => updateInfoVersion(updateState.value?.updateInfo))
   const status = computed(() => updateState.value?.status ?? 'idle')
   const percent = computed(() => {
     const raw = updateState.value?.progress?.percent
-    return typeof raw === 'number' ? Math.max(0, Math.min(100, Math.round(raw))) : null
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : null
   })
   const dismissVersion = computed(() => version.value)
   const isDismissed = computed(() => {
@@ -31,6 +33,7 @@ export function useDesktopUpdates() {
     if (!isShell.value || !updateState.value?.enabled || isDismissed.value || dismissedThisSession.value) return false
     return (
       status.value === 'available' ||
+      status.value === 'preparing' ||
       status.value === 'downloading' ||
       status.value === 'downloaded' ||
       status.value === 'installing' ||
@@ -47,6 +50,7 @@ export function useDesktopUpdates() {
   )
 
   function clearPoll(): void {
+    pollGeneration++
     if (pollTimer) clearTimeout(pollTimer)
     pollTimer = null
   }
@@ -69,12 +73,17 @@ export function useDesktopUpdates() {
   }
 
   async function refreshState(surfaceErrors = false): Promise<void> {
-    applyResult(await desktop.updateState())
+    const generation = pollGeneration
+    const state = await desktop.updateState()
+    if (disposed || generation !== pollGeneration) return
+    applyResult(state)
     if (surfaceErrors && status.value === 'error') {
       actionError.value =
         updateState.value?.lastError || updateState.value?.reason || 'StackOS could not complete the update.'
     }
-    if (status.value === 'downloading' || status.value === 'installing') scheduleUpdatePoll(surfaceErrors)
+    if (busy.value === 'download' || busy.value === 'install' || ['downloading', 'preparing', 'installing'].includes(status.value)) {
+      scheduleUpdatePoll(surfaceErrors)
+    }
   }
 
   async function runCheck(showErrors = false): Promise<void> {
@@ -82,6 +91,7 @@ export function useDesktopUpdates() {
     try {
       const result = await desktop.checkForUpdates()
       applyResult(result)
+      actionError.value = null
       if (!result?.ok && showErrors) {
         actionError.value = result?.reason || 'StackOS could not read the update feed.'
       }
@@ -93,8 +103,12 @@ export function useDesktopUpdates() {
   async function runDownload(): Promise<void> {
     busy.value = 'download'
     actionError.value = null
+    // Native downloadUpdate resolves after the file is ready. Poll its real
+    // progress while it runs, retiring pending reads at the final result.
+    scheduleUpdatePoll(true)
     try {
       const result = await desktop.downloadUpdate()
+      clearPoll()
       applyResult(result)
       if (!result?.ok) {
         actionError.value = result?.reason || 'StackOS could not download the update.'
@@ -109,24 +123,25 @@ export function useDesktopUpdates() {
   async function runInstall(): Promise<void> {
     busy.value = 'install'
     actionError.value = null
+    scheduleUpdatePoll(true)
     try {
       const result = await desktop.installUpdate()
+      clearPoll()
       applyResult(result)
       if (!result?.ok) {
         if (result?.reason === 'download the update before installing') return
         actionError.value = result?.reason || 'StackOS could not install the downloaded update.'
         return
       }
-      if (status.value === 'installing') scheduleUpdatePoll(true)
+      if (['preparing', 'installing'].includes(status.value)) scheduleUpdatePoll(true)
     } finally {
       busy.value = null
     }
   }
 
   async function runPrimaryAction(): Promise<void> {
-    if (busy.value) return
+    if (busy.value || !promptVisible.value) return
     if (actionError.value) {
-      actionError.value = null
       await runCheck(true)
       return
     }
@@ -139,6 +154,7 @@ export function useDesktopUpdates() {
 
   function scheduleUpdatePoll(surfaceErrors = false): void {
     clearPoll()
+    if (disposed || isDismissed.value || dismissedThisSession.value) return
     pollTimer = setTimeout(async () => {
       await refreshState(surfaceErrors)
     }, 1500)
@@ -148,12 +164,16 @@ export function useDesktopUpdates() {
     isShell.value = isDesktopShell()
     if (!isShell.value) return
     await refreshState()
+    if (disposed) return
     if (status.value === 'idle' || status.value === 'not-available' || status.value === 'error') {
       await runCheck(false)
     }
   })
 
-  onBeforeUnmount(clearPoll)
+  onBeforeUnmount(() => {
+    disposed = true
+    clearPoll()
+  })
 
   return {
     isShell,

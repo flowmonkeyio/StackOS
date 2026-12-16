@@ -204,8 +204,9 @@ it.each([null, 7])(
     expect(wrapper.get('h1').text()).toBe('Backups')
     expect(backupsLink.attributes('aria-current')).toBe('page')
     const backups = wrapper.get('[aria-label="Local backups"]')
-    expect(wrapper.text()).toContain('Automatic backups for this installation.')
-    expect(backups.text()).toContain('Automatic backups on')
+    expect(wrapper.text()).toContain('Encrypted backups for this installation and its projects.')
+    expect(backups.get('[aria-label="Backup status"] h2').text()).toBe('Automatic backups')
+    expect(backups.get('[aria-label="Backup status"] .ui-badge').text()).toBe('On')
     await backups.get('[data-dropdown-trigger]').trigger('click')
     await backups
       .findAll('[role="menuitem"]')
@@ -216,7 +217,7 @@ it.each([null, 7])(
     await backups.get('form').trigger('submit')
     await flushPromises()
     expect(backups.text()).toContain('Backup settings saved.')
-    expect(backups.text()).toContain('Automatic backups paused')
+    expect(backups.get('[aria-label="Backup status"] .ui-badge').text()).toBe('Paused')
     expect(requests.slice(beforeNavigation)).toEqual([
       { url: '/api/v1/operations/backup.status/call', args: { response_mode: 'raw' } },
       {
@@ -226,6 +227,16 @@ it.each([null, 7])(
     ])
     expect(projects.items).toEqual(items)
     expect(projects.activeProjectId).toBe(projectId)
+    const interval = backups.get<HTMLInputElement>('input[type="number"]')
+    await interval.setValue('17')
+    const leaving = router.push('/patterns')
+    await flushPromises()
+    expect(backups.findAll('[role="dialog"]')).toHaveLength(2)
+    await backups.findAll('button').find(button => button.text() === 'Keep editing')!.trigger('click')
+    await leaving
+    expect(router.currentRoute.value.path).toBe('/setup')
+    expect(interval.element.value).toBe('17')
+    expect(requests.slice(beforeNavigation)).toHaveLength(2)
     wrapper.unmount()
 
     const beforeReload = requests.length
@@ -240,9 +251,8 @@ it.each([null, 7])(
     })
     await flushPromises()
     expect(reloaded.get('h1').text()).toBe('Backups')
-    expect(reloaded.get('[aria-label="Local backups"]').text()).toContain(
-      'Automatic backups paused',
-    )
+    expect(reloaded.get('[aria-label="Backup status"] h2').text()).toBe('Automatic backups')
+    expect(reloaded.get('[aria-label="Backup status"] .ui-badge').text()).toBe('Paused')
     expect(requests.slice(beforeReload)).toEqual([
       { url: '/api/v1/operations/backup.status/call', args: { response_mode: 'raw' } },
     ])

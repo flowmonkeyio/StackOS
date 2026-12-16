@@ -1,680 +1,557 @@
+<script lang="ts">
+// Manual creation is installation-wide. Keep only the request lifetime
+// across route visits. A new panel reads its own status and private details.
+let pendingCreation: Promise<void> | null = null
+</script>
+
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  UiButton,
-  UiCallout,
-  UiCheckbox,
-  UiDropdownMenu,
-  UiFormField,
-  UiIcon,
-  UiIconButton,
-  UiInput,
-  UiPageHeader,
-  UiSidePanel,
-  UiSkeleton,
+  UiBadge, UiButton, UiCallout, UiDropdownMenu, UiIcon, UiIconButton,
+  UiLoadingState, UiPageHeader, UiSkeleton,
 } from '@/components/ui'
+import { createBackup, loadBackupStatus, type BackupStatus } from '@/lib/backups'
+import { ApiError, formatApiError } from '@/lib/client'
 import { desktop, type DesktopBackupAction, type DesktopBackupResult } from '@/lib/desktop'
 import { formatAbsoluteDateTime } from '@/lib/stackos/time'
+import BackupHistory from './BackupHistory.vue'
+import BackupSettings from './BackupSettings.vue'
 
-import { formatApiError } from '@/lib/client'
-import { configureBackups, createBackup, loadBackupStatus, type BackupStatus } from '@/lib/backups'
 const status = ref<BackupStatus | null>(null)
+const checked = ref('')
 const loading = ref(true)
-const current = ref(false)
-const busy = ref<DesktopBackupAction | 'save' | 'backup' | null>(null)
+const failed = ref(false)
 const error = ref('')
+const busy = ref<DesktopBackupAction | 'backup' | null>(null)
 const notice = ref<DesktopBackupResult | null>(null)
-const activePanel = ref<'settings' | 'history' | null>(null)
-const manageTrigger = ref<InstanceType<typeof UiButton> | null>(null)
-const enabled = ref(false)
-const interval = ref<string | number | null>(null)
-const keepLast = ref<string | number | null>(null)
+const settings = ref<InstanceType<typeof BackupSettings>>()
+const historyOpen = ref(false)
+const manageTrigger = ref<InstanceType<typeof UiButton>>()
+const refreshTrigger = ref<InstanceType<typeof UiIconButton>>()
 const disabled = computed(() => loading.value || busy.value !== null)
-const changed = computed(
-  () =>
-    status.value &&
-    (enabled.value !== status.value.enabled ||
-      Number(interval.value) !== status.value.interval_hours ||
-      Number(keepLast.value) !== status.value.keep_last),
-)
-function applyStatus(value: BackupStatus): void {
+const current = computed(() => !!status.value && !failed.value && !loading.value)
+const running = computed(() => status.value?.last_attempt?.status === 'running')
+const retryInterrupted = ref(false)
+const canRestore = computed(() => !disabled.value && desktop.hasBackupAction('restoreBackup'))
+let disposed = false
+
+function applyStatus(value: BackupStatus, recheck = false) {
+  retryInterrupted.value = recheck && running.value && value.last_attempt?.status === 'running'
+    && !!value.last_attempt.started_at && value.last_attempt.started_at === status.value?.last_attempt?.started_at
   status.value = value
-  enabled.value = value.enabled
-  interval.value = value.interval_hours
-  keepLast.value = value.keep_last
-  current.value = true
+  checked.value = formatAbsoluteDateTime(new Date().toISOString())
+  failed.value = false
+  error.value = ''
 }
 
-async function refresh(): Promise<void> {
+function denied() {
+  retryInterrupted.value = false
+  status.value = null
+  checked.value = ''
+  failed.value = true
+  error.value = 'You no longer have access to backup settings. Check the local service and retry.'
+  historyOpen.value = false
+  notice.value = null
+}
+
+async function refresh(recheck = false) {
+  if (disposed) return
   loading.value = true
-  current.value = false
-  error.value = ''
+  if (!busy.value) notice.value = null
   try {
-    applyStatus(await loadBackupStatus())
+    const value = await loadBackupStatus()
+    if (!disposed) applyStatus(value, recheck)
   } catch (err) {
-    error.value = formatApiError(err, 'Could not load backup status.')
+    if (disposed) return
+    if (err instanceof ApiError && [401, 403].includes(err.status)) denied()
+    else {
+      failed.value = true
+      error.value = formatApiError(err, 'Could not load backup status.')
+    }
   } finally {
     loading.value = false
   }
 }
 
-async function save(): Promise<void> {
-  if (disabled.value || !current.value || !status.value || !changed.value) return
-  error.value = ''
+async function backupNow(recovery = false) {
+  if (pendingCreation || disabled.value || !current.value || !status.value?.ready || !status.value.configured) return
+  if (running.value && !(recovery && retryInterrupted.value)) return
+  busy.value = 'backup'
   notice.value = null
-  if (
-    !Number.isInteger(Number(interval.value)) ||
-    Number(interval.value) < 1 ||
-    Number(interval.value) > 168 ||
-    !Number.isInteger(Number(keepLast.value)) ||
-    Number(keepLast.value) < 1 ||
-    Number(keepLast.value) > 365
-  ) {
-    error.value =
-      'Use an interval of 1–168 hours and retention of 1–365 successful automatic backups.'
-    return
-  }
-  busy.value = 'save'
+  retryInterrupted.value = false
+  pendingCreation = createAndRefresh()
   try {
-    applyStatus(
-      await configureBackups({
-        ...(enabled.value !== status.value.enabled ? { enabled: enabled.value } : {}),
-        ...(Number(interval.value) !== status.value.interval_hours
-          ? { interval_hours: Number(interval.value) }
-          : {}),
-        ...(Number(keepLast.value) !== status.value.keep_last
-          ? { keep_last: Number(keepLast.value) }
-          : {}),
-      }),
-    )
-    notice.value = { ok: true, status: 'completed', message: 'Backup settings saved.' }
-  } catch (err) {
-    error.value = formatApiError(err, 'Could not save backup settings.')
+    await pendingCreation
   } finally {
+    pendingCreation = null
     busy.value = null
   }
 }
 
-async function backupNow(): Promise<void> {
-  if (disabled.value || !current.value || !status.value?.ready) return
-  busy.value = 'backup'
-  error.value = ''
-  notice.value = null
+async function createAndRefresh() {
   try {
     await createBackup()
+    if (disposed) return
     notice.value = { ok: true, status: 'completed', message: 'Encrypted backup created.' }
   } catch (err) {
+    if (disposed) return
+    if (err instanceof ApiError && [401, 403].includes(err.status)) {
+      denied()
+      return
+    }
     notice.value = { ok: false, status: 'failed', message: formatApiError(err, 'Backup failed.') }
   } finally {
-    await refresh()
-    busy.value = null
+    if (status.value) await refresh()
   }
 }
 
-async function runNative(action: DesktopBackupAction): Promise<void> {
+async function runNative(action: DesktopBackupAction) {
   if (disabled.value || !desktop.hasBackupAction(action)) return
-  if (action === 'setupBackups' && (!current.value || status.value?.configured)) return
+  if (action !== 'restoreBackup') {
+    if (!current.value || !status.value) return
+    if (action === 'setupBackups' ? status.value.configured : !status.value.configured) return
+    if (action === 'exportLatestBackup' && !status.value.last_success) return
+  }
   busy.value = action
+  notice.value = null
   try {
     const result = await desktop[action]()
-    if (result?.status === 'cancelled') return
-    error.value = ''
+    if (disposed || result?.status === 'cancelled') return
+    if (!status.value) error.value = ''
     notice.value = result ?? {
-      ok: false,
-      status: 'failed',
+      ok: false, status: 'failed',
       message: 'The desktop action did not finish. Check the desktop app and try again.',
     }
-    // Setup can succeed even when its first backup fails. Reload the policy so
-    // retry uses ordinary backup creation and never generates another key.
+    // A partial setup can save the key even when its first archive fails.
+    // Retain that receipt independently of the following policy read.
     if (action === 'setupBackups') await refresh()
   } finally {
     busy.value = null
   }
 }
 
-onMounted(refresh)
-
-const heading = computed(() => {
-  if (!status.value) return loading.value ? 'Loading backups' : 'Backup status unavailable'
-  if (!status.value.configured) return 'Set up backups'
-  return status.value.enabled ? 'Automatic backups on' : 'Automatic backups paused'
+onMounted(async () => {
+  const previous = pendingCreation
+  if (previous) busy.value = 'backup'
+  await refresh()
+  if (!previous || disposed) return
+  await previous
+  if (!disposed && status.value) await refresh()
+  busy.value = null
 })
-const lastBackup = computed(() =>
-  !status.value
-    ? loading.value
-      ? 'Checking backup history…'
-      : 'Backup history unavailable'
-    : status.value.last_success?.created_at
-      ? formatAbsoluteDateTime(status.value.last_success.created_at)
-      : 'No successful backup yet',
-)
-const cadence = computed(() =>
-  status.value
-    ? `Every ${status.value.interval_hours} ${status.value.interval_hours === 1 ? 'hour' : 'hours'} · Keep ${status.value.keep_last} backups`
-    : 'Your existing settings will be preserved.',
-)
-const nativeAvailable = (
-  [
-    'setupBackups',
-    'openBackupFolder',
-    'exportLatestBackup',
-    'exportRecoveryKey',
-    'restoreBackup',
-  ] as const
-).every((action) => desktop.hasBackupAction(action))
-const nativeGuidance = desktop.isShell()
-  ? 'Update the StackOS desktop app to set up backups, export files, or restore.'
-  : 'Open the StackOS desktop app to set up backups, export files, or restore.'
+onBeforeUnmount(() => { disposed = true })
+defineExpose({ canLeave: () => settings.value?.requestClose() ?? true })
+
+const latest = computed(() => {
+  const receipt = status.value?.last_success
+  if (!receipt) return 'No successful backup yet'
+  return receipt.created_at ? formatAbsoluteDateTime(receipt.created_at) : 'Backup time unavailable'
+})
+const bytes = computed(() => {
+  const size = status.value?.last_success?.bytes
+  return size == null ? undefined : `${size.toLocaleString()} ${size === 1 ? 'byte' : 'bytes'}`
+})
+const attempt = computed(() => {
+  if (busy.value === 'backup') return 'In progress'
+  const value = status.value?.last_attempt
+  if (!value) return 'No attempt recorded'
+  return [value.started_at && formatAbsoluteDateTime(value.started_at), value.status].filter(Boolean).join(' · ') || 'Attempt details unavailable'
+})
+const health = computed(() => {
+  if (busy.value === 'backup') return 'Creating encrypted backup…'
+  if (busy.value) return 'Follow the prompts in the desktop window…'
+  if (loading.value) return 'Refreshing backup status…'
+  if (!current.value) return 'Status unavailable'
+  if (!status.value?.ready) return 'Backup needs attention'
+  if (status.value.last_attempt?.status === 'failed') return 'Last attempt failed'
+  if (status.value.last_attempt?.status === 'running') return 'In progress'
+  return 'Ready to back up'
+})
+const nativeAvailable = ([
+  'setupBackups', 'openBackupFolder', 'exportLatestBackup', 'exportRecoveryKey', 'restoreBackup',
+] as const).every(action => desktop.hasBackupAction(action))
 const manageItems = computed(() => [
-  {
-    key: 'folder',
-    label: 'Open backup folder',
-    icon: 'folder',
-    disabled: disabled.value || !desktop.hasBackupAction('openBackupFolder'),
-  },
-  {
-    key: 'settings',
-    label: 'Backup settings',
-    icon: 'settings',
-    disabled: disabled.value || !current.value,
-  },
-  {
-    key: 'history',
-    label: 'Included data and history',
-    icon: 'file-text',
-    disabled: disabled.value,
-  },
+  { key: 'folder', label: 'Open backup folder', icon: 'folder', disabled: disabled.value || !current.value || !desktop.hasBackupAction('openBackupFolder') },
+  { key: 'settings', label: 'Backup settings', icon: 'settings', disabled: disabled.value || !current.value },
+  { key: 'history', label: 'Included data and history', icon: 'file-text', disabled: disabled.value },
 ])
-async function manage(item: { key: string }): Promise<void> {
+
+function manage(item: { key: string }) {
+  if (disabled.value || settings.value?.open) return
   if (item.key === 'folder') {
-    const trigger = manageTrigger.value?.$el
-    if (trigger instanceof HTMLElement)
-      await withActionFocus(trigger, () => runNative('openBackupFolder'))
-  } else if (item.key === 'settings' || item.key === 'history') {
-    if (item.key === 'settings') {
-      error.value = ''
-      notice.value = null
-    }
-    activePanel.value = item.key
+    void withActionFocus(manageTrigger.value?.$el, () => runNative('openBackupFolder'))
+  } else if (item.key === 'settings' && current.value) {
+    notice.value = null
+    settings.value?.show()
+  } else if (item.key === 'history') {
+    notice.value = null
+    historyOpen.value = true
   }
 }
 
-async function withActionFocus(
-  event: Event | HTMLElement,
-  action: () => Promise<void>,
-): Promise<void> {
-  const source =
-    event instanceof HTMLElement
-      ? event
-      : event.type === 'submit'
-        ? ((event as SubmitEvent).submitter ?? document.activeElement)
-        : event.currentTarget
-  const control = source instanceof HTMLElement ? source : null
-  try {
-    await action()
-  } finally {
-    await nextTick()
-    if (
-      control?.isConnected &&
-      // A pending panel action may have moved focus to the frame. Preserve
-      // any other choice the user made while the request was in progress.
-      (document.activeElement === document.body ||
-        document.activeElement === control ||
-        document.activeElement === control.closest('[role="dialog"]'))
-    ) {
-      // A successful save disables its unchanged form action. Keep keyboard
-      // focus on an enabled setting instead of leaving it outside the panel.
-      const target = control.matches(':disabled')
-        ? control.closest('form')?.querySelector<HTMLElement>('input:not(:disabled)')
-        : control
-      target?.focus({ preventScroll: true })
-    }
-  }
+async function withActionFocus(event: Event | HTMLElement, action: () => Promise<void>) {
+  const source = event instanceof HTMLElement ? event : event.currentTarget
+  if (disabled.value || settings.value?.open || !(source instanceof HTMLElement)) return
+  await action()
+  await nextTick()
+  if (disposed || ![document.body, source, source.closest('[role="dialog"]')].includes(document.activeElement)) return
+  const target = source.isConnected && !source.matches(':disabled') ? source : refreshTrigger.value?.$el
+  target?.focus({ preventScroll: true })
 }
 </script>
 
 <template>
   <section
     aria-label="Local backups"
-    :aria-busy="disabled"
-    class="space-y-5"
+    class="backup-page"
   >
     <UiPageHeader
       title="Backups"
-      description="Automatic backups for this installation."
+      description="Encrypted backups for this installation and its projects."
     >
       <template #actions>
-        <UiSkeleton
-          v-if="!status && loading"
-          shape="block"
-          width="8rem"
-          height="2rem"
-        />
-        <UiButton
-          v-else
-          :loading="busy === 'restoreBackup'"
-          :disabled="disabled || !desktop.hasBackupAction('restoreBackup')"
-          @click="withActionFocus($event, () => runNative('restoreBackup'))"
-        >
-          Restore backup
-        </UiButton>
-      </template>
-    </UiPageHeader>
-
-    <section
-      aria-label="Backup status"
-      class="grid grid-cols-1 gap-3 rounded-lg px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto]"
-      :class="
-        status?.configured && status.enabled && status.ready
-          ? 'bg-accent-subtle'
-          : 'bg-bg-surface-alt'
-      "
-    >
-      <div class="order-2 flex min-w-0 items-start gap-3 sm:order-1">
-        <UiIcon
-          :name="
-            !status
-              ? 'circle-dashed'
-              : !status.configured
-                ? 'archive'
-                : status.enabled
-                  ? 'circle-check'
-                  : 'pause'
-          "
-          class="mt-0.5 h-4 w-4 shrink-0"
-          :class="
-            status?.configured && status.enabled && status.ready ? 'text-accent' : 'text-fg-muted'
-          "
-        />
-        <div class="min-w-0 space-y-1">
-          <h2 class="t-h3 truncate text-fg-strong">
-            {{ heading }}
-          </h2>
-          <p
-            class="truncate text-sm text-fg-default"
-            :title="status?.configured ? lastBackup : undefined"
-          >
-            {{
-              status?.configured
-                ? 'Last backup: ' + lastBackup
-                : status
-                  ? 'Choose a backup folder.'
-                  : loading
-                    ? 'Checking backup status…'
-                    : 'Refresh to check backup status.'
-            }}
-          </p>
-          <p
-            class="truncate text-xs text-fg-muted"
-            :title="status?.configured ? cadence : undefined"
-          >
-            {{
-              status?.configured
-                ? cadence
-                : status
-                  ? 'Then save your recovery key.'
-                  : 'Your existing settings will be preserved.'
-            }}
-          </p>
-        </div>
-      </div>
-      <div class="order-1 space-y-2 self-start sm:order-2">
-        <div class="flex items-center gap-2">
+        <template v-if="loading && !status">
           <UiSkeleton
-            v-if="!status && loading"
+            v-for="width in [38, 156, 151]"
+            :key="width"
             shape="block"
-            width="8rem"
-            height="2rem"
+            :width="width"
+            :height="38"
           />
-          <span
-            v-else-if="!status"
-            class="h-8 w-32"
-            aria-hidden="true"
-          />
-          <UiButton
-            v-else
-            class="min-w-32"
-            variant="primary"
-            :loading="busy === 'setupBackups' || busy === 'backup'"
-            :disabled="
-              disabled ||
-                !current ||
-                (status.configured ? !status.ready : !desktop.hasBackupAction('setupBackups'))
-            "
-            @click="
-              withActionFocus(
-                $event,
-                status.configured ? backupNow : () => runNative('setupBackups'),
-              )
-            "
-          >
-            {{ status.configured ? 'Back up now' : 'Enable backups' }}
-          </UiButton>
+        </template>
+        <template v-else>
           <UiIconButton
+            ref="refreshTrigger"
             aria-label="Refresh backups"
+            title="Refresh backups"
+            variant="secondary"
             :loading="loading"
             :disabled="disabled"
-            @click="withActionFocus($event, refresh)"
+            @click="withActionFocus($event, () => refresh(true))"
           >
             <UiIcon name="refresh" />
           </UiIconButton>
-        </div>
-        <p class="text-xs text-fg-muted">
-          {{
-            loading
-              ? 'Checking backup status…'
-              : busy
-                ? 'Working…'
-                : !current
-                  ? 'Status unavailable'
-                  : !status?.configured
-                    ? 'Set up in the desktop app'
-                    : status.ready
-                      ? 'Ready for the next backup'
-                      : 'Backup needs attention'
-          }}
-        </p>
-      </div>
-    </section>
-
-    <section aria-label="Recovery files">
-      <h2 class="t-h3 text-fg-strong">
-        Keep these two files safe
-      </h2>
-      <p class="mt-1 text-sm text-fg-muted">
-        You need both to recover on another device.
-      </p>
-      <div class="mt-3 divide-y divide-border-subtle">
-        <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-4">
-          <UiIcon
-            name="file-text"
-            class="h-5 w-5 text-fg-muted"
-          />
-          <div class="min-w-0">
-            <h3 class="truncate text-sm font-medium text-fg-strong">
-              Latest backup
-            </h3>
-            <p
-              class="mt-1 truncate text-xs text-fg-muted"
-              :title="lastBackup"
-            >
-              {{ lastBackup }}
-            </p>
-          </div>
           <UiButton
-            class="min-w-28"
-            :loading="busy === 'exportLatestBackup'"
-            :disabled="
-              disabled ||
-                !status?.configured ||
-                !status.last_success ||
-                !desktop.hasBackupAction('exportLatestBackup')
-            "
-            @click="withActionFocus($event, () => runNative('exportLatestBackup'))"
+            icon-left="rotate-ccw"
+            :loading="busy === 'restoreBackup'"
+            :disabled="!canRestore"
+            @click="withActionFocus($event, () => runNative('restoreBackup'))"
           >
-            Export backup
+            Restore backup
           </UiButton>
-        </div>
-        <div class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-4">
-          <UiIcon
-            name="key"
-            class="h-5 w-5 text-fg-muted"
-          />
-          <div class="min-w-0">
-            <h3 class="truncate text-sm font-medium text-fg-strong">
-              Recovery key
-            </h3>
-            <p
-              class="mt-1 truncate text-xs text-fg-muted"
-              title="Required to open your encrypted backup."
-            >
-              Required to open your encrypted backup.
-            </p>
-          </div>
           <UiButton
-            class="min-w-28"
-            :loading="busy === 'exportRecoveryKey'"
-            :disabled="
-              disabled || !status?.configured || !desktop.hasBackupAction('exportRecoveryKey')
-            "
-            @click="withActionFocus($event, () => runNative('exportRecoveryKey'))"
+            v-if="status"
+            variant="primary"
+            :icon-left="status.configured ? 'archive' : 'lock'"
+            :loading="busy === 'backup' || busy === 'setupBackups'"
+            :disabled="disabled || !current || (status.configured ? !status.ready || running : !desktop.hasBackupAction('setupBackups'))"
+            @click="withActionFocus($event, status.configured ? backupNow : () => runNative('setupBackups'))"
           >
-            Export key
-          </UiButton>
-        </div>
-      </div>
-      <p class="mt-3 text-xs text-fg-muted">
-        Keep a backup and your recovery key somewhere you can access if this device is lost.
-      </p>
-    </section>
-
-    <div class="flex items-start justify-between gap-3 border-t border-subtle pt-4">
-      <div class="flex min-w-0 items-start gap-3">
-        <UiIcon
-          name="folder"
-          class="mt-0.5 h-5 w-5 shrink-0 text-fg-muted"
-        />
-        <p class="break-all text-sm text-fg-default">
-          {{
-            !status
-              ? loading
-                ? 'Checking backup folder…'
-                : 'Backup folder unavailable'
-              : status.configured
-                ? status.destination
-                : 'Choose a backup folder during setup.'
-          }}
-        </p>
-      </div>
-      <UiDropdownMenu
-        :items="manageItems"
-        placement="top-end"
-        aria-label="Manage backups"
-        @select="manage"
-      >
-        <template #trigger="{ toggle, open }">
-          <UiButton
-            ref="manageTrigger"
-            data-dropdown-trigger
-            icon-right="chevron-down"
-            aria-haspopup="menu"
-            :aria-expanded="open"
-            :disabled="disabled || !status?.configured"
-            @click="toggle"
-          >
-            Manage
+            {{ status.configured ? 'Back up now' : 'Enable backups' }}
           </UiButton>
         </template>
-      </UiDropdownMenu>
-    </div>
-    <p
-      v-if="!nativeAvailable"
-      class="text-sm text-fg-muted"
+      </template>
+    </UiPageHeader>
+
+    <UiLoadingState
+      v-if="loading && !status"
+      label="Checking backup status…"
+      class="backup-surface"
     >
-      {{ nativeGuidance }}
-    </p>
-    <div
-      class="min-h-10"
-      data-test="backup-feedback"
-    >
+      <div class="backup-grid">
+        <UiSkeleton
+          v-for="n in 2"
+          :key="n"
+          shape="block"
+          :height="238"
+        />
+      </div>
+      <UiSkeleton :lines="2" />
+    </UiLoadingState>
+    <template v-else>
       <p
-        v-if="busy || (loading && status)"
-        role="status"
-        class="text-sm text-fg-muted"
+        v-if="!nativeAvailable"
+        class="backup-surface px-4 py-3 text-fg-muted"
       >
-        {{
-          busy === 'save'
-            ? 'Saving backup settings…'
-            : busy === 'backup'
-              ? 'Creating encrypted backup…'
-              : busy
-                ? 'Follow the prompts in the desktop window…'
-                : 'Refreshing backup status…'
-        }}
+        {{ desktop.isShell() ? 'Update' : 'Open' }} the StackOS desktop app to set up backups, export files or restore.
       </p>
       <UiCallout
-        v-else-if="error"
+        v-if="failed"
         tone="danger"
         role="alert"
       >
-        {{ error }}
+        {{ error || 'Current backup status is unavailable. Refresh to check it.' }}
+        <span v-if="checked">Last checked {{ checked }}.</span>
+        <template #actions>
+          <UiButton
+            size="sm"
+            :disabled="disabled"
+            :loading="loading"
+            @click="withActionFocus($event, refresh)"
+          >
+            Retry
+          </UiButton>
+        </template>
       </UiCallout>
       <UiCallout
-        v-else-if="notice && notice.status !== 'cancelled'"
-        :tone="
-          notice.status === 'failed'
-            ? 'danger'
-            : notice.status === 'partial'
-              ? 'warning'
-              : 'success'
-        "
+        v-if="notice && !busy && !historyOpen"
+        data-test="backup-feedback"
+        :tone="notice.status === 'failed' ? 'danger' : notice.status === 'partial' ? 'warning' : 'success'"
         :role="notice.status === 'failed' ? 'alert' : 'status'"
+        dismissible
+        @dismiss="notice = null"
       >
         {{ notice.message }}
-        <p
-          v-if="notice.outputPath"
-          class="mt-1 break-all text-xs"
-        >
+        <p v-if="notice.outputPath">
           {{ notice.outputPath }}
         </p>
       </UiCallout>
       <UiCallout
-        v-else-if="status?.last_error"
+        v-if="current && running && status?.configured && !busy"
+        tone="info"
+      >
+        <template v-if="retryInterrupted && status.ready">
+          StackOS still reports the same attempt. If it was interrupted, you can retry. The service checks that no backup is running.
+        </template>
+        <template v-else>
+          The last backup was reported in progress. Refresh backups to check its status.
+        </template>
+        <template
+          v-if="retryInterrupted && status.ready"
+          #actions
+        >
+          <UiButton
+            size="sm"
+            @click="withActionFocus($event, () => backupNow(true))"
+          >
+            Retry interrupted backup
+          </UiButton>
+        </template>
+      </UiCallout>
+      <UiCallout
+        v-if="status?.last_error && !busy && !failed"
         tone="warning"
+        role="alert"
       >
         {{ status.last_error.message }} {{ status.last_error.next_action }}
       </UiCallout>
-      <p
-        v-else-if="status?.configured && !status.ready"
-        class="text-sm text-fg-muted"
+      <section
+        v-if="!status"
+        class="backup-surface backup-pad"
+        aria-label="Backup status"
       >
-        The current configuration needs attention before a backup can run.
-      </p>
-      <p
-        v-if="!loading && !busy && !current && !error"
-        class="mt-2 text-sm text-fg-muted"
-      >
-        Current backup status is unavailable. Refresh to check it.
-      </p>
-    </div>
-
-    <UiSidePanel
-      :model-value="activePanel === 'settings'"
-      title="Backup settings"
-      @update:model-value="activePanel = $event ? 'settings' : null"
-    >
-      <form
-        v-if="status"
-        class="space-y-4"
-        @submit.prevent="withActionFocus($event, save)"
-      >
-        <UiCheckbox
-          v-model="enabled"
-          :disabled="disabled || !current"
-          label="Enable automatic encrypted backups"
-          description="Changes take effect when you save."
-        />
-        <UiFormField label="Backup interval (hours)">
-          <UiInput
-            v-model="interval"
-            type="number"
-            min="1"
-            max="168"
-            :disabled="disabled || !current"
-          />
-        </UiFormField>
-        <UiFormField label="Successful automatic backups to keep">
-          <UiInput
-            v-model="keepLast"
-            type="number"
-            min="1"
-            max="365"
-            :disabled="disabled || !current"
-          />
-        </UiFormField>
-        <UiButton
-          type="submit"
-          :loading="busy === 'save'"
-          :disabled="disabled || !current || !changed"
-        >
-          Save backup settings
-        </UiButton>
-        <UiCallout
-          v-if="error"
-          tone="danger"
-          role="alert"
-        >
-          {{ error }}
-        </UiCallout>
+        <h2>Backup status unavailable</h2>
         <p
-          v-else-if="notice"
+          v-if="busy"
           role="status"
-          class="text-sm text-fg-muted"
         >
-          {{ notice.message }}
+          {{ health }}
         </p>
-      </form>
-    </UiSidePanel>
-    <UiSidePanel
-      :model-value="activePanel === 'history'"
-      title="Included data and history"
-      description="Restore recovers into a separate folder and leaves this installation unchanged."
-      @update:model-value="activePanel = $event ? 'history' : null"
-    >
-      <div
-        v-if="status"
-        class="space-y-4"
+      </section>
+      <section
+        v-else-if="!status.configured"
+        aria-label="Backup status"
+        class="backup-surface backup-pad grid gap-5"
       >
-        <p class="text-sm text-fg-muted">
-          Project Finance records, invoices, receipts and reports are included automatically. Each
-          project is stored and recovered separately.
-          <span v-if="status.project_ids?.length">Covered project IDs: {{ status.project_ids.join(', ') }}.</span>
-          <span v-else-if="status.project_ids">No managed project files are present yet.</span>
-          <span v-else>Project coverage could not be verified. Resolve the backup error before relying on
-            coverage.</span>
-        </p>
         <div>
-          <h3 class="t-h3 text-fg-strong">
-            Included external folders
-          </h3>
-          <ul
-            v-if="status.targets.length"
-            class="mt-2 space-y-2 text-sm text-fg-muted"
-          >
-            <li
-              v-for="target in status.targets"
-              :key="target.id"
-            >
-              {{ target.label }} · <span class="break-all">{{ target.path }}</span>
-            </li>
-          </ul>
-          <p
-            v-else
-            class="mt-2 text-sm text-fg-muted"
-          >
-            No additional external folders are enrolled.
+          <h2>Set up backups</h2>
+          <p class="mt-2 max-w-[66ch] text-fg-muted">
+            Create an encrypted backup of your installation, project files and enrolled folders.
+            The desktop app guides you through two choices.
           </p>
         </div>
+        <ol class="grid gap-5">
+          <li class="flex gap-4">
+            <UiIcon
+              name="folder"
+              class="size-6 shrink-0 text-accent"
+            />
+            <div>
+              <h3>Choose a backup folder</h3>
+              <p>New setups run daily and keep the last 30 successful scheduled backups.</p>
+            </div>
+          </li>
+          <li class="flex gap-4">
+            <UiIcon
+              name="key"
+              class="size-6 shrink-0 text-accent"
+            />
+            <div>
+              <h3>Save your recovery key separately</h3>
+              <p>Keep the key and a copy of the backup off this device, in separate locations.</p>
+            </div>
+          </li>
+        </ol>
         <p
-          v-if="status.last_attempt?.started_at"
-          class="text-sm text-fg-muted"
+          v-if="busy || loading"
+          role="status"
         >
-          Last attempt: {{ formatAbsoluteDateTime(status.last_attempt.started_at) }}
-          <span v-if="status.last_attempt.status"> · {{ status.last_attempt.status }}</span>
+          {{ health }}
         </p>
-        <p
-          v-if="status.last_success?.path"
-          class="break-all text-sm text-fg-muted"
-        >
-          {{ status.last_success.path }}
-        </p>
-        <p
-          v-if="status.recipient_fingerprint"
-          class="break-all text-xs text-fg-subtle"
-        >
-          Recovery key fingerprint: {{ status.recipient_fingerprint }}
-        </p>
-      </div>
-    </UiSidePanel>
+      </section>
+      <template v-else>
+        <div class="backup-grid">
+          <section
+            class="backup-surface backup-pad backup-summary"
+            aria-label="Backup status"
+          >
+            <div class="between">
+              <h2>Automatic backups</h2>
+              <UiBadge
+                :tone="status.enabled ? 'success' : 'neutral'"
+                dot
+              >
+                {{ status.enabled ? 'On' : 'Paused' }}
+              </UiBadge>
+            </div>
+            <div class="cadence">
+              <p>{{ status.interval_hours === 1 ? 'Every hour' : `Every ${status.interval_hours} hours` }}</p>
+              <span class="text-fg-muted">Keep {{ status.keep_last }} scheduled {{ status.keep_last === 1 ? 'backup' : 'backups' }}</span>
+            </div>
+            <div class="between">
+              <span
+                class="inline-flex items-center gap-1.5 text-[13px]"
+                :role="busy || loading ? 'status' : undefined"
+                :class="{ 'text-success-fg': current && status.ready && !status.last_error && !busy && !running }"
+              >
+                <UiIcon :name="disabled || running ? 'clock' : !current || !status.ready || status.last_error ? 'alert-triangle' : 'check-circle'" />
+                {{ health }}
+              </span>
+              <UiButton
+                size="sm"
+                icon-left="settings"
+                :disabled="disabled || !current"
+                @click="manage({ key: 'settings' })"
+              >
+                Backup settings
+              </UiButton>
+            </div>
+            <div class="between folder">
+              <div class="flex min-w-0 items-center gap-2 text-[13px]">
+                <UiIcon
+                  name="folder"
+                  class="size-5 shrink-0"
+                />
+                <span>{{ status.destination }}</span>
+              </div>
+              <UiDropdownMenu
+                :items="manageItems"
+                placement="top-end"
+                aria-label="Manage backups"
+                @select="manage"
+              >
+                <template #trigger="{ toggle, open }">
+                  <UiButton
+                    ref="manageTrigger"
+                    data-dropdown-trigger
+                    size="sm"
+                    icon-right="chevron-down"
+                    aria-haspopup="menu"
+                    :aria-expanded="open"
+                    :disabled="disabled"
+                    @click="toggle"
+                  >
+                    Manage
+                  </UiButton>
+                </template>
+              </UiDropdownMenu>
+            </div>
+          </section>
+          <section
+            class="backup-surface backup-pad recovery"
+            aria-label="Recovery files"
+          >
+            <div>
+              <h2>Recovery files</h2>
+              <p>Keep both files off this device in separate secure locations.</p>
+            </div>
+            <div class="recovery-file">
+              <span class="file-symbol"><UiIcon
+                name="archive"
+                class="size-6"
+              /></span>
+              <div>
+                <h3>Latest backup</h3>
+                <p>{{ latest }}</p>
+                <small v-if="status.last_success?.path">
+                  {{ status.last_success.path.split('/').at(-1) }}{{ bytes ? ' · ' + bytes : '' }}
+                </small>
+              </div>
+              <UiButton
+                :loading="busy === 'exportLatestBackup'"
+                :disabled="disabled || !current || !status.last_success || !desktop.hasBackupAction('exportLatestBackup')"
+                @click="withActionFocus($event, () => runNative('exportLatestBackup'))"
+              >
+                Export backup
+              </UiButton>
+            </div>
+            <div class="recovery-file">
+              <span class="file-symbol key"><UiIcon
+                name="key"
+                class="size-6"
+              /></span>
+              <div>
+                <h3>Recovery key</h3>
+                <p>Required to open your encrypted backup.</p>
+              </div>
+              <UiButton
+                :loading="busy === 'exportRecoveryKey'"
+                :disabled="disabled || !current || !desktop.hasBackupAction('exportRecoveryKey')"
+                @click="withActionFocus($event, () => runNative('exportRecoveryKey'))"
+              >
+                Export key
+              </UiButton>
+            </div>
+          </section>
+        </div>
+        <section class="backup-surface coverage">
+          <div class="between">
+            <h2>Included data and history</h2>
+            <UiButton
+              size="sm"
+              icon-right="arrow-right"
+              :disabled="disabled"
+              @click="manage({ key: 'history' })"
+            >
+              View details
+            </UiButton>
+          </div>
+          <div class="coverage-row">
+            <div>
+              <h3>Managed project files</h3>
+              <p>{{ !status.project_ids ? 'Coverage unverified' : !status.project_ids.length ? 'No managed files yet' : `${status.project_ids.length} project ${status.project_ids.length === 1 ? 'folder' : 'folders'}` }}</p>
+            </div>
+            <div>
+              <h3>External folders</h3>
+              <p>{{ status.targets.length ? status.targets.map(t => t.label).join(', ') : 'No folders enrolled' }}</p>
+            </div>
+            <div>
+              <h3>Last attempt</h3>
+              <p>{{ attempt }}</p>
+            </div>
+          </div>
+        </section>
+        <BackupSettings
+          ref="settings"
+          :status="status"
+          @saved="applyStatus"
+          @denied="denied"
+        />
+        <BackupHistory
+          v-model="historyOpen"
+          :status="status"
+          :latest="latest"
+          :attempt="attempt"
+          :bytes="bytes"
+          :stale="failed ? checked : ''"
+          :can-restore="canRestore"
+          :restoring="busy === 'restoreBackup'"
+          :result="notice"
+          @restore="withActionFocus($event, () => runNative('restoreBackup'))"
+        />
+      </template>
+    </template>
   </section>
 </template>
+
+<style scoped src="./backups.css"></style>

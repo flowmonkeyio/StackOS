@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, safeStorage, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const service = require("./service");
@@ -97,125 +97,128 @@ function getSplashLogo() {
   return splashLogoDataUri;
 }
 
-function loadingHtml({ phase, progress, from = 0 }) {
-  const clamp = (value) => Math.max(0, Math.min(100, Number(value) || 0));
-  const target = Math.max(5, clamp(progress));
-  const safePhase = escapeHtml(phase);
+// The console stylesheet and saved theme are unavailable until the service starts.
+// Keep the two data documents aligned with .console-launch in colors_and_type.css.
+function launchDocument(content) {
   const logo = getSplashLogo();
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>StackOS</title>
   <style>
     :root {
-      --bg: #0b0b0e;
-      --surface: #151519;
-      --ink: #fafafa;
-      --fg: #d4d4d8;
-      --muted: #92929c;
-      --track: #2a2a30;
-      --brand: #a3e635;
+      color-scheme: light dark;
+      --bg: #f6f6f6;
+      --panel: #fff;
+      --soft: #f6f6f6;
+      --text: #20211b;
+      --muted: #5f605a;
+      --track: #dcdcd8;
+      --orange: #f26435;
+      --focus: #bd4416;
     }
-    * { box-sizing: border-box; }
-    html, body { height: 100%; }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #121310;
+        --panel: #1e1f1c;
+        --soft: #282a26;
+        --text: #f7f7f0;
+        --muted: #b9bab2;
+        --track: #484a42;
+        --orange: #ff794a;
+        --focus: #ff9467;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; min-width: 0; }
     body {
-      margin: 0;
-      font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      color: var(--fg);
       background: var(--bg);
+      color: var(--text);
+      font: 14px/1.5 "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       -webkit-font-smoothing: antialiased;
     }
     main {
-      align-items: center;
-      display: flex;
-      min-height: 100vh;
-      justify-content: center;
-      padding: 32px;
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: minmax(0, 548px);
+      place-content: center;
+      padding: clamp(12px, 2vw, 32px);
     }
     .panel {
-      width: 100%;
-      max-width: 380px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 14px;
-      background: var(--surface);
-      padding: 28px;
-      text-align: left;
-      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.34);
-      animation: fade 180ms ease-out both;
+      display: grid;
+      gap: 23px;
+      padding: clamp(24px, 3vw, 46px);
+      background: var(--panel);
+      border-radius: 20px;
+      overflow-wrap: anywhere;
     }
-    .logo {
-      width: 64px;
-      height: 64px;
-      display: block;
-      margin: 0 0 18px;
-      filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.28));
+    h1 {
+      font-size: clamp(24px, 2.5vw, 32px);
+      line-height: 1.18;
+      letter-spacing: -.034em;
+      font-weight: 565;
     }
-    .brand {
-      color: var(--ink);
-      font-size: 22px;
-      font-weight: 600;
-      letter-spacing: -0.011em;
-      margin: 0 0 4px;
-    }
-    .tagline {
-      color: var(--muted);
-      font-size: 13px;
-      margin: 0 0 28px;
-    }
-    .phase {
-      font-size: 13px;
-      font-weight: 500;
-      margin: 0 0 10px;
-    }
+    h2 { font-size: 15px; font-weight: 560; margin-bottom: 6px; }
+    p { color: var(--muted); }
     .track {
-      position: relative;
-      overflow: hidden;
-      width: 100%;
-      height: 6px;
+      height: 10px;
       border-radius: 999px;
       background: var(--track);
+      overflow: hidden;
     }
     .fill {
       height: 100%;
-      width: ${target}%;
+      background: repeating-linear-gradient(135deg, #fff4 0 1px, transparent 1px 5px), var(--orange);
       border-radius: inherit;
-      background: var(--brand);
-      transition: width 520ms cubic-bezier(0.22, 0.61, 0.36, 1);
+      transform-origin: left;
+      animation: reveal 180ms ease-out;
     }
-    .local-note {
-      color: var(--muted);
-      font-size: 11px;
-      line-height: 16px;
-      margin: 14px 0 0;
+    @keyframes reveal { from { transform: scaleX(var(--start)); } }
+    summary {
+      cursor: pointer;
+      font-size: 13px;
+      padding-block: 6px;
+      border-radius: 6px;
     }
-    @keyframes fade {
-      from { opacity: 0; }
-      to { opacity: 1; }
+    summary:hover { color: var(--focus); }
+    summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    pre {
+      margin-top: 10px;
+      padding: 15px;
+      background: var(--soft);
+      border-radius: 13px;
+      white-space: pre-wrap;
+      font: 12px/1.55 "SF Mono", Menlo, Consolas, monospace;
     }
     @media (prefers-reduced-motion: reduce) {
-      .panel, .phase { animation: none !important; }
-      .fill { transition: none !important; }
+      .fill { animation: none; }
     }
   </style>
 </head>
 <body>
   <main>
-    <section class="panel" aria-label="StackOS is starting">
-      ${logo ? `<img class="logo" src="${logo}" alt="" aria-hidden="true">` : ""}
-      <h1 class="brand">StackOS</h1>
-      <p class="tagline">Local runtime for connected agents</p>
-      <p class="phase" data-loading-phase aria-live="polite">${safePhase}</p>
-      <div class="track" data-loading-track role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${target}" aria-label="${safePhase}">
-        <div class="fill" data-loading-fill></div>
-      </div>
-      <p class="local-note">Projects and credentials stay on this machine.</p>
+    <section class="panel" aria-label="StackOS">
+      ${logo ? `<img src="${logo}" alt="StackOS" width="45" height="45">` : "<strong>StackOS</strong>"}
+      ${content}
     </section>
   </main>
 </body>
 </html>`;
 }
 
+function loadingHtml({ phase, progress, from = 0 }) {
+  const clamp = (value) => Math.max(0, Math.min(100, Number(value) || 0));
+  const target = Math.max(5, clamp(progress));
+  const safePhase = escapeHtml(phase);
+  return launchDocument(`
+    <h1 data-loading-phase aria-live="polite">${safePhase}</h1>
+    <div class="track" data-loading-track role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${target}" aria-label="${safePhase}">
+      <div class="fill" data-loading-fill style="width:${target}%;--start:${Math.min(1, clamp(from) / target)}"></div>
+    </div>
+    <p>Preparing your local projects and checking the service.</p>
+  `);
+}
 async function updateLoadingPage(phase, progress) {
   if (!loadingPageActive || !mainWindow || mainWindow.isDestroyed()) {
     return false;
@@ -275,89 +278,21 @@ function showStartupProgress(update, fallbackProgress = 5) {
 }
 
 function failureHtml(title, { summary, repair, details }) {
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>StackOS</title>
-  <style>
-    body {
-      margin: 0;
-      font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #0b0b0e;
-      color: #d4d4d8;
-      -webkit-font-smoothing: antialiased;
-    }
-    main {
-      max-width: 720px;
-      margin: 10vh auto;
-      padding: 0 32px;
-    }
-    h1 {
-      color: #fafafa;
-      font-size: 26px;
-      font-weight: 600;
-      letter-spacing: -0.011em;
-      margin: 0 0 16px;
-    }
-    p {
-      color: #b4b4bd;
-      line-height: 1.55;
-      margin: 0 0 16px;
-    }
-    .summary {
-      background: #1a1a20;
-      border: 1px solid #2a2a30;
-      border-radius: 10px;
-      padding: 20px;
-      margin-bottom: 16px;
-    }
-    .label {
-      color: #a3e635;
-      font-size: 12px;
-      font-weight: 600;
-      letter-spacing: 0.05em;
-      margin-bottom: 4px;
-      text-transform: uppercase;
-    }
-    details {
-      background: #151519;
-      border: 1px solid #242429;
-      border-radius: 10px;
-      padding: 16px 20px;
-    }
-    summary {
-      cursor: pointer;
-      color: #d4d4d8;
-      font-weight: 600;
-    }
-    pre {
-      color: #9c9ca5;
-      font-family: "SF Mono", Menlo, Consolas, monospace;
-      font-size: 12px;
-      line-height: 1.55;
-      white-space: pre-wrap;
-      margin: 16px 0 0;
-      overflow: auto;
-    }
-  </style>
-</head>
-<body>
-  <main>
+  return launchDocument(`
     <h1>${escapeHtml(title)}</h1>
-    <div class="summary">
-      <div class="label">What happened</div>
-      <p>${escapeHtml(summary)}</p>
-      <div class="label">What to do</div>
+    <div>
+      <h2>What happened</h2>
+      <p role="alert">${escapeHtml(summary)}</p>
+    </div>
+    <div>
+      <h2>What to do</h2>
       <p>${escapeHtml(repair)}</p>
     </div>
     <details>
       <summary>Technical details</summary>
       <pre>${escapeHtml(details)}</pre>
     </details>
-  </main>
-</body>
-</html>`;
+  `);
 }
 
 function payloadText(payload, key) {
@@ -485,7 +420,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: "StackOS",
-    backgroundColor: "#f7f7f8",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#121310" : "#f6f6f6",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

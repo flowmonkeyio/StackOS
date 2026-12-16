@@ -1,3 +1,4 @@
+import { onBeforeUnmount, ref } from 'vue'
 import { zIndex } from '@/design/tokens'
 
 export interface OverlayEntry {
@@ -21,6 +22,18 @@ export function modalRoot(): HTMLElement | null {
 export function onModalChange(listener: () => void) {
   modalListeners.add(listener)
   return () => modalListeners.delete(listener)
+}
+
+/** Floating notices yield as soon as a modal registers, before its frame mounts. */
+export function useModalOpen(onChange?: (open: boolean) => void) {
+  const open = ref(false)
+  function sync() {
+    open.value = stack.some(entry => entry.lockScroll)
+    onChange?.(open.value)
+  }
+  sync()
+  onBeforeUnmount(onModalChange(sync))
+  return open
 }
 
 /** Shared opening order, logical portal ownership and modal scroll locking. */

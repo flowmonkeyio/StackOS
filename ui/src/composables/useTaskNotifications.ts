@@ -15,6 +15,7 @@ export function useTaskNotifications(): void {
     toasts.add(kind, notice.title, [notice.body, nativeHint].filter(Boolean).join('\n'),
       notice.tone === 'success' ? 5_000 : 0, {
         key: `task:${notice.projectId}:${notice.taskId}`,
+        deferInModal: true,
         actionLabel: notice.actionLabel,
         onAction: async () => {
           const result = await desktop.openNotificationTask({
