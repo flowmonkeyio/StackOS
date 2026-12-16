@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { callOperation } from '@/lib/operations'
-import { ProjectSetupOutStatus } from '@/api'
-import type { SchemaProjectSetupOut, SchemaSetupWorkflowOut } from '@/api'
+import { ProjectSetupOutStatus, SetupWorkflowOutStatus } from '@/api'
+import type { SchemaProjectSetupOut } from '@/api'
 import type { DesktopAgentExecutionCapabilities, DesktopMcpHostStatus } from '@/lib/desktop'
 import Dialog from './ProjectSetupLaunchDialog.vue'
 import { setupFixture, updateFixture } from './setupFixtures'
@@ -270,7 +270,9 @@ it.each([ProjectSetupOutStatus.setup_needed, ProjectSetupOutStatus.updates_avail
 it.each([false, true])('loads full Home summary detail before launch with a saved host: %s', async hasHost => {
   const preferences = { model: 'custom/model', provider: 'configured', profile: 'project-profile' }
   const effective = { host_key: 'hermes', ...preferences }
-  const summary = setupFixture({ summary_only: true, launch_preferences: hasHost ? effective : preferences })
+  const workflow = { ...updateFixture('sample.workflow', 'Readable workflow'), status: SetupWorkflowOutStatus.activation_pending }
+  const summary = setupFixture({ summary_only: true, launch_preferences: hasHost ? effective : preferences,
+    workflows: [{ ...workflow, available_sources: [], successful: null, latest_result: null }] })
   let finish!: (value: SchemaProjectSetupOut) => void
   const heldDetail = new Promise<SchemaProjectSetupOut>(resolve => { finish = resolve })
   vi.mocked(callOperation).mockImplementation(async name => {
@@ -287,13 +289,7 @@ it.each([false, true])('loads full Home summary detail before launch with a save
   expect(vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'projectSetup.get')).toEqual([
     ['projectSetup.get', { project_id: 1, ...(!hasHost ? { resolve_launch_preferences: true } : {}) }],
   ])
-  finish(setupFixture({ launch_preferences: effective, workflows: [{
-    workflow_key: 'sample.workflow', status: 'update_available', revision: 1,
-    receipt_id: 1, diagnostic: null, latest_result: null, latest_status: 'success', partial_changes: false,
-    attempt_ref: null, result_ref: null, requested_scope: 'ready_to_use', activation_status: 'pending', missing_activation_claims: ['current_sources'],
-    successful: { verification: { sources: [{ key: 'sample.workflow', version: '1.0' }] } },
-    available_sources: [{ kind: 'template', key: 'sample.workflow', version: '2.0', origin: 'repo', ref: 'fixture/workflow', digest: 'a'.repeat(64), content: { name: 'Readable workflow' } }],
-  } as SchemaSetupWorkflowOut] }))
+  finish(setupFixture({ launch_preferences: effective, workflows: [workflow] }))
   await flushPromises()
   expect(wrapper.text()).toContain('Readable workflow')
   expect(wrapper.text()).toContain('Applied: sample.workflow: 1.0')

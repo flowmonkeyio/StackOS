@@ -39,13 +39,10 @@ const selection = computed(() => updating ? review.value : null)
 const scopeError = computed(() => {
   if (props.stale) return 'Setup could not be refreshed. Close this window and check again.'
   if (!details.value || !review.value || loading.value || props.pending) return null
-  if (!canStartSetup(props.state) || !canStartSetup(details.value)
-    || initial.binding_id !== props.state.binding_id || initial.binding_id !== details.value.binding_id
-    || (!updating && initial.status !== details.value.status)) return 'Project setup changed. Close this window and check the current results.'
-  // A first full read can populate an empty Home summary. Subsequent summary
-  // polls retain every receipt revision, even when source bodies are omitted.
-  const emptySummary = props.state === initial && initial.summary_only && !initial.workflows?.length
-  if (!review.value.valid || (!emptySummary && !matchesReview(props.state, review.value))) {
+  if (!canStartSetup(props.state) || !canStartSetup(details.value)) return 'Project setup changed. Close this window and check the current results.'
+  // Choices came from the opening snapshot. Even an empty project retains
+  // its defaults and latest attempt, which a later poll cannot supersede here.
+  if (!matchesReview(initial, review.value) || (props.state !== initial && !matchesReview(props.state, review.value))) {
     return updating ? 'Available updates changed. Close this window and review the current results.'
       : 'Project setup changed. Close this window and review the current results.'
   }

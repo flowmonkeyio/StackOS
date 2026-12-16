@@ -69,6 +69,55 @@ function serveSummary() {
 }
 
 describe('setup confirmation from Home and project setup', () => {
+  it.each(['defaults', 'new workflow', 'busy', 'recoverable cancellation', 'attempt revision'])(
+    'checks the initial empty Home summary before starting setup after a change to %s', async change => {
+      const previous = change === 'attempt revision'
+        ? attemptFixture({ entry_kind: SetupAttemptEntry_kind.existing_agent, status: SetupAttemptStatus.success }) : null
+      state = setupFixture({ current_attempt: previous, launch_preferences: { host_key: 'codex', model: 'second-model' } })
+      serveSummary()
+      const router = await home()
+      const next = { ...state }
+      if (change === 'defaults') {
+        next.delivery_defaults_digest = 'b'.repeat(64)
+        next.launch_preferences = { host_key: 'codex', model: 'catalog-model' }
+      }
+      if (change === 'new workflow') next.workflows = [{ ...updateFixture('new', 'New'), status: SetupWorkflowOutStatus.activation_pending }]
+      if (change === 'busy') next.work = workFixture()
+      if (change === 'recoverable cancellation') {
+        next.current_attempt = attemptFixture({ status: SetupAttemptStatus.cancelled, revision: 3 })
+        next.work = workFixture({ run_status: SetupWorkOutRun_status.aborted, delivery_status: 'stopped' as NonNullable<typeof state.work>['delivery_status'],
+          busy: false, can_continue: true, can_cancel: false })
+      }
+      if (previous) next.current_attempt = { ...previous, revision: previous.revision + 1, status: SetupAttemptStatus.cancelled }
+      state = next
+      await button('Set up project').trigger('click'); await flushPromises()
+      await button('Start setup').trigger('click'); await flushPromises()
+      expect(writes()).toEqual([])
+      expect(button('Start setup').attributes('disabled')).toBeDefined()
+      expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toContain('changed')
+      // A background read agreeing with the preview cannot restore a superseded choice.
+      document.dispatchEvent(new Event('visibilitychange')); await flushPromises()
+      expect(button('Start setup').attributes('disabled')).toBeDefined()
+      await button('Review results').trigger('click'); await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/projects/1/setup')
+      if (change === 'recoverable cancellation') expect(button('Resume setup').attributes('disabled')).toBeUndefined()
+      expect(writes()).toEqual([])
+    })
+
+  it('starts once from matching empty Home and preview workflows with saved choices', async () => {
+    state = setupFixture({ launch_preferences: { host_key: 'codex', model: 'second-model' } })
+    serveSummary()
+    await home()
+    await button('Set up project').trigger('click'); await flushPromises()
+    const start = button('Start setup')
+    await Promise.all([start.trigger('click'), start.trigger('click')]); await flushPromises()
+    expect(writes()).toEqual([['projectSetup.start', {
+      project_id: 1, entry_kind: 'managed_ui', mode: 'setup', requested_scope: 'ready_to_use',
+      preferences: { host_key: 'codex', model: 'second-model', model_reasoning_effort: null, provider: null, profile: null },
+    }]])
+    expect(wrapper!.text()).toContain('Setup is queued')
+  })
+
   it.each([
     ['Home', 'preview', 'updates'], ['Home', 'confirmation', 'binding'], ['Home', 'confirmation', 'busy'],
     ['Setup', 'preview', 'binding'], ['Setup', 'preview', 'folder'], ['Setup', 'preview', 'updates'],
@@ -225,6 +274,7 @@ describe('Home project setup', () => {
   })
 
   it('offers detected supported choices and a recommendation, launches once and returns to the retained attempt', async () => {
+    serveSummary()
     const router = await home()
     await button('Set up project').trigger('click'); await flushPromises()
     expect(wrapper!.text()).toContain('catalog-model (Recommended)')
