@@ -1,8 +1,11 @@
 import { expect, test } from '../helpers'
-import { existsSync } from 'node:fs'
-import { checkOverrides, ownedUrl, withDaemon } from '../daemon'
+import { existsSync, lstatSync, mkdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
+import { checkOverrides, launchDaemon, ownedUrl, privateHome, withDaemon } from '../daemon'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import type { Readable } from 'node:stream'
 
 test('empty Projects catalog links to setup help and does not mutate the portfolio', async ({ page, daemon }) => {
   await page.goto('/projects')
@@ -53,4 +56,68 @@ test('a failing fixture retires its private home and rejects every subsequent he
   })).rejects.toThrow('Intentional fixture failure')
   expect(existsSync(home)).toBe(false)
   await expect(stale()).rejects.toThrow('Private daemon stopped')
+})
+
+async function waitForDatabase(child: ReturnType<typeof launchDaemon>['child'], home: string) {
+  for await (const line of createInterface({ input: child.stdio[3] as Readable })) {
+    const { pid, database } = JSON.parse(line)
+    expect(pid).toBe(child.pid)
+    expect(database).toBe(join(home, 'data/stackos.db'))
+    expect(existsSync(database)).toBe(true)
+    return
+  }
+  throw new Error('Daemon exited before readiness')
+}
+
+for (const phase of ['during startup', 'after readiness']) {
+  test('the daemon retires its own home when its worker exits ' + phase, async () => {
+    const { home, child, retire } = launchDaemon()
+    const ready = child.stdio[3] as Readable
+    const exited = once(child, 'close')
+    child.stderr!.resume()
+    try {
+      if (phase === 'after readiness') await waitForDatabase(child, home)
+      // Reproduce worker loss without killing a Playwright process or relying on a timer.
+      // Closing the readiness reader first also exercises the early broken pipe.
+      ready.destroy()
+      child.stdin!.end()
+      const [code, signal] = await exited
+      expect(existsSync(home), 'worker cleanup has not run').toBe(false)
+      expect({ code, signal }).toEqual({ code: 0, signal: null })
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      await exited
+      retire()
+    }
+  })
+}
+
+test('neither daemon nor worker removes a replacement directory at the old path', async () => {
+  const { home, child, retire } = launchDaemon()
+  const exited = once(child, 'close')
+  const holder = privateHome()
+  const moved = join(holder, 'original')
+  let refused = false
+  child.stderr!.on('data', chunk => { if (String(chunk).includes('Refusing to remove a replacement')) refused = true })
+  let replacement: bigint | undefined
+  try {
+    await waitForDatabase(child, home)
+    renameSync(home, moved)
+    mkdirSync(home, { mode: 0o700 })
+    replacement = lstatSync(home, { bigint: true }).ino
+    child.stdin!.end()
+    const [code, signal] = await exited
+    expect({ code, signal, refused }).toEqual({ code: 1, signal: null, refused: true })
+    expect(lstatSync(home, { bigint: true }).ino).toBe(replacement)
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await exited
+    try {
+      if (replacement === undefined) retire()
+      else expect(retire).toThrow('replacement fixture directory')
+    } finally {
+      if (replacement !== undefined && lstatSync(home, { bigint: true, throwIfNoEntry: false })?.ino === replacement) rmdirSync(home)
+      rmSync(holder, { recursive: true })
+    }
+  }
 })

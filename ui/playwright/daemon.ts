@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Readable } from 'node:stream'
@@ -62,13 +62,40 @@ export function ownedUrl(origin: string, path: string) {
   return url
 }
 
-export async function withDaemon(use: (daemon: Daemon) => Promise<void>) {
+export function launchDaemon() {
   checkOverrides(process.env)
   const home = privateHome()
+  // Keep the original directory open across spawn and exit. Its pathname can
+  // be reused after the daemon cleans up, even before this worker resumes.
+  const directory = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  const retire = () => {
+    try {
+      const current = lstatSync(home, { bigint: true, throwIfNoEntry: false })
+      if (!current) return
+      const owned = fstatSync(directory, { bigint: true })
+      if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
+        throw new Error('Refusing to remove a replacement fixture directory')
+      }
+      // Spawn failure or a forced child exit can bypass the daemon's finally.
+      rmSync(home, { recursive: true })
+    } finally {
+      closeSync(directory)
+    }
+  }
   try {
     const child = spawn(python, ['-I', join(root, 'ui/playwright/daemon.py')], {
-      cwd: home, env: isolatedEnv(home), stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
+      cwd: home, env: isolatedEnv(home), stdio: ['pipe', 'ignore', 'pipe', 'pipe', directory],
     })
+    return { home, child, retire }
+  } catch (error) {
+    retire()
+    throw error
+  }
+}
+
+export async function withDaemon(use: (daemon: Daemon) => Promise<void>) {
+  const { home, child, retire } = launchDaemon()
+  try {
     const messages = createInterface({ input: child.stdio[3] as Readable })
     // Never copy raw server logs, response bodies or credentials to reports.
     let failure = ''
@@ -143,7 +170,7 @@ export async function withDaemon(use: (daemon: Daemon) => Promise<void>) {
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, 'Fixture and daemon shutdown both failed')
   } finally {
-    rmSync(home, { recursive: true, force: true })
+    retire()
   }
 }
 

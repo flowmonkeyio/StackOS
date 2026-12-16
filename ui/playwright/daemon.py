@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import socket
+import stat
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
-import uvicorn
+# The runner keeps this directory descriptor open for the entire child lifetime.
+HOME_FD = 4
 
 
 def offline(event: str, _args: tuple) -> None:
@@ -24,9 +27,38 @@ def offline(event: str, _args: tuple) -> None:
 
 
 def main() -> None:
-    home = Path.home().resolve()
-    if home != Path.cwd() or not home.name.startswith("stackos-pw-") or any(home.iterdir()):
+    home = Path.home()
+    owner = os.fstat(HOME_FD)
+    if (
+        home.parent != Path("/tmp").resolve()
+        or not home.name.startswith("stackos-pw-")
+        or home != Path.cwd()
+        or not os.path.samestat(owner, home.lstat())
+        or not os.path.samestat(owner, os.stat("."))
+        or owner.st_uid != os.getuid()
+        or stat.S_IMODE(owner.st_mode) != 0o700
+        or os.listdir(HOME_FD)
+    ):
         raise RuntimeError("Expected an empty fixture home")
+    try:
+        serve(home)
+    finally:
+        # Worker death loses its finally. Remove entries relative to the pinned
+        # directory without following links or trusting a reused pathname.
+        if not os.path.samestat(owner, home.lstat()):
+            raise RuntimeError("Refusing to remove a replacement fixture directory")
+        for name in os.listdir(HOME_FD):
+            if stat.S_ISDIR(os.stat(name, dir_fd=HOME_FD, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, dir_fd=HOME_FD)
+            else:
+                os.unlink(name, dir_fd=HOME_FD)
+        if os.path.samestat(owner, home.lstat()):
+            home.rmdir()
+
+
+def serve(home: Path) -> None:
+    import uvicorn
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     sys.addaudithook(offline)
     with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -73,7 +105,13 @@ def main() -> None:
                     "database": str(database),
                     "ui": hashlib.sha256(app.state.ui_token.encode()).hexdigest(),
                 }
-                os.write(3, json.dumps(identity).encode() + b"\n")
+                try:
+                    os.write(3, json.dumps(identity).encode() + b"\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    # The worker vanished before readiness. Let uvicorn shut down
+                    # the application and listener before retiring private state.
+                    self.should_exit = True
+                    return
                 asyncio.get_running_loop().add_reader(0, self.stop_on_eof)
 
             def stop_on_eof(self):
