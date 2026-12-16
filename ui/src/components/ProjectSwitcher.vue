@@ -1,14 +1,9 @@
 <script setup lang="ts">
-// ProjectSwitcher emits navigation/management intents; shared owners persist them.
-
-import { computed, ref, onBeforeUnmount, onMounted, useId } from 'vue'
-
-import UiIcon from '@/components/ui/UiIcon.vue'
-import UiDropdownMenu, { type DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
-import UiReorderList from '@/components/ui/UiReorderList.vue'
-import UiReorderHandle from '@/components/ui/UiReorderHandle.vue'
-import type { ReorderHandleBindings, ReorderMove } from '@/components/ui/verticalReorder'
+import { computed, nextTick, ref, onBeforeUnmount, onMounted, useId } from 'vue'
+import { UiIcon, UiInput, UiLoadingState, UiSegmentedControl } from '@/components/ui'
+import type { ReorderMove } from '@/components/ui/verticalReorder'
 import type { Project } from '@/stores/projects'
+import ProjectOrder from './ProjectOrder.vue'
 
 const props = defineProps<{
   items: Project[]
@@ -22,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [projectId: number]
   opened: []
+  manage: []
   rename: [projectId: number]
   delete: [projectId: number]
   move: [move: ReorderMove]
@@ -33,120 +29,111 @@ const rootEl = ref<HTMLDivElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 defineExpose({ focusTrigger: () => trigger.value?.focus({ preventScroll: true }) })
 const menuPanel = ref<HTMLElement>()
+
 const menuStyle = ref<Record<string, string>>({})
-const liveItems = computed(() => props.items.filter((p) => p.is_active))
-const archivedItems = computed(() => props.items.filter((p) => !p.is_active))
+const group = ref('active')
+const search = ref('')
+const query = computed(() => search.value.trim().toLocaleLowerCase())
+const choices = computed(() => props.items.filter(p =>
+  p.is_active === (group.value === 'active')
+  && [p.name, p.slug, p.domain].some(value => value?.toLocaleLowerCase().includes(query.value))))
 const disabled = computed(() => props.loading || props.managementPending)
 
-function positionMenu(): void {
+function positionMenu() {
   if (!open.value || !rootEl.value) return
   const bounds = rootEl.value.getBoundingClientRect()
-  const left = Math.max(12, Math.min(bounds.left, window.innerWidth - 372))
+  const left = Math.max(12, bounds.left)
+  const available = (document.documentElement.clientHeight || window.innerHeight) - bounds.bottom - 20
+  const above = available < 235 && bounds.top > available
   menuStyle.value = {
-    left: `${left - bounds.left}px`,
-    maxWidth: `${Math.max(0, window.innerWidth - left - 12)}px`,
-    maxHeight: `${Math.max(0, Math.min(288, window.innerHeight - bounds.bottom - 18))}px`,
+    left: (left - bounds.left) + 'px',
+    maxWidth: Math.max(0, (document.documentElement.clientWidth || window.innerWidth) - left - 12) + 'px',
+    maxHeight: Math.max(0, Math.min(525, above ? bounds.top - 20 : available)) + 'px',
+    [above ? 'bottom' : 'top']: 'calc(100% + 8px)',
   }
 }
-
-function toggle(): void {
-  open.value = !open.value
-  if (open.value) {
-    positionMenu()
-    emit('opened')
-  }
-}
-function close(): void {
+function close() {
   open.value = false
+  trigger.value?.focus({ preventScroll: true })
 }
-
-function actions(project: Project, handle?: ReorderHandleBindings): DropdownItem[] {
-  const moves = handle ? ['top', 'up', 'down'].map((key) => handle.items.find((item) => item.key === key)!) : []
-  return [
-    { key: 'rename', label: 'Rename project…', icon: 'edit', disabled: disabled.value, onSelect: () => emit('rename', project.id) },
-    ...(moves.length ? [{ key: 'move-divider', as: 'separator' as const }, ...moves] : []),
-    { key: 'delete-divider', as: 'separator' },
-    { key: 'delete', label: 'Delete project…', icon: 'trash', tone: 'danger', disabled: disabled.value, onSelect: () => emit('delete', project.id) },
-  ]
+async function toggle() {
+  if (open.value) return close()
+  group.value = props.selectedProject?.is_active === false ? 'archived' : 'active'
+  search.value = ''
+  open.value = true
+  positionMenu()
+  emit('opened')
+  await nextTick()
+  menuPanel.value?.querySelector('input')?.focus({ preventScroll: true })
 }
-
-function projectInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? '')
-    .join('')
+function outside(event: Event) {
+  if (open.value && !props.managementOpen && !rootEl.value?.contains(event.target as Node)) open.value = false
 }
-
-function pick(id: number): void {
-  close()
-  emit('select', id)
+function keydown(event: KeyboardEvent) {
+  if (!open.value || !menuPanel.value || props.managementOpen || event.defaultPrevented
+    || event.altKey || menuPanel.value.querySelector('[role=menu]')) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    close()
+    return
+  }
+  const rows = [...menuPanel.value.querySelectorAll<HTMLButtonElement>('[data-project-select]')]
+  if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+    event.preventDefault()
+    rows[0]?.click()
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const index = rows.indexOf(event.target as HTMLButtonElement) + (event.key === 'ArrowDown' ? 1 : -1)
+    if (index < 0) menuPanel.value.querySelector('input')?.focus({ preventScroll: true })
+    else rows[Math.min(index, rows.length - 1)]?.focus()
+  }
 }
-
-function onClickOutside(e: MouseEvent): void {
-  if (!rootEl.value || props.managementOpen) return
-  if (!rootEl.value.contains(e.target as Node)) close()
-}
-
-function onKeydown(e: KeyboardEvent): void {
-  // Nested menus and active gestures own their first Escape.
-  if (e.key === 'Escape' && !e.defaultPrevented && !menuPanel.value?.querySelector('[role="menu"]')) close()
-}
-
 onMounted(() => {
-  document.addEventListener('mousedown', onClickOutside)
+  document.addEventListener('pointerdown', outside)
+  document.addEventListener('focusin', outside)
   window.addEventListener('resize', positionMenu)
+  window.addEventListener('scroll', positionMenu)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onClickOutside)
+  document.removeEventListener('pointerdown', outside)
+  document.removeEventListener('focusin', outside)
   window.removeEventListener('resize', positionMenu)
+  window.removeEventListener('scroll', positionMenu)
 })
 </script>
 
 <template>
   <div
     ref="rootEl"
-    class="relative min-w-0"
-    @keydown="onKeydown"
+    class="project-switcher relative min-w-0"
+    @keydown="keydown"
   >
     <button
       ref="trigger"
       type="button"
-      class="focus-ring-sb flex w-full min-w-0 items-center gap-2.5 rounded-md border border-sb-border bg-sb-hover px-2.5 py-2 text-left text-sm transition-colors duration-fast hover:bg-sb-active"
+      class="project-choose focus-ring"
       :aria-expanded="open"
       :aria-controls="open ? menuId : undefined"
       @click="toggle"
+      @keydown.down.prevent="!open && toggle()"
     >
-      <span
-        class="brand-gradient flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-2xs font-bold text-white"
-        aria-hidden="true"
-      >
-        {{ selectedProject ? projectInitials(selectedProject.name) : '—' }}
-      </span>
+      <span class="project-emblem"><UiIcon
+        name="folder"
+        class="size-[22px]"
+      /></span>
       <span class="min-w-0 flex-1">
+        <small class="truncate">Project</small>
         <span
-          v-if="selectedProject"
-          class="block truncate font-medium leading-tight text-sb-strong"
+          class="truncate"
+          :title="selectedProject?.name"
         >
-          {{ selectedProject.name }}
+          {{ selectedProject?.name ?? (loading ? 'Loading…' : error ? 'Unavailable' : 'No project selected') }}
         </span>
-        <span
-          v-else
-          class="block truncate font-medium leading-tight text-sb-muted"
-        >No project selected</span>
-        <span
-          v-if="selectedProject"
-          class="block truncate text-2xs leading-tight text-sb-muted"
-        >
-          {{ selectedProject.slug }}
-        </span>
+        <span class="sr-only">{{ selectedProject?.slug }} Switch project</span>
       </span>
-      <span class="sr-only">Switch project</span>
       <UiIcon
-        name="chevron-up-down"
-        class="h-4 w-4 shrink-0 text-sb-muted"
-        aria-hidden="true"
+        name="chevron-down"
+        class="size-4 shrink-0"
       />
     </button>
     <div
@@ -155,159 +142,131 @@ onBeforeUnmount(() => {
       ref="menuPanel"
       role="region"
       aria-label="Projects"
-      class="absolute left-0 z-dropdown mt-1.5 flex w-[360px] flex-col rounded-lg border border-sb-border bg-sb-elevated p-1 shadow-lg"
+      class="switch-menu absolute z-dropdown"
       :style="menuStyle"
     >
-      <div
-        v-if="loading"
-        class="px-2 py-1 text-xs text-sb-muted"
-        role="status"
+      <UiInput
+        v-model="search"
+        type="search"
+        aria-label="Find a project"
+        placeholder="Find a project"
       >
-        Loading projects…
+        <template #prefix>
+          <UiIcon
+            name="search"
+            class="size-4"
+          />
+        </template>
+      </UiInput>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <UiSegmentedControl
+          :model-value="group"
+          label="Project state"
+          :options="[{ key: 'active', label: 'Active' }, { key: 'archived', label: 'Archived' }]"
+          @update:model-value="group = String($event)"
+        />
+        <button
+          type="button"
+          class="focus-ring min-h-8 rounded-sm text-[13px] font-medium text-fg-link"
+          @click="close(); emit('manage')"
+        >
+          Manage projects
+        </button>
       </div>
-      <div
-        v-if="managementPending"
-        class="px-2 py-1 text-xs text-sb-muted"
-        role="status"
-      >
-        Updating projects…
-      </div>
+      <UiLoadingState
+        v-if="disabled"
+        size="sm"
+        :inline="!!choices.length"
+        :label="managementPending ? 'Updating projects…' : items.length ? 'Refreshing projects…' : 'Loading projects…'"
+      />
       <div
         v-if="error"
-        class="px-2 py-1 text-xs text-danger-fg"
+        class="text-xs text-danger-fg"
         role="alert"
       >
         {{ error }}
         <button
           type="button"
-          class="focus-ring-sb underline"
+          class="focus-ring min-h-7 underline"
           :disabled="disabled"
           @click="emit('opened')"
         >
           Try again
         </button>
       </div>
-      <UiReorderList
-        :items="liveItems"
-        :item-key="(p: Project) => String(p.id)"
-        :item-label="(p: Project) => p.name"
-        :item-version="(p: Project) => String(p.is_active)"
-        scope-key="project-catalog"
+      <ProjectOrder
+        v-if="choices.length"
+        :items="choices"
+        picker
+        :ordered="group === 'active' && !query && Boolean(orderReady || disabled)"
         :disabled="disabled || !orderReady"
-        class="min-h-0 overflow-x-hidden overflow-y-auto"
-        style="--reorder-gap: 0px"
+        :portal-target="menuPanel"
         @move="emit('move', $event)"
+        @rename="emit('rename', $event)"
+        @delete="emit('delete', $event)"
       >
-        <template #default="{ item: p, handle }">
-          <div
-            class="flex min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-sb-hover"
-            :class="p.id === selectedProject?.id ? 'bg-sb-active' : ''"
-          >
-            <UiReorderHandle
-              v-bind="handle"
-              :portal-target="menuPanel"
-              class="text-sb-muted"
-            />
-            <button
-              type="button"
-              class="focus-ring-sb flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-sm py-1.5 text-left text-sm"
-              :aria-current="p.id === selectedProject?.id ? 'true' : undefined"
-              :data-project-select="p.id"
-              @click="pick(p.id)"
-            >
-              <span class="min-w-0 flex-1">
-                <span
-                  class="block truncate font-medium text-sb-strong"
-                  :title="p.name"
-                >{{ p.name }}</span>
-                <span class="block truncate text-2xs text-sb-muted">{{ p.slug }} · {{ p.domain }}</span>
-              </span>
-              <UiIcon
-                v-if="p.id === selectedProject?.id"
-                name="check"
-                class="h-3.5 w-3.5 shrink-0 text-sb-accent"
-                aria-hidden="true"
-              />
-            </button>
-            <UiDropdownMenu
-              :items="actions(p, handle)"
-              :portal-target="menuPanel"
-              placement="bottom-end"
-              :aria-label="`Actions for ${p.name}`"
-            >
-              <template #trigger="{ toggle: toggleActions, open: actionsOpen }">
-                <button
-                  type="button"
-                  data-dropdown-trigger
-                  class="focus-ring-sb flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-sb-muted hover:bg-sb-active"
-                  :aria-label="`Actions for ${p.name}`"
-                  :aria-expanded="actionsOpen"
-                  aria-haspopup="menu"
-                  :disabled="disabled"
-                  @click="toggleActions"
-                >
-                  <UiIcon
-                    name="dots-vertical"
-                    class="h-4 w-4"
-                    aria-hidden="true"
-                  />
-                </button>
-              </template>
-            </UiDropdownMenu>
-          </div>
-        </template>
-      </UiReorderList>
-      <div
-        v-if="archivedItems.length"
-        class="min-h-0 overflow-x-hidden overflow-y-auto"
-      >
-        <div
-          v-for="p in archivedItems"
-          :key="p.id"
-          class="flex min-w-0 items-center gap-2 px-2"
-        >
+        <template #default="{ project: p }">
           <button
             type="button"
-            class="focus-ring-sb min-w-0 flex-1 overflow-hidden rounded-sm py-1.5 text-left text-sm"
-            :data-project-select="p.id"
+            class="project-option focus-ring-inset min-w-0 overflow-hidden"
             :aria-current="p.id === selectedProject?.id ? 'true' : undefined"
-            @click="pick(p.id)"
+            :data-project-select="p.id"
+            @click="close(); emit('select', p.id)"
           >
-            <span class="block truncate font-medium text-sb-strong">{{ p.name }}</span>
-            <span class="block truncate text-2xs text-sb-muted">{{ p.slug }} · {{ p.domain }} · {{ p.cleanup_json ? 'Cleanup incomplete' : 'archived' }}</span>
+            <span class="min-w-0 flex-1">
+              <span
+                class="block truncate"
+                :title="p.name"
+              >{{ p.name }}</span>
+              <span
+                class="block truncate text-xs text-fg-muted"
+                :title="p.slug"
+              >{{ p.slug }}{{ p.domain ? ' · ' + p.domain : '' }}</span>
+              <span
+                v-if="p.cleanup_json"
+                class="block truncate text-xs text-warning-fg"
+              >Cleanup incomplete</span>
+            </span>
+            <UiIcon
+              v-if="p.id === selectedProject?.id"
+              name="check"
+              class="size-[18px] shrink-0"
+            />
           </button>
-          <UiDropdownMenu
-            :items="actions(p)"
-            :portal-target="menuPanel"
-            placement="bottom-end"
-            :aria-label="`Actions for ${p.name}`"
-          >
-            <template #trigger="{ toggle: toggleActions, open: actionsOpen }">
-              <button
-                type="button"
-                data-dropdown-trigger
-                class="focus-ring-sb flex h-7 w-7 shrink-0 items-center justify-center rounded-sm text-sb-muted"
-                :aria-label="`Actions for ${p.name}`"
-                :aria-expanded="actionsOpen"
-                aria-haspopup="menu"
-                :disabled="disabled"
-                @click="toggleActions"
-              >
-                <UiIcon
-                  name="dots-vertical"
-                  class="h-4 w-4"
-                />
-              </button>
-            </template>
-          </UiDropdownMenu>
-        </div>
-      </div>
-      <div
-        v-if="items.length === 0 && !loading"
-        class="px-2 py-1.5 text-sm text-sb-muted"
+        </template>
+      </ProjectOrder>
+      <p
+        v-else-if="!disabled && !error"
+        class="py-3 text-sm text-fg-muted"
       >
-        No projects yet.
-      </div>
+        {{ !items.length ? 'No projects yet.' : search ? 'No matches. Try another name or group.' : 'No ' + group + ' projects.' }}
+      </p>
     </div>
   </div>
 </template>
+
+<style scoped>
+.project-choose { width: 100%; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 9px 15px 9px 10px; min-height: 58px; text-align: left; background: var(--panel); border-radius: 21px; }
+.project-emblem { display: grid; place-items: center; width: 40px; height: 40px; flex: none; background: var(--soft); border-radius: 50%; }
+.project-choose .truncate { display: block; font-size: 15px; line-height: 1.3; letter-spacing: -.015em; font-weight: 575; }
+.project-choose small.truncate { font-size: 12px; color: var(--muted); font-weight: 445; margin-bottom: 2px; }
+.project-choose:hover, .project-choose[aria-expanded=true] { box-shadow: var(--shadow-xs); }
+.switch-menu { display: flex; flex-direction: column; gap: 12px; width: 380px; min-width: 0; padding: 14px; background: var(--panel); box-shadow: var(--chooser-shadow); border-radius: 19px; }
+.project-option { padding: 9px 6px; text-align: left; display: flex; align-items: center; gap: 6px; border-radius: 12px; font-weight: 520; }
+.project-option:hover { background: var(--hover); }
+@media (max-height: 520px) { .switch-menu { overflow: auto; } .switch-menu > * { flex: none; } }
+@media (max-width: 940px) {
+  .project-switcher { flex: 1 1 auto; max-width: 60%; }
+  .project-choose { min-height: 46px; padding: 4px 12px 4px 5px; border-radius: 24px; }
+  .project-emblem { width: 36px; height: 36px; }
+}
+@media (max-width: 550px) {
+  .project-choose { gap: 7px; padding-right: 7px; }
+  .project-choose .truncate { font-size: 13.5px; line-height: 1.25; }
+  .project-choose small.truncate { font-size: 11px; margin-bottom: 0; }
+}
+@media (max-width: 360px) {
+  .project-emblem { display: none; }
+  .switch-menu { padding: 10px; gap: 7px; }
+}
+</style>

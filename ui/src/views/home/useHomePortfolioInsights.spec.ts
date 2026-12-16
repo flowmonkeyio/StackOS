@@ -48,6 +48,23 @@ describe('useHomePortfolioInsights', () => {
     expect(portfolio.items.value.map((item) => item.id)).toEqual([7, 8])
   })
 
+  it('publishes the entire active and archived directory together and rejects a drifting page', async () => {
+    const portfolio = useHomePortfolioInsights(true)
+    const archived = portfolioFixture({ id: 4, is_active: false })
+    const first = { items: [project], next_cursor: 7, total_estimate: 2 }
+    vi.mocked(callOperation).mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ items: [archived], next_cursor: null, total_estimate: 2 })
+    await portfolio.load()
+    expect(callOperation).toHaveBeenLastCalledWith('project.portfolio',
+      expect.objectContaining({ after_id: 7, is_active: null, limit: 50 }))
+    expect(portfolio.items.value.map(row => row.id)).toEqual([7, 4])
+    vi.mocked(callOperation).mockResolvedValueOnce(first).mockResolvedValueOnce(first)
+    await portfolio.load()
+    expect(portfolio.error.value).toContain('project list changed')
+    expect(portfolio.items.value.map(row => row.id)).toEqual([7, 4])
+    expect(callOperation).toHaveBeenCalledTimes(4)
+  })
+
   it('ignores an older request after the filter changes', async () => {
     const projects = useProjectsStore()
     const cached = { ...portfolioFixture({ id: 7, name: 'Current cached name' }), order_index: 7, locale: 'en-US', niche: null, schedule_json: null }

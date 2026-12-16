@@ -100,6 +100,13 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   }
   const projectRequests = createProjectRequestGate(clearCatalog)
 
+  /** A collapsed rail changes scope without starting another inventory read. */
+  function retainPluginProject(projectId: number | null): void {
+    if (projectId !== null && projectRequests.captureScope(projectId)()) return
+    projectRequests.invalidate()
+    clearCatalog()
+  }
+
   function invalidateDeniedCatalog(err: unknown): void {
     if (!(err instanceof ApiError) || ![401, 403, 404].includes(err.status)) return
     // Retire all reads before clearing rows, including sibling inventory reads.
@@ -542,6 +549,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     enabledPlugins,
     refreshPlugins,
     capturePluginScope: projectRequests.captureScope,
+    retainPluginProject,
     refresh,
     refreshAuth,
     refreshAccounts,

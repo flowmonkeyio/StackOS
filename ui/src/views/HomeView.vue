@@ -75,6 +75,13 @@ function confirmRepair(): void {
       description="Your local runtime and projects"
     >
       <template #actions>
+        <RouterLink
+          to="/?view=projects"
+          aria-current-value="false"
+          class="focus-ring inline-flex min-h-9 items-center rounded-full bg-bg-surface px-4 text-sm font-medium hover:bg-bg-surface-alt"
+        >
+          Projects
+        </RouterLink>
         <DeliveryCapacityControl ref="capacityControl" />
         <UiButton
           variant="secondary"
@@ -99,6 +106,7 @@ function confirmRepair(): void {
       </template>
     </UiPageHeader>
     <HomeSystemStatusCard
+      id="local-service"
       :health="health"
       :is-shell="isShell"
       :status-tone="statusTone"

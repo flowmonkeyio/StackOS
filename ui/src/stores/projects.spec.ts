@@ -196,7 +196,7 @@ describe('projects store', () => {
       }
       const ordered = moved ? [{ ...rows[74], order_index: 0 }, ...rows.slice(0, 74)] : rows
       const offset = url.includes('after=') ? 50 : 0
-      return json({ items: ordered.slice(offset, offset + 50), next_cursor: offset ? null : 50, total_estimate: 75 })
+      return json({ items: ordered.slice(offset, offset + 50), next_cursor: offset ? null : ordered[49].id, total_estimate: 75 })
     })
     const store = useProjectsStore()
     await store.refresh()
@@ -205,6 +205,7 @@ describe('projects store', () => {
     await store.loadAll()
     expect(store.items).toHaveLength(75)
     expect(await store.moveProject({ itemKey: '75', anchorKey: '1', placement: 'before' })).toBe(true)
+    expect(requests.at(-1)?.url).toContain('after=49')
     expect(requests.find((request) => request.url.includes('/operations/'))).toEqual({
       url: '/api/v1/operations/project.move/call',
       body: { arguments: { response_mode: 'raw', project_id: 75, anchor_id: 1, placement: 'before', scope: 'catalog' } },
@@ -289,6 +290,19 @@ describe('projects store', () => {
     expect(await first).toBe(true)
     expect(store.activeProjectId).toBe(2)
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires every unique server row before declaring an incremental catalog complete', async () => {
+    const store = useProjectsStore()
+    const first = PAGE.items[0]
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(json({ items: [first], next_cursor: first.id, total_estimate: 3 }))
+      .mockResolvedValueOnce(json({ items: [{ ...first, id: 2 }], next_cursor: null, total_estimate: 3 }))
+    await store.refresh()
+    await store.loadMore()
+    expect(store.catalogComplete).toBe(false)
+    expect(store.error).toContain('incomplete')
+    expect(store.items.map(row => row.id)).toEqual([first.id])
   })
 
   it('deduplicates complete reads queued behind a page read and never publishes a failed partial catalog', async () => {

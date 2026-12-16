@@ -11,6 +11,18 @@ export interface OverlayEntry {
 const stack: OverlayEntry[] = []
 let previousBodyOverflow = ''
 
+const modalListeners = new Set<() => void>()
+
+/** Read after the current render, when the first frame and its route owner exist. */
+export function modalRoot(): HTMLElement | null {
+  return stack.find(entry => entry.lockScroll)?.element() ?? null
+}
+
+export function onModalChange(listener: () => void) {
+  modalListeners.add(listener)
+  return () => modalListeners.delete(listener)
+}
+
 /** Shared opening order, logical portal ownership and modal scroll locking. */
 export function openOverlay(
   element: OverlayEntry['element'],
@@ -29,6 +41,7 @@ export function openOverlay(
     parent: [...stack].reverse().find(entry => opener && entry.element()?.contains(opener)) ?? null,
   }
   stack.push(entry)
+  if (lockScroll) modalListeners.forEach(listener => listener())
   return entry
 }
 
@@ -59,6 +72,7 @@ export function closeOverlay(entry: OverlayEntry | null): void {
     if (later.parent === entry) later.parent = entry.parent
   }
   stack.splice(index, 1)
+  if (entry.lockScroll) modalListeners.forEach(listener => listener())
   if (entry.lockScroll && !stack.some(item => item.lockScroll)) document.body.style.overflow = previousBodyOverflow
   if (wasTop && entry.returnFocus?.isConnected) entry.returnFocus.focus({ preventScroll: true })
 }

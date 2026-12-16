@@ -98,6 +98,8 @@
   --accent: #bd4416;
   --accent-bg: #fff0e9;
   --orange: #f26435;
+  --brand-disc: radial-gradient(ellipse at 15% 10%, #ff9468, #e95420 76%);
+  --chooser-shadow: 0 12px 40px #16171322, 0 2px 7px #1617130e;
   --teal: #25251f;
   --teal-bg: #f0f0ed;
   --green: #11754d;
@@ -151,6 +153,7 @@
   --accent: #ff9568;
   --accent-bg: #3e2a20;
   --orange: #ff794a;
+  --chooser-shadow: 0 12px 40px #0009, 0 2px 7px #0004;
   --teal: #f1f1e8;
   --teal-bg: #383933;
   --green: #75dfab;

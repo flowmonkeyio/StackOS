@@ -51,10 +51,10 @@ export function coreNavSections(projectId: number): StackOsNavSection[] {
       label: '',
       items: [
         { key: 'home', label: 'Home', to: base, icon: 'home' },
-        { key: 'tasks', label: 'Work', to: `${base}/tasks`, matchPrefix: true, icon: 'tasks' },
+        { key: 'tasks', label: 'Work', to: `${base}/tasks`, matchPrefix: true, icon: 'columns' },
         { key: 'schedules', label: 'Automations', to: `${base}/schedules`, icon: 'bolt' },
-        { key: 'library', label: 'Library', to: `${base}/library`, icon: 'folder' },
-        { key: 'finance', label: 'Finance', to: `${base}/finance`, matchPrefix: true, icon: 'database' },
+        { key: 'library', label: 'Library', to: `${base}/library`, icon: 'book' },
+        { key: 'finance', label: 'Finance', to: `${base}/finance`, matchPrefix: true, icon: 'bank' },
       ],
     },
     {
@@ -62,12 +62,12 @@ export function coreNavSections(projectId: number): StackOsNavSection[] {
       label: 'Setup',
       items: [
         { key: 'connections', label: 'Connections', to: `${base}/connections`, icon: 'link' },
-        { key: 'cost-budget', label: 'Spend', to: `${base}/cost-budget`, icon: 'database' },
+        { key: 'cost-budget', label: 'Spend', to: `${base}/cost-budget`, icon: 'wallet' },
         {
           key: 'agents',
           label: 'Agents',
           to: `${base}/agents`,
-          icon: 'user',
+          icon: 'users',
         },
         { key: 'plugins', label: 'Plugins', to: `${base}/plugins`, icon: 'puzzle' },
       ],

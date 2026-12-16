@@ -16,6 +16,8 @@ import { overlayTransition } from './overlayStack';
 import { useModalLayer } from './useModalLayer';
 
 export interface UiDialogProps {
+  /** Only for a dialog whose open and close already traverse Vue Router history. */
+  routeDialog?: boolean;
   modelValue: boolean;
   title?: string;
   description?: string;
@@ -101,6 +103,7 @@ defineExpose({ body: bodyRef, focusTitle });
           role="dialog"
           tabindex="-1"
           aria-modal="true"
+          :data-route-dialog="routeDialog ? '' : undefined"
           :aria-labelledby="titleId"
           :aria-describedby="describedBy ?? ($slots.header ? undefined : descriptionId)"
           :style="layout === 'detail' && detailHeight ? { '--ui-dialog-detail-height': detailHeight } : undefined"
