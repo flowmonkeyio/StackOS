@@ -3,7 +3,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { apiFetch } from '@/lib/client'
+import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { usageAfter, usageCheckpoint, type UsageProjection } from '@/lib/usageUpdates'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
@@ -23,16 +23,33 @@ export const useSchedulesStore = defineStore('schedules', () => {
   const nextCursor = ref<number | null>(null)
   const saving = ref(false)
   const currentProjectId = ref<number | null>(null)
-  const requests = createProjectRequestGate((projectId) => {
+  const schedulesAt = ref<number | null>(null)
+  const runsAt = ref<number | null>(null)
+  const loadMoreFailed = ref(false)
+
+  function clearSchedules() {
     items.value = []
+    schedulesAt.value = null
+    loading.value = false
+    error.value = null
+  }
+  function clearRuns() {
     runs.value = []
+    runsAt.value = null
     nextCursor.value = null
     runsError.value = null
     runsLoading.value = false
-    error.value = null
+    loadMoreFailed.value = false
+  }
+  // List and history share a project generation, with independent pending states.
+  const requests = createProjectRequestGate(projectId => {
+    clearSchedules()
+    clearRuns()
     currentProjectId.value = projectId
   })
-  const runRequests = createProjectRequestGate()
+  function denied(cause: unknown) {
+    return cause instanceof ApiError && [401, 403, 404].includes(cause.status)
+  }
 
   function applyUsage(updates?: UsageProjection): void {
     if (!updates) return
@@ -49,40 +66,55 @@ export const useSchedulesStore = defineStore('schedules', () => {
     }
   }
 
-  async function refreshRuns(projectId: number, more = false): Promise<void> {
-    if (currentProjectId.value !== projectId) {
-      // Establish the shared scope and discard any prior project's rows.
-      const scope = requests.begin(projectId, 'scope', { trackPending: false })
-      scope.finish()
-    }
-    const request = runRequests.begin(projectId, 'runs')
+  async function refreshRuns(projectId: number, more = false): Promise<boolean> {
+    const request = requests.begin(projectId, 'runs')
     const checkpoint = usageCheckpoint()
     const cursor = more ? nextCursor.value : null
     runsLoading.value = true
-    runsError.value = null
     try {
       const page = await callOperation<components['schemas']['Page_ScheduledRunOut_']>('schedule.runs', {
         project_id: projectId, limit: 50, ...(cursor == null ? {} : { after_id: cursor }),
       })
-      if (!request.isCurrent() || currentProjectId.value !== projectId) return
+      if (!request.isCurrent() || currentProjectId.value !== projectId) return false
       const rows = page.items ?? []
-      runs.value = more ? [...runs.value, ...rows.filter(row => !runs.value.some(old => old.request_id === row.request_id))] : rows
+      if (rows.some(row => row.project_id !== projectId)) {
+        clearRuns()
+        runsError.value = 'Run history belongs to another project. Refresh to retry.'
+        return false
+      }
+      runsError.value = null
+      runsAt.value = Date.now()
+      loadMoreFailed.value = false
+      runs.value = cursor != null ? [...runs.value, ...rows.filter(row => !runs.value.some(old => old.request_id === row.request_id))] : rows
       nextCursor.value = page.next_cursor ?? null
       applyUsage(usageAfter(projectId, checkpoint))
+      return true
     } catch (err) {
-      if (request.isCurrent() && currentProjectId.value === projectId) runsError.value = err instanceof Error ? err.message : 'Failed to load runs'
+      if (!request.isCurrent()) return false
+      if (denied(err)) clearRuns()
+      else loadMoreFailed.value = cursor != null
+      runsError.value = formatApiError(err, 'Failed to load runs')
+      return false
     } finally {
-      const pending = request.finish()
-      if (currentProjectId.value === projectId) runsLoading.value = pending
+      request.finish()
+      if (request.isCurrent()) runsLoading.value = false
     }
   }
 
   async function mutate(projectId: number, operation: string, args: Record<string, unknown>): Promise<void> {
     if (saving.value) return
+    const ownsScope = requests.captureScope(projectId)
     saving.value = true
     try {
       await callOperation(operation, { project_id: projectId, ...args })
-      if (currentProjectId.value === projectId) await refresh(projectId)
+      if (ownsScope()) await refresh(projectId)
+    } catch (cause) {
+      if (ownsScope() && denied(cause)) {
+        requests.invalidateOperation('list')
+        clearSchedules()
+        error.value = formatApiError(cause)
+      }
+      throw cause
     } finally { saving.value = false }
   }
 
@@ -93,30 +125,32 @@ export const useSchedulesStore = defineStore('schedules', () => {
   async function refresh(projectId: number): Promise<void> {
     const request = requests.begin(projectId, 'list')
     loading.value = true
-    error.value = null
     try {
       const rows = await apiFetch<ScheduledJob[]>(`/api/v1/projects/${projectId}/schedules`)
       if (!request.isCurrent()) return
-      items.value = Array.isArray(rows) ? rows : []
+      if (!Array.isArray(rows) || rows.some(row => row.project_id !== projectId)) {
+        clearSchedules()
+        error.value = 'Automations could not be verified for this project.'
+        return
+      }
+      items.value = rows
+      schedulesAt.value = Date.now()
+      error.value = null
     } catch (err) {
       if (request.isCurrent()) {
-        error.value = err instanceof Error ? err.message : 'failed to load schedules'
+        if (denied(err)) clearSchedules()
+        error.value = formatApiError(err, 'Failed to load automations')
       }
     } finally {
-      loading.value = request.finish()
+      request.finish()
+      if (request.isCurrent()) loading.value = false
     }
   }
 
   function reset(): void {
     requests.invalidate()
-    runRequests.invalidate()
-    items.value = []
-    loading.value = false
-    error.value = null
-    runs.value = []
-    nextCursor.value = null
-    runsLoading.value = false
-    runsError.value = null
+    clearSchedules()
+    clearRuns()
     currentProjectId.value = null
   }
 
@@ -127,6 +161,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
     currentProjectId,
     refresh,
     runs, runsLoading, runsError, nextCursor, saving,
+    schedulesAt, runsAt, loadMoreFailed,
     refreshRuns, applyUsage, save, toggle, remove,
     reset,
   }

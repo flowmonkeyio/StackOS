@@ -8,6 +8,8 @@ import { useCostsStore } from './costs'
 const ORIG_FETCH = globalThis.fetch
 
 const ZERO_COST = {
+  project_id: 1,
+  month: '2026-05',
   by_integration: { dataforseo: 0, firecrawl: 0 },
   total_usd: 0,
   period_start: '2026-05-01T00:00:00Z',
@@ -94,6 +96,40 @@ describe('costs store', () => {
     expect(store.error).toContain('Not Found')
   })
 
+  it('drops stale history on a wrong or missing identity during refresh', async () => {
+    const store = useCostsStore()
+    globalThis.fetch = vi.fn(async input => {
+      const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
+      return Response.json({ ...ZERO_COST, month, period_start: month + '-01', total_usd: 12 })
+    }) as typeof fetch
+    await store.refreshHistory(1, 1)
+    expect(store.history[0]?.total_usd).toBe(12)
+    globalThis.fetch = vi.fn(async () => Response.json({ ...ZERO_COST, project_id: 2 })) as typeof fetch
+    await store.refreshHistory(1, 1)
+    expect(store.history).toEqual([])
+    expect(store.historyAt).toEqual({})
+    expect(store.historyEmpty).toBe(false)
+    globalThis.fetch = vi.fn(async () => Response.json({ ...ZERO_COST, project_id: undefined })) as typeof fetch
+    await store.refreshCost(1, '2026-05')
+    expect(store.cost).toBeNull()
+    expect(store.costError).toBeTruthy()
+  })
+
+  it('retires incompatible monthly, vendor and history readbacks', async () => {
+    const store = useCostsStore()
+    globalThis.fetch = vi.fn(async input => Response.json(String(input).includes('/budgets')
+      ? [{ ...BUDGET, project_id: 2 }] : { ...ZERO_COST, project_id: 2, month: '2026-05' })) as typeof fetch
+    await Promise.all([store.refreshCost(1, '2026-05'), store.refreshHistory(1), store.refreshBudgets(1)])
+    expect(store.cost).toBeNull()
+    expect(store.budgets).toHaveLength(0)
+    expect(store.history).toHaveLength(0)
+    expect(store.historyEmpty).toBe(false)
+    expect(store.budgetsLoaded).toBe(false)
+    expect(store.costError).toBeTruthy()
+    expect(store.budgetsError).toBeTruthy()
+    expect(Object.keys(store.historyErrors)).toHaveLength(12)
+  })
+
   it('does not expose budget mutation methods to the UI store', () => {
     const store = useCostsStore()
     expect((store as unknown as Record<string, unknown>).upsertBudget).toBeUndefined()
@@ -101,9 +137,10 @@ describe('costs store', () => {
 
   it('refreshHistory() pulls 12 months in parallel', async () => {
     let calls = 0
-    globalThis.fetch = vi.fn(async () => {
+    globalThis.fetch = vi.fn(async input => {
       calls += 1
-      return new Response(JSON.stringify(ZERO_COST), {
+      const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
+      return new Response(JSON.stringify({ ...ZERO_COST, month, period_start: month + '-01' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       })
@@ -118,18 +155,20 @@ describe('costs store', () => {
     const slow = deferred<void>()
     globalThis.fetch = vi.fn(async input => {
       const isCost = String(input).includes('/cost?')
-      if (isCost === (last === 'cost')) { await slow.promise; return Response.json(isCost ? ZERO_COST : []) }
+      if (isCost === (last === 'cost')) { await slow.promise
+        const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
+        return Response.json(isCost ? { ...ZERO_COST, month, period_start: month + '-01' } : []) }
       return Response.json({ detail: 'Sibling read unavailable' }, { status: 503 })
     }) as typeof fetch
     const store = useCostsStore()
-    const pending = last === 'cost' ? store.refreshCost(1) : store.refreshBudgets(1)
+    const pending = last === 'cost' ? store.refreshCost(1, '2026-05') : store.refreshBudgets(1)
     await (last === 'cost' ? store.refreshBudgets(1) : store.refreshCost(1))
     expect(store.error).toContain('Sibling read unavailable')
     expect(store.loading).toBe(true)
     slow.resolve(); await pending
     expect(store.error).toContain('Sibling read unavailable')
     globalThis.fetch = vi.fn(async () => Response.json(last === 'cost' ? ZERO_COST : [])) as typeof fetch
-    await (last === 'cost' ? store.refreshCost(1) : store.refreshBudgets(1))
+    await (last === 'cost' ? store.refreshCost(1, '2026-05') : store.refreshBudgets(1))
     expect(store.error).toContain('Sibling read unavailable')
     expect(store.loading).toBe(false)
   })
@@ -140,12 +179,12 @@ describe('costs store', () => {
       const store = useCostsStore()
       globalThis.fetch = vi.fn(async input => {
         const ym = new URL(String(input), 'http://localhost').searchParams.get('month')!
-        return Response.json({ ...ZERO_COST, period_start: `${ym}-01T00:00:00Z`, total_usd: 7 })
+        return Response.json({ ...ZERO_COST, month: ym, period_start: `${ym}-01T00:00:00Z`, total_usd: 7 })
       }) as typeof fetch
       await store.refreshHistory(1, 2)
       globalThis.fetch = vi.fn(async input => String(input).includes('month=2026-11')
         ? Response.json({ detail: 'November unavailable' }, { status: 503 })
-        : Response.json({ ...ZERO_COST, period_start: '2026-10-01T00:00:00Z', total_usd: 8 })) as typeof fetch
+        : Response.json({ ...ZERO_COST, month: '2026-10', period_start: '2026-10-01T00:00:00Z', total_usd: 8 })) as typeof fetch
       await store.refreshHistory(1, 2)
       expect(store.history.map(row => row.total_usd)).toEqual([8, 7])
       expect(store.historyErrors['2026-11']).toContain('November unavailable')
@@ -163,7 +202,7 @@ describe('costs store', () => {
       const projectId = String(input).includes('/projects/1/') ? 1 : 2
       if (projectId === 1) await projectOne.promise
       return new Response(
-        JSON.stringify({ ...ZERO_COST, total_usd: projectId }),
+        JSON.stringify({ ...ZERO_COST, project_id: projectId, total_usd: projectId }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       )
     }) as typeof fetch
@@ -186,7 +225,7 @@ describe('costs store', () => {
     globalThis.fetch = vi.fn(async () => { await late.promise; return Response.json(ZERO_COST) }) as typeof fetch
     const old = store.refreshCost(1, '2026-06')
     expect(store.cost).toBeNull()
-    globalThis.fetch = vi.fn(async () => Response.json({ ...ZERO_COST, total_usd: 8 })) as typeof fetch
+    globalThis.fetch = vi.fn(async () => Response.json({ ...ZERO_COST, month: '2026-07', period_start: '2026-07-01', total_usd: 8 })) as typeof fetch
     await store.refreshCost(1, '2026-07')
     expect(store.costLoading).toBe(false)
     late.resolve(); await old
@@ -207,14 +246,14 @@ describe('costs store', () => {
     let count = 0
     globalThis.fetch = vi.fn(async input => {
       const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
-      const row = { ...ZERO_COST, period_start: `${month}-01T00:00:00Z` }
+      const row = { ...ZERO_COST, month, period_start: `${month}-01T00:00:00Z` }
       return ++count === 1 ? Response.json(row) : Response.json({ detail: 'Partial history' }, { status: 503 })
     }) as typeof fetch
     await store.refreshHistory(1, 2)
     expect(store.historyEmpty).toBe(false)
     globalThis.fetch = vi.fn(async input => {
       const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
-      return Response.json({ ...ZERO_COST, period_start: `${month}-01T00:00:00Z` })
+      return Response.json({ ...ZERO_COST, month, period_start: `${month}-01T00:00:00Z` })
     }) as typeof fetch
     await store.refreshHistory(1, 2)
     expect(store.historyEmpty).toBe(true)
@@ -226,7 +265,7 @@ describe('costs store', () => {
     await changedRange
     globalThis.fetch = vi.fn(async input => {
       const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
-      return Response.json({ ...ZERO_COST, period_start: `${month}-01T00:00:00Z` })
+      return Response.json({ ...ZERO_COST, month, period_start: `${month}-01T00:00:00Z` })
     }) as typeof fetch
     await store.refreshHistory(1, 3)
     expect(store.historyEmpty).toBe(true)

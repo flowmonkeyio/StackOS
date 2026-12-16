@@ -5,9 +5,10 @@ import type { SchemaWorkflowTemplateListOut } from '@/api'
 import { UiButton, UiCallout, UiCheckbox, UiConfirmDialog, UiDialog, UiFormField, UiInput, UiLoadingState, UiRadioGroup, UiSelect, UiTextarea } from '@/components/ui'
 import { useProjectFolder } from '@/composables/useProjectFolder'
 import { apiFetch, formatApiError } from '@/lib/client'
+import { readableSchedule } from './schedulePresentation'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
 
-const props = defineProps<{ projectId: number; job: ScheduledJob | null }>()
+const props = defineProps<{ projectId: number; job: ScheduledJob | null; sourceError?: string | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const store = useSchedulesStore()
 const editorProjectId = props.projectId
@@ -21,6 +22,15 @@ const mode = ref(job?.template_key ? 'workflow' : 'prompt')
 const goal = ref(job?.goal ?? '')
 const cron = ref(job?.cron_expr ?? '0 9 * * *')
 const timezone = ref(job?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+const customZone = ref(false)
+const zones = [
+  ...Array.from(new Set([timezone.value, 'UTC', ...Intl.supportedValuesOf('timeZone')]), value => ({ value, label: value })),
+  { value: '__custom__', label: 'Custom timezone…' },
+]
+function selectZone(value: string | number | null) {
+  customZone.value = value === '__custom__'
+  if (!customZone.value) timezone.value = String(value || '')
+}
 const savedTarget = ref(job?.execution_json?.project_dir ?? null)
 const projectDir = computed(() => scopeChanged.value ? '' : savedTarget.value ?? configuredDir.value)
 const targetMismatch = computed(() => !!savedTarget.value && !!configuredDir.value && savedTarget.value !== configuredDir.value)
@@ -62,6 +72,9 @@ async function refreshWorkflows() {
 }
 void refreshWorkflows()
 const goalError = computed(() => submitted.value && enabled.value && !goal.value.trim() ? 'Enter a goal before enabling this automation.' : undefined)
+const nameError = computed(() => submitted.value && enabled.value && !name.value.trim() ? 'Enter a name before enabling this automation.' : undefined)
+const cronError = computed(() => submitted.value && cron.value.trim().split(/\s+/).length !== 5 ? 'Enter five cron fields.' : undefined)
+const zoneError = computed(() => submitted.value && enabled.value && !timezone.value.trim() ? 'Enter a timezone before enabling this automation.' : undefined)
 const templateError = computed(() => submitted.value && mode.value === 'workflow' && !templateKey.value ? 'Choose a workflow or switch to Prompt.' : undefined)
 
 const draftIdentity = () => JSON.stringify([name.value, mode.value, templateKey.value, goal.value, cron.value, timezone.value, enabled.value, savedTarget.value])
@@ -98,7 +111,7 @@ window.addEventListener('beforeunload', beforeUnload)
 onBeforeUnmount(() => { cancelNavigation?.(); window.removeEventListener('beforeunload', beforeUnload) })
 
 async function save(): Promise<void> {
-  if (store.saving) return
+  if (store.saving || props.sourceError) return
   error.value = null
   submitted.value = true
   try {
@@ -106,13 +119,13 @@ async function save(): Promise<void> {
     if (enabled.value && folderLoading.value) throw new Error('Wait for the project folder to load.')
     if (enabled.value && folderIssue.value) throw new Error(folderIssue.value)
     if (enabled.value && !projectDir.value) throw new Error(folderIssue.value || 'Set the project folder once in project setup before enabling this automation.')
-    if (goalError.value || templateError.value) return
+    if (goalError.value || templateError.value || nameError.value || cronError.value || zoneError.value) return
     const configuration: ScheduleConfiguration = {
       kind,
       name: name.value.trim() || null,
       template_key: templateKey.value || null,
       goal: goal.value.trim() || null,
-      cron_expr: cron.value.trim(), timezone: timezone.value.trim(), enabled: enabled.value,
+      cron_expr: cron.value.trim(), timezone: timezone.value.trim() || null, enabled: enabled.value,
       inputs_json: inputs,
       execution_json: savedTarget.value || Object.keys(executionOptions).length ? {
         ...executionOptions, ...(savedTarget.value ? { project_dir: savedTarget.value } : {}),
@@ -128,7 +141,7 @@ async function save(): Promise<void> {
   <UiDialog
     :model-value="true"
     :title="job ? 'Edit automation' : 'New automation'"
-    description="Runs only while StackOS is open. Missed runs are skipped."
+    description="Changes apply to future runs."
     size="lg"
     layout="detail"
     @update:model-value="!$event && requestClose()"
@@ -154,16 +167,35 @@ async function save(): Promise<void> {
       >
         {{ error }}
       </UiCallout>
-      <UiFormField label="Name">
+      <UiCallout
+        v-if="sourceError"
+        tone="warning"
+        title="Refresh automations before saving"
+      >
+        {{ sourceError }}
+        <UiButton
+          :loading="store.loading"
+          @click="store.refresh(editorProjectId)"
+        >
+          Retry
+        </UiButton>
+      </UiCallout>
+      <UiFormField
+        label="Name"
+        :required="enabled"
+        :error="nameError"
+      >
         <UiInput
           v-model="name"
-          required
+          data-autofocus
+          :required="enabled"
           :disabled="store.saving"
         />
       </UiFormField>
       <UiRadioGroup
         :model-value="mode"
         name="automation-mode"
+        class="automation-mode"
         aria-label="Automation type"
         orientation="horizontal"
         :options="[{ value: 'workflow', label: 'Workflow' }, { value: 'prompt', label: 'Prompt' }]"
@@ -185,6 +217,7 @@ async function save(): Promise<void> {
         <UiLoadingState
           v-if="workflowsLoading"
           label="Loading workflows…"
+          inline
         />
         <UiCallout
           v-else-if="workflowError"
@@ -211,10 +244,11 @@ async function save(): Promise<void> {
           :disabled="store.saving"
         />
       </UiFormField>
-      <div class="grid grid-cols-2 gap-4">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <UiFormField
           label="Schedule"
-          help="Five-field cron: minute hour day month weekday. Monday = 0."
+          :error="cronError"
+          help="Minute, hour, day, month, weekday. Monday is 0."
         >
           <UiInput
             v-model="cron"
@@ -224,11 +258,24 @@ async function save(): Promise<void> {
         </UiFormField>
         <UiFormField
           label="Timezone"
-          help="IANA name, for example America/Los_Angeles."
+          :help="customZone ? undefined : readableSchedule(cron)"
+        >
+          <UiSelect
+            :model-value="customZone ? '__custom__' : timezone"
+            :options="zones"
+            searchable
+            :disabled="store.saving"
+            @update:model-value="selectZone"
+          />
+        </UiFormField>
+        <UiFormField
+          v-if="customZone"
+          label="Custom timezone"
+          :error="zoneError"
+          help="Use an IANA name such as America/Los_Angeles."
         >
           <UiInput
             v-model="timezone"
-            required
             :disabled="store.saving"
           />
         </UiFormField>
@@ -236,6 +283,7 @@ async function save(): Promise<void> {
       <UiLoadingState
         v-if="folderLoading"
         label="Loading project folder…"
+        inline
       />
       <UiCallout
         v-else-if="folderIssue"
@@ -247,7 +295,7 @@ async function save(): Promise<void> {
           Retry project folder
         </UiButton>
         <RouterLink
-          to="/setup"
+          :to="`/projects/${projectId}/setup`"
           class="focus-ring rounded-sm text-accent-fg"
         >
           Open setup
@@ -273,7 +321,7 @@ async function save(): Promise<void> {
         :disabled="store.saving"
       />
       <p class="text-xs text-fg-muted">
-        Uses the selected project's context. Disabled drafts stay saved. Existing approvals still apply.
+        {{ enabled ? 'Runs on schedule while StackOS is open. Existing approvals apply.' : 'Saved as a draft. Scheduled runs stay off.' }}
       </p>
     </form>
     <template #footer>
@@ -289,7 +337,7 @@ async function save(): Promise<void> {
         form="schedule-editor"
         variant="primary"
         :loading="store.saving"
-        :disabled="scopeChanged"
+        :disabled="scopeChanged || !!sourceError"
       >
         Save automation
       </UiButton>
@@ -308,7 +356,19 @@ async function save(): Promise<void> {
     title="Discard automation edits?"
     description="Your unsaved automation changes will be lost."
     confirm-label="Discard edits"
+    cancel-label="Keep editing"
+    tone="danger"
     @confirm="discard"
     @update:model-value="!$event && cancelDiscard()"
   />
 </template>
+
+<style scoped>
+.automation-mode { width: fit-content; gap: 4px; background: var(--soft); border-radius: 24px; padding: 4px; }
+.automation-mode :deep(label) { padding: 8px 14px; align-items: center; border-radius: 20px; }
+.automation-mode :deep(label > span:first-child) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.automation-mode :deep(label:hover) { background: var(--hover); }
+.automation-mode :deep(label:has(:checked)) { background: var(--active-ink); }
+.automation-mode :deep(label:has(:checked) span) { color: var(--nav-ink); }
+.automation-mode :deep(label:has(:focus-visible)) { outline: 2px solid var(--focus); outline-offset: 1px; }
+</style>

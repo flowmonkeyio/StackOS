@@ -69,7 +69,7 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
       }
     } finally { if (request === previewGeneration) checking.value = false }
   }
-  async function load() {
+  async function readSettings(preview: boolean) {
     if (folderReady?.value === false || !projectDir.value) return
     // Mount with the project, then bind once its first folder lookup completes.
     // Retain that identity and drafts through later failed refreshes.
@@ -94,8 +94,36 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
       defaults.value = next; revision.value = result.tracker.rev; authorized.value = true
     } catch (cause) { if (ownsScope() && request === generation) error.value = agentError(cause) }
     finally {
-      if (request === generation) { loading.value = false; void checkSaved() }
+      if (request === generation) {
+        loading.value = false
+        if (preview) void checkSaved()
+      }
     }
+  }
+  function load() { return readSettings(true) }
+  function loadSummary() {
+    // Only the closed drawer can rebind. An open draft stays pinned to its original folder.
+    if (scopeChanged.value) {
+      ++generation
+      rejectAuthority()
+      scope.value = { project_id: projectId.value, project_dir: projectDir.value }
+      defaults.value = {}
+      originals.value = {}
+      drafts.value = {}
+      revision.value = null
+      hostDrafts.clear()
+      loading.value = false
+      error.value = ''
+    }
+    return readSettings(false)
+  }
+  function discard() {
+    ++previewGeneration
+    checking.value = false
+    effectiveError.value = ''
+    message.value = ''
+    drafts.value = copy(originals.value)
+    hostDrafts.clear()
   }
   function selectRole(next: HarnessRole) { if (saving.value) return; role.value = next; error.value = ''; message.value = ''; void checkSaved() }
   function set(field: keyof RoleFields, value: unknown) { drafts.value[role.value] = { ...draft.value, [field]: value }; message.value = '' }
@@ -139,5 +167,5 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
     } finally { if (request === generation) saving.value = false }
   }
   onBeforeUnmount(() => { disposed = true; ++generation; ++previewGeneration })
-  return { role, defaults, draft, effective, effectiveError, dirty, roleDirty, ready, scopeChanged, loading, saving, checking, error, message, load, selectRole, set, changeHost, save }
+  return { role, defaults, originals, discard, loadSummary, draft, effective, effectiveError, dirty, roleDirty, ready, scopeChanged, loading, saving, checking, error, message, load, selectRole, set, changeHost, save }
 }

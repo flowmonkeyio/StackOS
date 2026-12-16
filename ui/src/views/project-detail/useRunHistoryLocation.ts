@@ -1,0 +1,97 @@
+import { nextTick, onBeforeUpdate, ref, type Ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { useSchedulesStore, type ScheduledRun } from '@/stores/schedules'
+
+type Visit = {
+  project: number
+  path: string
+  request: number
+  task: string
+  schedule: number
+  plan: number | null
+  trigger: 'link' | 'name' | 'detail'
+  top: number
+  query: string
+  status: string
+  filter: number | null
+  count: number
+}
+
+function trigger(request: number, source: Visit['trigger']) {
+  return document.querySelector<HTMLElement>('[data-run-request="' + request + '"] [data-run-trigger="' + source + '"]')
+}
+
+/** The shell consumes a drawer visit for Work. Record its opener before that visit exists. */
+export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
+  const router = useRouter()
+  const history = router.options.history
+  const store = useSchedulesStore()
+  const previous = history.state?.scheduleReturn as Visit | undefined
+  let origin = previous && previous.project === projectId.value && previous.path === router.currentRoute.value.fullPath
+    && Number.isSafeInteger(previous.request) && Number.isFinite(previous.top)
+    && typeof previous.query === 'string' && typeof previous.status === 'string'
+    && ['name', 'detail', 'link'].includes(previous.trigger) ? previous : undefined
+  const activeTab = ref(origin ? 'runs' : 'automations')
+  const runSearch = ref('')
+  const runStatus = ref('')
+  const schedule = ref<number | null>(null)
+  function remember(row: ScheduledRun, source: Visit['trigger']) {
+    const path = router.currentRoute.value.fullPath
+    const opener = trigger(row.request_id, source)
+    if (!row.task_key || !opener || history.location !== path || row.project_id !== projectId.value) return
+    const scheduleReturn: Visit = {
+      project: projectId.value, path, request: row.request_id, task: row.task_key, schedule: row.schedule_id,
+      plan: row.run_plan_id, trigger: source, top: opener.getBoundingClientRect().top, query: runSearch.value,
+      status: runStatus.value, filter: schedule.value, count: store.runs.length,
+    }
+    history.replace(path, { ...history.state, scheduleReturn })
+  }
+
+  function clearReturn() {
+    origin = undefined
+    if (history.state?.scheduleReturn && history.location === router.currentRoute.value.fullPath) {
+      history.replace(history.location, { ...history.state, scheduleReturn: null })
+    }
+  }
+  function clearRuns() {
+    runSearch.value = ''
+    runStatus.value = ''
+    schedule.value = null
+    clearReturn()
+  }
+  onBeforeUpdate(() => {
+    if (store.runsAt == null && store.runsError) clearRuns()
+    if (schedule.value != null && !store.items.some(row => row.id === schedule.value)) schedule.value = null
+  })
+  function restore() {
+    if (!origin || store.runsLoading || store.loading || store.runsAt == null) return
+    const visit = origin
+    if (activeTab.value !== 'runs' || runSearch.value || runStatus.value || schedule.value != null ||
+      store.runsError || router.currentRoute.value.fullPath !== visit.path || projectId.value !== visit.project) {
+      clearReturn()
+      return
+    }
+    const row = store.runs.find(item => item.request_id === visit.request)
+    if (!row && store.nextCursor != null && store.runs.length < visit.count && store.runs.length > previousCount) {
+      previousCount = store.runs.length
+      void store.refreshRuns(projectId.value, true).then(restore)
+      return
+    }
+    clearReturn()
+    if (!row || row.project_id !== visit.project || row.task_key !== visit.task || row.run_plan_id !== visit.plan ||
+      row.schedule_id !== visit.schedule || (visit.filter != null && !store.items.some(item => item.id === visit.filter))) return
+    runSearch.value = visit.query
+    runStatus.value = visit.status
+    schedule.value = visit.filter
+    void nextTick(() => {
+      if (document.activeElement !== document.body || router.currentRoute.value.fullPath !== visit.path) return
+      const opener = trigger(visit.request, visit.trigger)
+      if (!opener) return
+      opener.focus({ preventScroll: true })
+      const delta = opener.getBoundingClientRect().top - visit.top
+      if (delta) window.scrollBy({ top: delta, behavior: 'instant' })
+    })
+  }
+  let previousCount = -1
+  return { activeTab, runSearch, runStatus, schedule, remember, clearRuns, restore }
+}

@@ -7,6 +7,7 @@ import ScheduleEditor from './ScheduleEditor.vue'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import { UiFormField, UiTextarea } from '@/components/ui'
+import { useProjectsStore } from '@/stores/projects'
 import { useSchedulesStore } from '@/stores/schedules'
 import { agentStatsFixture } from '@/views/home/agentStatsFixtures'
 import { WorkDurationOutCoverage } from '@/api'
@@ -24,6 +25,7 @@ const job = {
 }
 
 async function mountTab() {
+  useProjectsStore().items = [{ id: 1, is_active: true, name: 'Project' }] as ReturnType<typeof useProjectsStore>['items']
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/schedules', component: SchedulesTab }, { path: '/projects/:id/tasks', component: { template: '<div>Work graph</div>' } }] })
   await router.push('/projects/1/schedules')
   await router.isReady()
@@ -53,8 +55,107 @@ describe('Automations and Runs', () => {
     useSchedulesStore().runs = [{ project_id: 1, request_id: 77, run_plan_id: 456,
       schedule_name: 'Actual scheduled run', status: 'in-progress', task_key: 'workflow-456' } as never]
     await w.get('#cs-tab-runs').trigger('click')
-    expect(w.getComponent(RunAbortAction).props('target')).toEqual({ projectId: 1, runPlanId: 456,
+    expect(w.getComponent(RunAbortAction).props('target')).toEqual({ projectId: 1, runPlanId: 456, taskKey: 'workflow-456',
       title: 'Actual scheduled run', status: 'in-progress', automated: true })
+  })
+
+  it('retires an open confirmation on denial, recovers nearby and exposes actual run results with a matching accessible Work name', async () => {
+    const w = await mountTab()
+    const store = useSchedulesStore()
+    const page = () => json({ items: [{ project_id: 1, request_id: 24, run_plan_id: 42, schedule_id: 5,
+      schedule_name: 'Scheduled review', status: 'started', summary: 'Long result', task_key: 'workflow-42' }], next_cursor: 24 })
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(json({ detail: 'Access revoked' }, 403))
+      .mockImplementation(async input => String(input).includes('schedule.runs') ? page() : json([]))
+    await store.refreshRuns(1)
+    await w.get('#cs-tab-runs').trigger('click')
+    await w.get('tbody [data-dropdown-trigger]').trigger('click')
+    await w.get('[role="menuitem"]').trigger('click')
+    expect(w.get('[role="dialog"]').text()).toContain('Abort run?')
+    await store.refreshRuns(1)
+    await flushPromises()
+    expect(w.find('[role="dialog"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('Long result')
+    await w.findAll('button').find(button => button.text().includes('Retry'))!.trigger('click')
+    await flushPromises()
+    expect(w.get('a').attributes('aria-label')).toContain('View in Work')
+    await w.get('button[aria-label="View run 24"]').trigger('click')
+    expect(w.get('[role="dialog"]').text()).toContain('Long result')
+    expect(vi.mocked(globalThis.fetch).mock.calls.every(([path]) => !String(path).includes('runPlan.abort'))).toBe(true)
+  })
+
+  it('keeps a schedule visible through a pending refresh and transient failure, then clears it and its editor on denied access', async () => {
+    mockFetch([job])
+    const w = await mountTab()
+    const row = w.get('tbody tr').element
+    let reply!: (value: Response) => void
+    globalThis.fetch = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    const store = useSchedulesStore()
+    const read = store.refresh(1)
+    await flushPromises()
+    expect(w.get('tbody tr').element).toBe(row)
+    expect(w.text()).toMatch(/Refreshing/)
+    reply(json({ detail: 'Temporary failure' }, 503))
+    await read
+    expect(w.get('tbody tr').element).toBe(row)
+    expect(w.text()).toMatch(/stale|last accepted/i)
+    mockFetch([job])
+    await store.refresh(1)
+    await w.get('input[aria-label="Search automations"]').setValue('not a schedule')
+    expect(w.text()).toContain('No matching automations')
+    await w.findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+    await w.get('tbody button').trigger('click')
+    await flushPromises()
+    expect(w.findComponent(ScheduleEditor).exists()).toBe(true)
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ detail: 'Access revoked' }, 403))
+    await store.refresh(1)
+    await flushPromises()
+    expect(w.findComponent(ScheduleEditor).exists()).toBe(false)
+    expect(w.text()).not.toContain(job.name)
+    expect(w.findAll('button').find(button => button.text() === 'New automation')!.attributes('disabled')).toBeDefined()
+  })
+
+  it('opens only runs for a selected schedule even if other summaries match its name, including later pages', async () => {
+    mockFetch([job])
+    const w = await mountTab()
+    const run = { project_id: 1, request_id: 24, schedule_name: 'Unrelated', schedule_id: 2, status: 'complete', summary: job.name }
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ items: [run], next_cursor: 24 }))
+      .mockResolvedValueOnce(json({ items: [{ ...run, request_id: 22, schedule_name: 'Previous name', schedule_id: 1 }], next_cursor: null }))
+    await useSchedulesStore().refreshRuns(1)
+    await w.get('table [data-dropdown-trigger]').trigger('click')
+    await w.findAll('[role="menuitem"]').find(item => item.text() === 'View runs')!.trigger('click')
+    expect(w.text()).not.toContain('Unrelated')
+    expect(w.text()).toContain('No matching runs')
+    await w.findAll('button').find(button => button.text() === 'Load more runs')!.trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('Previous name')
+    expect(w.text()).not.toContain('Unrelated')
+    await w.get('[aria-label="Clear schedule filter"]').trigger('click')
+    expect(w.text()).toContain('Unrelated')
+  })
+
+  it('restores a verified Work return after history arrives before the delayed list', async () => {
+    useProjectsStore().items = [{ id: 1, name: 'Fixture', is_active: true }] as ReturnType<typeof useProjectsStore>['items']
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/schedules', component: SchedulesTab }] })
+    const path = '/projects/1/schedules'
+    await router.push(path)
+    await router.isReady()
+    const history = router.options.history
+    history.replace(path, { ...history.state, scheduleReturn: { path, project: 1, task: 'workflow-42', schedule: 1, request: 24, plan: 42, trigger: 'detail', top: 0, query: 'Reading number', status: '', filter: null, count: 2 } })
+    const run = { project_id: 1, request_id: 24, run_plan_id: 42, schedule_id: 1, schedule_name: 'Daily review', status: 'complete', task_key: 'workflow-42', summary: 'Reading number 8' }
+    let list!: (value: Response) => void
+    globalThis.fetch = vi.fn(async input => String(input).includes('schedule.runs')
+      ? json({ items: [run, { ...run, request_id: 23, summary: 'Another result' }] })
+      : new Promise<Response>(resolve => { list = resolve })) as typeof fetch
+    wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router], stubs: { teleport: true } } })
+    await flushPromises()
+    list(json([job]))
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="Search runs"]').element.value).toBe('Reading number')
+    expect(wrapper.get('tbody tr').text()).toContain('Reading number 8')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    expect(document.activeElement).toBe(wrapper.get('button[aria-label="View run 24"]').element)
   })
 
   it('has exactly two standard tabs, explicit empty states and keyboard activation', async () => {
@@ -143,7 +244,7 @@ describe('Automations and Runs', () => {
     const metrics = agentStatsFixture().totals
     const stream = vi.mocked(openTrackerStatusStream).mock.calls[0][0]
     stream.onUsage?.({ tasks: [{ key: 'workflow-1', agent_stats: metrics, active_execution: null }], tickets: [] })
-    respond(json({ items: [{ request_id: 1, task_key: 'workflow-1', schedule_name: 'Run', status: 'complete', agent_stats: null }], next_cursor: null }))
+    respond(json({ items: [{ project_id: 1, request_id: 1, task_key: 'workflow-1', schedule_name: 'Run', status: 'complete', agent_stats: null }], next_cursor: null }))
     await flushPromises()
     await w.get('#cs-tab-runs').trigger('click')
     expect(w.findAllComponents(AgentUsageSummary)[0].props('metrics')).toEqual(metrics)

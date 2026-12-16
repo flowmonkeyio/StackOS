@@ -10,6 +10,7 @@ export type AgentSummary = Omit<AgentDefinition, 'fields'> & { fields: Omit<Agen
 export type AgentSourceRef = components['schemas']['AgentSourceRef']
 type AgentPatch = components['schemas']['AgentPatch']
 type AgentErrorContext = { operation: 'list' | 'read' | 'save'; source: AgentSourceRef | null }
+export const agentTitle = (name: string) => name.replace(/[_-]/g, ' ').replace(/^./, value => value.toUpperCase()).replace(/\bseo\b/gi, 'SEO')
 export const agentIdentity = (source: AgentSourceRef) => JSON.stringify(source)
 export const blankAgent = (): AgentFields => ({ name: '', description: '', developer_instructions: '', model: null, model_reasoning_effort: null, model_reasoning_summary: null, model_verbosity: null, sandbox_mode: null, features: null, skills: null })
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -44,6 +45,11 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
   const message = ref('')
   const selected = ref<AgentDefinition | null>(null)
   const requestedSource = ref<AgentSourceRef | null>(null)
+  const listedSource = computed(() => {
+    const current = selected.value
+    return current && items.value.find(item => agentIdentity(item.source_ref) === agentIdentity(current.source_ref))
+  })
+  const readOnly = computed(() => selected.value?.capabilities?.edit === false || listedSource.value?.capabilities?.edit === false)
   const draft = ref<AgentFields | null>(null)
   const original = ref<AgentFields | null>(null)
   const loaded = ref(false)
@@ -96,11 +102,13 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
     try {
       const { data: result } = await callOperation<{ data: Omit<components['schemas']['AgentList'], 'items'> & { items?: AgentSummary[] } }>('projectAgent.list', { ...input, response_mode: 'compact' })
       if (!ownsScope(input) || request !== generation) return
-      if (result.project_id !== projectId.value || result.project_dir !== projectDir.value) {
+      if (result.project_id !== projectId.value || result.project_dir !== projectDir.value ||
+          result.items?.some(item => item.project_id !== input.project_id || item.project_dir !== input.project_dir || item.source_ref.host_key !== input.host_key)) {
         ++readGeneration; close(); items.value = []; diagnostics.value = []; loaded.value = false
         throw new Error('Agent sources belong to a different project folder.')
       }
       items.value = result.items ?? []
+      if (selected.value && (!listedSource.value || listedSource.value.capabilities?.read === false)) close()
       nativeReasoningEfforts.value = result.native_reasoning_efforts ?? []
       diagnostics.value = result.diagnostics ?? []
       loaded.value = true; validated.value = true
@@ -110,7 +118,7 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
   async function edit(row: Pick<AgentDefinition, 'source_ref'>) {
     if (disposed) return
     if (resetScope()) { void refresh(); return }
-    if (!ready.value) return
+    if (!ready.value || items.value.find(item => agentIdentity(item.source_ref) === agentIdentity(row.source_ref))?.capabilities?.read === false) return
     const input = scope()
     const request = ++readGeneration
     const currentScope = generation
@@ -120,7 +128,7 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
       const result = await callOperation<AgentDefinition>('projectAgent.get', { ...input, source_ref: row.source_ref })
       if (!ownsScope(input) || request !== readGeneration || currentScope !== generation) return
       if (result.project_id !== projectId.value || result.project_dir !== projectDir.value || agentIdentity(result.source_ref) !== agentIdentity(row.source_ref)) throw new Error('Agent readback identity changed. Refresh the list.')
-      if (!result.fields) throw new Error('This definition is unavailable. Repair the project file and refresh.')
+      if (!result.fields || result.capabilities?.read === false) throw new Error('This definition is unavailable. Repair the project file and refresh.')
       selected.value = result; replaceDraft(copy(result.fields)); original.value = copy(result.fields)
       return true
     } catch (cause) { if (ownsScope(input) && request === readGeneration && currentScope === generation) { rejectAuthority(cause); reportError(cause, 'read', row.source_ref) } }
@@ -130,7 +138,7 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
   async function save() {
     if (disposed) return
     if (resetScope()) { void refresh(); return }
-    if (!draft.value || saving.value || !ready.value) return
+    if (!draft.value || saving.value || reading.value || !ready.value || readOnly.value) return
     const input = scope()
     const currentScope = generation
     const fields = copy(draft.value)
@@ -160,5 +168,5 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
   void refresh()
   onBeforeUpdate(() => { if (resetScope()) void refresh() })
   onBeforeUnmount(() => { disposed = true; ++generation; ++readGeneration })
-  return { items, diagnostics, nativeReasoningEfforts, loading, loaded, ready, reading, saving, error, errorContext, message, selected, requestedSource, draft, dirty, refresh, edit, add, close, save }
+  return { items, diagnostics, nativeReasoningEfforts, loading, loaded, ready, reading, saving, error, errorContext, message, selected, requestedSource, readOnly, draft, dirty, refresh, edit, add, close, save }
 }

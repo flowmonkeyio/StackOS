@@ -3,26 +3,25 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, toRef } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, routerKey } from 'vue-router'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import { reasoningOptions, reconcileReasoning } from '@/components/domain/agentSelection'
-import { resolveAgentHostLogo } from '@/lib/stackos/agentIdentity'
+import AgentDirectory from './AgentDirectory.vue'
 import { isDesktopShell } from '@/lib/desktop'
-import { UiButton, UiCallout, UiConfirmDialog, UiFormField, UiIcon, UiIconButton, UiInput, UiLoadingState, UiSelect, UiTextarea } from '@/components/ui'
+import { UiButton, UiCallout, UiConfirmDialog, UiFormField, UiIcon, UiIconButton, UiInput, UiLoadingState, UiSelect, UiSidePanel, UiTextarea } from '@/components/ui'
 import { useProjectFolder } from '@/composables/useProjectFolder'
 import { useHomeAgentHostStatuses } from '@/views/home/useHomeAgentHostStatuses'
-import { agentError, agentIdentity, useProjectAgents, type AgentSummary, type AgentFields } from './useProjectAgents'
+import { agentError, agentIdentity, agentTitle as title, useProjectAgents, type AgentSummary, type AgentFields } from './useProjectAgents'
 import ProjectRoleSettings from './ProjectRoleSettings.vue'
 
 const props = defineProps<{ projectId: number; standalone?: boolean }>()
-const codexLogo = resolveAgentHostLogo('codex')
 const roleSettings = ref<InstanceType<typeof ProjectRoleSettings> | null>(null)
 let reloadAgents = () => {}
 const { projectDir, folderIssue, folderReady, folderStatus, folderTitle, folderLoading, refreshFolder } = useProjectFolder(toRef(props, 'projectId'), () => reloadAgents())
-const search = ref('')
 const features = ref('null')
 const skills = ref('null')
 const customModel = ref(false)
 const { hostStatuses, loadHostStatuses } = useHomeAgentHostStatuses(isDesktopShell())
 let catalogRequested = false
 function resetEditorOptions(fields: AgentFields | null) {
+  optionsError.value = ''
   features.value = JSON.stringify(fields?.features ?? null, null, 2)
   skills.value = JSON.stringify(fields?.skills ?? null, null, 2)
   customModel.value = false
@@ -31,10 +30,8 @@ function resetEditorOptions(fields: AgentFields | null) {
     void loadHostStatuses()
   }
 }
-const { items, diagnostics, nativeReasoningEfforts, loading, loaded, ready, reading, saving, error, errorContext, message, selected, requestedSource, draft, dirty, refresh, edit, add, close, save } = useProjectAgents(toRef(props, 'projectId'), projectDir, resetEditorOptions, folderReady)
+const { items, diagnostics, nativeReasoningEfforts, loading, loaded, ready, reading, saving, error, errorContext, message, selected, requestedSource, readOnly, draft, dirty, refresh, edit, add, close, save } = useProjectAgents(toRef(props, 'projectId'), projectDir, resetEditorOptions, folderReady)
 reloadAgents = () => { void refresh(); void nextTick(() => roleSettings.value?.refresh()) }
-const visible = computed(() => items.value.filter(item => `${item.source_ref.native_name} ${item.fields?.description ?? ''} ${item.source_ref.source_path}`.toLowerCase().includes(search.value.toLowerCase())))
-const title = (name: string) => name.replace(/[_-]/g, ' ').replace(/^./, value => value.toUpperCase()).replace(/\bseo\b/gi, 'SEO')
 type PendingAction = { action: () => void; kind: 'refresh' | 'discard' }
 const pending = ref<PendingAction | null>(null)
 const refreshingDraft = computed(() => pending.value?.kind === 'refresh')
@@ -76,7 +73,7 @@ const effortHelp = computed(() => modelCatalog.value?.reasoning_efforts?.[draft.
   ? "Choices come from this model's capabilities. An unverified retained value is preserved until you change it."
   : 'Native syntax choices do not verify the inherited or custom model. An unverified retained value is preserved until you change it.')
 async function submit() {
-  if (!draft.value) return
+  if (!draft.value || !ready.value || reading.value || saving.value || readOnly.value) return
   optionsError.value = ''
   try {
     for (const key of ['features', 'skills'] as const) {
@@ -109,22 +106,23 @@ const settings: { key: 'model_reasoning_summary' | 'model_verbosity'; label: str
 function beforeUnload(event: BeforeUnloadEvent) { if (hasChanges.value) { event.preventDefault(); event.returnValue = '' } }
 window.addEventListener('beforeunload', beforeUnload)
 onBeforeUnmount(() => { cancelNavigation?.(); window.removeEventListener('beforeunload', beforeUnload) })
-function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepted => {
+const agentName = computed(() => selected.value ? title(selected.value.source_ref.native_name) : requestedSource.value ? title(requestedSource.value.native_name) : 'Add agent')
+function select(row: Pick<AgentSummary, 'source_ref'>) { guarded(() => { void edit(row).then(async accepted => {
+  if (accepted) await nextTick()
   if (accepted && selected.value && agentIdentity(selected.value.source_ref) === agentIdentity(row.source_ref)) editor.value?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
 }) }) }
 </script>
 
 <template>
   <section
-    class="space-y-4"
+    class="project-agents"
     aria-label="Project agents"
   >
     <ProjectPageHeader
       v-if="standalone"
-      class="!pb-0"
       :project-id="projectId"
       title="Agents"
-      description="Agents defined in this project."
+      description="Project agent files and defaults for new work."
     >
       <template #actions>
         <UiButton
@@ -144,46 +142,25 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
         </UiButton>
       </template>
     </ProjectPageHeader>
-    <ProjectRoleSettings
-      :key="projectId"
-      ref="roleSettings"
-      :project-id="projectId"
-      :project-dir="projectDir"
-      :sources="items"
-      :folder-ready="folderReady"
-    />
     <div
-      class="flex flex-wrap items-start justify-between gap-3"
-      :class="{ '!mt-2': standalone }"
+      v-if="!standalone"
+      class="mb-3 flex gap-2 justify-end"
     >
-      <div class="min-w-0 flex-1 space-y-2">
-        <p
-          v-if="!standalone"
-          class="text-sm text-fg-muted"
-        >
-          Agents defined in this project.
-        </p>
-      </div>
-      <div
-        v-if="!standalone"
-        class="flex gap-2"
+      <UiButton
+        icon-left="refresh"
+        :disabled="loading || folderLoading || reading || saving || roleSettings?.saving || !projectDir"
+        @click="guardedRefresh"
       >
-        <UiButton
-          icon-left="refresh"
-          :disabled="loading || folderLoading || reading || saving || roleSettings?.saving || !projectDir"
-          @click="guardedRefresh"
-        >
-          Refresh
-        </UiButton>
-        <UiButton
-          variant="primary"
-          icon-left="plus"
-          :disabled="saving || !ready"
-          @click="guarded(add)"
-        >
-          Add agent
-        </UiButton>
-      </div>
+        Refresh
+      </UiButton>
+      <UiButton
+        variant="primary"
+        icon-left="plus"
+        :disabled="saving || !ready"
+        @click="guarded(add)"
+      >
+        Add agent
+      </UiButton>
     </div>
     <UiLoadingState
       v-if="folderLoading && !projectDir"
@@ -207,6 +184,12 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
       title="Agent source requires attention"
     >
       {{ error }}
+      <UiButton
+        :disabled="loading || folderLoading"
+        @click="guardedRefresh"
+      >
+        Retry
+      </UiButton>
     </UiCallout>
     <UiCallout
       v-for="(diagnostic, index) in diagnostics"
@@ -220,106 +203,82 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
       class="agents-layout"
       :class="{ 'agents-layout--editing': draft || requestedSource }"
     >
-      <div class="min-w-0">
-        <UiInput
-          v-model="search"
-          aria-label="Find an agent"
-          placeholder="Find an agent"
-          class="mb-3"
-        />
-        <div
-          class="min-h-12 text-xs text-fg-muted"
-          role="status"
-        >
-          <p v-if="loaded && (loading || folderLoading)">
-            Last-known agents · refreshing sources…
-          </p>
-          <template v-else-if="loaded && !ready">
-            <p>Last-known agents · refresh required</p>
-            <div class="flex items-start gap-2">
-              <details class="min-w-0 flex-1">
-                <summary class="focus-ring cursor-pointer">
-                  Refresh details
-                </summary>
-                <p>{{ error || folderIssue || 'Source validation required.' }}</p>
-              </details>
-              <UiButton
-                v-if="folderIssue"
-                size="sm"
-                variant="ghost"
-                @click="guardedRefresh"
-              >
-                Retry project folder
-              </UiButton>
-            </div>
-          </template>
-        </div>
-        <UiLoadingState
-          v-if="loading && !loaded"
-          label="Loading project agents…"
-        />
-        <div
-          v-else-if="visible.length"
-          class="agent-list rounded-lg border border-default overflow-hidden"
-        >
-          <div class="agent-columns bg-bg-surface-alt px-4 py-2 text-xs font-semibold uppercase text-fg-muted">
-            <span>Agent</span><span>App</span>
+      <ProjectRoleSettings
+        :key="projectId"
+        ref="roleSettings"
+        :project-id="projectId"
+        :project-dir="projectDir"
+        :sources="items"
+        :folder-ready="folderReady"
+        @retry-folder="guardedRefresh"
+      />
+      <AgentDirectory
+        v-if="projectDir && (loaded || loading || !error)"
+        :key="projectId"
+        :items="items"
+        :selected="selected"
+        :loaded="loaded"
+        :ready="ready"
+        :loading="loading || folderLoading"
+        :busy="saving"
+        :error="error"
+        :folder-issue="folderIssue"
+        @retry="guardedRefresh"
+        @select="select"
+      />
+    </div>
+    <UiSidePanel
+      :model-value="!!(draft || requestedSource)"
+      :title="agentName"
+      hide-close
+      size="wide"
+      @close="guarded(close)"
+    >
+      <template #header="{ titleId }">
+        <div class="flex items-start gap-3">
+          <div class="min-w-0 flex-1">
+            <h2
+              :id="titleId"
+              class="ui-sidepanel__title"
+            >
+              {{ agentName }}
+            </h2>
+            <p class="mt-1 text-sm text-fg-muted">
+              Codex project file
+            </p>
           </div>
-          <button
-            v-for="row in visible"
-            :key="agentIdentity(row.source_ref)"
-            type="button"
-            class="agent-columns agent-row focus-ring w-full border-t border-subtle px-4 py-3 text-left"
-            :class="{ 'agent-row--selected': selected && agentIdentity(selected.source_ref) === agentIdentity(row.source_ref) }"
-            :aria-pressed="Boolean(selected && agentIdentity(selected.source_ref) === agentIdentity(row.source_ref))"
-            :disabled="reading || saving || !ready"
-            @click="select(row)"
+          <UiIconButton
+            aria-label="Close agent editor"
+            :disabled="saving"
+            @click="guarded(close)"
           >
-            <span class="min-w-0"><span
-              class="block truncate font-semibold text-fg-strong"
-              :title="row.source_ref.native_name"
-            >{{ title(row.source_ref.native_name) }}</span><span
-              class="block truncate text-xs text-fg-muted"
-              :title="row.fields?.description ?? row.source_ref.source_path"
-            >{{ row.fields?.description ?? row.source_ref.source_path }}</span><span
-              v-for="(diagnostic, i) in row.diagnostics"
-              :key="i"
-              class="block text-xs text-warning-fg"
-            >{{ diagnostic.code }} {{ diagnostic.repair }}</span></span>
-            <span class="flex items-center gap-2 text-sm text-fg-default"><img
-              v-if="codexLogo"
-              :src="codexLogo"
-              alt=""
-              class="h-5 w-5 shrink-0"
-            >Codex</span>
-          </button>
+            <UiIcon name="close" />
+          </UiIconButton>
         </div>
-        <p
-          v-else-if="projectDir && (loaded || !error)"
-          class="rounded-lg border border-default p-6 text-sm text-fg-muted"
-        >
-          {{ search ? 'No matching agents.' : 'No project agents yet. Add an agent to create its project file.' }}
-        </p>
-        <p class="mt-3 text-xs text-fg-muted">
-          Project file editing supports Codex. Other agent apps use inline role defaults above.
-        </p>
-        <UiCallout
-          v-if="error && ready && !draft && !requestedSource"
-          tone="danger"
-          title="Agent source requires attention"
-          role="alert"
-          class="mt-3"
-        >
-          {{ error }}
-        </UiCallout>
-      </div>
-      <aside
-        v-if="draft || requestedSource"
+      </template>
+      <div
         ref="editor"
         class="agent-editor"
+        role="region"
         aria-label="Agent editor"
         :aria-busy="reading"
       >
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="min-w-0 flex-[1_1_17.5rem]">
+            <p class="mt-1 break-all font-mono text-xs text-fg-muted">
+              {{ selected?.source_ref.source_path ?? requestedSource?.source_path ?? (draft?.name ? `.codex/agents/${draft.name}.toml` : '.codex/agents/') }}
+            </p>
+          </div>
+          <UiButton
+            icon-left="refresh"
+            size="sm"
+            :disabled="reading || saving || !projectDir"
+            :loading="loading || folderLoading"
+            @click="guardedRefresh"
+          >
+            Refresh
+          </UiButton>
+        </div>
         <p
           v-if="reading && requestedSource"
           class="mb-2 text-xs text-fg-muted"
@@ -338,31 +297,29 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
           role="alert"
         >
           {{ title(errorContext.source.native_name) }}: {{ error }} {{ selected ? `Last loaded agent: ${title(selected.source_ref.native_name)}.` : '' }}
+          <UiButton
+            size="sm"
+            @click="select({ source_ref: errorContext.source })"
+          >
+            Retry
+          </UiButton>
         </UiCallout>
-        <div class="mb-4 border-b border-subtle pb-4">
-          <div class="flex items-start justify-between gap-3">
-            <h2 class="min-w-0 break-words text-xl font-semibold text-fg-strong">
-              {{ selected ? title(selected.source_ref.native_name) : requestedSource ? title(requestedSource.native_name) : 'Add agent' }}
-            </h2><UiIconButton
-              aria-label="Close agent editor"
-              :disabled="saving"
-              @click="guarded(close)"
-            >
-              <UiIcon
-                name="close"
-                class="h-4 w-4"
-              />
-            </UiIconButton>
-          </div>
-          <p class="mt-1 text-xs text-fg-muted">
-            Codex project file
-          </p>
-          <p class="mt-1 break-all font-mono text-xs text-fg-muted">
-            {{ selected?.source_ref.source_path ?? requestedSource?.source_path ?? (draft?.name ? `.codex/agents/${draft.name}.toml` : '.codex/agents/') }}
-          </p>
-        </div>
+        <UiCallout
+          v-if="!ready && !loading && !folderLoading"
+          tone="warning"
+          title="Refresh required"
+        >
+          {{ error || folderIssue || 'Recheck the folder before making changes.' }}
+        </UiCallout>
+        <UiCallout
+          v-else-if="readOnly"
+          title="Read only"
+        >
+          This project file cannot be edited.
+        </UiCallout>
         <form
           v-if="draft"
+          id="agent-definition"
           @submit.prevent="submit"
         >
           <fieldset
@@ -376,7 +333,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
             >
               <UiInput
                 v-model="draft.name"
-                :disabled="saving || selected?.capabilities?.edit === false"
+                :disabled="saving || readOnly"
                 required
                 pattern="[a-zA-Z0-9_][a-zA-Z0-9_\-]*"
               />
@@ -389,14 +346,14 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                 v-model="draft.description"
                 :rows="2"
                 required
-                :disabled="saving || selected?.capabilities?.edit === false"
+                :disabled="saving || readOnly"
               />
             </UiFormField>
             <UiFormField label="Model">
               <UiSelect
                 :model-value="customModel ? '__custom__' : draft.model ?? ''"
                 :options="modelOptions"
-                :disabled="saving || selected?.capabilities?.edit === false"
+                :disabled="saving || readOnly"
                 @update:model-value="selectModel"
               />
               <p
@@ -429,7 +386,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
             >
               <UiInput
                 :model-value="draft.model ?? ''"
-                :disabled="saving || selected?.capabilities?.edit === false"
+                :disabled="saving || readOnly"
                 @update:model-value="changeModel"
               />
             </UiFormField>
@@ -442,7 +399,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                 v-model="draft.developer_instructions"
                 :rows="9"
                 required
-                :disabled="saving || selected?.capabilities?.edit === false"
+                :disabled="saving || readOnly"
               />
             </UiFormField>
             <details class="border-y border-subtle py-3">
@@ -457,7 +414,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                   <UiSelect
                     :model-value="draft.model_reasoning_effort ?? ''"
                     :options="effortOptions"
-                    :disabled="saving || selected?.capabilities?.edit === false"
+                    :disabled="saving || readOnly"
                     @update:model-value="draft.model_reasoning_effort = String($event ?? '') || null"
                   />
                 </UiFormField>
@@ -469,7 +426,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                   <UiSelect
                     :model-value="draft[setting.key] ?? ''"
                     :options="[{ value: '', label: 'Default (inherited)' }, ...setting.values.map(value => ({ value, label: value }))]"
-                    :disabled="saving || selected?.capabilities?.edit === false"
+                    :disabled="saving || readOnly"
                     @update:model-value="draft[setting.key] = String($event ?? '') || null"
                   />
                 </UiFormField>
@@ -480,7 +437,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                   <UiTextarea
                     v-model="features"
                     :rows="3"
-                    :disabled="saving || selected?.capabilities?.edit === false"
+                    :disabled="saving || readOnly"
                   />
                 </UiFormField>
                 <UiFormField
@@ -490,7 +447,7 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                   <UiTextarea
                     v-model="skills"
                     :rows="3"
-                    :disabled="saving || selected?.capabilities?.edit === false"
+                    :disabled="saving || readOnly"
                   />
                 </UiFormField>
                 <p
@@ -521,26 +478,36 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
                 {{ title(errorContext.source.native_name) }}:
               </template>{{ error }}
             </UiCallout>
-            <div class="flex flex-wrap items-center gap-3 border-t border-subtle pt-4">
-              <UiButton
-                type="submit"
-                variant="primary"
-                :loading="saving"
-                :disabled="!ready || !hasChanges || reading || selected?.capabilities?.edit === false"
-              >
-                {{ selected ? 'Save changes' : 'Add agent' }}
-              </UiButton><span class="text-xs text-fg-muted">{{ hasChanges ? 'Unsaved changes' : 'No changes' }}</span><span class="text-xs text-fg-muted sm:ml-auto">Changes apply to future runs.</span>
-            </div>
-            <p
-              class="text-xs text-fg-muted"
-              role="status"
-            >
-              {{ message || 'Saving starts nothing.' }}
-            </p>
           </fieldset>
         </form>
-      </aside>
-    </div>
+      </div>
+      <template #footer>
+        <p
+          v-if="draft"
+          class="mr-auto text-xs text-fg-muted"
+          role="status"
+        >
+          {{ hasChanges ? 'Unsaved changes' : 'No changes' }} · {{ message || 'Saving starts nothing. Changes apply to future runs.' }}
+        </p>
+        <UiButton
+          variant="ghost"
+          :disabled="saving"
+          @click="guarded(close)"
+        >
+          Close
+        </UiButton>
+        <UiButton
+          v-if="draft"
+          type="submit"
+          form="agent-definition"
+          variant="primary"
+          :loading="saving"
+          :disabled="!ready || !hasChanges || reading || readOnly"
+        >
+          {{ selected ? 'Save changes' : 'Add agent' }}
+        </UiButton>
+      </template>
+    </UiSidePanel>
     <UiConfirmDialog
       :model-value="Boolean(pending)"
       :title="refreshingDraft ? 'Refresh project sources?' : 'Discard unsaved changes?'"
@@ -554,12 +521,10 @@ function select(row: AgentSummary) { guarded(() => { void edit(row).then(accepte
 </template>
 
 <style scoped>
-.agents-layout { display: grid; gap: 16px; min-width: 0; }
-.agents-layout--editing { grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); align-items: start; }
-.agent-columns { display: grid; grid-template-columns: minmax(0, 1fr) 80px; align-items: center; gap: 16px; }
-.agent-row { position: relative; background: var(--color-bg-surface); }
-.agent-row:hover { background: var(--color-bg-surface-alt); }
-.agent-row--selected { background: var(--color-accent-primary-subtle); box-shadow: inset 4px 0 var(--color-accent-primary); }
-.agent-editor { margin-top: -12px; min-height: calc(100dvh - 136px); padding: 16px; border: 1px solid var(--color-border-default); border-radius: 8px; background: var(--color-bg-surface); min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 1100px) { .agents-layout--editing { grid-template-columns: minmax(0, 1fr); } .agent-editor { margin-top: 0; min-height: 0; } }
+.project-agents { container-type: inline-size; }
+.agents-layout { display: grid; grid-template-columns: minmax(275px, .76fr) minmax(0, 2.12fr); gap: var(--space); align-items: start; min-width: 0; }
+.agent-editor { display: grid; gap: 20px; min-width: 0; overflow-wrap: anywhere; }
+@container (max-width: 820px) {
+  .agents-layout { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

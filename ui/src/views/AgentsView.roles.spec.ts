@@ -105,6 +105,24 @@ describe('Agents route role refresh lifetime', () => {
     expect(callOperation).not.toHaveBeenCalledWith('tracker.configureDelivery', expect.not.objectContaining({ preview: true }))
   })
 
+  it('shows saved defaults and guards the role drawer without changing any source', async () => {
+    const ui = await setup()
+    const cards = wrapper!.findAll('button.role-card')
+    expect(cards).toHaveLength(3)
+    expect(cards[2]!.text()).toContain('gpt-6.1-sol')
+    await ui.instructions().setValue('Draft changes')
+    await wrapper!.get('[aria-label="Close panel"]').trigger('click')
+    await ui.button('Cancel').trigger('click')
+    expect(ui.instructions().props('modelValue')).toBe('Draft changes')
+    await ui.button('Close').trigger('click')
+    await ui.button('Discard changes').trigger('click')
+    await flushPromises()
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(false)
+    await cards[1]!.trigger('click'); await flushPromises()
+    expect(ui.instructions().props('modelValue')).toBe('Review fixture')
+    expect(callOperation).not.toHaveBeenCalledWith('tracker.configureDelivery', expect.not.objectContaining({ preview: true }))
+  })
+
   it('retains drafts but rejects writes after the selected folder changes', async () => {
     const ui = await setup()
     await ui.instructions().setValue('Draft for original folder')
@@ -124,7 +142,7 @@ describe('Agents route role refresh lifetime', () => {
     const pending = deferred<Folder>(); ui.nextFolder(pending.promise)
     await ui.button('Refresh').trigger('click'); await flushPromises()
     const cancelled = ui.router.push('/projects/2/agents'); await flushPromises()
-    expect(wrapper!.get('[role="dialog"]').text()).toContain('Discard role changes?')
+    expect(wrapper!.findAll('[role="dialog"]').at(-1)!.text()).toContain('Discard role changes?')
     await ui.button('Cancel').trigger('click'); await cancelled
     expect(ui.router.currentRoute.value.params.id).toBe('1')
     expect(ui.instructions().props('modelValue')).toBe('Draft belongs to project one')
