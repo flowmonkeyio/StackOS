@@ -210,10 +210,12 @@ export async function clickButton(wrapper: ReturnType<typeof mount>, label: stri
 
 export function mountConnections(
   router: ReturnType<typeof createRouter>,
+  attachTo?: HTMLElement,
 ): ReturnType<typeof mount> {
   return mount(
     { template: '<RouterView />' },
     {
+      attachTo,
       global: {
         plugins: [router],
         stubs: { teleport: true },

@@ -37,6 +37,88 @@ describe('ConnectionsView reusable Accounts', () => {
     vi.restoreAllMocks()
   })
 
+  it('groups project accounts once per service and combines verification filters with search', async () => {
+    const providers = [
+      authProvider('firecrawl', 'Firecrawl', 'api-key', apiKeyMethod(), { connection_category: 'Research' }),
+      authProvider('linear', 'Linear', 'api-key', apiKeyMethod(), { connection_category: 'Planning' }),
+    ]
+    const checked = '2026-09-05T00:00:00Z'
+    const expires = '2027-09-05T00:00:00Z'
+    const accounts = [
+      authConnection({
+        revokedAt: null, credentialRef: 'needs_setup', label: 'Index A', setupRequired: true,
+        account: { display_name: 'Team search' }, expiresAt: expires,
+      }),
+      {
+        ...authConnection({ revokedAt: null, credentialRef: 'verified', label: 'Index B' }),
+        last_test: { ok: true, checked_at: checked, summary: 'Verified' },
+      },
+      authConnection({
+        revokedAt: null, providerKey: 'linear', credentialRef: 'other', label: 'Backlog', lastTestedAt: checked,
+      }),
+      authConnection({ revokedAt: checked, label: 'Removed' }),
+    ]
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input)
+      if (url === '/api/v1/auth/accounts' || url === '/api/v1/projects/1/connections/accounts')
+        return json({ project_id: 1, providers, accounts })
+      return catalogJson(url) ?? json({})
+    }) as typeof fetch
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/projects/:id/connections', component: ConnectionsView }],
+    })
+    await router.push('/projects/1/connections')
+    const wrapper = mountConnections(router, document.body)
+    await vi.waitFor(() => expect(wrapper.find('[aria-label="Manage Index A"]').exists()).toBe(true))
+    const services = wrapper.get('section[aria-label="Services"]')
+    const titles = () => services.findAll('.account-name').map(node => node.text())
+    const group = services.get('section[aria-label="Firecrawl"]')
+    expect(group.findAll('.provider-mark')).toHaveLength(1)
+    expect(group.findAll('button[aria-label="Add Firecrawl connection"]')).toHaveLength(1)
+    expect(group.get('h3').text()).toBe('Firecrawl')
+    expect(group.text()).toContain('Research')
+    expect(titles()).toEqual(['Index A', 'Index B', 'Backlog'])
+    const first = group.get('.account-row')
+    expect(first.get('.identity').text()).toContain('Team search')
+    expect(first.get('.identity').text()).toContain('API key')
+    expect(first.get('.status').text()).toContain('Setup needed')
+    expect(first.get('time').attributes('datetime')).toBe(expires)
+    expect(group.get('.check-result time').attributes('datetime')).toBe(checked)
+    expect(services.text()).not.toContain('No test yet')
+    expect(services.find('button[aria-label^="Test "]').exists()).toBe(false)
+    expect(services.get('[aria-label="Untested · Backlog"]').text()).toBe('Untested')
+    const filters = services.get('[aria-label="Connection status filters"]')
+    const choices = () => filters.findAll('button').map(node => node.text().replace(/\s/g, ''))
+    expect(choices()).toEqual(['All3', 'Untested2', 'Needsattention1'])
+    await filters.findAll('button')[1]!.trigger('click')
+    expect(filters.get('[aria-pressed="true"]').text()).toContain('Untested')
+    expect(titles()).toEqual(['Index A', 'Backlog'])
+    const search = services.get('input[type="search"]')
+    await search.setValue('planning')
+    expect(titles()).toEqual(['Backlog'])
+    expect(choices()).toEqual(['All1', 'Untested1', 'Needsattention0'])
+    const attention = filters.findAll('button')[2]!
+    attention.element.focus()
+    await attention.trigger('click')
+    expect(services.text()).toContain('No services match')
+    expect(document.activeElement).toBe(attention.element)
+    const clear = services.findAll('button').find(button => button.text() === 'Clear filters')!
+    clear.element.focus()
+    await clear.trigger('click')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Find a service or account')
+    expect(titles()).toEqual(['Index A', 'Index B', 'Backlog'])
+    await search.setValue('Team search')
+    expect(titles()).toEqual(['Index A'])
+    await search.setValue('firecrawl')
+    expect(titles()).toEqual(['Index A', 'Index B'])
+    await filters.findAll('button')[2]!.trigger('click')
+    expect(titles()).toEqual(['Index A'])
+    await services.get('[aria-label="Untested · Index A"]').trigger('click')
+    expect(wrapper.text()).toContain('Account overview')
+    wrapper.unmount()
+  })
+
   it('shows a saved Telegram authorization as disconnected without a setup-warning row', async () => {
     const provider = authProvider('telegram', 'Telegram', 'tdlib', telegramUserMethod)
     const account = authConnection({
@@ -516,7 +598,7 @@ describe('ConnectionsView reusable Accounts', () => {
       expect(wrapper.text()).toContain('Verification failed')
       expect(wrapper.text()).toContain(account.last_test.summary)
       expect(wrapper.text()).toContain(account.last_test.next_action)
-      expect(wrapper.text()).toContain('1 needs attention')
+      expect(wrapper.get('[aria-label="Connection status filters"]').text()).toMatch(/Needs attention\s*1/)
       expect(wrapper.text()).not.toContain('service is ready')
       expect(wrapper.text()).not.toContain('never-render-this-canary')
       expect(wrapper.get('.account-row .status').text()).toContain('Connected')
@@ -666,15 +748,19 @@ describe('ConnectionsView reusable Accounts', () => {
     })
   })
 
-  it('does not render an empty project inventory when Connections fail to load', async () => {
+  it('keeps an unavailable inventory distinct from empty and focuses search after a successful retry', async () => {
+    let online = false
+    const accounts = [authConnection({ revokedAt: null, label: 'Recovered' })]
+    const providers = [authProvider('firecrawl', 'Firecrawl', 'api-key', apiKeyMethod())]
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input)
       const catalogResponse = catalogJson(url)
       if (catalogResponse) return catalogResponse
       if (url === '/api/v1/auth/accounts') {
-        return json({ project_id: null, provider_key: null, providers: [], accounts: [] })
+        return json({ project_id: null, provider_key: null, providers, accounts })
       }
       if (url === '/api/v1/projects/1/connections/accounts') {
+        if (online) return json({ project_id: 1, provider_key: null, providers, accounts })
         return json({ detail: 'offline' }, 503)
       }
       return json({})
@@ -686,10 +772,17 @@ describe('ConnectionsView reusable Accounts', () => {
     })
     await router.push('/projects/1/connections')
     await router.isReady()
-    const wrapper = mountConnections(router)
+    const wrapper = mountConnections(router, document.body)
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Services unavailable'))
     expect(wrapper.text()).not.toContain('No services connected')
-    expect(wrapper.text()).toContain('Retry')
+    const services = wrapper.get('section[aria-label="Services"]')
+    const retry = services.findAll('button').find(button => button.text() === 'Retry')!
+    retry.element.focus()
+    online = true
+    await retry.trigger('click')
+    await vi.waitFor(() => expect(services.text()).toContain('Recovered'))
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Find a service or account')
+    wrapper.unmount()
   })
 })

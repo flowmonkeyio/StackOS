@@ -183,6 +183,16 @@ async function load(): Promise<void> {
     openAddConnection(route.query.provider_key, typeof route.query.attach === 'string' ? route.query.attach : undefined)
 }
 
+async function refresh(event: MouseEvent) {
+  const button = event.currentTarget
+  const restoreFocus = button instanceof HTMLButtonElement && document.activeElement === button
+  await load()
+  await nextTick()
+  if (restoreFocus && !retired && button.isConnected && !button.disabled && document.activeElement === document.body) {
+    button.focus({ preventScroll: true })
+  }
+}
+
 async function loadCommunicationSetup(): Promise<void> {
   await Promise.all([loadCommunicationTopology(), loadIngressStatus()])
 }
@@ -303,7 +313,7 @@ onBeforeRouteUpdate((to) => {
           icon-left="refresh"
           :loading="loading || communicationSetupLoading"
           :disabled="!!busyAction || !!editor.busyAction"
-          @click="load"
+          @click="refresh"
         >
           Refresh
         </UiButton>

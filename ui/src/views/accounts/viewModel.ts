@@ -57,6 +57,7 @@ export function filterAccounts(
       if (account.credential_ref === keepVisible) return true
       if (category && category !== label) return false
       if (status === 'attention' && !accountRowNeedsAttention(account)) return false
+      if (status === 'untested' && account.last_test) return false
       if (status === 'unattached' && account.project_ids.length) return false
       return !term || [
         group.provider?.name ?? providerLabel(group.providerKey), group.provider?.description,
