@@ -373,8 +373,8 @@ onBeforeUpdate(() => {
   .host-grid { --tool-header: 39px; --tool-window: 76px; }
   .placeholder.compact { height: 50px; }
 }
-@container allowances (708px <= width <= 836px) or (max-width: 411px) {
-  .host-grid { --tool-header: 52px; }
+@container allowances (708px <= width <= 990px) or (max-width: 494px) {
+  .host-grid { --tool-header: 54px; }
 }
 @container allowances (max-width: 348px) {
   .host-grid { --tool-header: 83px; }
@@ -382,7 +382,7 @@ onBeforeUpdate(() => {
   .placeholder.compact { height: 99px; }
 }
 @container allowances (max-width: 330px) {
-  .host-grid { --tool-window: 90px; }
+  .host-grid { --tool-window: 92px; }
 }
 .warning { color: var(--amber); font-size: 13px; }
 @container allowances (max-width: 805px) {

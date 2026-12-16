@@ -132,7 +132,10 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
       hosts.value = result.hosts
       let replaced = false
       for (const [host, state] of Object.entries(result.hosts)) {
-        if (quotas.reconcile(host, state.desired)) replaced = true
+        if (quotas.reconcile(host, state.desired)) {
+          delete errors.value[host]
+          replaced = true
+        }
       }
       if (replaced) void quotas.load(true)
       await Promise.all([...accountHosts].map(async host => {
@@ -186,6 +189,8 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     try { await fn(current) } catch (error) {
       if (!current()) return
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        // A read begun before refusal cannot restore the picker or restart sign-in.
+        inventoryGeneration++
         clearSelection(host)
         if (enrollment.value?.host === host) {
           clearTimeout(timer)

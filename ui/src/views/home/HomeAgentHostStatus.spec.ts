@@ -260,6 +260,67 @@ describe('native account picker', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each([
+    ['selectAccount', 401], ['selectAccount', 403],
+    ['completeAccountEnrollment', 401], ['completeAccountEnrollment', 403],
+  ] as const)('ignores a held inventory after %s returns HTTP %s until a fresh read', async (operation, status) => {
+    vi.useFakeTimers()
+    const enrolling = operation === 'completeAccountEnrollment'
+    const pending = { enrollment_ref: 'held-codex', status: 'pending', expires_at: new Date(Date.now() + 900_000).toISOString() }
+    const initial = inventory()
+    const old = { hosts: { codex: { ...initial.hosts.codex!, pending_enrollment: enrolling ? pending : null } } }
+    let release!: (value: Response) => void
+    let reads = 0
+    globalThis.fetch = vi.fn(async url => {
+      if (String(url).includes(operation)) return json({ detail: 'Permission lost' }, status)
+      if (String(url).includes('subscriptions')) return json({
+        checked_at: new Date().toISOString(),
+        selections: { codex: { account_ref: 'b', revision: 0 } },
+        readings: { codex: { plan: 'Fresh plan', meters: [] } },
+      })
+      if (++reads === 1) return json(old)
+      if (reads === 2) return new Promise<Response>(resolve => { release = resolve })
+      return json(inventory([b], 'b'))
+    }) as typeof fetch
+    const store = useHomeSubscriptions()
+    store.subscriptions.readings.codex = { plan: 'Old plan', meters: [] }
+    const wrapper = panel()
+    const picker = 'button[aria-label^="Codex account:"]'
+    try {
+      await flushPromises()
+      expect(wrapper.get(picker).attributes('title')).toBe(a.email)
+      expect(wrapper.text()).toContain('Old plan')
+      await wrapper.setProps({ state: { ...wrapper.props('state') } })
+      await flushPromises()
+      expect(requests('listAccounts')).toHaveLength(2)
+      if (enrolling) await vi.advanceTimersByTimeAsync(2000)
+      else {
+        await wrapper.get(picker).trigger('click')
+        await new DOMWrapper(document.body).findAll('[role="menuitem"]')[1]!.trigger('click')
+      }
+      await flushPromises()
+      expect(wrapper.text()).toContain('Permission lost')
+      expect(wrapper.find(picker).exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Old plan')
+      release(json(old))
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(2150)
+      await flushPromises()
+      expect(requests(operation)).toHaveLength(1)
+      expect(wrapper.find(picker).exists()).toBe(false)
+      expect(document.querySelector('[role="dialog"] time')).toBeNull()
+      expect(store.subscriptions.readings.codex).toBeNull()
+      expect(requests('subscriptions')).toHaveLength(0)
+      await wrapper.get('[aria-label="Refresh AI tools"]').trigger('click')
+      await flushPromises()
+      await wrapper.setProps({ subscriptions: store.subscriptions })
+      expect(requests('listAccounts')).toHaveLength(3)
+      expect(wrapper.get(picker).attributes('title')).toBe(b.email)
+      expect(wrapper.text()).toContain('Fresh plan')
+      expect(wrapper.text()).not.toContain('Permission lost')
+    } finally { wrapper.unmount() }
+  })
+
   it('retires the matching enrollment and stops polling after denied access', async () => {
     vi.useFakeTimers()
     const pending = { enrollment_ref: 'denied-claude', status: 'pending', expires_at: new Date(Date.now() + 900_000).toISOString() }
