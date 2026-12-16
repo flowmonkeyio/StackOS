@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
 import UsageLiveIndicator from '@/components/domain/UsageLiveIndicator.vue'
 import { callOperation } from '@/lib/operations'
+import { ApiError } from '@/lib/client'
 import { useAgentStats } from './useAgentStats'
 import { localActivityFilters } from '@/lib/agentActivity'
 import { agentStatsFixture as fixture } from './agentStatsFixtures'
@@ -11,16 +12,62 @@ import { subscribeUsageUpdates } from '@/lib/usageUpdates'
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 vi.mock('@/lib/usageUpdates', () => ({ subscribeUsageUpdates: vi.fn(() => vi.fn()), usageSnapshotCheckpoint: vi.fn(() => ({})), usageSnapshotMatches: vi.fn(() => true), markUsageSnapshot: vi.fn(() => true), subscribeUsageVisibility: vi.fn(() => vi.fn()) }))
 const wrappers: ReturnType<typeof mount>[] = []
-const agentStatsFixture = (overrides: Parameters<typeof fixture>[0] = {}) => fixture({ project_id: null, ...overrides })
+const agentStatsFixture = (overrides: Parameters<typeof fixture>[0] = {}) => fixture({ project_id: null, is_active: overrides.project_id ? null : true, ...localActivityFilters(), ...overrides })
 beforeEach(() => { vi.mocked(callOperation).mockReset(); vi.mocked(subscribeUsageUpdates).mockClear() })
 afterEach(() => wrappers.splice(0).forEach(wrapper => wrapper.unmount()))
 function setup(projectId?: Ref<number>) {
   let stats!: ReturnType<typeof useAgentStats>
-  wrappers.push(mount(defineComponent({ setup() { stats = useAgentStats(projectId); return () => null } })))
+  wrappers.push(mount({ setup() { stats = useAgentStats(projectId); return () => null } }))
   return stats
 }
 
 describe('Agent activity query', () => {
+  it.each([401, 403, 404, 422])('retires denied data across further reads and remounts (%i)', async status => {
+    const visible = ref(true)
+    let stats!: ReturnType<typeof useAgentStats>
+    const Reader = defineComponent({ setup() { stats = useAgentStats(ref(1)); return () => null } })
+    wrappers.push(mount({ setup: () => () => visible.value ? h(Reader) : null }))
+    const accepted = agentStatsFixture({ project_id: 1, ...localActivityFilters() })
+    vi.mocked(callOperation).mockResolvedValueOnce(accepted)
+    await stats.load()
+    expect(stats.summary.value).toEqual(accepted)
+    const denial = new ApiError('Denied', status, { detail: 'Denied', data: status === 422 ? { code: 'missing_scope' } : null })
+    vi.mocked(callOperation).mockRejectedValueOnce(denial)
+    await stats.load()
+    expect(stats.summary.value).toBeNull()
+    expect(stats.error.value).toContain('Denied')
+    visible.value = false; await nextTick()
+    visible.value = true; await nextTick()
+    expect(stats.summary.value).toBeNull()
+    vi.mocked(callOperation).mockResolvedValueOnce(accepted)
+    await stats.load()
+    expect(stats.summary.value).toEqual(accepted)
+  })
+  it('rejects a response for the wrong project visibility even if the request is current', async () => {
+    const stats = setup()
+    vi.mocked(callOperation).mockResolvedValueOnce(agentStatsFixture({ ...localActivityFilters(), is_active: false }))
+    await stats.load()
+    expect(stats.summary.value).toBeNull()
+    expect(stats.error.value).toContain('scope')
+  })
+  it('retires values when the date selection changes away and back while requests are pending', async () => {
+    const stats = setup()
+    const filters = localActivityFilters()
+    const accepted = agentStatsFixture({ ...filters, is_active: true })
+    vi.mocked(callOperation).mockResolvedValueOnce(accepted)
+    await stats.load()
+    expect(stats.summary.value).toEqual(accepted)
+    const pending: ((result: unknown) => void)[] = []
+    vi.mocked(callOperation).mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+    const changed = stats.setFilters({ start_date: filters.end_date })
+    await flushPromises()
+    const returned = stats.setFilters(filters)
+    await flushPromises()
+    expect(stats.summary.value).toBeNull()
+    pending[1]!(accepted); await returned
+    pending[0]!({ ...accepted, start_date: filters.end_date }); await changed
+    expect(stats.summary.value).toEqual(accepted)
+  })
   it('drops a queued prior selection without clearing the current invalid-date error', async () => {
     let finish!: (value: unknown) => void
     vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -35,7 +82,7 @@ describe('Agent activity query', () => {
     expect(callOperation).toHaveBeenCalledOnce()
   })
   it.each([false, true])('keeps explicit 7/90/custom dates through refresh (project=%s)', async project => {
-    vi.mocked(callOperation).mockResolvedValue(agentStatsFixture({ project_id: project ? 1 : null }))
+    vi.mocked(callOperation).mockImplementation(async (_, args) => agentStatsFixture({ project_id: project ? 1 : null, ...args }) as never)
     const stats = setup(project ? ref(1) : undefined)
     const end = '2026-01-02'
     for (const start of ['2025-12-27', '2025-10-05', '2025-12-10']) {
@@ -48,7 +95,7 @@ describe('Agent activity query', () => {
   it('provides freshness from its existing subscription and ignores retired-scope connection callbacks', async () => {
     const id = ref(1)
     let stats!: ReturnType<typeof useAgentStats>
-    const wrapper = mount(defineComponent({ setup() { stats = useAgentStats(id); return () => h(UsageLiveIndicator, { active: true }) } }))
+    const wrapper = mount({ setup() { stats = useAgentStats(id); return () => h(UsageLiveIndicator, { active: true }) } })
     wrappers.push(wrapper)
     const first = vi.mocked(subscribeUsageUpdates).mock.calls[0]![1]
     vi.mocked(callOperation).mockResolvedValue(agentStatsFixture({ project_id: 1 }))
@@ -208,7 +255,7 @@ describe('Agent activity query', () => {
     vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
     const old = stats.load()
     await flushPromises()
-    vi.mocked(callOperation).mockResolvedValueOnce(agentStatsFixture({ start_date: '2026-11-01' }))
+    vi.mocked(callOperation).mockResolvedValueOnce(agentStatsFixture({ start_date: '2026-11-01', end_date: '2026-11-03', group_by: 'agent' as never }))
     await stats.setFilters({ start_date: '2026-11-01', end_date: '2026-11-03', group_by: 'agent' as never })
     resolveOld(agentStatsFixture({ start_date: '2025-01-01' }))
     await old

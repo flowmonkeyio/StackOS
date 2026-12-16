@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
-import { BarController, BarElement, CategoryScale, Chart, LineController, LineElement, LinearScale, PointElement, type ChartConfiguration } from 'chart.js'
+import { BarController, BarElement, CategoryScale, Chart, Filler, LineController, LineElement, LinearScale, PointElement, type ChartConfiguration } from 'chart.js'
+import { UiIcon, UiIconButton } from '@/components/ui'
 import type { SchemaDeliveryTrendDayOut, SchemaDeliveryTrendMetricsOut } from '@/api'
 import { useUsageCanvas, type UsageCanvasFrame } from '@/composables/useUsageCanvas'
 import { useUsageFeed } from '@/composables/useUsageFeed'
 import { activityDayLabel, deliveryCoverage, deliveryValue, formatDeliveryValue, type deliveryMetrics } from '@/lib/deliveryTrends'
 
-Chart.register(BarController, BarElement, CategoryScale, LinearScale, LineController, LineElement, PointElement)
+Chart.register(BarController, BarElement, CategoryScale, LinearScale, LineController, LineElement, PointElement, Filler)
+const emit = defineEmits<{ inspect: []; quality: [] }>()
 const props = defineProps<{ metric: (typeof deliveryMetrics)[number]; totals: SchemaDeliveryTrendMetricsOut; days: SchemaDeliveryTrendDayOut[] }>()
 const canvas = ref<HTMLCanvasElement | null>(null)
 const plot = ref<HTMLElement | null>(null)
@@ -21,11 +23,29 @@ const total = computed(() => formatDeliveryValue(deliveryValue(props.totals, pro
 const focused = computed(() => selected.value == null ? null : props.days[selected.value] ?? null)
 const coverage = computed(() => props.totals[props.metric.key].coverage.status)
 const review = computed(() => props.totals.first_review_acceptance)
+const caption = computed(() => {
+  const key = props.metric.key
+  if (key === 'first_review_acceptance' && review.value.reviewed)
+    return `${review.value.accepted.toLocaleString('en-US')} of ${review.value.reviewed.toLocaleString('en-US')} tickets`
+  const value = deliveryValue(props.totals, key)
+  if (coverage.value === 'unavailable') return 'History unavailable'
+  if (key === 'first_review_acceptance') return 'No reviews'
+  if (value == null || !props.days.length) return ''
+  const average = value / props.days.length
+  const daily = key === 'work_time' ? formatDeliveryValue(average, key)
+    : average > 0 && average < 0.1 ? '<0.1' : average.toLocaleString('en-US', { maximumFractionDigits: 1 })
+  return `${daily} per day`
+})
 
 function leavePlot(): void {
   if (document.activeElement !== canvas.value) selected.value = null
 }
 function move(event: KeyboardEvent): void {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    if (!event.repeat) emit('inspect')
+    return
+  }
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape'].includes(event.key)) return
   event.preventDefault()
   selected.value = event.key === 'Escape' || !props.days.length ? null : event.key === 'Home' ? 0 : event.key === 'End' ? props.days.length - 1
@@ -44,18 +64,21 @@ function paint(): UsageCanvasFrame | void {
   const next = JSON.stringify([values.value, props.days.map(day => day.date), width, height, window.devicePixelRatio, document.documentElement.dataset.theme])
   if (chart && signature === next) return
   signature = next
-  const color = style.getPropertyValue(`--color-${props.metric.token}`).trim()
+  const color = style.getPropertyValue(`--${props.metric.token}`).trim()
   const line = props.metric.key === 'first_review_acceptance'
   const config: ChartConfiguration<'bar' | 'line'> = {
     type: line ? 'line' : 'bar',
     data: { labels: props.days.map(day => day.date), datasets: [{
-      data: values.value, backgroundColor: color, borderColor: color, borderWidth: line ? 1.5 : 0,
-      borderRadius: 2, borderSkipped: false, maxBarThickness: 4, pointRadius: 1.5, pointHoverRadius: 1.5, spanGaps: false,
+      data: values.value, backgroundColor: line ? `color-mix(in srgb, ${color} 10%, transparent)` : color,
+      borderColor: color, borderWidth: line ? 2 : 0, fill: line, pointBackgroundColor: color,
+      borderRadius: 2, borderSkipped: false, maxBarThickness: 16, categoryPercentage: 1,
+      barPercentage: props.days.length > 55 ? 1 : 0.8,
+      pointRadius: props.days.length > 35 ? 0.9 : 2, spanGaps: false,
     }] },
     options: {
       responsive: false, animation: false, maintainAspectRatio: false, events: [],
       devicePixelRatio: window.devicePixelRatio || 1,
-      scales: { x: { display: false }, y: { display: false, beginAtZero: true, suggestedMax: 1 } },
+      scales: { x: { display: false }, y: { display: false, beginAtZero: true, suggestedMax: 1, max: line ? 1 : undefined } },
       plugins: { legend: { display: false }, tooltip: { enabled: false } },
     },
   }
@@ -75,28 +98,49 @@ onBeforeUnmount(() => { chart?.destroy(); chart = null })
     :data-live="feed?.status === 'live'"
   >
     <figcaption>
-      <h3 class="delivery-trend__label">
-        {{ metric.label }}
+      <h3>
+        <button
+          class="focus-ring delivery-trend__label"
+          type="button"
+          aria-haspopup="dialog"
+          :aria-description="`${total}. ${caption}. Inspect the daily trend.`"
+          @click="emit('inspect')"
+        >
+          {{ metric.label }}
+          <UiIcon
+            v-if="metric.icon"
+            :name="metric.icon"
+            class="size-[17px] shrink-0"
+          />
+        </button>
       </h3>
-      <p
-        class="delivery-trend__total"
-        :style="metric.key === 'first_review_acceptance' ? { color: `var(--color-${metric.token})` } : {}"
-        :title="`${formatDeliveryValue(deliveryValue(totals, metric.key), metric.key, true)}. ${deliveryCoverage(totals, metric.key)}`"
-      >
-        {{ total }}
-      </p>
+      <div class="delivery-trend__reading">
+        <strong
+          class="delivery-trend__total"
+          :title="`${formatDeliveryValue(deliveryValue(totals, metric.key), metric.key, true)}. ${deliveryCoverage(totals, metric.key)}`"
+        >{{ total }}</strong>
+        <UiIconButton
+          v-if="metric.key === 'first_review_acceptance'"
+          size="sm"
+          aria-haspopup="dialog"
+          aria-label="How first-review acceptance is calculated"
+          @click="emit('quality')"
+        >
+          <UiIcon
+            name="info"
+            class="size-[18px]"
+          />
+        </UiIconButton>
+      </div>
       <p
         class="delivery-trend__note"
         :title="deliveryCoverage(totals, metric.key)"
       >
-        <template v-if="metric.key === 'first_review_acceptance' && review.reviewed">
-          {{ review.accepted }} of {{ review.reviewed }} tickets
+        <template v-if="focused">
+          {{ activityDayLabel(focused.date) }} · <b>{{ formatDeliveryValue(deliveryValue(focused, metric.key), metric.key) }}</b>
         </template>
-        <template v-else-if="coverage === 'unavailable'">
-          History unavailable
-        </template>
-        <template v-else-if="metric.key === 'first_review_acceptance'">
-          No reviews
+        <template v-else>
+          {{ caption }}
         </template>
       </p>
     </figcaption>
@@ -108,14 +152,16 @@ onBeforeUnmount(() => { chart?.destroy(); chart = null })
       <canvas
         ref="canvas"
         class="focus-ring"
-        role="img"
+        role="button"
+        aria-haspopup="dialog"
         tabindex="0"
         :aria-describedby="detailId"
-        :aria-label="`${metric.label} by day. Use arrow keys, Home or End for exact values.`"
+        :aria-label="`${metric.label} by day. Use arrow keys, Home or End for exact values. Press Enter to open daily usage.`"
         @focus="selected = days.length ? 0 : null"
         @blur="selected = null"
         @keydown="move"
         @mousemove="hover"
+        @click="emit('inspect')"
       />
       <div
         v-if="focused"
@@ -139,19 +185,92 @@ onBeforeUnmount(() => { chart?.destroy(); chart = null })
       class="delivery-trend__dates"
       aria-hidden="true"
     >
-      <span>{{ days[0] ? activityDayLabel(days[0].date) : '—' }}</span><span>{{ days.length ? activityDayLabel(days[days.length - 1]!.date) : '—' }}</span>
+      <span>{{ days[0] ? activityDayLabel(days[0].date) : '—' }}</span>
+      <span v-if="days.length > 1">{{ activityDayLabel(days[days.length - 1]!.date) }}</span>
     </div>
   </figure>
 </template>
 
 <style scoped>
-.delivery-trend { min-width: 0; margin: 0; padding: 12px 10px 10px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); }
-.delivery-trend__label { font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--color-fg-strong); }
-.delivery-trend__total { margin-top: 2px; font-size: 25px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.delivery-trend__note { height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 20px; color: var(--color-fg-muted); }
-.delivery-trend__plot { position: relative; height: 48px; border-bottom: 1px solid var(--color-border-default); }
-.delivery-trend__plot canvas { display: block; width: 100%; height: 100%; }
-.delivery-trend__dates { display: flex; justify-content: space-between; gap: 4px; padding-top: 5px; font-size: 10px; line-height: 16px; color: var(--color-fg-muted); }
-.delivery-trend__tooltip { position: absolute; bottom: 54px; left: 0; z-index: var(--z-tooltip); width: 220px; max-width: 80vw; display: grid; gap: 3px; padding: 8px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-bg-surface); box-shadow: var(--shadow-md); color: var(--color-fg-default); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
-.delivery-trend:nth-last-child(-n+2) .delivery-trend__tooltip { left: auto; right: 0; }
+.delivery-trend {
+  min-width: 0;
+  margin: 0;
+  padding: clamp(14px, 1.05vw, 21px);
+  background: var(--panel);
+  border-radius: var(--radius);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-row: span 5;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  line-height: 1.36;
+  position: relative;
+  isolation: isolate;
+  overflow-wrap: anywhere;
+}
+figcaption { display: contents; }
+.delivery-trend__label {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  font-weight: 450;
+  font-size: clamp(13px, .79vw, 15px);
+  line-height: 1.36;
+  cursor: pointer;
+}
+.delivery-trend__label::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius); z-index: 1; }
+.delivery-trend__label:hover::after { box-shadow: var(--shadow-xs); }
+.delivery-trend__label:focus-visible::after { outline: 2px solid var(--focus); outline-offset: 2px; }
+.delivery-trend__label .ui-icon { color: var(--muted); }
+.delivery-trend__reading { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; margin-bottom: 2px; }
+.delivery-trend__reading button { position: relative; z-index: 2; margin: -4px -5px -4px 0; }
+.delivery-trend__total { font-size: clamp(25px, 1.92vw, 34px); letter-spacing: -.035em; line-height: 1.25; font-weight: 545; }
+.delivery-trend__note { margin-bottom: 19px; color: var(--muted); font-size: 12px; font-weight: 430; min-height: 1.36em; }
+.delivery-trend__note b { color: var(--text); font-weight: 560; }
+.delivery-trend__plot { position: relative; height: clamp(40px, 2.8vw, 55px); z-index: 2; }
+.delivery-trend__plot canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+.delivery-trend__dates { display: flex; justify-content: space-between; gap: 2px; padding-top: 6px; margin-top: 5px; color: var(--muted); border-top: 1px solid var(--line); font-size: 11px; }
+.delivery-trend__tooltip {
+  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: var(--z-tooltip);
+  width: 210px; max-width: 80vw; display: grid; gap: 3px; padding: 9px 12px;
+  border-radius: 13px; background: var(--panel); box-shadow: var(--shadow); pointer-events: none;
+  color: var(--text); font-size: 12px; line-height: 1.4;
+}
+.delivery-trend:has([role=tooltip]) { z-index: 1; }
+.delivery-trend:nth-child(6n) .delivery-trend__tooltip { left: auto; right: 0; }
+@container usage (max-width: 1230px) {
+  .delivery-trend__label .ui-icon { display: none; }
+  .delivery-trend__label { font-size: 12.5px; }
+  .delivery-trend__reading { margin-top: 6px; }
+  .delivery-trend__note { margin-bottom: 14px; }
+  .delivery-trend__plot { height: clamp(43px, 3.2vw, 64px); }
+}
+@container usage (max-width: 1020px) {
+  .delivery-trend { padding: 12px; }
+  .delivery-trend__total { font-size: 24px; }
+  .delivery-trend__note, .delivery-trend__dates { font-size: 10.5px; }
+}
+@container usage (max-width: 894px) {
+  .delivery-trend { padding: 16px; }
+  .delivery-trend__label { font-size: 14px; }
+  .delivery-trend__note { font-size: 12px; }
+  .delivery-trend__label .ui-icon { display: block; }
+  .delivery-trend:nth-child(3n) .delivery-trend__tooltip { left: auto; right: 0; }
+}
+@media (max-width: 760px) {
+  .delivery-trend { padding: 14px; }
+  .delivery-trend__label .ui-icon { display: none; }
+  .delivery-trend__label { font-size: 13px; }
+  .delivery-trend__note { font-size: 11px; }
+  .delivery-trend:nth-child(odd) .delivery-trend__tooltip { left: 0; right: auto; }
+  .delivery-trend:nth-child(even) .delivery-trend__tooltip { left: auto; right: 0; }
+}
+@container usage (max-width: 370px) {
+  .delivery-trend { padding: 12px; }
+  .delivery-trend__label { font-size: 12px; }
+  .delivery-trend__note { font-size: 10.5px; }
+}
 </style>

@@ -6,11 +6,37 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import HomeView from './HomeView.vue'
 import { activeTasksFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
+import { localActivityFilters } from '@/lib/agentActivity'
 
 const ORIG_FETCH = globalThis.fetch
 enableAutoUnmount(afterEach)
 
 describe('HomeView', () => {
+  it('retries only the failed Usage read, keeps same-scope data on 503 and clears it on denial', async () => {
+    let status = 503
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.agentStatsAll') && status !== 200
+      ? Response.json({ detail: 'Read failed' }, { status }) : defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    const usage = wrapper.get('[aria-label="Agent activity"]')
+    const retry = () => usage.findAll('button').find(button => button.text() === 'Retry')!
+    expect(usage.get('[role="alert"]').text()).toContain('Read failed')
+    expect(usage.text()).not.toContain('recorded-sol')
+    vi.mocked(fetch).mockClear()
+    status = 200
+    await retry().trigger('click'); await flushPromises()
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(String(vi.mocked(fetch).mock.lastCall![0])).toContain('tracker.agentStatsAll')
+    expect(usage.text()).toContain('recorded-sol')
+    status = 503
+    await usage.findAll('button').find(button => button.text() === 'Agent')!.trigger('click')
+    await flushPromises()
+    expect(usage.text()).toContain('recorded-sol')
+    expect(usage.get('[role="alert"]').text()).toContain('Read failed')
+    status = 403
+    await retry().trigger('click'); await flushPromises()
+    expect(usage.text()).not.toContain('recorded-sol')
+    expect(usage.get('[role="alert"]').text()).toContain('Read failed')
+  })
   it('keeps the page Refresh idle during a grouping read and joins it on explicit Refresh', async () => {
     globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
@@ -28,7 +54,7 @@ describe('HomeView', () => {
       await refresh.trigger('click'); await flushPromises()
       expect(refresh.attributes('aria-busy')).toBe('true')
       expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('tracker.agentStatsAll'))).toHaveLength(calls)
-      finish(json(agentStatsFixture({ project_id: null, is_active: true, group_by: 'agent' as never })))
+      finish(json(agentStatsFixture({ project_id: null, is_active: true, ...localActivityFilters(), group_by: 'agent' as never })))
       await flushPromises()
       expect(refresh.attributes('aria-busy')).toBeUndefined()
     } finally { wrapper.unmount() }
@@ -411,7 +437,7 @@ function defaultFetch(url: string, init?: RequestInit): Response | Promise<Respo
   }
   if (url.includes('hostMcp.listAccounts')) return json({ hosts: {} })
   if (url.includes('tracker.deliveryCapacity')) return json({ scope: 'project', projects: [1, 2].map(id => ({ project_id: id, project_name: `Project ${id}`, project_slug: `project-${id}`, configured_limit: 3, running_count: 1, queued_count: 0 })), supported_min: 1, supported_max: 32 })
-  if (url === '/api/v1/operations/tracker.agentStatsAll/call') return json(agentStatsFixture({ project_id: null, is_active: true }))
+  if (url === '/api/v1/operations/tracker.agentStatsAll/call') return json(agentStatsFixture({ project_id: null, ...JSON.parse(String(init?.body)).arguments }))
   if (url.includes('tracker.activeTasksAll')) return json(activeTasksFixture())
   if (url === '/api/v1/auth/accounts?summary_only=true') return json({ accounts: [], providers: [], summary_only: true })
   if (url.includes('hostMcp.subscriptions')) return json({

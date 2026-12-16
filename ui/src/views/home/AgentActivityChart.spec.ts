@@ -1,4 +1,4 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { ref } from 'vue'
@@ -8,7 +8,8 @@ import AgentActivityChart from './AgentActivityChart.vue'
 import DeliveryTrendChart from './DeliveryTrendChart.vue'
 import AgentActivitySection from './AgentActivitySection.vue'
 import { deliveryMetrics } from '@/lib/deliveryTrends'
-import { agentStatsFixture, emptyDeliveryTrendsFixture } from './agentStatsFixtures'
+import { agentStatsFixture, emptyDeliveryTrendsFixture, groupedAgentStatsFixture } from './agentStatsFixtures'
+import { localActivityFilters } from '@/lib/agentActivity'
 
 enableAutoUnmount(afterEach)
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -23,7 +24,7 @@ vi.mock('chart.js', () => ({
     update = mocks.updated
     resize = vi.fn()
     destroy = mocks.destroyed
-  }, BarController: {}, BarElement: {}, CategoryScale: {}, LinearScale: {}, LineController: {}, LineElement: {}, PointElement: {},
+  }, BarController: {}, BarElement: {}, CategoryScale: {}, LinearScale: {}, LineController: {}, LineElement: {}, PointElement: {}, Filler: {},
 }))
 afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); delete document.documentElement.dataset.theme })
 
@@ -55,7 +56,7 @@ describe('Chart inspection lifetime', () => {
     else await trend!.setProps({ days: [{ ...fixture.delivery_trends.totals, date: '2026-11-06' }] })
     await frame(); expect(animate).not.toHaveBeenCalled()
     feed.value = { ...feed.value, status: 'live' }; await nextTick()
-    if (token) await token.findAll('button')[1]!.trigger('click')
+    if (token) await token.findAll('.activity-chart__metrics button')[1]!.trigger('click')
     else await trend!.setProps({ metric: deliveryMetrics[1] })
     await frame(); expect(animate).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -118,7 +119,7 @@ describe('Daily tokens', () => {
     expect(config.data.datasets.map((item: { stack: string }) => item.stack)).toEqual(['tokens', 'tokens', 'tokens'])
     expect(config.options.scales.x.stacked).toBe(true)
     expect(config.options.scales.y.stacked).toBe(true)
-    expect(config.data.datasets.map((item: { backgroundColor: string }) => item.backgroundColor)).toEqual(['--color-info-default', '--color-accent-primary', '--color-success-default'])
+    expect(config.data.datasets.map((item: { backgroundColor: string }) => item.backgroundColor)).toEqual(['--chart-ink', '--chart-red', '--token-output'])
     config.data.datasets.forEach((item: { data: unknown[]; minBarLength?: number }, index: number) => {
       expect(item.data).toEqual(quantities.map(row => row[index]))
       expect(item.minBarLength).toBeUndefined()
@@ -145,7 +146,7 @@ describe('Daily tokens', () => {
     await wrapper.get('canvas').trigger('focus')
     await wrapper.get('canvas').trigger('keydown', { key: 'ArrowRight' })
     expect(wrapper.get('[role="tooltip"]').text()).toMatch(/Input1.*Cache1,000,000.*Output2/)
-    await wrapper.findAll('button')[1]!.trigger('click'); await frame()
+    await wrapper.findAll('.activity-chart__metrics button')[1]!.trigger('click'); await frame()
     const chart = mocks.updated.mock.contexts.at(-1) as { data: { datasets: { minBarLength?: number }[] } }
     expect(chart.data.datasets).toHaveLength(1)
     const retainedBars = structuredClone(bars)
@@ -159,8 +160,8 @@ describe('Daily tokens', () => {
     const wrapper = mount(AgentActivityChart, { props: { days: fixture.daily, totals: fixture.totals, timezone: 'UTC' } })
     await frame()
     expect(mocks.created.mock.calls[0]![0].data.datasets.map((item: { data: unknown }) => item.data)).toEqual([[20], [80], [8]])
-    expect(mocks.created.mock.calls[0]![0].data.datasets[0].maxBarThickness).toBe(8)
-    const buttons = wrapper.findAll('button')
+    expect(mocks.created.mock.calls[0]![0].data.datasets[0].maxBarThickness).toBe(46)
+    const buttons = wrapper.findAll('.activity-chart__metrics button')
     expect(buttons.map(button => button.text())).toEqual(['All 100', 'Input 30', 'Cache 40', 'Output 30'])
     for (const [index, expected] of [[1, 20], [2, 80], [3, 8]]) {
       await buttons[index!]!.trigger('click'); await frame()
@@ -279,12 +280,113 @@ describe('Compact delivery trends', () => {
     const wrapper = mount(DeliveryTrendChart, { props: { metric: deliveryMetrics[5], totals, days: [{ ...totals, date: '2026-11-01' }] } })
     await frame()
     expect(wrapper.get('.delivery-trend__total').text()).toBe('18h 24m')
-    expect(wrapper.get('.delivery-trend__note').text()).toBe('')
+    expect(wrapper.get('.delivery-trend__note').text()).toBe('18h 24m per day')
     await wrapper.get('canvas').trigger('focus')
     expect(wrapper.get('[role="tooltip"]').text()).toContain('66,240 seconds of summed task work time')
     expect(wrapper.html()).not.toMatch(/Partial|missing invocation bounds/)
     totals.completed_tasks.coverage.status = 'unavailable' as typeof totals.completed_tasks.coverage.status
     await wrapper.setProps({ metric: deliveryMetrics[0], totals: structuredClone(totals) }); await frame()
     expect(wrapper.get('.delivery-trend__total').text()).toBe('N/A')
+  })
+})
+
+describe('Usage detail actions', () => {
+  const overlay = () => new DOMWrapper(document.body).get('[role="dialog"]')
+  const close = async () => {
+    await document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+  }
+  function report() {
+    const summary = groupedAgentStatsFixture('agent_model')
+    const trends = summary.delivery_trends.totals
+    Object.assign(trends.first_review_acceptance, { accepted: 1, reviewed: 3, rate: 1 / 3 })
+    summary.delivery_trends.daily = [
+      { ...structuredClone(trends), date: '2026-11-06' },
+      { ...emptyDeliveryTrendsFixture().totals, date: '2026-11-07' },
+    ]
+    summary.delivery_trends.daily[1]!.completed_tasks.total = 9
+    summary.daily.push({ ...summary.undated, date: '2026-11-07', by_agent: [], by_model: [], by_agent_model: [] })
+    return mount(AgentActivitySection, { attachTo: document.body, props: {
+      summary, loading: false, error: null, filters: { ...localActivityFilters(), group_by: summary.group_by },
+    } })
+  }
+  it('opens the weighted denominator and all six exact daily metrics and keeps empty token days separate', async () => {
+    const wrapper = report()
+    await wrapper.get('[aria-label="How first-review acceptance is calculated"]').trigger('click')
+    await flushPromises()
+    expect(overlay().text()).toContain('1 of 3 reviewed tickets')
+    expect(overlay().text()).toContain('first')
+    await close()
+    await wrapper.get('[data-metric="work_time"] button').trigger('click')
+    await flushPromises()
+    expect(overlay().get('h2').text()).toBe('Daily usage')
+    expect(overlay().findAll('thead th')).toHaveLength(7)
+    const rows = overlay().findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.text()).toContain('33%')
+    expect(rows[1]!.text()).toContain('9')
+    expect(rows[1]!.text()).toContain('N/A')
+    await overlay().findAll('button').find(button => button.text() === 'Tokens')!.trigger('click')
+    expect(overlay().findAll('thead th')).toHaveLength(5)
+    expect(overlay().findAll('tbody tr')[0]!.text()).toContain('600')
+    expect(overlay().findAll('tbody tr')[1]!.text()).toContain('No records')
+    await close()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+  it('opens the selected chart day via keyboard, navigates and closes with focus intact', async () => {
+    const wrapper = report()
+    const chart = wrapper.get<HTMLCanvasElement>('.activity-chart canvas')
+    chart.element.focus()
+    await chart.trigger('keydown', { key: 'End' })
+    await chart.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(overlay().get('h2').text()).toContain('Nov 7')
+    expect(overlay().get('[aria-label="Next day"]').attributes('aria-disabled')).toBe('true')
+    expect(overlay().text()).toContain('9')
+    expect(overlay().text()).toContain('No recorded usage')
+    await overlay().get('[aria-label="Previous day"]').trigger('click')
+    expect(overlay().get('h2').text()).toContain('Nov 6')
+    expect(overlay().text()).toContain('600 tokens')
+    await overlay().get('[aria-label="Next day"]').trigger('keydown', { key: 'ArrowRight' })
+    expect(overlay().get('h2').text()).toContain('Nov 7')
+    await close()
+    expect(document.activeElement).toBe(chart.element)
+    await chart.trigger('click', { clientX: 150 })
+    await flushPromises()
+    expect(overlay().get('h2').text()).toContain('Nov 7')
+  })
+  it('ranks by the selected field, preserves measured zero and handles absent splits and partial groups', async () => {
+    const wrapper = report()
+    const summary = groupedAgentStatsFixture('agent_model')
+    const usage = summary.rows.map(row => row.reported_usage)
+    Object.assign(usage[0]!, { remaining_input: 5, cache_read: 95 })
+    Object.assign(usage[1]!, { remaining_input: 200, cache_read: 0 })
+    Object.assign(usage[2]!, { remaining_input: null, cache_read: null, input_with_unknown_cache: 300 })
+    Object.assign(summary.totals.reported_usage, { remaining_input: 205, cache_read: 95, input_with_unknown_cache: 300 })
+    await wrapper.setProps({ summary })
+    const rows = () => wrapper.findAll('.agent-activity__row')
+    expect(rows()[0]!.text()).toContain('Agent B')
+    expect(rows()[0]!.text()).toContain('50%')
+    await wrapper.findAll('.activity-chart__metrics button')[2]!.trigger('click')
+    expect(rows().map(row => row.get('.agent-activity__row-value').text())).toEqual(['95', '0', 'N/A'])
+    expect(rows()[0]!.text()).toContain('100%')
+    expect(rows()[1]!.text()).toContain('0%')
+    expect(rows()[2]!.text()).not.toContain('%')
+    expect(wrapper.text()).toContain('300 input tokens with unknown cache split')
+    await rows()[0]!.trigger('click'); await flushPromises()
+    expect(overlay().text()).toContain('Token breakdown')
+    expect(overlay().text()).toContain('Cache tokens')
+    await overlay().get('input').setValue('Agent B')
+    expect(overlay().findAll('tbody tr')).toHaveLength(1)
+    await overlay().get('input').setValue('nobody')
+    expect(overlay().text()).toContain('No matching usage')
+    await overlay().findAll('button').find(button => button.text() === 'Clear search')!.trigger('click')
+    expect(overlay().findAll('tbody tr')).toHaveLength(3)
+    await overlay().findAll('button').find(button => button.text() === 'Agent')!.trigger('click')
+    expect(wrapper.emitted('filters')).toEqual([[{ group_by: 'agent' }]])
+    await wrapper.setProps({ summary: null, error: 'Access denied' })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await wrapper.setProps({ summary, error: null })
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 })

@@ -1,7 +1,8 @@
 import { computed, getCurrentInstance, onBeforeUnmount, onMounted, provide, ref, type App, type Ref } from 'vue'
 import type { SchemaTrackerAgentStatsOut } from '@/api'
 import { callOperation } from '@/lib/operations'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
+import { calendarDate } from '@/components/ui/calendarDay'
 import { localActivityFilters, type AgentStatsFilters } from '@/lib/agentActivity'
 import { markUsageSnapshot, subscribeUsageUpdates, usageSnapshotCheckpoint, usageSnapshotMatches, type UsageFeedState } from '@/lib/usageUpdates'
 import { usageFeedKey } from '@/composables/useUsageFeed'
@@ -9,6 +10,11 @@ import { createUsageReadOwner } from '@/lib/usageReads'
 
 type RetainedStats = { scope: string; data: SchemaTrackerAgentStatsOut }
 const retained = new WeakMap<App, Map<'global' | 'project', RetainedStats>>()
+
+export function validUsageRange({ start_date, end_date }: AgentStatsFilters): boolean {
+  const start = calendarDate(start_date), end = calendarDate(end_date)
+  return !!start && !!end && start <= end && end.getTime() - start.getTime() <= 365 * 86_400_000
+}
 
 export function useAgentStats(projectId?: Ref<number>) {
   const transport = ref<UsageFeedState>({ status: 'connecting', receivedAt: null })
@@ -39,6 +45,12 @@ export function useAgentStats(projectId?: Ref<number>) {
   const reads = createUsageReadOwner()
   let requestedKey = ''
   let acceptedSnapshot: { checkpoint: ReturnType<typeof usageSnapshotCheckpoint>; token?: string | null } | null = null
+  function retire() {
+    loaded.value = null
+    snapshots.delete(slot)
+    acceptedSnapshot = null
+    snapshotCurrent.value = false
+  }
   function connect(): void {
     const project = projectId?.value ?? null
     if (disposed || connectedProject === project) return
@@ -65,6 +77,7 @@ export function useAgentStats(projectId?: Ref<number>) {
   function load(invalidate = false): Promise<void> {
     if (disposed) return Promise.resolve()
     connect()
+    if (loaded.value && loaded.value.scope !== scope.value) retire()
     const key = JSON.stringify([scope.value, filters.value.group_by])
     if (key !== requestedKey) { generation += 1; requestedKey = key; acceptedSnapshot = null }
     const request = generation
@@ -82,10 +95,7 @@ export function useAgentStats(projectId?: Ref<number>) {
     if (disposed || request !== generation || requestedScope !== scope.value) return
     // Project routes remount by scope; explicit/manual loads also reconcile a
     // changed project ref before requesting its data.
-    failure.value = null
-    const { start_date, end_date } = requestedFilters
-    const duration = (Date.parse(end_date) - Date.parse(start_date)) / 86_400_000
-    if (!start_date || !end_date || !Number.isFinite(duration) || duration < 0 || duration > 365) {
+    if (!validUsageRange(requestedFilters)) {
       failure.value = { scope: requestedScope, message: 'Choose an ordered date range of up to 366 days.' }
       loading.value = false
       return
@@ -98,7 +108,13 @@ export function useAgentStats(projectId?: Ref<number>) {
       if (request === generation && requestedScope === scope.value && !disposed) {
         if (current() && !usageSnapshotMatches(project, checkpoint, data.read_token)) void load(true)
         if (!current() && summary.value) return
-        if (data.project_id !== project) throw new Error('Agent activity response scope did not match the requested Home.')
+        if (data.project_id !== project || (project === null && data.is_active !== active)
+          || data.start_date !== requestedFilters.start_date || data.end_date !== requestedFilters.end_date
+          || data.timezone !== requestedFilters.timezone || data.group_by !== requestedFilters.group_by) {
+          retire()
+          throw new Error('Usage response scope did not match the requested report.')
+        }
+        failure.value = null
         loaded.value = { scope: requestedScope, data }
         // Do not starve first content when updates cross a slow read. Its own
         // as_of remains visible; only the ordered replacement grants freshness
@@ -110,7 +126,15 @@ export function useAgentStats(projectId?: Ref<number>) {
         }
       }
     } catch (err) {
-      if (current() && request === generation && requestedScope === scope.value) {
+      if (!disposed && request === generation && requestedScope === scope.value) {
+        // Even a read crossed by a stream invalidation can establish loss of
+        // access. Do not display that scope while its replacement is pending.
+        const denied = err instanceof ApiError && ([401, 403, 404].includes(err.status)
+          || (err.data as { code?: string } | undefined)?.code === 'missing_scope')
+        if (denied) {
+          retire()
+          snapshots.clear()
+        } else if (!current()) return
         failure.value = { scope: requestedScope, message: formatApiError(err, 'Could not refresh Agent activity.') }
         snapshotCurrent.value = false
       }
@@ -119,7 +143,6 @@ export function useAgentStats(projectId?: Ref<number>) {
 
   async function setVisibility(value: boolean | null): Promise<void> {
     visibility.value = value
-    loaded.value = null
     await load()
   }
   async function setFilters(value: Partial<AgentStatsFilters>): Promise<void> {

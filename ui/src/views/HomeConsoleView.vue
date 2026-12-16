@@ -170,6 +170,7 @@ async function refreshAll(): Promise<void> {
       :error="agentsError"
       :filters="agentFilters"
       @filters="agents.setFilters"
+      @retry="agents.load()"
     />
     <HomeConnectionsSection
       :accounts="accounts"

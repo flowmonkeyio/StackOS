@@ -21,7 +21,7 @@ beforeEach(() => {
     const id = Number(args.project_id)
     if (name === 'tracker.deliveryCapacity') return { scope: 'project', projects: [{ project_id: id, project_name: `Project ${id}`, project_slug: `project-${id}`, configured_limit: id === 1 ? 7 : 4, running_count: 2, queued_count: 1 }], supported_min: 1, supported_max: 32 } as never
     if (name === 'projectSetup.get') return { project_id: id, eligible: true, folder_status: 'available', status: 'setup_needed', update_count: 0, current_attempt: null } as never
-    if (name === 'tracker.agentStats') return agentStatsFixture({ project_id: id }) as never
+    if (name === 'tracker.agentStats') return agentStatsFixture({ project_id: id, ...args }) as never
     if (name === 'tracker.activeTasks') return activeTasksFixture(id, [activeTaskFixture({ project_id: id, key: 'work / beta' })]) as never
     if (name === 'project.portfolio') return { items: [portfolioFixture({ id })], next_cursor: null } as never
     return {} as never
@@ -54,6 +54,24 @@ async function mountProject() {
 }
 
 describe('project Home active work', () => {
+  it('retries only the project Usage with the same filters', async () => {
+    const read = vi.mocked(callOperation).getMockImplementation()!
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'tracker.agentStats') throw new Error('Usage read failed')
+      return read(name, args)
+    })
+    const { wrapper } = await mountProject()
+    try {
+      const usage = wrapper.get('[aria-label="Agent activity"]')
+      expect(usage.get('[role="alert"]').text()).toContain('Usage read failed')
+      vi.mocked(callOperation).mockClear().mockImplementation(read)
+      await usage.findAll('button').find(button => button.text() === 'Retry')!.trigger('click')
+      await flushPromises()
+      expect(callOperation).toHaveBeenCalledOnce()
+      expect(callOperation).toHaveBeenCalledWith('tracker.agentStats', { project_id: 1, ...localActivityFilters() })
+      expect(usage.text()).toContain('recorded-sol')
+    } finally { wrapper.unmount() }
+  })
   it('reserves the cold setup reminder region while useful content loads independently', async () => {
     const read = vi.mocked(callOperation).getMockImplementation()!
     let finish!: (value: unknown) => void

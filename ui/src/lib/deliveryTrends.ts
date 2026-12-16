@@ -3,12 +3,12 @@ import { formatDurationMinutes } from '@/lib/stackos/time'
 
 export type DeliveryMetric = keyof SchemaDeliveryTrendMetricsOut
 export const deliveryMetrics = [
-  { key: 'completed_tasks', label: 'Completed tasks', token: 'accent-primary' },
-  { key: 'completed_tickets', label: 'Completed tickets', token: 'info-default' },
-  { key: 'first_review_acceptance', label: 'First-review acceptance', token: 'success-default' },
-  { key: 'changes_requested', label: 'Changes requested', token: 'warning-default' },
-  { key: 'stops', label: 'Stops', token: 'warning-default' },
-  { key: 'work_time', label: 'Recorded work time', token: 'chart-work' },
+  { key: 'completed_tasks', label: 'Completed tasks', icon: 'check-circle', token: 'chart-ink' },
+  { key: 'completed_tickets', label: 'Completed tickets', icon: 'ticket', token: 'chart-ink' },
+  { key: 'first_review_acceptance', label: 'First-review acceptance', icon: null, token: 'orange' },
+  { key: 'changes_requested', label: 'Changes requested', icon: 'changes', token: 'chart-red' },
+  { key: 'stops', label: 'Stops', icon: 'pause', token: 'chart-red' },
+  { key: 'work_time', label: 'Recorded work time', icon: 'clock', token: 'chart-ink' },
 ] as const
 
 // These are presentations of the one repository projection, never new event,

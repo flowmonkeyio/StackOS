@@ -129,10 +129,11 @@ function confirmRepair(): void {
       :filters="agentFilters"
       global
       @filters="agents.setFilters"
+      @retry="agents.load()"
     >
       <template #scope>
-        <div class="flex flex-col justify-end gap-1">
-          <span class="text-xs text-fg-muted">Projects</span>
+        <div class="usage-scope">
+          <span>Projects</span>
           <UiSegmentedControl
             :model-value="usageVisibility === null ? 'all' : usageVisibility ? 'active' : 'archived'"
             :options="[{ key: 'active', label: 'Active' }, { key: 'archived', label: 'Archived' }, { key: 'all', label: 'All' }]"

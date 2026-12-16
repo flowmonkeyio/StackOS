@@ -8,7 +8,41 @@ function render(summary = agentStatsFixture(), extra = {}) {
   return mount(AgentActivitySection, { props: { summary, loading: false, error: null, filters: localActivityFilters(), ...extra }, global: { stubs: { AgentActivityChart: true, DeliveryTrendChart: true } } })
 }
 describe('Shared Home usage', () => {
-  it('silently updates retained data without replacing the chart or moving focus', async () => {
+  it('returns focus after a denied open breakdown and successful retry without pulling it out of other work', async () => {
+    const wrapper = mount(AgentActivitySection, {
+      attachTo: document.body,
+      props: { summary: agentStatsFixture(), loading: false, error: null, filters: localActivityFilters() },
+      global: { stubs: { AgentActivityChart: true, DeliveryTrendChart: true } },
+    })
+    const outside = document.body.appendChild(document.createElement('button'))
+    try {
+      const trigger = wrapper.findAll('button').find(item => item.text() === 'Breakdown')!
+      trigger.element.focus()
+      await trigger.trigger('click')
+      await flushPromises()
+      document.querySelector<HTMLInputElement>('[role="dialog"] input')!.focus()
+      await wrapper.setProps({ summary: null, error: 'Access denied' })
+      await flushPromises()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      const retry = wrapper.get<HTMLButtonElement>('[role="alert"] button')
+      expect(document.activeElement === retry.element).toBe(true)
+      await retry.trigger('click')
+      await wrapper.setProps({ loading: true })
+      await retry.trigger('click')
+      expect(wrapper.emitted('retry')).toHaveLength(1)
+      await wrapper.setProps({ summary: agentStatsFixture(), loading: false, error: null })
+      await flushPromises()
+      expect(document.activeElement === wrapper.get('h2').element).toBe(true)
+      outside.focus()
+      await wrapper.setProps({ summary: null, error: 'Access denied' })
+      await flushPromises()
+      expect(document.activeElement === outside).toBe(true)
+    } finally {
+      outside.remove()
+      wrapper.unmount()
+    }
+  })
+  it('quietly marks retained data while updating without replacing the chart or moving focus', async () => {
     const wrapper = render()
     const chart = wrapper.getComponent({ name: 'AgentActivityChart' }).element
     const grouping = wrapper.findAll('button').find(item => item.text() === 'Model')!
@@ -16,6 +50,7 @@ describe('Shared Home usage', () => {
     for (let i = 0; i < 3; i++) {
       await wrapper.setProps({ loading: true })
       expect(wrapper.text()).not.toMatch(/Refreshing|Loading/)
+      expect(wrapper.get('[role="status"]').text()).toContain('Updating usage')
       expect(wrapper.getComponent({ name: 'AgentActivityChart' }).element).toBe(chart)
       await wrapper.setProps({ loading: false, summary: agentStatsFixture() })
     }
@@ -41,7 +76,7 @@ describe('Shared Home usage', () => {
     const wrapper = render(fixture)
     const rows = wrapper.findAll('.agent-activity__row')
     expect(rows).toHaveLength(fixture.rows.length)
-    expect(rows.map(row => row.get('.agent-activity__row-value').text())).toEqual(fixture.rows.map(row => String(row.reported_usage.total)))
+    expect(rows.map(row => row.get('.agent-activity__row-value').text())).toEqual(fixture.rows.map(row => row.reported_usage.total!).sort((a, b) => b - a).map(String))
     expect(new Set(rows.map(row => row.get('.agent-activity__swatch').attributes('style'))).size).toBe(rows.length)
     if (group !== 'agent') expect(wrapper.text()).toContain('gpt-6.1-sol')
     wrapper.unmount()
@@ -107,6 +142,9 @@ describe('Shared Home usage', () => {
   it('retains all six slots in empty/partial states and keeps stale errors and undated exclusions explicit', async () => {
     const wrapper = render(undefined, { summary: null, loading: true })
     expect(wrapper.find('[aria-label="Loading Agent activity"]').exists()).toBe(true)
+    expect(wrapper.findAll('.agent-activity__trends .ui-skeleton').length).toBeGreaterThanOrEqual(6)
+    expect(wrapper.get('[role="status"]').text()).toContain('Loading usage')
+    expect(wrapper.text()).not.toContain('No recorded')
     await wrapper.setProps({ loading: false, error: 'Request failed' })
     expect(wrapper.text()).toContain('Request failed')
     const fixture = agentStatsFixture()

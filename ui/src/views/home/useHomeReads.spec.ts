@@ -6,10 +6,13 @@ import { callOperation } from '@/lib/operations'
 import { openTrackerStatusStream } from '@/lib/task-tracker/liveEvents'
 import { useActiveTasks } from '@/composables/useActiveTasks'
 import { useAgentStats } from './useAgentStats'
-import { agentStatsFixture } from './agentStatsFixtures'
+import { agentStatsFixture as fixture } from './agentStatsFixtures'
+import { localActivityFilters } from '@/lib/agentActivity'
 import { activeTasksFixture } from './activeTaskFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
+const agentStatsFixture = ({ project_id }: { project_id: number | null }) =>
+  fixture({ project_id, is_active: project_id == null ? true : null, ...localActivityFilters() })
 vi.mock('@/lib/task-tracker/liveEvents', async original => ({ ...await original<object>(), openTrackerStatusStream: vi.fn(() => ({ close: vi.fn() })) }))
 afterEach(() => { vi.clearAllMocks() })
 describe('both Home read boundaries on the shared real feed owner', () => {
@@ -20,12 +23,12 @@ describe('both Home read boundaries on the shared real feed owner', () => {
       return Object.assign(name.includes('agentStats') ? agentStatsFixture({ project_id: project }) : activeTasksFixture(project, []), { read_token: 'quiet-scope' })
     })
     let active!: ReturnType<typeof useActiveTasks>, stats!: ReturnType<typeof useAgentStats>
-    const wrapper = mount(defineComponent({ setup() {
+    const wrapper = mount({ setup() {
       active = useActiveTasks(project)
       stats = useAgentStats(project === null ? undefined : ref(project))
       onMounted(() => { void stats.load() })
       return () => null
-    } }), { global: { plugins: [createPinia()] } })
+    } }, { global: { plugins: [createPinia()] } })
     try {
       await flushPromises() // The HTTP requests have already started, as in a browser.
       expect(callOperation).toHaveBeenCalledTimes(2)
@@ -49,12 +52,12 @@ describe('both Home read boundaries on the shared real feed owner', () => {
       return Object.assign(name.includes('agentStats') ? agentStatsFixture({ project_id: project }) : activeTasksFixture(project, []), { read_token: captured })
     })
     let active!: ReturnType<typeof useActiveTasks>, stats!: ReturnType<typeof useAgentStats>
-    const wrapper = mount(defineComponent({ setup() {
+    const wrapper = mount({ setup() {
       active = useActiveTasks(project)
       stats = useAgentStats(project === null ? undefined : ref(project))
       onMounted(() => { void stats.load() })
       return () => null
-    } }), { global: { plugins: [createPinia()] } })
+    } }, { global: { plugins: [createPinia()] } })
     try {
       await flushPromises()
       token = 'after-change'
@@ -76,12 +79,12 @@ describe('both Home read boundaries on the shared real feed owner', () => {
     vi.mocked(callOperation).mockImplementation(async name => name.includes('agentStats')
       ? agentStatsFixture({ project_id: project }) : activeTasksFixture(project, []))
     let active!: ReturnType<typeof useActiveTasks>, stats!: ReturnType<typeof useAgentStats>
-    const wrapper = mount(defineComponent({ setup() {
+    const wrapper = mount({ setup() {
       active = useActiveTasks(project)
       stats = useAgentStats(project === null ? undefined : ref(project))
       onMounted(() => { void stats.load() })
       return () => null
-    } }), { global: { plugins: [createPinia()] } })
+    } }, { global: { plugins: [createPinia()] } })
     try {
       await flushPromises()
       expect(stats.summary.value).not.toBeNull()
@@ -109,7 +112,7 @@ describe('both Home read boundaries on the shared real feed owner', () => {
     vi.mocked(callOperation).mockImplementation(async (name, args) => name.includes('agentStats')
       ? agentStatsFixture({ project_id: args.project_id as number ?? null })
       : activeTasksFixture(args.project_id as number ?? null, []))
-    const wrapper = mount(defineComponent({ setup: () => () => visible.value ? h(Reader, { key: scope.value ?? 'all' }) : null }), { global: { plugins: [createPinia()] } })
+    const wrapper = mount({ setup: () => () => visible.value ? h(Reader, { key: scope.value ?? 'all' }) : null }, { global: { plugins: [createPinia()] } })
     try {
       const stream = vi.mocked(openTrackerStatusStream).mock.lastCall![0]
       stream.onFrame?.(Date.now()); stream.onUsage?.({ tasks: [], tickets: [], replace: true })
@@ -142,12 +145,12 @@ describe('both Home read boundaries on the shared real feed owner', () => {
       return name.includes('agentStats') ? agentStatsFixture({ project_id: project }) : activeTasksFixture(project, [])
     })
     let active!: ReturnType<typeof useActiveTasks>, stats!: ReturnType<typeof useAgentStats>
-    const wrapper = mount(defineComponent({ setup() {
+    const wrapper = mount({ setup() {
       active = useActiveTasks(project)
       stats = useAgentStats(project === null ? undefined : ref(project))
       onMounted(() => { void stats.load() })
       return () => null
-    } }), { global: { plugins: [createPinia()] } })
+    } }, { global: { plugins: [createPinia()] } })
     try {
       await flushPromises()
       // Useful reads start while the stream handshake is pending. They may

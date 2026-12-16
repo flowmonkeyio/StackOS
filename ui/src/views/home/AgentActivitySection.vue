@@ -1,45 +1,56 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { UiButton, UiButtonGroup, UiCallout, UiFormField, UiInput, UiSelect, UiSkeleton } from '@/components/ui'
+import { computed, nextTick, onBeforeUpdate, ref } from 'vue'
+import { UiFormField, UiInput, UiSelect, UiSkeleton } from '@/components/ui'
+import { canFocusControl, modalRoot } from '@/components/ui/overlayStack'
 import { formatAbsoluteDateTime } from '@/lib/stackos/time'
+import { deliveryMetrics } from '@/lib/deliveryTrends'
+import type { AgentStats, AgentStatsFilters, UsageField } from '@/lib/agentActivity'
 import AgentActivityChart from './AgentActivityChart.vue'
 import DeliveryTrendChart from './DeliveryTrendChart.vue'
-import { deliveryMetrics } from '@/lib/deliveryTrends'
-import { exactUsage, formatTokens, groupLabel, usageValue, type AgentStats, type AgentStatsFilters, type ActivityGroup, type UsageField } from '@/lib/agentActivity'
+import UsageDaily from './UsageDaily.vue'
+import UsageRanking from './UsageRanking.vue'
+import UsageStatus from './UsageStatus.vue'
+import { validUsageRange } from './useAgentStats'
+import { periodOptions, periodStart, periodValue, rangeLabel, usageNotes } from './usageViewModel'
 
 const props = defineProps<{ summary: AgentStats | null; loading: boolean; error: string | null; filters: AgentStatsFilters; global?: boolean }>()
-const emit = defineEmits<{ filters: [value: Partial<AgentStatsFilters>] }>()
+const emit = defineEmits<{ filters: [value: Partial<AgentStatsFilters>]; retry: [] }>()
+const section = ref<HTMLElement>()
+const heading = ref<HTMLElement>()
+const dates = ref<HTMLElement>()
+const daily = ref<InstanceType<typeof UsageDaily>>()
+const ranking = ref<InstanceType<typeof UsageRanking>>()
 const tokenField = ref<UsageField>('total')
-const groups = [{ value: 'agent', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'agent_model', label: 'Agent + model' }] as const
-const displayGroup = computed(() => props.summary?.group_by ?? props.filters.group_by)
-const palette = ['info-default', 'chart-work', 'warning-default', 'accent-primary', 'success-default', 'fg-subtle']
-const rows = computed(() => {
-  const source = props.summary?.rows ?? []
-  const keys = new Map(source.map(row => row.group_key).sort().map((key, index) => [key, index]))
-  const max = Math.max(1, ...source.map(row => usageValue(row, 'total') ?? 0))
-  return source.map(row => ({ ...row, label: groupLabel(row, displayGroup.value, props.global),
-    token: palette[keys.get(row.group_key)! % palette.length], value: usageValue(row, 'total'),
-    width: (usageValue(row, 'total') ?? 0) / max * 100,
-  }))
+const range = computed(() => rangeLabel(props.filters.start_date, props.filters.end_date))
+const notes = computed(() => props.summary ? usageNotes(props.summary) : [])
+
+// Revoking a read retires the inspector and its opener in the same render.
+// Give normal overlay restoration priority whenever the opener survives.
+onBeforeUpdate(() => {
+  const active = document.activeElement
+  const inspecting = daily.value?.open || ranking.value?.open
+  if (!active || !(section.value?.contains(active) || (inspecting && modalRoot()?.contains(active)))) return
+  void nextTick(() => {
+    if (active.isConnected || document.activeElement !== document.body) return
+    const target = section.value?.querySelector<HTMLButtonElement>('.usage-status button:enabled') ?? heading.value
+    if (target && canFocusControl(target)) target.focus()
+  })
 })
-const presets = [{ value: '7', label: 'Last 7 days' }, { value: '30', label: 'Last 30 days' }, { value: '90', label: 'Last 90 days' }, { value: '365', label: 'Last 365 days' }, { value: 'custom', label: 'Custom range' }]
-const period = computed(() => {
-  const length = (Date.parse(props.filters.end_date) - Date.parse(props.filters.start_date)) / 86_400_000 + 1
-  return presets.some(item => item.value === String(length)) ? String(length) : 'custom'
-})
-function periodStart(value: string): string | null {
-  const end = new Date(`${props.filters.end_date}T12:00:00Z`)
-  end.setUTCDate(end.getUTCDate() - Number(value) + 1)
-  return end.getUTCFullYear() >= 1 ? end.toISOString().slice(0, 10) : null
-}
-const periodOptions = computed(() => presets.map(option => ({
-  ...option,
-  disabled: option.value !== 'custom' && !periodStart(option.value),
-})))
+
+const period = computed(() => periodValue(props.filters.start_date, props.filters.end_date))
+const options = computed(() => periodOptions(props.filters.end_date))
 const periodRevision = ref(0)
 function setPeriod(value: string | number | null): void {
-  if (!value || value === 'custom') return
-  const start = periodStart(String(value))
+  if (!value) return
+  if (value === 'custom') {
+    void nextTick(() => {
+      const from = dates.value?.querySelector<HTMLInputElement>('input')
+      from?.focus()
+      from?.select()
+    })
+    return
+  }
+  const start = periodStart(props.filters.end_date, String(value))
   if (!start) return
   periodRevision.value++
   emit('filters', { start_date: start })
@@ -49,21 +60,25 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
 
 <template>
   <section
+    ref="section"
     aria-label="Agent activity"
     :aria-busy="loading"
     class="agent-activity"
   >
     <div class="agent-activity__header">
       <div class="agent-activity__heading">
-        <h2 class="text-2xl font-semibold text-fg-strong">
+        <h2
+          ref="heading"
+          tabindex="-1"
+          class="focus-ring"
+        >
           Usage
         </h2>
-        <p class="mt-1 text-xs text-fg-muted">
-          Recorded automated work
-        </p>
+        <p>Recorded automated work</p>
       </div>
       <slot name="scope" />
       <div
+        ref="dates"
         class="agent-activity__dates"
         role="group"
         aria-label="Agent usage date range"
@@ -71,7 +86,7 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         <UiFormField label="Period">
           <UiSelect
             :model-value="period"
-            :options="periodOptions"
+            :options="options"
             :disabled="!filters.end_date"
             @update:model-value="setPeriod"
           />
@@ -94,21 +109,10 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         </UiFormField>
       </div>
     </div>
-    <UiCallout
-      v-if="error"
-      tone="warning"
-    >
-      {{ error }}<span v-if="summary"> Previously loaded Agent activity is shown for this selection.</span>
-    </UiCallout>
-    <UiSkeleton
-      v-if="loading && !summary"
-      shape="block"
-      height="32rem"
-      aria-label="Loading Agent activity"
-    />
-    <template v-else-if="summary">
+    <template v-if="summary">
       <div
         class="agent-activity__trends"
+        role="group"
         aria-label="Delivery trends"
       >
         <DeliveryTrendChart
@@ -117,6 +121,8 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
           :metric="metric"
           :totals="summary.delivery_trends.totals"
           :days="summary.delivery_trends.daily"
+          @inspect="daily?.showTable(metric.key)"
+          @quality="daily?.showQuality()"
         />
       </div>
       <div class="agent-activity__analysis">
@@ -124,109 +130,195 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
           v-model:field="tokenField"
           :days="summary.daily"
           :totals="summary.totals"
+          :range="range"
           :timezone="filters.timezone"
+          @table="daily?.showTable()"
+          @inspect="daily?.showDay($event)"
         />
-        <aside
-          class="agent-activity__breakdown"
-          aria-label="Agent activity breakdown"
-        >
-          <div class="agent-activity__breakdown-header">
-            <h3 class="text-base font-semibold text-fg-strong">
-              Usage by
-            </h3>
-            <UiButtonGroup aria-label="Group agent usage">
-              <UiButton
-                v-for="group in groups"
-                :key="group.value"
-                size="sm"
-                :variant="filters.group_by === group.value ? 'secondary' : 'ghost'"
-                :aria-pressed="filters.group_by === group.value"
-                @click="emit('filters', { group_by: group.value as ActivityGroup })"
-              >
-                {{ group.label }}
-              </UiButton>
-            </UiButtonGroup>
-          </div>
-          <p
-            v-if="loading && displayGroup !== filters.group_by"
-            class="text-xs text-fg-muted"
-            role="status"
-          >
-            Updating grouping…
-          </p>
-          <ul
-            class="agent-activity__rows"
-            :aria-label="`Usage by ${displayGroup}`"
-          >
-            <li
-              v-for="row in rows"
-              :key="row.group_key"
-              class="agent-activity__row"
-            >
-              <span
-                class="agent-activity__swatch"
-                :style="{ backgroundColor: `var(--color-${row.token})` }"
-                aria-hidden="true"
-              />
-              <div class="agent-activity__identity">
-                <span
-                  class="agent-activity__row-label"
-                  :title="row.label"
-                >{{ row.label }}</span>
-                <span
-                  class="agent-activity__track"
-                  aria-hidden="true"
-                ><span :style="{ width: `${row.width}%`, backgroundColor: `var(--color-${row.token})` }" /></span>
-              </div>
-              <span
-                class="focus-ring agent-activity__row-value"
-                tabindex="0"
-                :title="exactUsage(row, 'total')"
-                :aria-label="`${row.label}. ${exactUsage(row, 'total')}`"
-              >{{ row.value == null ? 'N/A' : formatTokens(row.value) }}</span>
-            </li>
-          </ul>
-          <p
-            v-if="!rows.length"
-            class="text-xs text-fg-muted"
-          >
-            No recorded usage in this date range.
-          </p>
-        </aside>
+        <UsageRanking
+          ref="ranking"
+          :summary="summary"
+          :range="range"
+          :requested="filters.group_by"
+          :field="tokenField"
+          :global="global"
+          :loading="loading"
+          :error="error"
+          @group="emit('filters', { group_by: $event })"
+          @retry="emit('retry')"
+        />
       </div>
-      <p class="text-2xs leading-5 text-fg-subtle">
-        Based on recorded automated delivery · {{ filters.timezone }} · Updated {{ formatAbsoluteDateTime(summary.as_of) }}
-      </p>
-      <p
-        v-if="summary.undated.launch_attempts"
-        class="text-xs text-fg-muted"
-      >
-        {{ summary.undated.launch_attempts }} {{ summary.undated.launch_attempts === 1 ? 'attempt has' : 'attempts have' }} no recorded start date and {{ summary.undated.launch_attempts === 1 ? 'is' : 'are' }} excluded from this range.
-      </p>
+      <UsageDaily
+        ref="daily"
+        :summary="summary"
+        :range="range"
+        :loading="loading"
+        :error="error"
+        @retry="emit('retry')"
+      />
     </template>
+    <div
+      v-else-if="loading && !error"
+      aria-label="Loading Agent activity"
+      class="usage-loading"
+    >
+      <div class="agent-activity__trends">
+        <div
+          v-for="metric in deliveryMetrics"
+          :key="metric.key"
+          class="trend-placeholder"
+        >
+          <UiSkeleton width="80%" />
+          <UiSkeleton
+            width="52%"
+            height="25px"
+          />
+          <UiSkeleton width="65%" />
+          <UiSkeleton
+            shape="block"
+            height="43px"
+          />
+          <UiSkeleton width="90%" />
+        </div>
+      </div>
+      <div class="agent-activity__analysis">
+        <div
+          v-for="part in 2"
+          :key="part"
+          class="analysis-placeholder"
+        >
+          <UiSkeleton
+            width="38%"
+            height="39px"
+          />
+          <div
+            v-if="part === 1"
+            class="token-placeholders"
+          >
+            <UiSkeleton
+              v-for="slot in 4"
+              :key="slot"
+              shape="block"
+              height="var(--control-height)"
+            />
+          </div>
+          <UiSkeleton
+            v-if="part === 1"
+            shape="block"
+            height="230px"
+          />
+          <template v-else>
+            <div
+              v-for="row in 4"
+              :key="row"
+              class="flex gap-3 items-center"
+            >
+              <UiSkeleton
+                shape="circle"
+                width="39px"
+                height="39px"
+              />
+              <UiSkeleton
+                :lines="2"
+                class="flex-1"
+              />
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+    <div
+      class="usage-note"
+      :class="{ 'usage-failure': error && !summary }"
+    >
+      <span v-if="summary">Automated work · {{ filters.timezone }} · Updated {{ formatAbsoluteDateTime(summary.as_of) }}</span>
+      <UsageStatus
+        :error="error"
+        :loading="loading"
+        :retained="!!summary"
+        :grouping="summary?.group_by !== filters.group_by"
+        :invalid="!validUsageRange(filters)"
+        @retry="emit('retry')"
+      />
+    </div>
+    <p
+      v-if="notes.length"
+      class="usage-coverage"
+    >
+      {{ notes.join(' ') }}
+    </p>
   </section>
 </template>
 
 <style scoped>
-.agent-activity { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-.agent-activity__header { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
-.agent-activity__heading { margin-right: auto; flex: none; }
-.agent-activity__dates { display: grid; width: min(421px, 100%); grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.agent-activity__trends { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
-.agent-activity__analysis { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(340px, 1fr); align-items: stretch; gap: 16px; }
-.agent-activity__breakdown { min-width: 0; padding: 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); }
-.agent-activity__breakdown-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.agent-activity__breakdown-header :deep(button) { padding-left: 8px; padding-right: 8px; font-size: 11px; white-space: nowrap; }
-.agent-activity__rows { max-height: 240px; overflow-y: auto; scrollbar-gutter: stable; }
-.agent-activity__row { display: flex; align-items: center; gap: 8px; padding: 18px 0; border-bottom: 1px solid var(--color-border-subtle); }
-.agent-activity__swatch { width: 9px; height: 9px; flex: none; border-radius: var(--radius-full); }
-.agent-activity__identity { min-width: 0; flex: 1; }
-.agent-activity__row-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.agent-activity__row-value { flex: none; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
-.agent-activity__track { display: block; height: 5px; margin-top: 10px; border-radius: var(--radius-full); background: var(--color-border-default); }
-.agent-activity__track > span { display: block; height: 100%; border-radius: inherit; }
+.agent-activity {
+  container: usage / inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space);
+  margin-block: 15px 6px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.agent-activity__header { display: flex; flex-wrap: wrap; align-items: start; gap: 10px; }
+.agent-activity__heading { margin-right: auto; align-self: center; }
+h2 { font-size: 28px; font-weight: 560; letter-spacing: -.034em; line-height: 1.2; }
+.agent-activity__heading p { font-size: 14px; color: var(--muted); margin-top: 4px; }
+.agent-activity__dates { display: grid; grid-template-columns: 153px 149px 149px; gap: 10px; }
+.agent-activity__header :deep(.usage-scope) { display: flex; flex-direction: column; gap: 6px; }
+.agent-activity__header :deep(.usage-scope > span), .agent-activity__dates :deep(label) { color: var(--muted); font-size: 12px; margin-left: 7px; font-weight: 500; }
+.agent-activity__dates :deep(:is(.ui-select__button, .ui-input)) { min-height: 41px; border-radius: 12px; }
+.agent-activity__dates :deep(.border-default:not(:hover, :focus-within)) { border-color: transparent; }
+.agent-activity__header :deep(.ui-segmented-control) { background: var(--panel); min-height: 41px; padding: 4px; gap: 1px; }
+.agent-activity__header :deep(.ui-segmented-control button) { color: var(--muted); font-weight: 460; font-size: 12.5px; padding-inline: 12px; min-height: 33px; justify-content: center; }
+.agent-activity__header :deep(.ui-segmented-control button[aria-selected=true]) { background: var(--active-ink); color: var(--nav-ink); }
+.agent-activity__trends { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: clamp(10px, .84vw, 17px); }
+.agent-activity__analysis { display: grid; grid-template-columns: minmax(0, 1.56fr) minmax(415px, 1fr); gap: var(--space); }
+.usage-loading { display: contents; }
+.trend-placeholder, .analysis-placeholder { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; padding: var(--inset); gap: 10px; border-radius: var(--radius); background: var(--panel); }
+.trend-placeholder { min-height: 188px; }
+.analysis-placeholder { min-height: 392px; gap: 13px; }
+.token-placeholders { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; --control-height: 58px; }
+.usage-note { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: calc(6px - var(--space)); min-height: 32px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.usage-failure { margin: 0; border-radius: var(--radius); padding: var(--inset); background: var(--panel); }
+.usage-coverage { color: var(--muted); font-size: 12px; margin-top: calc(3px - var(--space)); }
+@container usage (max-width: 1230px) {
+  .agent-activity__analysis { grid-template-columns: minmax(0, 1.45fr) minmax(385px, 1fr); }
+  .agent-activity__header :deep(.ui-segmented-control button) { padding-inline: 10px; font-size: 12px; }
+}
+@container usage (max-width: 1020px) {
+  .agent-activity__analysis { grid-template-columns: minmax(0, 1.35fr) minmax(365px, 1fr); }
+  .agent-activity__header { gap: 7px; }
+  .agent-activity__dates { grid-template-columns: 153px 138px 138px; gap: 7px; }
+  .agent-activity__header :deep(.ui-segmented-control button) { padding-inline: 8px; }
+  .agent-activity__heading p { font-size: 13px; }
+}
+@container usage (max-width: 894px) {
+  .agent-activity__trends { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space); }
+  .agent-activity__analysis { grid-template-columns: minmax(0, 1fr); }
+  .usage-note { align-items: start; flex-direction: column; justify-content: start; min-height: 56px; }
+  .analysis-placeholder { min-height: 350px; }
+  .analysis-placeholder:last-child { min-height: 388px; }
+  .token-placeholders { --control-height: 38px; }
+}
+@container usage (max-width: 835px) {
+  .agent-activity__header { justify-content: space-between; }
+  .agent-activity__heading { width: 100%; }
+}
 @media (max-width: 760px) {
-  .agent-activity__dates { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agent-activity__dates { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .agent-activity__dates > :first-child { grid-column: 1 / -1; }
+  .agent-activity__header :deep(.usage-scope) { width: 100%; }
+  .agent-activity__header :deep(.ui-segmented-control button) { flex: 1; min-height: 36px; }
+  h2 { font-size: 24px; }
+  .agent-activity__trends { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .analysis-placeholder:last-child { min-height: 396px; }
+  .token-placeholders { --control-height: 54px; gap: 4px; }
+  .usage-note { min-height: 84px; }
+}
+@container usage (max-width: 370px) {
+  .trend-placeholder { min-height: 176px; padding: 12px; }
+  .token-placeholders { grid-template-columns: repeat(2, minmax(0, 1fr)); --control-height: 36px; }
 }
 </style>
