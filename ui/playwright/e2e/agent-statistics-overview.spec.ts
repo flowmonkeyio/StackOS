@@ -306,7 +306,9 @@ test('short identities, token keys and full active task names remain readable ac
       const plot = node.parentElement!.getBoundingClientRect()
       return canvas.top < innerHeight || canvas.right > plot.right + 1 || canvas.bottom > plot.bottom + 1
     }).map(node => node.getAttribute('aria-label')))).toEqual([])
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+    // A reserved scrollbar gutter can make scrollWidth smaller than clientWidth.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+      .toBeLessThanOrEqual(0)
     for (const width of [320, 390, 760, 960, 1280, 1536]) {
       await page.setViewportSize({ width, height: 800 })
       const active = page.getByRole('region', { name: 'Active tasks' })
