@@ -36,10 +36,13 @@ const periodOptions = computed(() => presets.map(option => ({
   ...option,
   disabled: option.value !== 'custom' && !periodStart(option.value),
 })))
+const periodRevision = ref(0)
 function setPeriod(value: string | number | null): void {
   if (!value || value === 'custom') return
   const start = periodStart(String(value))
-  if (start) emit('filters', { start_date: start })
+  if (!start) return
+  periodRevision.value++
+  emit('filters', { start_date: start })
 }
 function setDate(field: 'start_date' | 'end_date', value: string | number | null): void { emit('filters', { [field]: String(value ?? '') }) }
 </script>
@@ -75,6 +78,7 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         </UiFormField>
         <UiFormField label="From">
           <UiInput
+            :key="periodRevision"
             type="date"
             :model-value="filters.start_date"
             @change="setDate('start_date', $event)"
@@ -82,6 +86,7 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         </UiFormField>
         <UiFormField label="Through">
           <UiInput
+            :key="periodRevision"
             type="date"
             :model-value="filters.end_date"
             @change="setDate('end_date', $event)"

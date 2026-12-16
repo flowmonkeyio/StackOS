@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import AgentActivitySection from './AgentActivitySection.vue'
 import { localActivityFilters, type ActivityGroup } from '@/lib/agentActivity'
 import { agentStatsFixture, groupedAgentStatsFixture } from './agentStatsFixtures'
@@ -85,6 +85,23 @@ describe('Shared Home usage', () => {
     expect(period.props('options')[0]).toMatchObject({ value: '7', disabled: false })
     period.vm.$emit('update:modelValue', '7')
     expect(wrapper.emitted('filters')).toEqual([[{ start_date: '0001-01-01' }]])
+    wrapper.unmount()
+  })
+  it('replaces unfinished edits on explicit reselection of the same period only', async () => {
+    const filters = { ...localActivityFilters(), start_date: '2026-10-08', end_date: '2026-10-14' }
+    const wrapper = render(undefined, { filters })
+    const from = () => wrapper.get<HTMLInputElement>('.agent-activity__dates input')
+    await from().setValue('13/32/2026')
+    await wrapper.setProps({ filters: { ...filters }, loading: true })
+    expect(from().element.value).toBe('13/32/2026')
+    await wrapper.get('.agent-activity__dates [role="combobox"]').trigger('click')
+    const option = new DOMWrapper(document.body).findAll('[role="option"]').find(item => item.text() === 'Last 7 days')!
+    await option.trigger('click')
+    await flushPromises()
+    expect(from().element.value).toBe('10/08/2026')
+    expect(from().element.validity.valid).toBe(true)
+    expect(wrapper.find('.agent-activity__dates [role="alert"]').exists()).toBe(false)
+    expect(wrapper.emitted('filters')).toEqual([[{ start_date: '2026-10-08' }]])
     wrapper.unmount()
   })
   it('retains all six slots in empty/partial states and keeps stale errors and undated exclusions explicit', async () => {

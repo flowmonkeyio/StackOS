@@ -91,6 +91,41 @@ async function choose(select: VueWrapper, label: string) {
 }
 
 describe('compact Finance filters', () => {
+  it('retains a draft on refresh but resets both dates when a preset reuses January 1', async () => {
+    const filters = render(timeframe('year'))
+    await filters.get('[data-test="finance-period"]').trigger('click')
+    const from = () => filters.get<HTMLInputElement>('[data-test="filter-start"]')
+    await from().setValue('02/31/2026')
+    await filters.setProps({ query: { ...filters.props('query') } })
+    expect(from().element.value).toBe('02/31/2026')
+    expect(from().attributes('aria-invalid')).toBe('true')
+    await choose(filters.findAllComponents(UiSelect)[0], 'Year to date')
+    expect(from().element.value).toBe('01/01/2026')
+    expect(from().element.validity.valid).toBe(true)
+    expect(filters.find('[role="alert"]').exists()).toBe(false)
+    await filters.get('[data-test="apply-finance-period"]').trigger('click')
+    expect(applied(filters)).toMatchObject({ start: '2026-01-01', end: '2026-10-14' })
+  })
+
+  it('reports both invalid dates and focuses From first, then Through after correcting From', async () => {
+    const filters = render()
+    await filters.get('[data-test="finance-period"]').trigger('click')
+    const from = filters.get('[data-test="filter-start"]')
+    const through = filters.get('[data-test="filter-end"]')
+    const apply = filters.get('[data-test="apply-finance-period"]')
+    await from.setValue('02/29/2026')
+    await through.setValue('09/31/2026')
+    await apply.trigger('click')
+    await flushPromises()
+    expect(filters.findAll('[role="alert"]')).toHaveLength(2)
+    expect(document.activeElement).toBe(from.element)
+    await from.setValue('09/01/2026')
+    await apply.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(through.element)
+    expect(filters.emitted('apply')).toBeUndefined()
+  })
+
   it('keeps the period editor open across calendar interactions and applies only valid ISO dates', async () => {
     const filters = render()
     await filters.get('[data-test="finance-period"]').trigger('click')

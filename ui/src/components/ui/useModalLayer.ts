@@ -11,6 +11,15 @@ function available(element: HTMLElement) {
   return element.checkVisibility?.({ visibilityProperty: true }) ?? true
 }
 
+/** Native constraints can stop submission before the dialog sees a submit event. */
+export function revealInvalidControl(target: HTMLElement, body: HTMLElement | null) {
+  if (!available(target)) return
+  target.focus({ preventScroll: true })
+  const field = target.closest<HTMLElement>('.ui-form-field') ?? target
+  const region = body && field.offsetHeight > body.clientHeight - 24 ? target : field
+  region.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+}
+
 function trapFocus(event: KeyboardEvent, frame: HTMLElement) {
   const targets = Array.from(frame.querySelectorAll<HTMLElement>(controls))
     .filter(el => el.tabIndex >= 0 && available(el))
@@ -99,11 +108,7 @@ export function useModalLayer(
       .map(el => el.matches(controls) ? el : el.querySelector<HTMLElement>(controls))
       .find(el => el && available(el))
     const target = invalid ?? form.querySelector<HTMLElement>('[role="alert"][tabindex="-1"]')
-    if (!target || !available(target)) return
-    target.focus({ preventScroll: true })
-    const field = target.closest<HTMLElement>('.ui-form-field') ?? target
-    const region = body.value && field.offsetHeight > body.value.clientHeight - 24 ? target : field
-    region.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    if (target) revealInvalidControl(target, body.value)
   }
 
   function opening() {

@@ -36,6 +36,11 @@ export function isTopOverlay(entry: OverlayEntry | null): boolean {
   return entry !== null && stack.at(-1) === entry
 }
 
+export function canFocusControl(target: HTMLElement): boolean {
+  const top = stack.at(-1)
+  return !top || !!top.element()?.contains(target)
+}
+
 /** A portaled child is inside its parent for outside-pointer handling. */
 export function overlayContains(entry: OverlayEntry | null, target: Node): boolean {
   if (!entry) return false

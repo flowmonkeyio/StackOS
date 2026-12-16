@@ -207,6 +207,7 @@ onBeforeUnmount(() => {
     </UiCallout>
     <FinanceRecordForm
       v-if="editing"
+      :key="inspectedScope"
       v-model="draft"
       :record-ref="recordRef"
       :allowed="allowed"

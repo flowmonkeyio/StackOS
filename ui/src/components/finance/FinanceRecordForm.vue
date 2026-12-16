@@ -40,7 +40,7 @@ const emit = defineEmits<{
       :disabled="saving || uncertain"
       class="space-y-4"
     >
-      <div class="grid grid-cols-2 gap-4">
+      <div class="grid grid-cols-1 gap-4 min-[360px]:grid-cols-2">
         <UiFormField
           v-if="allowed.includes('date') || allowed.includes('business_date')"
           label="Date"

@@ -9,6 +9,8 @@ import type { ComputedRef } from 'vue'
 import UiIcon from './UiIcon.vue'
 import UiDateCalendar from './UiDateCalendar.vue'
 import { calendarDate, displayDay, parseDay } from './calendarDay'
+import { canFocusControl } from './overlayStack'
+import { revealInvalidControl } from './useModalLayer'
 
 defineOptions({ inheritAttrs: false })
 
@@ -124,7 +126,20 @@ function onInvalid(event: Event) {
   if (props.type !== 'date') return
   event.preventDefault()
   touched.value = true
-  input.value?.focus({ preventScroll: true })
+  const target = input.value
+  if (!target) return
+  const form = target.form
+  if (!form) {
+    if (canFocusControl(target)) target.focus({ preventScroll: true })
+    return
+  }
+  // Native validation notifies every invalid input. Show all messages but
+  // only reveal the first control, after its associated remedy has rendered.
+  void nextTick(() => {
+    if (!target.isConnected || !canFocusControl(target)) return
+    if (form.querySelector('input:invalid, textarea:invalid, select:invalid') !== target) return
+    revealInvalidControl(target, target.closest('.ui-sidepanel__body, .ui-dialog__body, .ui-popover__panel'))
+  })
 }
 onMounted(syncValidity)
 onUpdated(syncValidity)

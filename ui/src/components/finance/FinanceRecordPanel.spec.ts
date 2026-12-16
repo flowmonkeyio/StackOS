@@ -716,6 +716,49 @@ describe('canonical precision and correction history', () => {
       global: { stubs: { teleport: true } },
     })
 
+  it('retires the private blank-record draft and its calendar only for a new snapshot', async () => {
+    const panel = mountPanel({ recordRef: null })
+    await flushPromises()
+    const date = () => panel.get<HTMLInputElement>('[data-test="date"]')
+    await date().setValue('02/30/2026')
+    await date().trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    await panel.setProps({ snapshot: { ...snapshot } })
+    expect(date().element.value).toBe('02/30/2026')
+    expect(panel.find('.ui-calendar').exists()).toBe(true)
+    await panel.setProps({ snapshot: { ...snapshot, revision: 2, sha256: 'b'.repeat(64) } })
+    await flushPromises()
+    expect(date().element.value).toBe('')
+    expect(date().attributes('aria-invalid')).toBeUndefined()
+    expect(panel.find('.ui-calendar').exists()).toBe(false)
+    expect(panel.text()).not.toContain('Invalid date.')
+    expect(callOperation).not.toHaveBeenCalled()
+    panel.unmount()
+  })
+
+  it('reveals the required date and remedy after Preview, without moving focus while typing', async () => {
+    const panel = mountPanel({ recordRef: null })
+    await flushPromises()
+    const date = panel.get<HTMLInputElement>('[data-test="date"]')
+    const field = date.element.closest('.ui-form-field')!
+    const reveal = vi.fn()
+    Object.defineProperty(field, 'scrollIntoView', { value: reveal })
+    Object.defineProperty(field, 'offsetHeight', { value: 84 })
+    Object.defineProperty(panel.get('.ui-sidepanel__body').element, 'clientHeight', { value: 360 })
+    const reason = panel.get<HTMLTextAreaElement>('[data-test="reason"]')
+    reason.element.focus()
+    await reason.setValue('Check the supplied original')
+    expect(document.activeElement).toBe(reason.element)
+    expect(reveal).not.toHaveBeenCalled()
+    await panel.get('[data-test="preview-edit"]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(date.element)
+    expect(field.textContent).toContain('Enter a date.')
+    expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }))
+    expect(callOperation).not.toHaveBeenCalled()
+    panel.unmount()
+  })
+
   it('uses the selected date and retires a reviewed or pending save on the first draft edit', async () => {
     let reply!: (value: unknown) => void
     vi.mocked(callOperation)

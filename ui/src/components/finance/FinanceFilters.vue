@@ -25,6 +25,7 @@ const editing = ref<FinanceFilterField | null>(null)
 const editorVersion = ref(0)
 const search = ref(props.query.q || '')
 const dates = ref({ start: props.query.start, end: props.query.end })
+const periodRevision = ref(0)
 const compare = ref(comparisonMode(props.query))
 const periodError = ref('')
 const periods = [
@@ -146,6 +147,9 @@ function openPeriod(): void {
 }
 function setPreset(value: string | number | null): void {
   if (value === 'custom') return
+  // An explicit preset replaces both edits, even if it shares an endpoint.
+  periodRevision.value++
+  periodError.value = ''
   dates.value = timeframe(String(value))
   if (value === 'all') compare.value = 'none'
 }
@@ -283,7 +287,10 @@ onBeforeUpdate(() => {
               @update:model-value="setPreset"
             />
           </UiFormField>
-          <div class="grid min-h-[88px] grid-cols-2 items-start gap-3">
+          <div
+            :key="periodRevision"
+            class="grid min-h-[88px] grid-cols-2 items-start gap-3"
+          >
             <UiFormField
               label="From"
               :error="periodError"
