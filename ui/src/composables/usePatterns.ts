@@ -61,9 +61,9 @@ export function usePatterns(onAccessLost: () => void) {
     error.value = ''
   }
 
-  // The same data can be displayed in a filtered list, a reader and an
-  // open dialog. A denial from either a read or a write retires all copies.
-  function loseAccess(scope: 'detail' | 'list') {
+  // Reads and conditional writes can both report that a pattern was
+  // removed. Retire its list entry and reader together, including late reads.
+  function retireRecord(reason: 'missing' | 'denied') {
     if (disposed) return
     invalidatePage()
     ++detailRequest
@@ -71,7 +71,13 @@ export function usePatterns(onAccessLost: () => void) {
     detail.value = null
     detailChecked.value = ''
     detailLoading.value = false
-    missing.value = false
+    detailError.value = ''
+    missing.value = reason === 'missing'
+  }
+
+  function loseAccess(scope: 'detail' | 'list') {
+    if (disposed) return
+    retireRecord('denied')
     tags.value = []
     query.value = ''
     source.value = PatternListInputSource.all
@@ -176,12 +182,8 @@ export function usePatterns(onAccessLost: () => void) {
     } catch (err) {
       if (!disposed && request === detailRequest) {
         if (denied(err)) loseAccess('detail')
-        else if (err instanceof ApiError && err.status === 404) {
-          invalidatePage()
-          detail.value = null
-          detailChecked.value = ''
-          missing.value = true
-        } else detailError.value = formatApiError(err)
+        else if (err instanceof ApiError && err.status === 404) retireRecord('missing')
+        else detailError.value = formatApiError(err)
       }
     } finally {
       if (!disposed && request === detailRequest) detailLoading.value = false
@@ -199,6 +201,7 @@ export function usePatterns(onAccessLost: () => void) {
       return result.data
     } catch (err) {
       if (denied(err)) loseAccess(etag ? 'detail' : 'list')
+      else if (etag && err instanceof ApiError && err.status === 404) retireRecord('missing')
       throw err
     }
   }
@@ -212,6 +215,7 @@ export function usePatterns(onAccessLost: () => void) {
       await callOperation<SchemaWriteEnvelopePatternSummary>('pattern.delete', args)
     } catch (err) {
       if (denied(err)) loseAccess('detail')
+      else if (err instanceof ApiError && err.status === 404) retireRecord('missing')
       throw err
     }
   }

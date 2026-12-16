@@ -190,6 +190,91 @@ describe('Patterns', () => {
     expect(operation).toHaveBeenCalledTimes(2)
   })
 
+  it('retires the tag picker when its row disappears, even if the same ID returns later', async () => {
+    const item = entry(1, { tags: ['one', 'two', 'three'] })
+    operation.mockResolvedValueOnce(page([item])).mockResolvedValueOnce(page([item]))
+    const { wrapper } = await open()
+    await wrapper.get('input[type="search"]').setValue('Guidance')
+    await flushPromises()
+    const pending = deferred<SchemaPatternPage>()
+    operation.mockReturnValueOnce(pending.promise)
+    await wrapper.get('[aria-label="Refresh patterns"]').trigger('click')
+    await click('+1')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Guidance 1')
+    pending.resolve({ ...page([], null, 1), total_estimate: 0 })
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    operation.mockResolvedValueOnce(page([{ ...item, title: 'Renamed', etag: '1:2' }]))
+    await click('Clear filters')
+    expect(wrapper.text()).toContain('Renamed')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await click('+1')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Renamed')
+  })
+
+  it.each(['Delete pattern', 'Edit pattern'])('retires a deleted record on %s and never retries its stale revision', async action => {
+    const editing = action === 'Edit pattern'
+    operation.mockResolvedValueOnce(page([entry()]))
+    const { wrapper } = await open()
+    await wrapper.get('a[href="/patterns/1"]').trigger('click')
+    await flushPromises()
+    await click(action)
+    if (editing) {
+      await field('Markdown guidance', 'My unsaved edit')
+      await click('Preview Markdown')
+    }
+    operation.mockRejectedValueOnce(new ApiError('Missing', 404, { code: -32004, detail: 'Pattern not found' }))
+    await click(editing ? 'Save pattern' : action, document.querySelector('[role="dialog"]')!)
+    expect(operation.mock.lastCall?.[1]).toMatchObject({ expected_etag: '1:1' })
+    expect(wrapper.text()).toContain('Pattern not found')
+    expect(wrapper.find('article').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Guidance 1')
+    if (editing) {
+      const body = document.querySelector<HTMLTextAreaElement>('#pattern-copy')!
+      expect(body.value).toBe('My unsaved edit')
+      expect(body.readOnly).toBe(true)
+      expect(button('Save pattern').disabled).toBe(true)
+      const copy = vi.fn().mockResolvedValue(undefined)
+      vi.stubGlobal('navigator', { clipboard: { writeText: copy } })
+      try {
+        await click('Copy draft')
+        expect(copy).toHaveBeenCalledWith(expect.stringContaining('My unsaved edit'))
+      } finally {
+        vi.unstubAllGlobals()
+      }
+      document.getElementById('pattern-editor')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flushPromises()
+      await click('Cancel')
+      await click('Discard changes')
+    }
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(operation).toHaveBeenCalledTimes(3)
+    expect(document.activeElement).toBe(button('Back to Patterns'))
+    operation.mockResolvedValueOnce(page())
+    await click('Back to Patterns')
+    expect(operation.mock.lastCall?.[0]).toBe('pattern.list')
+    expect(wrapper.text()).toContain('No patterns yet')
+    expect(wrapper.text()).not.toContain('Guidance 1')
+  })
+
+  it('closes the recovered draft if the replacement read denies access', async () => {
+    const { wrapper } = await open('/patterns/1')
+    await click('Edit pattern')
+    await field('Markdown guidance', 'Unsaved edit')
+    operation.mockRejectedValueOnce(new ApiError('Changed', 412, null))
+    await click('Save pattern')
+    const pending = deferred<PatternDetail>()
+    operation.mockReturnValueOnce(pending.promise)
+    await click('Reload pattern')
+    await click('View draft')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    pending.reject(new ApiError('Denied', 403, null))
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('access')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(wrapper.text()).not.toContain('View draft')
+  })
+
   it('reloads a filtered page on return when the detail revision changed', async () => {
     operation.mockResolvedValueOnce(page([entry()])).mockResolvedValueOnce(page([entry()]))
     const { wrapper } = await open()

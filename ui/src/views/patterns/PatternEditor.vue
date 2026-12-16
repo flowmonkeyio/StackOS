@@ -9,6 +9,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 
 const props = defineProps<{
   entry: SchemaPatternDetail | null
+  missing: boolean
   recovered: PatternDraft | null
   save: ReturnType<typeof usePatterns>['save']
 }>()
@@ -18,7 +19,7 @@ const emit = defineEmits<{
   reload: [draft: PatternDraft]
 }>()
 
-const title = props.entry ? 'Edit pattern' : 'Add pattern'
+const title = computed(() => props.missing ? 'Unsaved draft' : props.entry ? 'Edit pattern' : 'Add pattern')
 const original = props.entry
 const initial = {
   key: original?.key ?? `pattern-${crypto.randomUUID()}`,
@@ -84,7 +85,7 @@ async function changeMode(read: boolean) {
 async function copyDraft() {
   const { title, summary, body } = draft.value
   copyResult.value = await copyTextToClipboard([title, summary, tagText.value, body].join('\n\n'))
-    ? 'Draft copied.' : 'Could not copy. Choose Write to select your text.'
+    ? 'Draft copied.' : 'Could not copy. Select and copy the text in the fields.'
 }
 
 function snapshot() {
@@ -92,7 +93,7 @@ function snapshot() {
 }
 
 async function submit() {
-  if (saving.value || conflict.value) return
+  if (saving.value || conflict.value || props.missing) return
   submitted.value = true
   error.value = ''
   if (titleError.value || tagError.value || bodyError.value) {
@@ -137,6 +138,7 @@ async function submit() {
           {{ title }}
         </h2>
         <div
+          v-if="!missing"
           class="modes"
           role="group"
           aria-label="Guidance editor"
@@ -174,11 +176,16 @@ async function submit() {
         role="alert"
         tabindex="-1"
         class="focus-ring"
-        :tone="conflict ? 'warning' : 'danger'"
-        :title="conflict ? error : 'Could not save pattern'"
+        :tone="conflict || missing ? 'warning' : 'danger'"
+        :title="missing ? 'Pattern not found' : conflict ? error : 'Could not save pattern'"
       >
-        <template v-if="conflict">
-          {{ entry ? 'Reload the latest version to review it. You can reopen this draft.' : 'Copy this draft before starting a new pattern.' }}
+        <template v-if="conflict || missing">
+          <template v-if="missing">
+            The original pattern is gone. Copy your draft before closing.
+          </template>
+          <template v-else>
+            {{ entry ? 'Reload the latest version to review it. You can reopen this draft.' : 'Copy this draft before starting a new pattern.' }}
+          </template>
           <div class="mt-2 flex flex-wrap gap-2">
             <UiButton
               size="sm"
@@ -188,7 +195,7 @@ async function submit() {
               Copy draft
             </UiButton>
             <UiButton
-              v-if="entry"
+              v-if="entry && !missing"
               size="sm"
               icon-left="refresh"
               @click="emit('reload', snapshot())"
@@ -209,7 +216,7 @@ async function submit() {
         Review your draft before saving. It will replace the reloaded version.
       </UiCallout>
       <article
-        v-if="preview"
+        v-if="preview && !missing"
         aria-label="Markdown preview"
         class="preview min-w-0"
       >
@@ -240,7 +247,7 @@ async function submit() {
         />
       </article>
       <div
-        v-show="!preview"
+        v-show="!preview || missing"
         class="grid min-w-0 gap-4"
       >
         <UiFormField
@@ -250,6 +257,7 @@ async function submit() {
         >
           <UiInput
             v-model="draft.title"
+            :readonly="missing"
             data-autofocus
             required
             :maxlength="200"
@@ -260,6 +268,7 @@ async function submit() {
         <UiFormField label="Summary">
           <UiTextarea
             v-model="draft.summary"
+            :readonly="missing"
             :rows="2"
             :max-rows="5"
             :maxlength="1000"
@@ -274,6 +283,7 @@ async function submit() {
         >
           <UiTextarea
             v-model="tagText"
+            :readonly="missing"
             :rows="1"
             :max-rows="4"
             :disabled="saving"
@@ -289,6 +299,7 @@ async function submit() {
         >
           <UiTextarea
             v-model="draft.body"
+            :readonly="missing"
             required
             class="guidance"
             :rows="10"
@@ -318,7 +329,7 @@ async function submit() {
         type="submit"
         form="pattern-editor"
         :loading="saving"
-        :disabled="conflict"
+        :disabled="conflict || missing"
       >
         Save pattern
       </UiButton>

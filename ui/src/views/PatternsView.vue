@@ -23,6 +23,7 @@ const canEdit = computed(() => !!detail.value && !detailLoading.value && !detail
 const catalog = ref<InstanceType<typeof PatternCatalog>>()
 const editor = ref<InstanceType<typeof PatternEditor>>()
 const editButton = ref<InstanceType<typeof UiButton>>()
+const backButton = ref<InstanceType<typeof UiButton>>()
 const editing = ref(false)
 const recovered = ref<PatternDraft | null>(null)
 const viewingDraft = ref(false)
@@ -82,7 +83,14 @@ async function closeEditor() {
   const conflict = editor.value?.conflict
   editing.value = false
   recovered.value = null
+  if (missing.value) await focusBack()
   if (conflict && detail.value) await reloadEditorDetail()
+}
+
+// A deleted pattern no longer has the Edit or Delete opener to return to.
+async function focusBack() {
+  await nextTick()
+  if (missing.value && document.activeElement === document.body) backButton.value?.$el.focus()
 }
 
 async function reloadEditorDetail() {
@@ -139,6 +147,11 @@ async function remove() {
   } catch (err) {
     deleting.value = false
     if (disposed || !deleteTarget.value) return
+    if (missing.value) {
+      deleteTarget.value = null
+      await focusBack()
+      return
+    }
     deleteConflict.value = err instanceof ApiError && [409, 412].includes(err.status)
     deleteError.value = deleteConflict.value
       ? 'This pattern changed elsewhere. Reload and check the latest version before deleting it.'
@@ -179,9 +192,8 @@ function backToPatterns() {
   else void router.replace('/patterns')
 }
 
-async function refreshDetail() {
-  await patterns.select(selectedId.value)
-  if (missing.value) pickerId.value = null
+function refreshDetail() {
+  return patterns.select(selectedId.value)
 }
 
 async function visit() {
@@ -254,6 +266,7 @@ onBeforeUnmount(() => {
       >
         <template #breadcrumbs>
           <UiButton
+            ref="backButton"
             size="sm"
             variant="link"
             icon-left="chevron-left"
@@ -324,6 +337,7 @@ onBeforeUnmount(() => {
       </UiCallout>
       <UiEmptyState
         v-if="missing"
+        role="status"
         class="surface"
         title="Pattern not found"
         description="This pattern may have been deleted."
@@ -366,6 +380,7 @@ onBeforeUnmount(() => {
       :title="picker.title"
       :from-detail="selectedId !== null"
       @close="pickerId = null"
+      @vue:before-unmount="pickerId = null"
       @apply="applyTags"
     />
     <UiDialog
@@ -397,6 +412,7 @@ onBeforeUnmount(() => {
       v-if="editing"
       ref="editor"
       :entry="detail"
+      :missing="missing"
       :recovered="recovered"
       :save="patterns.save"
       @saved="saved"
