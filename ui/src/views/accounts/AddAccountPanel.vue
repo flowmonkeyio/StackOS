@@ -74,6 +74,7 @@ function plugins() {
             {{ title }}
           </h2>
           <p
+            v-if="subtitle"
             :id="descriptionId"
             class="truncate text-[13px] text-fg-muted"
             :title="subtitle"
@@ -83,7 +84,10 @@ function plugins() {
         </div>
       </div>
     </template>
-    <template #toolbar>
+    <template
+      v-if="!managed || account"
+      #toolbar
+    >
       <div class="account-tools">
         <template v-if="page === 'overview'">
           <h3 class="mr-auto font-medium">
@@ -203,8 +207,8 @@ function plugins() {
       v-else-if="managed && !account"
       tone="warning"
     >
-      {{ savedHere ? 'Account saved. Retry to load the latest details.' : 'This Account is no longer available.' }}
-      {{ connections?.error || editor.error }}
+      {{ savedHere ? 'Account saved. Retry to load the latest details.' : '' }}
+      {{ connections?.error || editor.error || (!savedHere ? 'This Account is no longer available.' : '') }}
       <template #actions>
         <UiButton
           size="sm"

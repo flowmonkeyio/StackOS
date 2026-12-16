@@ -93,3 +93,20 @@ it('hides a previous revision immediately while retaining its layout and healthy
   expect(store.subscriptions.readings.grok?.plan).toBe('Still current')
   expect(store.subscriptions.pendingWindows).toBeUndefined()
 })
+
+it('reveals a fresh changed-account reading only after its inventory identity catches up', async () => {
+  setActivePinia(createPinia())
+  const store = useHomeSubscriptions()
+  const selected = (account_ref: string, revision: number) => ({ account_ref, revision })
+  const fresh = selected('b', 2)
+  store.reconcile('codex', selected('a', 1))
+  vi.mocked(callOperation).mockReset().mockResolvedValueOnce({
+    checked_at: new Date().toISOString(), selections: { codex: fresh },
+    readings: { codex: { plan: 'Changed', meters: [] } },
+  })
+  await store.load()
+  expect(store.subscriptions.readings.codex).toBeNull()
+  expect(store.reconcile('codex', fresh)).toBe(false)
+  expect(store.subscriptions.readings.codex?.plan).toBe('Changed')
+  expect(callOperation).toHaveBeenCalledOnce()
+})

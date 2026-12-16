@@ -34,12 +34,23 @@ const caption = computed(() => {
   const cli = execution.value
   return [plan, cli, compact.value && !props.windows && !note.value ? 'No allowance reported' : ''].filter(Boolean).join(' · ')
 })
+const options = computed(() => {
+  const rows = props.accounts.hosts.value[key.value]?.accounts ?? []
+  return rows.map(account => {
+    const peers = rows.filter(row => row.email === account.email)
+    const ordinal = peers.length > 1 ? '#' + (peers.indexOf(account) + 1) : ''
+    return { ...account, ordinal }
+  })
+})
+const selected = computed(() => options.value.find(row => row.account_ref === props.accounts.currentRef(key.value)))
 const email = computed(() => {
-  const current = props.accounts.currentRef(key.value)
-  return props.accounts.hosts.value[key.value]?.accounts.find(row => row.account_ref === current)?.email || 'Choose account'
+  if (!selected.value) return 'Choose account'
+  const { ordinal, email } = selected.value
+  return ordinal ? ordinal + ' ' + email : email
 })
 const accountLabel = computed(() => {
   const value = email.value
+  if (selected.value?.ordinal && !props.detail) return value.split('@')[0]!
   const local = value.split('@')[0]
   const matches = props.accounts.hosts.value[key.value]?.accounts.filter(row => row.email.split('@')[0] === local)
   return local && matches?.length === 1 && !props.detail ? local : value
@@ -49,8 +60,8 @@ const switching = computed(() => props.accounts.switching.value[key.value])
 const menu = computed(() => {
   const host = key.value
   return [
-    ...(props.accounts.hosts.value[host]?.accounts ?? []).map(account => ({
-      key: account.account_ref, label: account.email,
+    ...options.value.map(account => ({
+      key: account.account_ref, label: account.ordinal ? account.email + ' · ' + account.ordinal : account.email,
       shortcut: account.account_ref === props.accounts.currentRef(host) ? 'Current' : undefined,
       disabled: busy.value,
       onSelect: () => { void props.accounts.select(host, account.account_ref) },
@@ -270,6 +281,7 @@ function fill(remaining: number, part: number) {
 header, .identity, .host-actions, .meter-heading, .reset, .meter-value { display: flex; align-items: center; gap: 8px; }
 header { justify-content: space-between; gap: 10px; }
 header.metered { min-height: var(--tool-header, 38px); }
+header.metered .identity { align-self: flex-start; }
 .identity { gap: 12px; min-width: 0; }
 h3 { font-size: 16px; letter-spacing: -.025em; font-weight: 565; line-height: 1.25; }
 small { display: block; font-size: 12px; line-height: 1.4; margin-top: 2px; color: var(--muted); }

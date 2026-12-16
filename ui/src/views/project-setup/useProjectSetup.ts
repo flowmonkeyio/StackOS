@@ -40,7 +40,8 @@ function setupReady(value: SchemaProjectSetupOut | null): boolean {
 export function useProjectSetup(projectId: Ref<number>, options: { retainReminder?: boolean; summaryOnly?: boolean } = {}) {
   const app = getCurrentInstance()?.appContext.app
   const previous = app && options.retainReminder ? retainedReminders.get(app) : null
-  const initialReminder = computed(() => previous?.projectId === projectId.value ? previous : null)
+  const reminderRetired = ref(false)
+  const initialReminder = computed(() => !reminderRetired.value && previous?.projectId === projectId.value ? previous : null)
   // Home retains only public reminder geometry/copy. Setup state, attempts and
   // launch readiness still require the current authoritative read.
   const receivedState = ref<SchemaProjectSetupOut | null>(null)
@@ -65,7 +66,14 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
       state.value = result
       readError.value = null
     } catch (cause) {
-      if (!disposed && current === revision && id === projectId.value) readError.value = setupErrorMessage(cause, 'Project setup could not be loaded.')
+      if (disposed || current !== revision || id !== projectId.value) return
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+        state.value = null
+        actionError.value = null
+        reminderRetired.value = true
+        if (app && retainedReminders.get(app)?.projectId === id) retainedReminders.delete(app)
+      }
+      readError.value = setupErrorMessage(cause, 'Project setup could not be loaded.')
     }
   }
   const { refresh, running } = usePolling(load)
@@ -78,7 +86,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   })
 
   async function dismiss(kind: 'setup' | 'updates'): Promise<void> {
-    if (writing.value) return
+    if (writing.value || !state.value || reminder.value !== kind) return
     const id = projectId.value
     writing.value = true
     actionError.value = null

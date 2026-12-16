@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { SchemaDesiredAccount, SchemaHostSubscriptionsOut } from '@/api'
+import type { SchemaDesiredAccount, SchemaHostSubscription, SchemaHostSubscriptionsOut } from '@/api'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 
@@ -22,23 +22,40 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
   let generation = 0
   let selections: SchemaHostSubscriptionsOut['selections'] = {}
   const identities = new Map<string, SchemaDesiredAccount>()
+  const refused = new Set<string>()
+  // The newer selection may arrive first. Keep its reading out of the public
+  // state until inventory confirms the same account and revision.
+  const awaitingInventory = new Map<string, SchemaHostSubscription>()
 
   function retire() {
     generation++
     inFlight = undefined
     selections = {}
     identities.clear()
+    awaitingInventory.clear()
+    refused.clear()
     subscriptions.value = { loading: false, failed: true, checked_at: null, readings: {} }
   }
 
   function invalidateHost(host: string) {
     generation++
     inFlight = undefined
+    clearHost(host)
+  }
+
+  function clearHost(host: string) {
     delete selections[host]
+    awaitingInventory.delete(host)
     const state = subscriptions.value
     state.pendingWindows ??= {}
     state.pendingWindows[host] ??= state.readings[host]?.meters.length ?? 0
     state.readings[host] = null
+  }
+
+  function refuseHost(host: string) {
+    refused.add(host)
+    identities.delete(host)
+    clearHost(host)
   }
 
   // Account inventory and signed-in tool readings arrive independently.
@@ -47,7 +64,18 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
   function reconcile(host: string, identity: SchemaDesiredAccount) {
     const previous = identities.get(host)
     identities.set(host, identity)
+    if (refused.delete(host)) {
+      invalidateHost(host)
+      return true
+    }
     const observed = selections[host]
+    const waiting = awaitingInventory.get(host)
+    if (waiting && matches(identity, observed)) {
+      subscriptions.value.readings[host] = waiting
+      awaitingInventory.delete(host)
+      delete subscriptions.value.pendingWindows?.[host]
+      return false
+    }
     const unverified = !observed && subscriptions.value.checked_at && subscriptions.value.readings[host]
     if (unverified || (observed ? !matches(identity, observed) : previous && !matches(identity, previous))) {
       invalidateHost(host)
@@ -58,6 +86,7 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
 
   function accountChanged(host: string, identity: SchemaDesiredAccount) {
     identities.set(host, identity)
+    refused.delete(host)
     invalidateHost(host)
     return load(true)
   }
@@ -77,10 +106,26 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
         }
         const fenced = { ...readings }
         selections = { ...snapshot.selections }
-        for (const [host, identity] of identities) {
-          if (fenced[host] && !matches(identity, selections[host])) fenced[host] = null
+        awaitingInventory.clear()
+        for (const host of refused) {
+          delete selections[host]
+          fenced[host] = null
         }
-        subscriptions.value = { loading: false, failed: false, checked_at, readings: fenced }
+        const pendingWindows: Record<string, number> = {}
+        for (const [host, identity] of identities) {
+          const selected = selections[host]
+          const reading = fenced[host]
+          if (matches(identity, selected)) continue
+          if (reading && selected && selected.revision > identity.revision) {
+            awaitingInventory.set(host, reading)
+            pendingWindows[host] = subscriptions.value.readings[host]?.meters.length || reading.meters.length
+          }
+          fenced[host] = null
+        }
+        subscriptions.value = {
+          loading: false, failed: false, checked_at, readings: fenced,
+          ...(awaitingInventory.size && { pendingWindows }),
+        }
       })
       .catch(cause => {
         if (entered !== generation) return
@@ -91,11 +136,11 @@ export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
         if (entered === generation) {
           inFlight = undefined
           subscriptions.value.loading = false
-          delete subscriptions.value.pendingWindows
+          if (!awaitingInventory.size) delete subscriptions.value.pendingWindows
         }
       })
     return inFlight
   }
 
-  return { subscriptions, load, accountChanged, reconcile, retire }
+  return { subscriptions, load, accountChanged, reconcile, refuseHost, retire }
 })

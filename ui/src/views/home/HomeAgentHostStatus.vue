@@ -25,7 +25,7 @@ function loadDetectedAccounts() {
   if (disposed || state === loadedState) return
   if (state.kind === 'error' && state.denied) {
     loadedState = state
-    accounts.retire()
+    accounts.retire(true)
     return
   }
   if (state.kind !== 'loaded' || loadingAccounts) return
@@ -73,8 +73,10 @@ const cards = computed(() => {
     const reading = tool ? readings[key] : null
     const previous = props.subscriptions.pendingWindows?.[key]
     const windows = previous || tool?.windows || 0
-    const pending = !!tool && props.subscriptions.loading && !reading
-      && (previous !== undefined ? previous > 0 : !props.subscriptions.checked_at)
+    const checking = props.subscriptions.loading || props.state.kind === 'loading' || accounts.inventoryLoading.value
+    const pending = !!tool && !reading && (previous !== undefined
+      ? previous > 0 && checking
+      : props.subscriptions.loading && !props.subscriptions.checked_at)
     return {
       host, name: tool?.name ?? agentHostLabel(host), reading, pending, windows,
       picker: accountHosts.has(key) && hostAvailable(key) && !!accounts.hosts.value[key],

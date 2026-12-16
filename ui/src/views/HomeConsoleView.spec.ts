@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { apiFetch } from '@/lib/client'
+import { ApiError, apiFetch } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { useProjectsStore } from '@/stores/projects'
 import HomeConsoleView from './HomeConsoleView.vue'
@@ -70,6 +70,36 @@ describe('project Home active work', () => {
       expect(callOperation).toHaveBeenCalledOnce()
       expect(callOperation).toHaveBeenCalledWith('tracker.agentStats', { project_id: 1, ...localActivityFilters() })
       expect(usage.text()).toContain('recorded-sol')
+    } finally { wrapper.unmount() }
+  })
+  it('keeps the setup slot on a quiet project and retires refused reminders and launch state through recovery', async () => {
+    const read = vi.mocked(callOperation).getMockImplementation()!
+    const { wrapper } = await mountProject()
+    try {
+      const slot = wrapper.get('.home-setup-slot')
+      await slot.findAll('button').find(item => item.text() === 'Set up project')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.findComponent({ name: 'ProjectSetupLaunchDialog' }).exists()).toBe(true)
+      const refresh = async () => {
+        await wrapper.get('.ui-page-header [aria-label="Refresh"]').trigger('click')
+        await flushPromises()
+      }
+      vi.mocked(callOperation).mockImplementation((name, args) => name === 'projectSetup.get'
+        ? Promise.reject(new ApiError('Setup refused', 403, {})) : read(name, args))
+      await refresh()
+      expect(slot.text()).toContain('Setup refused')
+      expect(slot.text()).not.toContain("Don't show again")
+      expect(wrapper.findComponent({ name: 'ProjectSetupLaunchDialog' }).exists()).toBe(false)
+      vi.mocked(callOperation).mockImplementation(read)
+      await refresh()
+      expect(slot.text()).toContain('Set up this project')
+      expect(wrapper.findComponent({ name: 'ProjectSetupLaunchDialog' }).exists()).toBe(false)
+      vi.mocked(callOperation).mockImplementation(async (name, args) => name === 'projectSetup.get'
+        ? { project_id: 1, eligible: false, status: 'ineligible', folder_status: 'directoryless' } : read(name, args))
+      await refresh()
+      expect(wrapper.get('.home-setup-slot').element).toBe(slot.element)
+      expect(slot.text()).toContain('No project folder')
+      expect(slot.find('button').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
   it('reserves the cold setup reminder region while useful content loads independently', async () => {

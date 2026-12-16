@@ -17,6 +17,21 @@ export interface HostAccounts {
 interface Inventory { hosts: Record<string, HostAccounts> }
 interface Envelope<T> { data: T }
 
+// The same installation can be visited from Overview and project Home. Share
+// only the pending native adoption, scoped to the current app's Pinia store.
+const adoptions = new WeakMap<ReturnType<typeof useHomeSubscriptions>, Map<string, Promise<Envelope<Account>>>>()
+function adopt(quotas: ReturnType<typeof useHomeSubscriptions>, host: string, revision: number) {
+  const pending = adoptions.get(quotas) ?? new Map<string, Promise<Envelope<Account>>>()
+  adoptions.set(quotas, pending)
+  const key = host + ':' + revision
+  const active = pending.get(key)
+  if (active) return active
+  const request = callOperation<Envelope<Account>>('hostMcp.adoptAccount', { host_key: host })
+    .finally(() => pending.delete(key))
+  pending.set(key, request)
+  return request
+}
+
 export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
   const hosts = ref<Inventory['hosts']>({})
   const errors = ref<Record<string, string>>({})
@@ -78,7 +93,15 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     if (changed) schedule()
   }
 
-  function retire() {
+  function clearSelection(host: string) {
+    delete hosts.value[host]
+    delete nativeCurrent.value[host]
+    attempted.delete(host)
+    adopted.delete(host)
+    quotas.refuseHost(host)
+  }
+
+  function retire(includeHostStatus = false) {
     inventoryGeneration++
     hosts.value = {}
     nativeCurrent.value = {}
@@ -90,7 +113,8 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     for (const host of accountHosts) generations.set(host, generation(host) + 1)
     busy.value = {}
     switching.value = {}
-    quotas.retire()
+    if (includeHostStatus) quotas.retire()
+    else for (const host of accountHosts) quotas.refuseHost(host)
   }
 
   async function load(retry = false) {
@@ -119,7 +143,7 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
         const current = () => !disposed && hostEntered === generation(host)
         busy.value[host] = true
         try {
-          const result = await callOperation<Envelope<Account>>('hostMcp.adoptAccount', { host_key: host })
+          const result = await adopt(quotas, host, state.desired.revision)
           if (!current()) return
           adopted.add(host)
           const existing = state.accounts.findIndex(account => account.account_ref === result.data.account_ref)
@@ -128,7 +152,9 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
           nativeCurrent.value[host] = result.data.account_ref
           errors.value[host] = ''
         } catch (error) {
-          if (current()) errors.value[host] = needsSignIn(error) ? '' : formatApiError(error, 'Current account unavailable.')
+          if (!current()) return
+          if (error instanceof ApiError && [401, 403].includes(error.status)) clearSelection(host)
+          errors.value[host] = needsSignIn(error) ? '' : formatApiError(error, 'Current account unavailable.')
         } finally { if (current()) busy.value[host] = false }
       }))
       if (!valid()) return
@@ -160,9 +186,13 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     try { await fn(current) } catch (error) {
       if (!current()) return
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
-        retire()
-        inventoryError.value = 'Accounts unavailable. Try Refresh.'
-      } else errors.value[host] = formatApiError(error, 'Account action could not complete.')
+        clearSelection(host)
+        if (enrollment.value?.host === host) {
+          clearTimeout(timer)
+          enrollment.value = null
+        }
+      }
+      errors.value[host] = formatApiError(error, 'Account action could not complete.')
     } finally { if (current()) busy.value[host] = false }
   }
 
@@ -183,6 +213,19 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
         void quotas.accountChanged(host, desired)
         toasts.success('Account switched',
           'StackOS managed workers can now continue their saved conversations unless stopped. Restart external terminals to use this account.')
+      } catch (error) {
+        if (!current()) return
+        if (!(error instanceof ApiError && error.status === 409
+          && (error.data as { code?: string } | undefined)?.code === 'stale_selection')) throw error
+        // A conflict revokes the revision and any inventory read that began
+        // before it. Keep the picker unavailable until we have its replacement.
+        selectionGeneration++
+        clearSelection(host)
+        errors.value[host] = formatApiError(error, 'Selection changed.')
+        if (loading) await loading
+        if (!current()) return
+        await load()
+        if (current() && hosts.value[host]) errors.value[host] = ''
       } finally { if (current()) switching.value[host] = false }
     })
   }

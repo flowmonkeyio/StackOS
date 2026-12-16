@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { UiButton, UiCard, UiPageShell, UiSkeleton } from '@/components/ui'
+import { UiButton, UiIcon, UiLoadingState, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { usePolling } from '@/composables/usePolling'
 import { useProjectsStore } from '@/stores/projects'
@@ -16,6 +16,27 @@ const router = useRouter()
 const setup = useProjectSetup(projectId, { retainReminder: true, summaryOnly: true })
 const { state: setupState, error: setupError, writing: setupWriting, actionLabel, reminder, reminderUpdateCount } = setup
 const launchOpen = ref(false)
+const setupTitle = computed(() => {
+  if (setupState.value?.folder_status === 'unavailable') return 'Project folder unavailable'
+  if (setupError.value) return 'Couldn’t check project setup'
+  if (reminder.value === 'setup') return 'Set up this project'
+  if (reminder.value === 'updates') return 'Workflow updates available'
+  if (setupState.value?.folder_status === 'directoryless') return 'No project folder'
+  if (!setupState.value?.eligible) return 'Project setup unavailable'
+  if (setup.ready.value) return 'Project setup complete'
+  return 'Project setup'
+})
+const setupDetail = computed(() => {
+  if (setupError.value) return setupError.value
+  if (setupState.value?.folder_status === 'unavailable') return 'Setup history is retained. Restore access to the folder, then check again.'
+  if (reminder.value === 'updates') return reminderUpdateCount.value + (reminderUpdateCount.value === 1
+    ? ' workflow has new guidance.' : ' workflows have new guidance.')
+  if (reminder.value === 'setup') return 'Let your agent prepare the workflows you need.'
+  if (setupState.value?.folder_status === 'directoryless') return 'This project has no linked workspace.'
+  if (!setupState.value?.eligible) return 'Setup is unavailable for this project.'
+  if (setup.ready.value) return 'The configured workflows are ready to use.'
+  return setupState.value.current_attempt ? 'Review the latest attempt.' : 'Manage your workflows.'
+})
 function openSetup(): void {
   if (setup.opensLaunch.value && !setupError.value) launchOpen.value = true
   else void router.push(`/projects/${projectId.value}/setup`)
@@ -46,86 +67,67 @@ function refreshScope() {
       :description="description"
       :refresh-scope="refreshScope"
     >
-      <template #actions>
-        <div class="home-setup-action">
-          <UiButton
-            v-if="setupState?.eligible"
-            variant="primary"
-            :disabled="setupWriting"
-            @click="openSetup"
-          >
-            {{ actionLabel }}<span
-              v-if="setupState.update_count"
-              class="ml-1"
-              :aria-label="`${setupState.update_count} workflow updates available`"
-            > · {{ setupState.update_count }}</span>
-          </UiButton>
-        </div>
-      </template>
       <template #reminder>
         <div class="home-setup-slot">
-          <UiCard
-            v-if="!setupState && !reminder && !setupError"
-            aria-label="Loading project setup"
-            aria-busy="true"
-            class="home-setup-placeholder"
+          <div
+            class="home-setup-body"
+            :aria-label="reminder ? 'Project setup reminder' : undefined"
+            :role="reminder ? 'region' : undefined"
+            :aria-busy="setup.running.value || undefined"
           >
-            <UiSkeleton
-              :height="16"
-              width="12rem"
+            <UiLoadingState
+              v-if="!setupState && !reminder && !setupError"
+              inline
+              label="Checking project setup…"
             />
-            <UiSkeleton
-              :height="12"
-              width="16rem"
-              class="mt-2 max-w-full"
-            />
-          </UiCard>
-          <UiCard
-            v-if="reminder"
-            aria-label="Project setup reminder"
-          >
-            <div class="home-setup-reminder-body flex flex-wrap items-center justify-between gap-3">
-              <div class="min-w-0">
-                <h2 class="t-h3">
-                  {{ reminder === 'setup' ? 'Set up this project' : 'Workflow updates available' }}
-                </h2>
-                <p class="mt-1 text-fg-muted">
-                  {{ reminder === 'setup' ? 'Let your agent prepare the workflows you need.' : `${reminderUpdateCount} workflows have new setup guidance.` }}
+            <div
+              v-else
+              class="setup-summary"
+            >
+              <UiIcon
+                :name="!setupState?.eligible && !setupError ? 'folder' : 'settings'"
+                :size="19"
+              />
+              <div>
+                <h2>{{ setupTitle }}</h2>
+                <p :role="setupError ? 'alert' : undefined">
+                  {{ setupDetail }}
                 </p>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <UiButton
-                  variant="ghost"
-                  size="sm"
-                  :loading="setupWriting"
-                  @click="setup.dismiss(reminder)"
-                >
-                  Don't show again
-                </UiButton>
-                <UiButton
-                  variant="primary"
-                  size="sm"
-                  :disabled="setupWriting"
-                  @click="openSetup"
-                >
-                  {{ reminder === 'setup' ? 'Set up project' : 'Review updates' }}
-                </UiButton>
-              </div>
             </div>
-          </UiCard>
-          <div
-            v-if="setupError || setupState?.folder_status === 'unavailable'"
-            role="status"
-            class="flex flex-wrap items-center gap-2 text-xs text-fg-muted"
-          >
-            <span>{{ setupError || 'The project folder is unavailable. Setup history is retained. Restore access to the folder, then check again.' }}</span>
-            <UiButton
-              size="sm"
-              :loading="setup.running.value"
-              @click="setup.refresh"
-            >
-              Check again
-            </UiButton>
+            <div class="home-setup-action">
+              <UiButton
+                v-if="setupError || setupState?.folder_status === 'unavailable'"
+                size="sm"
+                :loading="setup.running.value"
+                @click="setup.refresh"
+              >
+                Check again
+              </UiButton>
+              <UiButton
+                v-else-if="reminder"
+                size="sm"
+                variant="ghost"
+                :loading="setupWriting"
+                :disabled="!setupState"
+                @click="setup.dismiss(reminder)"
+              >
+                Don't show again
+              </UiButton>
+              <UiButton
+                v-if="setupState?.eligible || reminder"
+                size="sm"
+                variant="primary"
+                :disabled="!setupState || setupWriting"
+                @click="openSetup"
+              >
+                {{ reminder === 'setup' ? 'Set up project' : reminder === 'updates' ? 'Review updates' : actionLabel }}<span
+                  v-if="!reminder && setupState?.update_count"
+                  class="ml-1"
+                  :aria-label="setupState.update_count + ' workflow updates available'"
+                > · {{ setupState.update_count }}</span>
+              </UiButton>
+            </div>
           </div>
         </div>
       </template>
@@ -146,6 +148,7 @@ function refreshScope() {
       :pending="setupWriting"
       :error="setupError"
       :start="setup.start"
+      @vue:before-unmount="launchOpen = false"
       @close="launchOpen = false"
       @started="viewSetup"
     />
@@ -156,44 +159,32 @@ function refreshScope() {
 .home-console {
   container: home-console / inline-size;
 }
-.home-setup-action {
-  min-height: 35px;
-  min-width: 112px;
+.home-setup-body, .setup-summary, .home-setup-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
-/* A delayed setup check reserves room for its reminder. The settled page
-   releases the slot when there is no prompt or error to act on. */
-.home-setup-slot:empty,
-.home-setup-action:empty { display: none; }
-.home-setup-slot,
-.home-setup-placeholder {
-  box-sizing: border-box;
-  min-height: 5rem;
+.home-setup-body {
+  min-height: 62px;
+  padding: 9px 14px;
+  justify-content: space-between;
+  background: var(--panel);
+  border-radius: var(--radius);
 }
-@container home-console (max-width: 40rem) {
-  .home-setup-reminder-body {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .home-setup-slot,
-  .home-setup-placeholder {
-    min-height: 7.5rem;
-  }
+.setup-summary { min-width: 0; overflow-wrap: anywhere; }
+.setup-summary > svg { flex: none; color: var(--muted); }
+h2 { font-size: 14px; line-height: 1.35; font-weight: 555; }
+p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+p[role=alert] { color: var(--color-danger-fg); }
+.home-setup-action { gap: 6px; flex-wrap: wrap; flex: none; max-width: 100%; }
+@container home-console (max-width: 594px) {
+  .home-setup-body { min-height: 104px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
+  .home-setup-action { width: 100%; justify-content: end; }
+  .home-setup-action:empty { display: none; }
+  .setup-summary > svg { display: none; }
+  .home-setup-action :deep(.ui-button) { font-size: 12px; padding-inline: 10px; }
 }
-@container home-console (max-width: 26rem) {
-  .home-setup-slot,
-  .home-setup-placeholder {
-    min-height: 10rem;
-  }
-}
-@container home-console (max-width: 20rem) {
-  .home-setup-slot,
-  .home-setup-placeholder {
-    min-height: 11rem;
-  }
-  .home-setup-reminder-body > div:last-child {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
+@container home-console (max-width: 319px) {
+  .home-setup-body { min-height: 115px; }
 }
 </style>

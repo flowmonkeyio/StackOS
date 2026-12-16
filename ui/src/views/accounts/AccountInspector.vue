@@ -8,7 +8,7 @@ import { useAccountCredentials } from './useAccountCredentials'
 // credentials or authorizes edits. Use the same full inventory as Accounts.
 const props = defineProps<{ accountRef: string; projectId?: number }>()
 const emit = defineEmits<{ close: []; updated: [] }>()
-const editor = useAccountCredentials(computed(() => props.projectId ?? null))
+const editor = useAccountCredentials(computed(() => props.projectId ?? null), props.accountRef)
 const connections = props.projectId == null
   ? undefined
   : proxyRefs(useConnectionCredentials(computed(() => props.projectId!)))

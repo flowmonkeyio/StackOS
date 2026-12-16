@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPinia } from 'pinia'
-import { apiFetch } from '@/lib/client'
+import { ApiError, apiFetch } from '@/lib/client'
 import AccountInspector from '../accounts/AccountInspector.vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -31,6 +31,25 @@ async function render(props: { accounts: SchemaAccountOut[]; loading: boolean; e
 afterEach(() => { vi.useRealTimers() })
 
 describe('HomeConnectionsSection', () => {
+  it.each([403, 503])('keeps a failed global inspection local on HTTP %s and retries without exposing stale details', async code => {
+    vi.mocked(apiFetch).mockReset().mockRejectedValueOnce(new ApiError('Inventory unavailable', code, {}))
+      .mockResolvedValue({ accounts: [account(8)], providers: [] })
+    const { wrapper } = await render({ accounts: [account(8)], loading: false })
+    try {
+      await wrapper.get('.tool-row').trigger('click')
+      await flushPromises()
+      const panel = wrapper.get('[role="dialog"]')
+      expect(panel.text()).toContain('Inventory unavailable')
+      expect(panel.get('h2').text()).toBe('Account details')
+      expect(panel.text()).not.toMatch(/Unknown|Account overview|Operations/)
+      expect(panel.find('input').exists()).toBe(false)
+      await panel.findAll('button').find(item => item.text() === 'Retry')!.trigger('click')
+      await flushPromises()
+      expect(vi.mocked(apiFetch).mock.calls.map(([url]) => url)).toEqual(['/api/v1/auth/accounts', '/api/v1/auth/accounts'])
+      expect(wrapper.get('[role="dialog"]').text()).not.toContain('Inventory unavailable')
+      expect(wrapper.get('[role="dialog"]').text()).toContain('Operations')
+    } finally { wrapper.unmount() }
+  })
   it.each([undefined, 7])('requests the full inspector in scope %s only for the selected account and retires a lost identity', async projectId => {
     vi.mocked(apiFetch).mockReset()
     const accounts = Array.from({ length: 8 }, (_, index) => account(index + 1))

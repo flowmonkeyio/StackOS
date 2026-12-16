@@ -33,9 +33,11 @@ export function useAccountDrawer(
   const editing = computed(() => !!account.value && editor.busyAction === connectionActionKey(account.value.id, 'edit'))
   const provider = computed(() => account.value ? editor.providerByKey.get(account.value.provider_key) : editor.selectedProvider)
   const method = computed(() => editor.selectedProvider ? editor.selectedMethod(editor.selectedProvider) : null)
-  const title = computed(() => managed.value ? account.value?.display_name || 'Account' : connections ? 'Add connection' : 'Add Account')
-  const subtitle = computed(() => managed.value ? provider.value?.name ?? providerLabel(account.value?.provider_key)
-    : connections ? 'Choose an Account for this project.' : 'Set up an external service for your projects.')
+  const title = computed(() => managed.value ? account.value?.display_name || 'Account details' : connections ? 'Add connection' : 'Add Account')
+  const subtitle = computed(() => {
+    if (!managed.value) return connections ? 'Choose an Account for this project.' : 'Set up an external service for your projects.'
+    return account.value ? provider.value?.name ?? providerLabel(account.value.provider_key) : ''
+  })
   const editLabel = computed(() => {
     if (editor.editing) return 'Resume editing'
     if (account.value?.status === 'expired' && provider.value &&

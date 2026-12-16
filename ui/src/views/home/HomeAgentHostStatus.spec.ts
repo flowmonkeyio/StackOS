@@ -38,6 +38,80 @@ describe('native account picker', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
   afterEach(() => { useToastsStore().clear(); globalThis.fetch = originalFetch; document.body.innerHTML = ''; vi.useRealTimers() })
 
+  it('shares a pending adoption between routes and retires only the refused host', async () => {
+    let settle!: (value: Response) => void
+    globalThis.fetch = vi.fn(url => String(url).includes('adoptAccount')
+      ? new Promise<Response>(resolve => { settle = resolve }) : Promise.resolve(json(inventory([], null)))) as typeof fetch
+    const store = useHomeSubscriptions()
+    store.subscriptions.readings = { codex: { plan: 'Ineligible plan', meters: [] }, grok: { plan: 'Independent plan', meters: [] } }
+    const first = panel()
+    await flushPromises()
+    first.unmount()
+    const second = panel()
+    try {
+      await flushPromises()
+      settle(json({ detail: 'Adoption denied' }, 403))
+      await flushPromises()
+      expect(requests('adoptAccount')).toHaveLength(1)
+      expect(second.text()).toContain('Adoption denied')
+      expect(second.find('button[aria-label^="Codex account:"]').exists()).toBe(false)
+      expect(second.text()).not.toContain('Ineligible plan')
+      expect(second.text()).toContain('Independent plan')
+    } finally { second.unmount() }
+  })
+  it('distinguishes equal native emails in both account menus without rendering opaque references', async () => {
+    const users = [a, { ...b, email: a.email }]
+    globalThis.fetch = vi.fn(async () => json(inventory(users))) as typeof fetch
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const root = new DOMWrapper(document.body)
+      for (const scope of ['li[aria-label="Codex"]', '[role="dialog"]']) {
+        if (scope.startsWith('[')) await wrapper.get('[aria-label="Manage Codex"]').trigger('click')
+        const trigger = root.get(scope + ' button[aria-haspopup="menu"]')
+        expect(trigger.text()).toContain('#1')
+        await trigger.trigger('click')
+        const labels = root.findAll('[role="menuitem"]').map(item => item.text())
+        expect(labels[0]).toContain(a.email + ' · #1')
+        expect(labels[1]).toContain(a.email + ' · #2')
+        await trigger.trigger('click')
+      }
+    } finally { wrapper.unmount() }
+  })
+  it('retires the stale selection on 409 and requires fresh inventory before another selection', async () => {
+    let finish!: (value: Response) => void
+    let stale = false
+    globalThis.fetch = vi.fn(async url => {
+      if (String(url).includes('selectAccount')) {
+        stale = true
+        return json({ detail: 'Selection changed', data: { code: 'stale_selection' } }, 409)
+      }
+      if (String(url).includes('subscriptions')) return json({
+        checked_at: new Date().toISOString(), selections: { codex: { account_ref: 'b', revision: 2 } },
+        readings: { codex: { plan: 'Current plan', meters: [] } },
+      })
+      return stale ? new Promise<Response>(resolve => { finish = resolve }) : json(inventory())
+    }) as typeof fetch
+    const store = useHomeSubscriptions()
+    store.subscriptions.readings.codex = { plan: 'Superseded plan', meters: [] }
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      await wrapper.get('[aria-label="Codex account: first@example.com"]').trigger('click')
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]')[1]!.trigger('click')
+      await flushPromises()
+      expect(requests('listAccounts')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain('Superseded plan')
+      expect(wrapper.find('[aria-label="Codex account: first@example.com"]').exists()).toBe(false)
+      const updated = inventory([a, b], 'b')
+      updated.hosts.codex!.desired.revision = 2
+      finish(json(updated))
+      await flushPromises()
+      await wrapper.setProps({ subscriptions: store.subscriptions })
+      expect(wrapper.get('[aria-label^="Codex account:"]').attributes('title')).toBe(b.email)
+      expect(wrapper.text()).toContain('Current plan')
+    } finally { wrapper.unmount() }
+  })
   it('shows runnable version, unavailable CLI and MCP-only independently of connection', async () => {
     globalThis.fetch = vi.fn(async () => json(inventory())) as typeof fetch
     const wrapper = panel()
@@ -184,6 +258,22 @@ describe('native account picker', () => {
       expect(wrapper.find('[aria-label="Codex account: Choose account"]').exists()).toBe(true)
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     } finally { wrapper.unmount() }
+  })
+
+  it('retires the matching enrollment and stops polling after denied access', async () => {
+    vi.useFakeTimers()
+    const pending = { enrollment_ref: 'denied-claude', status: 'pending', expires_at: new Date(Date.now() + 900_000).toISOString() }
+    globalThis.fetch = vi.fn(async url => String(url).includes('completeAccountEnrollment')
+      ? json({ detail: 'No longer authorized' }, 403)
+      : json({ hosts: { 'claude-code': { accounts: [], desired: { account_ref: null, revision: 0 }, pending_enrollment: pending } } })) as typeof fetch
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      expect(document.querySelector('[role="dialog"] time')).not.toBeNull()
+      await vi.advanceTimersByTimeAsync(6000); await flushPromises()
+      expect(requests('completeAccountEnrollment')).toHaveLength(1)
+      expect(document.querySelector('[role="dialog"] time')).toBeNull()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
   })
 
   it('pauses removed-host polling, resumes on return and keeps keyboard Cancel and cleanup evidence', async () => {

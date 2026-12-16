@@ -55,7 +55,7 @@ export interface CommunicationAccountUse {
 
 type NativeAuthorizationMode = 'phone' | 'qr'
 
-export function useAccountCredentials(attachProjectId: ComputedRef<number | null>) {
+export function useAccountCredentials(attachProjectId: ComputedRef<number | null>, inspectionRef?: string) {
   const catalogStore = useStackOsCatalogStore()
   const { globalAccountsStatus, authProviders, accountsLoading, accountsError, accountsReadAt } = storeToRefs(catalogStore)
   const loaded = computed(() => globalAccountsStatus.value !== null)
@@ -202,7 +202,14 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     ])
     if (!retired && generation === loadGeneration && !loaded.value) {
       initialAttention.value = null
+      // Keep only the Home request target for a local retry. Clear the entire
+      // editor first, including authorization, provider forms and dirty drafts.
+      const retry = inspectionRef && inspectionRef === managedRef.value && accountsError.value
       closeAccount()
+      if (retry && inspectionRef) {
+        managedRef.value = inspectionRef
+        panelOpen.value = true
+      }
       communicationAccountUses.value = []
       accountMessages.value = {}
       pendingRevoke.value = null
