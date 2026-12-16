@@ -257,7 +257,7 @@ describe('ConnectionsView Slack profiles', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('Ops Slack Bot'))
     await clickButton(wrapper, 'Configure')
 
-    const connectionSelect = wrapper.find('[role="combobox"]')
+    const connectionSelect = wrapper.find('[role="dialog"] [role="combobox"]')
     await connectionSelect.trigger('click')
     const betaOption = wrapper
       .findAll('[role="option"]')
@@ -371,9 +371,12 @@ describe('ConnectionsView Slack profiles', () => {
 
     const wrapper = mountConnections(router)
     await vi.waitFor(() => expect(wrapper.text()).toContain('Acme Slack'))
-    await clickButton(wrapper, 'Add bot')
-    await clickButton(wrapper, 'Slack bot')
+    await clickButton(wrapper, 'Add Slack bot')
     await wrapper.find<HTMLInputElement>('input[placeholder="ops-bot"]').setValue('ops-bot')
+    await clickButton(wrapper, 'Cancel')
+    expect(wrapper.text()).toContain('Discard bot changes?')
+    await clickButton(wrapper, 'Keep editing')
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="ops-bot"]').element.value).toBe('ops-bot')
     await wrapper
       .find<HTMLInputElement>('input[placeholder="slack-user:U123"]')
       .setValue('slack-user:U111')
@@ -545,7 +548,7 @@ describe('ConnectionsView Slack profiles', () => {
     expect(wrapper.text()).not.toContain('xoxb-secret')
     expect(wrapper.text()).not.toContain('signing-secret')
 
-    expect(wrapper.text()).toContain('Manage Account')
+    expect(wrapper.get('.account-row .actions button').text()).toBe('Manage')
     expect(wrapper.text()).not.toContain('Loading connections...')
   })
 })

@@ -251,15 +251,20 @@ describe('project Account mutation readback ownership', () => {
       globalThis.fetch = vi.fn(async (input, init) => {
         if (init?.method === 'POST' || init?.method === 'DELETE') return write.promise
         const url = String(input)
+        if (action === 'attach' && url === '/api/v1/auth/accounts')
+          return json({ ...auth(null), accounts: [{ ...account(3), project_ids: [] }] })
         return json(auth(url.includes('/projects/2/') ? 2 : url.includes('/projects/1/') ? 1 : null))
       }) as typeof fetch
       const a = consumer(1)
       await a.state.load()
       let mutation: Promise<unknown>
-      if (action === 'attach') { a.state.selectAccount('cred_1'); mutation = a.state.attachSelectedAccount() }
+      if (action === 'attach') { a.state.selectAccount('cred_3'); mutation = a.state.attachSelectedAccount() }
       else if (action === 'detach') { a.state.requestDetach(a.state.connections.value[0]!); mutation = a.state.confirmDetach() }
       else if (action === 'connect') mutation = store.connectTelegramAccountSession(1, 'cred_1')
       else mutation = store.disconnectTelegramAccountSession(1, 'cred_1')
+      const mutations = vi.mocked(fetch).mock.calls.filter(([,init]) => init?.method === 'POST' || init?.method === 'DELETE')
+      expect(mutations).toHaveLength(1)
+      expect(mutations[0]?.[0]).toContain('/projects/1/connections/accounts/' + (action === 'attach' ? 'cred_3' : 'cred_1'))
       a.wrapper.unmount()
       const b = consumer(2)
       await b.state.load()
@@ -267,7 +272,7 @@ describe('project Account mutation readback ownership', () => {
       const accepted = store.authStatus
       const authReads = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).includes('/connections/accounts') && !init?.method).length
       const reads = authReads()
-      write.resolve(json({ data: action === 'attach' || action === 'detach' ? account(1) : { connected: action === 'connect' } }))
+      write.resolve(json({ data: action === 'attach' ? { ...account(3), project_ids: [1] } : action === 'detach' ? account(1) : { connected: action === 'connect' } }))
       await mutation
       expect(store.connectionProjectId).toBe(returnToA ? 1 : 2)
       expect(store.authStatus).toEqual(accepted)

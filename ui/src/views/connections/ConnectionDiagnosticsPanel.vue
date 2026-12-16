@@ -4,22 +4,17 @@ import { computed } from 'vue'
 import { UiAdvancedJsonPanel, UiDescriptionList, UiSectionHeader } from '@/components/ui'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
-import { connectionNeedsAttention, connectionStatusKey } from './formatters'
+import { accountRowNeedsAttention, connectionStatusKey } from './formatters'
+import type { ConnectionRow } from './types'
 
 const props = defineProps<{
   authStatus: unknown
 }>()
 
-interface DiagnosticsConnection {
-  status?: string
-  setup_required?: boolean | null
-  revoked_at?: string | null
-}
-
-const connections = computed<DiagnosticsConnection[]>(() => {
+const connections = computed<ConnectionRow[]>(() => {
   const value = props.authStatus
   if (value && typeof value === 'object' && Array.isArray((value as { accounts?: unknown }).accounts)) {
-    return (value as { accounts: DiagnosticsConnection[] }).accounts
+    return (value as { accounts: ConnectionRow[] }).accounts
   }
   return []
 })
@@ -35,7 +30,7 @@ const connectedCount = computed(
 )
 
 const attentionCount = computed(
-  () => activeConnections.value.filter(connectionNeedsAttention).length,
+  () => activeConnections.value.filter(accountRowNeedsAttention).length,
 )
 
 const overallStatus = computed(() => {

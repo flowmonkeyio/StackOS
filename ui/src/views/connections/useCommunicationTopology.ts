@@ -2,17 +2,14 @@ import { computed, onBeforeUnmount, ref, type ComputedRef } from 'vue'
 
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
 
 import type {
   CommunicationProfile,
-  CommunicationProfileListOut,
   CommunicationRoute,
-  CommunicationRouteListOut,
   CommunicationSurface,
-  CommunicationSurfaceListOut,
   CommunicationTarget,
-  CommunicationTargetListOut,
   MessageTone,
 } from './types'
 
@@ -45,7 +42,9 @@ export function useCommunicationTopology(projectId: ComputedRef<number>) {
     return errors.length ? { tone: 'danger' as const, text: errors.join('; ') } : null
   })
   let retired = false
+  const receivedAt = new Map<TopologySource, string>()
   const requests = createProjectRequestGate(() => {
+    receivedAt.clear()
     profiles.value = []
     targets.value = []
     surfaces.value = []
@@ -58,23 +57,53 @@ export function useCommunicationTopology(projectId: ComputedRef<number>) {
     if (retired || !projectId.value || Number.isNaN(projectId.value)) return
     const requestedProjectId = projectId.value
 
-    async function read<T>(key: TopologySource, operation: string, accept: (data: T) => void, clear: () => void) {
+    async function read<T extends { project_id: number; record_id: number }>(
+      key: TopologySource, operation: string, accept: (items: T[]) => void,
+    ) {
       const request = requests.begin(requestedProjectId, key, { trackPending: false })
       const isCurrent = () => request.isCurrent() && requestedProjectId === projectId.value
       states.value[key].loading = true
       try {
-        const data = await callOperation<T>(operation, { project_id: requestedProjectId, limit: 50 })
-        if (!isCurrent()) return
-        accept(data)
+        const items: T[] = []
+        const seen = new Set<number>()
+        let cursor: number | null = null
+        // Search, counts and duplicate-key checks all need the complete list.
+        // A failed continuation leaves the last complete snapshot intact.
+        do {
+          const page: { items: T[]; next_cursor?: string | number | null } = await callOperation(operation, {
+            project_id: requestedProjectId, limit: 50, ...(cursor ? { after_id: cursor } : {}),
+          })
+          if (!isCurrent()) return
+          for (const row of page.items ?? []) {
+            if (row.project_id != null && row.project_id !== requestedProjectId)
+              throw new Error('A record belongs to another project. Refresh this list.')
+            if (seen.has(row.record_id)) throw new Error('The list changed while loading. Refresh it to continue.')
+            seen.add(row.record_id)
+            items.push(row)
+          }
+          if (page.next_cursor == null) break
+          const next = Number(page.next_cursor)
+          if (!Number.isSafeInteger(next) || next <= (cursor ?? 0))
+            throw new Error('The list could not be completed. Refresh it to continue.')
+          cursor = next
+        } while (isCurrent())
+        accept(items)
+        receivedAt.set(key, new Date().toISOString())
         states.value[key].loaded = true
         states.value[key].message = null
       } catch (err) {
         if (!isCurrent()) return
         if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
-          clear()
+          accept([])
+          receivedAt.delete(key)
           states.value[key].loaded = false
         }
-        states.value[key].message = { tone: 'danger', text: formatApiError(err, 'failed to load communication setup') }
+        const timestamp = receivedAt.get(key)
+        states.value[key].message = {
+          tone: timestamp ? 'warning' : 'danger',
+          text: formatApiError(err, 'Could not refresh communication setup.') +
+            (timestamp ? ' Showing data from ' + formatAbsoluteDateTime(timestamp) + '.' : ''),
+        }
       } finally {
         if (isCurrent()) states.value[key].loading = false
         request.finish()
@@ -82,10 +111,10 @@ export function useCommunicationTopology(projectId: ComputedRef<number>) {
     }
 
     const reads = {
-      profiles: () => read<CommunicationProfileListOut>('profiles', 'communicationProfile.list', data => { profiles.value = data.items ?? [] }, () => { profiles.value = [] }),
-      targets: () => read<CommunicationTargetListOut>('targets', 'communicationTarget.list', data => { targets.value = data.items ?? [] }, () => { targets.value = [] }),
-      surfaces: () => read<CommunicationSurfaceListOut>('surfaces', 'communicationSurface.list', data => { surfaces.value = data.items ?? [] }, () => { surfaces.value = [] }),
-      routes: () => read<CommunicationRouteListOut>('routes', 'communicationRoute.list', data => { routes.value = data.items ?? [] }, () => { routes.value = [] }),
+      profiles: () => read<CommunicationProfile>('profiles', 'communicationProfile.list', items => { profiles.value = items }),
+      targets: () => read<CommunicationTarget>('targets', 'communicationTarget.list', items => { targets.value = items }),
+      surfaces: () => read<CommunicationSurface>('surfaces', 'communicationSurface.list', items => { surfaces.value = items }),
+      routes: () => read<CommunicationRoute>('routes', 'communicationRoute.list', items => { routes.value = items }),
     }
     await Promise.all((source ? [source] : sources).map(key => reads[key]()))
   }

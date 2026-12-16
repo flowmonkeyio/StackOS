@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, type ComputedRef, type Ref } from 'vue'
 
 import { formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
@@ -26,6 +26,10 @@ interface SlackProfileEditorOptions {
 }
 
 export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
+  let retired = false
+  onBeforeUnmount(() => { retired = true })
+  let owner: number | null = null
+  let profileRef: string | null = null
   const panelOpen = ref(false)
   const message = ref<{ tone: MessageTone; text: string } | null>(null)
   const isNew = ref(false)
@@ -52,6 +56,9 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
   })
 
   function openAdd(): void {
+    if (retired || options.busyAction.value) return
+    owner = options.projectId.value
+    profileRef = null
     form.value = {
       ...emptyForm(),
       key: 'slack-bot',
@@ -65,6 +72,9 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
   }
 
   function edit(profile: CommunicationProfile): void {
+    if (retired || options.busyAction.value || profile.project_id !== options.projectId.value) return
+    owner = options.projectId.value
+    profileRef = profile.profile_ref
     const access = profile.access_policy
     const rawMentions = profile.trigger_policy['mention_patterns']
     form.value = {
@@ -87,6 +97,7 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
   }
 
   async function save(): Promise<void> {
+    if (retired || owner !== options.projectId.value || options.busyAction.value) return
     const values = form.value
     const key = values.key.trim()
     const credentialRef = values.credential_ref.trim()
@@ -100,6 +111,9 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
       return fail('Allowlisted users are required before the bot can trigger agents.')
     }
     const existing = options.profiles.value.find((profile) => profile.key === key) ?? null
+    if (isNew.value && existing) return fail('This bot key is in use. Choose another key.')
+    if (!isNew.value && (!existing || existing.profile_ref !== profileRef))
+      return fail('The selected bot has changed. Refresh Bots before editing.')
     const connection =
       connections.value.find((item) => item.credential_ref === credentialRef) ?? null
     if (slackProfileNeedsTestedConnection(existing, credentialRef) && !slackIdentified(connection)) {
@@ -129,10 +143,12 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
           ingressEnabled: values.ingress_enabled,
         }),
       )
+      if (retired || owner !== options.projectId.value) return
       message.value = { tone: 'success', text: `Saved ${key}.` }
       panelOpen.value = false
       await options.reload()
     } catch (err) {
+      if (retired || owner !== options.projectId.value) return
       message.value = {
         tone: 'danger',
         text: formatApiError(err, 'failed to save Slack bot'),

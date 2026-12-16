@@ -9,6 +9,7 @@ import {
   authConnection,
   authProvider,
   catalogJson,
+  clickButton,
   interactiveMethod,
   json,
   mountConnections,
@@ -136,7 +137,9 @@ describe('ConnectionsView provider readiness', () => {
     await router.isReady()
 
     const wrapper = mountConnections(router)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Capability readiness'))
+    await vi.waitFor(() => expect(wrapper.find('[aria-label^="Manage "]').exists()).toBe(true))
+    await clickButton(wrapper, 'Manage')
+    await vi.waitFor(() => expect(wrapper.get('[role="dialog"]').text()).toContain('Capability readiness'))
 
     for (const label of [
       'CRM Core',
@@ -161,7 +164,7 @@ describe('ConnectionsView provider readiness', () => {
     ])
     expect(wrapper.text()).toContain('OAuth App, Public Ingress, Signature Validation')
 
-    expect(wrapper.text()).toContain('Manage Account')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Edit settings')
     expect(wrapper.text()).not.toContain('Reconnect guidance')
   })
 
@@ -225,7 +228,9 @@ describe('ConnectionsView provider readiness', () => {
 
     expect(catalog.authStatus).toBeNull()
     expect(wrapper.text()).not.toContain('Alpha only connection')
-    expect(calls).toContain('/api/v1/projects/2/connections/accounts')
+    expect(calls).toContain('/api/v1/auth/accounts')
+    await vi.waitFor(() => expect(calls).toContain('/api/v1/projects/2/connections/accounts'))
+    expect(wrapper.text()).not.toContain('Alpha only connection')
 
     projectTwo.resolve(
       json({

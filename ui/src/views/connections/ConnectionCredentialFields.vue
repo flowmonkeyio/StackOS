@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 
-import { UiCallout, UiRadioGroup } from '@/components/ui'
+import { UiCallout, UiIcon, UiRadioGroup } from '@/components/ui'
 
 import AccountNameField from '@/views/accounts/AccountNameField.vue'
 import ConnectionCredentialField from './ConnectionCredentialField.vue'
@@ -38,19 +38,9 @@ const authMethodOptions = computed(() =>
   props.authMethods.map((method) => ({
     value: method.key,
     label: method.label,
-    description: methodChoiceDescription(method),
+    description: props.methodDescription?.(method) ?? method.description ?? methodAudience(method),
   })),
 )
-
-function methodChoiceDescription(method: AuthMethod): string {
-  if (props.methodDescription) return props.methodDescription(method)
-  return [
-    `Description: ${method.description || 'No additional provider description is available.'}`,
-    `Audience: ${methodAudience(method)}`,
-    `Lifecycle: ${methodLifecycle(method)}`,
-    `Permission verification: ${permissionVerificationGuidance(method)}`,
-  ].join(' ')
-}
 
 function methodAudience(method: AuthMethod): string {
   if (method.config?.native_authorization && method.config?.account_kind === 'user') {
@@ -90,32 +80,58 @@ function permissionVerificationGuidance(method: AuthMethod): string {
 </script>
 
 <template>
-  <fieldset v-if="authMethods.length > 1" class="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
-    <legend :id="authMethodLegendId" class="text-xs font-medium text-fg-default">
+  <fieldset
+    v-if="authMethods.length > 1 && !editing"
+    class="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0"
+  >
+    <legend
+      :id="authMethodLegendId"
+      class="text-xs font-medium text-fg-default"
+    >
       Authentication method
-      <span class="text-danger" aria-hidden="true">*</span>
+      <span
+        class="text-danger"
+        aria-hidden="true"
+      >*</span>
     </legend>
     <UiRadioGroup
       name="connection-auth-method"
+      class="methods"
       variant="card"
       :model-value="selectedMethodKey || null"
       :options="authMethodOptions"
-      :disabled="editing"
       :aria-labelledby="authMethodLegendId"
       @update:model-value="$emit('select-method', $event)"
     />
   </fieldset>
+  <div
+    v-else-if="selectedMethod"
+    class="flex flex-wrap items-center gap-2 text-[13px]"
+  >
+    <UiIcon
+      :name="editing ? 'lock' : 'key'"
+      class="size-4 shrink-0"
+      aria-hidden="true"
+    />
+    <strong>{{ selectedMethod.label }}</strong>
+  </div>
 
-  <UiCallout v-if="authMethods.length > 1 && !selectedMethod" tone="info" density="compact">
+  <UiCallout
+    v-if="authMethods.length > 1 && !selectedMethod"
+    tone="info"
+    density="compact"
+  >
     Choose an authentication method to review its setup and continue.
   </UiCallout>
 
   <template v-if="selectedMethod">
-    <UiCallout v-if="editing && showEditingMethodHint !== false" tone="info" density="compact">
-      Authentication method is locked to {{ selectedMethod.label }}. To change methods, create a
-      separate named Account, test it, explicitly reassign exact consumers to its credential
-      reference, then revoke the old Account when it is no longer used.
-    </UiCallout>
+    <p
+      v-if="editing && showEditingMethodHint !== false"
+      class="text-[13px] text-fg-muted"
+    >
+      Authentication method is locked to {{ selectedMethod.label }}. To switch methods, create and test
+      another Account. Move each project and bot to the new Account before revoking this one.
+    </p>
 
     <slot name="before-account-fields" />
 
@@ -125,27 +141,46 @@ function permissionVerificationGuidance(method: AuthMethod): string {
       @update:model-value="$emit('update:display-name', $event)"
     />
 
-    <ConnectionCredentialField
-      v-for="field in fields"
-      :key="field.key"
-      :field="field"
-      :model-value="fieldValues[field.key] ?? ''"
-      :input-type="inputType(field)"
-      :secret="isSecretField(field)"
-      :select="hasFieldOptions(field)"
-      :options="fieldOptions(field)"
-      :error="fieldErrors[field.key]"
-      :editing="editing"
-      :secret-present="secretPresent[field.key] ?? false"
-      @update:model-value="$emit('update:field', { fieldKey: field.key, value: $event })"
-    />
-
-    <UiCallout
-      v-if="selectedMethod.description && showSelectedMethodDescription !== false"
-      tone="info"
-      density="compact"
+    <div
+      v-if="fields.length"
+      class="fields"
     >
-      {{ selectedMethod.description }}
-    </UiCallout>
+      <ConnectionCredentialField
+        v-for="field in fields"
+        :key="field.key"
+        :class="{ 'col-span-full': fields.length === 1 || field.type === 'textarea' || (field.options?.length ?? 0) > 3 }"
+        :field="field"
+        :model-value="fieldValues[field.key] ?? ''"
+        :input-type="inputType(field)"
+        :secret="isSecretField(field)"
+        :select="hasFieldOptions(field)"
+        :options="fieldOptions(field)"
+        :error="fieldErrors[field.key]"
+        :editing="editing"
+        :secret-present="secretPresent[field.key] ?? false"
+        @update:model-value="$emit('update:field', { fieldKey: field.key, value: $event })"
+      />
+    </div>
+    <details
+      v-if="showSelectedMethodDescription !== false"
+      class="text-[13px] leading-relaxed text-fg-muted"
+    >
+      <summary class="focus-ring min-h-7 w-fit cursor-pointer font-medium text-fg-default">
+        How this method works
+      </summary>
+      <p v-if="selectedMethod.description">
+        {{ selectedMethod.description }}
+      </p>
+      <p>{{ methodAudience(selectedMethod) }}</p>
+      <p>{{ methodLifecycle(selectedMethod) }}</p>
+      <p>{{ permissionVerificationGuidance(selectedMethod) }}</p>
+    </details>
   </template>
 </template>
+
+<style scoped>
+.fields, .methods { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+@media (min-width: 600px) {
+  .fields, .methods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

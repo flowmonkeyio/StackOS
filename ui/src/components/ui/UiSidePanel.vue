@@ -17,7 +17,9 @@ export interface UiSidePanelProps {
   title?: string;
   description?: string;
   side?: 'right' | 'left';
-  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  size?: 'sm' | 'md' | 'lg' | 'wide' | 'xl' | '2xl';
+  /** Escape and browser Back can return one step without dismissing the drawer. */
+  back?: () => void;
   /** When true, content scrolls within the panel; header/footer stay fixed. */
   scrollBody?: boolean;
   hideClose?: boolean;
@@ -25,6 +27,7 @@ export interface UiSidePanelProps {
 }
 
 const props = withDefaults(defineProps<UiSidePanelProps>(), {
+  back: undefined,
   title: undefined,
   description: undefined,
   side: 'right',
@@ -39,9 +42,10 @@ const emit = defineEmits<{
 
 const sidePanelId = useId();
 const {
-  scrollable,
+  scrollable, body,
   opening, mounted, closed, onSubmit,
-} = useModalLayer(close);
+} = useModalLayer(() => props.back ? props.back() : close());
+defineExpose({ body });
 
 function close() {
   emit('update:modelValue', false);
@@ -52,6 +56,7 @@ const sizePx = computed(() => ({
   sm: '320px',
   md: '480px',
   lg: '640px',
+  wide: '700px',
   xl: '880px',
   '2xl': '1120px',
 }[props.size]));
@@ -91,8 +96,11 @@ const descriptionId = computed(() =>
           ]"
           @submit.capture="onSubmit"
         >
-          <header class="ui-sidepanel__header flex shrink-0 items-start justify-between gap-2 border-b border-subtle">
-            <div class="min-w-0">
+          <header
+            class="ui-sidepanel__header flex shrink-0 items-start justify-between gap-2"
+            :class="$slots.toolbar ? 'pb-0' : 'border-b border-subtle'"
+          >
+            <div class="min-w-0 flex-1">
               <slot
                 name="header"
                 :title-id="titleId"
@@ -129,6 +137,12 @@ const descriptionId = computed(() =>
               />
             </UiIconButton>
           </header>
+          <div
+            v-if="$slots.toolbar"
+            class="ui-sidepanel__toolbar shrink-0 border-b border-subtle bg-bg-surface"
+          >
+            <slot name="toolbar" />
+          </div>
           <div
             ref="body"
             :role="scrollable ? 'region' : undefined"

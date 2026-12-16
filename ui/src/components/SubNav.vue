@@ -19,6 +19,8 @@ export interface SubNavItem {
   label: string
   icon?: string
   count?: number
+  /** Conserve tab geometry as the collection resolves. */
+  reserveCount?: boolean
   disabled?: boolean
 }
 
@@ -33,6 +35,7 @@ const props = withDefaults(
     groups: SubNavGroup[]
     activeKey: string
     ariaLabel?: string
+    inline?: boolean
   }>(),
   { ariaLabel: 'Sections' },
 )
@@ -105,18 +108,22 @@ function select(key: string): void {
   <nav
     :aria-label="ariaLabel"
     class="min-w-0 max-w-full"
+    :class="{ 'subnav--responsive': inline }"
   >
     <div
       role="tablist"
       :aria-label="`${ariaLabel} tabs`"
-      class="flex max-w-full gap-1 overflow-x-auto rounded-[24px] bg-bg-surface p-[5px] lg:flex-col lg:gap-0.5 lg:overflow-visible lg:rounded-lg lg:p-2"
+      class="flex max-w-full rounded-[24px] bg-bg-surface p-[5px]"
+      :class="inline
+        ? 'subnav__inline w-fit flex-wrap gap-[3px]'
+        : 'gap-1 overflow-x-auto lg:flex-col lg:gap-0.5 lg:overflow-visible lg:rounded-lg lg:p-2'"
     >
       <template
         v-for="(group, groupIndex) in groups"
         :key="group.label ?? `group-${groupIndex}`"
       >
         <p
-          v-if="group.label"
+          v-if="group.label && !inline"
           class="text-xs font-medium hidden shrink-0 px-2.5 pb-1 pt-4 text-fg-subtle first:pt-1 lg:block"
         >
           {{ group.label }}
@@ -131,17 +138,18 @@ function select(key: string): void {
           :aria-selected="item.key === activeKey"
           :tabindex="item.key === activeKey ? 0 : -1"
           :disabled="item.disabled"
-          class="focus-ring-inset group inline-flex min-h-10 shrink-0 items-center gap-2.5 rounded-full px-3 text-base font-[470] transition-colors duration-fast ease-standard disabled:cursor-not-allowed disabled:text-fg-disabled lg:w-full"
-          :class="
+          class="focus-ring-inset group inline-flex shrink-0 items-center rounded-full text-base font-[470] transition-colors duration-fast ease-standard disabled:cursor-not-allowed disabled:text-fg-disabled"
+          :class="[
+            inline ? 'gap-1.5 px-3.5 py-2 min-h-[38px]' : 'min-h-10 gap-2.5 px-3 lg:w-full',
             item.key === activeKey
               ? 'subnav__selected'
               : 'text-fg-muted hover:bg-bg-surface-alt hover:text-fg-default'
-          "
+          ]"
           @click="select(item.key)"
           @keydown="onKeydown($event, item.key)"
         >
           <UiIcon
-            v-if="hasIcon(item.icon)"
+            v-if="!inline && hasIcon(item.icon)"
             :name="item.icon"
             class="h-4 w-4 shrink-0"
             :class="
@@ -150,8 +158,12 @@ function select(key: string): void {
             aria-hidden="true"
           />
           <span class="truncate">{{ item.label }}</span>
+          <span
+            v-if="inline && (item.reserveCount || typeof item.count === 'number')"
+            class="min-w-[2ch] text-xs tabular-nums"
+          >{{ item.count }}</span>
           <UiCountBadge
-            v-if="typeof item.count === 'number'"
+            v-else-if="typeof item.count === 'number'"
             :value="item.count"
             class="ml-auto"
           />
@@ -162,6 +174,18 @@ function select(key: string): void {
 </template>
 
 <style scoped>
+.subnav--responsive { container-type: inline-size; }
+@container (max-width: 945px) {
+  .subnav__inline button { padding-inline: 9px; }
+}
+@container (min-width: 550px) and (max-width: 839px) {
+  .subnav__inline { width: min(100%, 548px); }
+  .subnav__inline button { justify-content: center; flex: 1 0 21%; }
+}
+@container (max-width: 549px) {
+  .subnav__inline { border-radius: 18px; }
+  .subnav__inline button { padding: 7px 10px; }
+}
 .subnav__selected {
   color: var(--nav-ink);
   background: var(--active-ink);

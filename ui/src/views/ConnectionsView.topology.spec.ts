@@ -40,11 +40,14 @@ describe('ConnectionsView ingress and topology', () => {
     await router.push('/projects/1/connections')
     const wrapper = mountConnections(router)
     try {
-      await vi.waitFor(() => expect(wrapper.text()).toContain('Unavailable'))
+      await vi.waitFor(() => expect(wrapper.text()).toContain('Fixture read unavailable'))
+      for (const section of ['bots', 'channels', 'destinations', 'handoff-rules', 'connectivity'])
+        expect(wrapper.get('#cs-subnav-' + section).text()).not.toMatch(/\d/)
       expect(wrapper.text()).not.toContain('0 configured')
       expect(wrapper.text()).not.toContain('0 visible')
       expect(wrapper.text()).not.toContain('Needs setup')
-      expect(wrapper.text()).toContain('0 services connected')
+      expect(wrapper.get('#cs-subnav-services').text()).toMatch(/Services\s*0$/)
+      expect(wrapper.text()).toContain('No services connected')
       for (const name of ['BotsPanel', 'ChannelsPanel', 'DestinationsPanel', 'HandoffRulesPanel']) {
         expect(wrapper.findComponent({ name }).findComponent({ name: 'UiCountBadge' }).exists()).toBe(false)
       }
@@ -74,8 +77,9 @@ describe('ConnectionsView ingress and topology', () => {
     await router.push('/projects/1/connections?section=channels')
     const wrapper = mountConnections(router)
     try {
-      await vi.waitFor(() => expect(wrapper.text()).toContain('1 configured'))
-      expect(wrapper.text()).toContain('0 visible')
+      await vi.waitFor(() => expect(wrapper.get('#cs-subnav-bots').text()).toMatch(/Bots\s*1$/))
+      expect(wrapper.get('#cs-subnav-channels').text()).toMatch(/Channels\s*0$/)
+      expect(wrapper.get('#cs-subnav-destinations').text()).not.toMatch(/\d/)
       expect(wrapper.findComponent({ name: 'BotsPanel' }).findComponent({ name: 'UiCountBadge' }).text()).toBe('1')
       expect(wrapper.findComponent({ name: 'ChannelsPanel' }).findComponent({ name: 'UiCountBadge' }).text()).toBe('0')
       expect(wrapper.findComponent({ name: 'DestinationsPanel' }).findComponent({ name: 'UiCountBadge' }).exists()).toBe(false)
@@ -249,11 +253,10 @@ describe('ConnectionsView ingress and topology', () => {
 
     // Bots — provider-neutral identity, labelled by provider.
     expect(wrapper.text()).toContain('Slack')
+    expect(wrapper.get('[aria-label="Bots"]').text()).toContain('0 channels · 1 user')
+    expect(wrapper.get('[aria-label="Bots"]').text()).not.toContain('1 users')
     // Channels — surface with audience and plain-language sensitivity.
     expect(wrapper.text()).toContain('Roadmap channel')
-    expect(wrapper.text()).toContain(
-      'Internal roadmap planning and critical architecture alignment.',
-    )
     expect(wrapper.text()).toContain('Internal')
     // Destinations — named target resolving to a channel.
     expect(wrapper.text()).toContain('Slack #roadmap')
@@ -264,6 +267,15 @@ describe('ConnectionsView ingress and topology', () => {
     expect(wrapper.text()).toContain('Slack requires manual webhook update')
     expect(wrapper.text()).toContain('I’ve updated Slack')
     expect(wrapper.text()).not.toContain('workspace-slack needs its webhook URL copied')
+    await wrapper.get('#cs-subnav-channels').trigger('click')
+    const filter = wrapper.get<HTMLInputElement>('input[aria-label="Find channels"]')
+    await filter.setValue('unlisted')
+    expect(wrapper.get('[aria-label="Channels"]').text()).toContain('No matches')
+    await filter.setValue('Roadmap')
+    await clickButton(wrapper, 'Roadmap channel')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Internal roadmap planning and critical architecture alignment.')
+    await clickButton(wrapper, 'Close')
+    expect(filter.element.value).toBe('Roadmap')
   })
 
   it('configures local-tunnel connectivity and runs a discovery pass', async () => {
@@ -495,6 +507,9 @@ describe('ConnectionsView ingress and topology', () => {
       },
     })
     await clickButton(wrapper, 'I’ve updated Slack')
+    expect(posted.some(call => call.url.includes('confirmManualUpdate'))).toBe(false)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('https://stackos.example.com/api/v1/ingress/slack/1/slack-bot')
+    await clickButton(wrapper, 'Confirm update')
     await vi.waitFor(() =>
       expect(
         posted.some((call) =>

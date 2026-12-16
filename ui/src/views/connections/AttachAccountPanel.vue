@@ -1,95 +1,71 @@
 <script setup lang="ts">
-import {
-  UiButton,
-  UiCallout,
-  UiFormField,
-  UiSelect,
-  UiSidePanel,
-} from '@/components/ui'
-import type { MessageMap } from './types'
+import { computed } from 'vue'
 
-defineProps<{
-  modelValue: boolean
-  selectedAccountRef: string
-  accountOptions: Array<{ value: string; label: string; group?: string }>
-  message: MessageMap[string] | null
-  busy: boolean
-}>()
+import { UiButton, UiCallout, UiEmptyState, UiRadioGroup } from '@/components/ui'
+import type { ConnectionRow } from './types'
+import type { ConnectionCredentials } from './useConnectionCredentials'
+import { accountLabel, methodLabel, providerLabel } from './formatters'
 
-defineEmits<{
-  (event: 'update:modelValue', value: boolean): void
-  (event: 'update:selectedAccountRef', value: string | number | null): void
-  (event: 'attach'): void
-  (event: 'create-account'): void
-}>()
+const props = defineProps<{ connections: ConnectionCredentials; accounts: ConnectionRow[] }>()
+defineEmits<{ clear: [] }>()
+const state = props.connections
+const message = computed(() => state.connectionMessages[state.selectedAccountRef])
+const options = computed(() => props.accounts.map(row => {
+  const provider = state.providerByKey.get(row.provider_key)
+  const identity = accountLabel(row)
+  return {
+    label: row.display_name,
+    value: row.credential_ref,
+    description: [
+      provider?.name ?? providerLabel(row.provider_key),
+      provider ? methodLabel(provider, row.auth_method_key) : row.auth_method_key,
+      identity === '-' || identity === row.display_name ? null : identity,
+      row.credential_ref,
+    ].filter(Boolean).join(' · '),
+  }
+}))
 </script>
 
 <template>
-  <UiSidePanel
-    :model-value="modelValue"
-    title="Add connection"
-    description="Choose an Account not yet attached to this project."
-    @update:model-value="$emit('update:modelValue', $event)"
-  >
-    <div class="grid gap-5">
-      <UiCallout
-        v-if="accountOptions.length === 0"
-        tone="info"
-      >
-        No eligible Accounts are available for this project. Create another Account, or choose a
-        different provider.
-      </UiCallout>
-
-      <UiCallout
-        v-if="message"
-        :tone="message.tone"
-        density="compact"
-      >
-        {{ message.text }}
-      </UiCallout>
-
-      <UiFormField
-        v-if="accountOptions.length > 0"
-        label="Accounts not yet attached"
-        help="Choose one Account. Other Accounts from the same service can also be attached."
-        required
-      >
-        <UiSelect
-          :model-value="selectedAccountRef || null"
-          :options="accountOptions"
-          placeholder="Select an Account"
-          searchable
-          search-placeholder="Search Accounts"
-          empty-label="No Accounts match your search"
-          @update:model-value="$emit('update:selectedAccountRef', $event)"
-        />
-      </UiFormField>
-    </div>
-
-    <template #footer>
-      <UiButton
-        class="mr-auto"
-        size="sm"
-        variant="secondary"
-        icon-left="plus"
-        @click="$emit('create-account')"
-      >
-        Create another Account
-      </UiButton>
-      <UiButton
-        variant="ghost"
-        @click="$emit('update:modelValue', false)"
-      >
-        Cancel
-      </UiButton>
-      <UiButton
-        variant="primary"
-        :disabled="!selectedAccountRef"
-        :loading="busy"
-        @click="$emit('attach')"
-      >
-        Attach Account
-      </UiButton>
+  <div class="grid gap-4">
+    <UiCallout
+      v-if="message"
+      :tone="message.tone"
+      density="compact"
+    >
+      {{ message.text }}
+    </UiCallout>
+    <UiEmptyState
+      v-if="!state.availableAccounts.length"
+      title="No eligible Accounts"
+      description="All available Accounts are already attached, or this service has no Accounts yet."
+      icon="plus"
+    />
+    <UiEmptyState
+      v-else-if="!options.length"
+      title="No Accounts match your search"
+      description="Try a different account name or service."
+      icon="search"
+    >
+      <template #actions>
+        <UiButton @click="$emit('clear')">
+          Clear search
+        </UiButton>
+      </template>
+    </UiEmptyState>
+    <template v-else>
+      <h3 class="font-medium">
+        Accounts not yet attached
+      </h3>
+      <UiRadioGroup
+        name="available-account"
+        aria-label="Accounts not yet attached"
+        :model-value="state.selectedAccountRef"
+        :options="options"
+        :disabled="!!state.busyAction"
+        variant="card"
+        @update:model-value="state.selectAccount(String($event))"
+      />
     </template>
-  </UiSidePanel>
+  </div>
 </template>

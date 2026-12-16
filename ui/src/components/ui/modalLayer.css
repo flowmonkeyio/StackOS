@@ -11,6 +11,12 @@
 .ui-sidepanel__header {
   padding: 18px 22px;
 }
+.ui-sidepanel__header:has(+ .ui-sidepanel__toolbar) {
+  padding-bottom: 0;
+}
+.ui-sidepanel__toolbar + .ui-sidepanel__body {
+  padding-top: 16px;
+}
 
 .ui-dialog__title,
 .ui-sidepanel__title {

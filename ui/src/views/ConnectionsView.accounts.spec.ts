@@ -181,7 +181,8 @@ describe('ConnectionsView reusable Accounts', () => {
     expect(writes.some(({ url }) => url.endsWith('/session/connect'))).toBe(false)
 
     await clickButton(wrapper, 'Close')
-    await clickButton(wrapper, 'Manage Account')
+    await clickButton(wrapper, 'Manage')
+    await clickButton(wrapper, 'Sign in')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Enter your phone number'))
     expect(writes.filter(({ url }) => url === '/api/v1/auth/accounts/telegram')).toHaveLength(1)
     expect(writes.filter(({ url }) => url === '/api/v1/auth/accounts/telegram/start')).toHaveLength(1)
@@ -278,24 +279,24 @@ describe('ConnectionsView reusable Accounts', () => {
     const providerGroup = wrapper.find('section[aria-label="Cloudflare DNS"]')
     const addProviderConnection = providerGroup
       .findAll('button')
-      .find((candidate) => candidate.text().trim() === 'Add connection')
+      .find((candidate) => candidate.attributes('aria-label') === 'Add Cloudflare DNS connection')
     expect(addProviderConnection).toBeDefined()
     await addProviderConnection?.trigger('click')
 
     expect(wrapper.text()).toContain('Accounts not yet attached')
-    const accountSelect = wrapper.find<HTMLButtonElement>('button[role="combobox"]')
-    await accountSelect.trigger('click')
-    const optionLabels = () => wrapper.findAll('[role="option"]').map((option) => option.text())
+    const optionLabels = () => wrapper.findAll('[role="radiogroup"] label')
+      .map(option => option.get('.text-sm').text())
     expect(optionLabels()).toContain('Cloudflare DNS - Target')
     expect(optionLabels()).toContain('Cloudflare DNS - Pending')
     expect(optionLabels()).not.toContain('Cloudflare DNS - Source')
     expect(optionLabels()).not.toContain('Cloudflare DNS - Revoked')
     expect(optionLabels().every((label) => !label.includes(' · '))).toBe(true)
 
-    await wrapper.find<HTMLInputElement>('input[aria-label="Search options"]').setValue('pending')
+    await wrapper.find<HTMLInputElement>('input[aria-label="Find an account"]').setValue('pending')
     expect(optionLabels()).toEqual(['Cloudflare DNS - Pending'])
-    await wrapper.find<HTMLInputElement>('input[aria-label="Search options"]').setValue('target')
+    await wrapper.find<HTMLInputElement>('input[aria-label="Find an account"]').setValue('target')
     expect(optionLabels()).toEqual(['Cloudflare DNS - Target'])
+    await wrapper.get<HTMLInputElement>('input[type="radio"][name="available-account"]').setValue()
     await clickButton(wrapper, 'Attach Account')
     await vi.waitFor(() => {
       const updatedProviderGroup = wrapper.find('section[aria-label="Cloudflare DNS"]')
@@ -356,6 +357,8 @@ describe('ConnectionsView reusable Accounts', () => {
     const wrapper = mountConnections(router)
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Cloudflare DNS - Reusable'))
+    await clickButton(wrapper, 'Manage')
+    await wrapper.get('[role="dialog"] summary').trigger('click')
     await clickButton(wrapper, 'Detach')
     expect(wrapper.text()).toContain('The Account remains available elsewhere.')
     await clickButton(wrapper, 'Keep attached')
@@ -513,10 +516,10 @@ describe('ConnectionsView reusable Accounts', () => {
       expect(wrapper.text()).toContain('Verification failed')
       expect(wrapper.text()).toContain(account.last_test.summary)
       expect(wrapper.text()).toContain(account.last_test.next_action)
-      expect(wrapper.text()).toContain('1 connection needs attention')
+      expect(wrapper.text()).toContain('1 needs attention')
       expect(wrapper.text()).not.toContain('service is ready')
       expect(wrapper.text()).not.toContain('never-render-this-canary')
-      expect(wrapper.text()).toContain('1 connected')
+      expect(wrapper.get('.account-row .status').text()).toContain('Connected')
       wrapper.unmount()
     }
   })
@@ -659,7 +662,7 @@ describe('ConnectionsView reusable Accounts', () => {
 
     await vi.waitFor(() => {
       expect(wrapper.text()).toContain('Cloudflare access could not be attached.')
-      expect(wrapper.text()).toContain('Choose an Account not yet attached to this project.')
+      expect(wrapper.text()).toContain('Choose an Account for this project.')
     })
   })
 

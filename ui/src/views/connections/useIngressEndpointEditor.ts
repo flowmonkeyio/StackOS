@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, ref, type ComputedRef, type Ref } from 'vue'
 
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
+import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 
 import {
   applyProviderResultsToIngressStatus,
@@ -51,6 +52,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
   let authorityGeneration = 0
   let mutationSequence = 0
   let retired = false
+  let receivedAt: string | null = null
   onBeforeUnmount(() => { retired = true; authorityGeneration += 1; loadRequestSequence += 1 })
 
   const manualRoutes = computed(() =>
@@ -69,6 +71,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
       if (requestSequence !== loadRequestSequence || requestedProjectId !== options.projectId.value)
         return
       status.value = applyProviderResultsToIngressStatus(ingress ?? null, lastProviderResults.value)
+      receivedAt = new Date().toISOString()
       loadMessage.value = null
     } catch (err) {
       if (requestSequence === loadRequestSequence && requestedProjectId === options.projectId.value) {
@@ -79,7 +82,8 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
         }
         loadMessage.value = {
           tone: 'danger',
-          text: formatApiError(err, 'failed to load connectivity setup'),
+          text: formatApiError(err, 'Could not refresh connectivity.') +
+            (receivedAt ? ' Showing data from ' + formatAbsoluteDateTime(receivedAt) + '.' : ''),
         }
       }
     } finally {
@@ -88,6 +92,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
   }
 
   function openPanel(): void {
+    if (options.busyAction.value || retired || !status.value) return
     const endpoint = status.value?.endpoint
     form.value = {
       driver: endpoint?.driver === 'public-url' ? 'public-url' : 'local-tunnel',
@@ -102,6 +107,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
     authorityGeneration += 1
     loadRequestSequence += 1
     status.value = null
+    receivedAt = null
     lastProviderResults.value = []
     loading.value = false
     loadMessage.value = null
@@ -135,7 +141,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
   }
 
   async function save(): Promise<void> {
-    if (retired) return
+    if (retired || options.busyAction.value) return
     const values = form.value
     if (values.driver === 'public-url' && !values.public_base_url.trim()) {
       mutationMessage.value = { tone: 'danger', text: 'A public address is required.' }
@@ -199,7 +205,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
   }
 
   async function sync(manualRoute?: IngressEndpointRoute): Promise<void> {
-    if (retired) return
+    if (retired || options.busyAction.value) return
     const mutation = beginMutation('ingress:sync')
     try {
       if (manualRoute?.ingress_url) {
@@ -217,6 +223,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
         loadRequestSequence += 1
         loading.value = false
         status.value = confirmed.data
+        receivedAt = new Date().toISOString()
         lastProviderResults.value = []
         mutationMessage.value = {
           tone: 'success',

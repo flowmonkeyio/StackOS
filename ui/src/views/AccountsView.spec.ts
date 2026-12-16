@@ -118,12 +118,15 @@ describe('AccountsView', () => {
     expect(JSON.parse((saved.fields as Record<string, string>).service_account_json!)).toEqual(JSON.parse(synthetic))
     expect(wrapper.html()).not.toContain('synthetic')
     expect(writes.some(({ url }) => url.endsWith('/start'))).toBe(false)
+    await clickButton(wrapper, 'Close')
     await clickButton(wrapper, 'Test')
     await vi.waitFor(() => expect(wrapper.text()).toContain(nextAction))
-    await clickButton(wrapper, 'Edit')
+    await clickButton(wrapper, 'Manage')
+    await clickButton(wrapper, 'Edit settings')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Authentication method is locked'))
     expect(wrapper.find<HTMLInputElement>('input[type="password"]').element.value).toBe('')
-    expect(wrapper.findAll('input[type="radio"]').every((item) => item.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Authentication method is locked to Service account')
     await wrapper.find<HTMLInputElement>('input[id$="delegated_subject"]').setValue('')
     await clickButton(wrapper, 'Save changes')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Account updated.'))
@@ -189,7 +192,7 @@ describe('AccountsView', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram bot authorization saved'))
     expect(wrapper.text()).toContain('Disconnected')
     expect(wrapper.text()).toContain('Authorization saved')
-    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).not.toContain('bg-warning-subtle')
+    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBeUndefined()
     expect(writes.filter((url) => url.startsWith('/api/v1/auth/'))).toEqual([
       '/api/v1/auth/accounts/telegram',
     ])
@@ -274,11 +277,11 @@ describe('AccountsView', () => {
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Retry bot verification'))
     expect(wrapper.text()).toContain('Telegram could not verify this bot token.')
-    expect(wrapper.text()).toContain('Review verification')
-    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).toContain('bg-warning-subtle')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Verify Telegram bot')
+    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBe('true')
     await clickButton(wrapper, 'Retry bot verification')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram bot authorization saved'))
-    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).not.toContain('bg-warning-subtle')
+    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBeUndefined()
     expect(writes.filter((url) => url.startsWith('/api/v1/auth/'))).toEqual([
       '/api/v1/auth/accounts/telegram',
       '/api/v1/auth/accounts/telegram/start',
@@ -413,7 +416,8 @@ describe('AccountsView', () => {
       )
 
       await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram - Default'))
-      await clickButton(wrapper, 'Edit')
+      await clickButton(wrapper, 'Manage')
+    await clickButton(wrapper, 'Edit settings')
       await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram bot authorization saved'))
       await clickButton(wrapper, 'Edit details')
       expect(wrapper.find('#connection-field-api_id').exists()).toBe(false)
@@ -427,7 +431,7 @@ describe('AccountsView', () => {
       await vi.waitFor(() => expect(wrapper.text()).toContain('Verify Telegram bot'))
       expect(wrapper.text()).not.toContain('Telegram bot authorization saved')
       expect(wrapper.text()).toContain('Sign in again after changing identity settings.')
-      expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).toContain('bg-warning-subtle')
+      expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBe('true')
       expect(writes).toHaveLength(2)
       expect(writes[0]?.url).toBe('/api/v1/auth/accounts/cred_telegram_edit')
       expect(writes[0]?.body.fields).toMatchObject({ bot_token: '123456:new-bot-token' })
@@ -522,7 +526,8 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Old Test feedback'))
-    await clickButton(wrapper, 'Edit')
+    await clickButton(wrapper, 'Manage')
+    await clickButton(wrapper, 'Review settings')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram bot authorization saved'))
     await clickButton(wrapper, 'Edit details')
     await wrapper.find<HTMLInputElement>('#connection-field-proxy_host').setValue('new.proxy.example')
@@ -532,7 +537,7 @@ describe('AccountsView', () => {
     expect(wrapper.text()).not.toContain('Old Test feedback')
     expect(wrapper.text()).not.toContain('Old Test repair')
     expect(wrapper.text()).toContain('Authorization saved')
-    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).not.toContain('bg-warning-subtle')
+    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBeUndefined()
     expect(writes).toHaveLength(1)
     expect(writes[0]?.body.fields).toMatchObject({ proxy_host: 'new.proxy.example' })
     expect(writes[0]?.body.fields).not.toHaveProperty('bot_token')
@@ -603,10 +608,12 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Second Bot'))
-    await clickButton(wrapper, 'Edit')
+    await clickButton(wrapper, 'Manage')
+    await clickButton(wrapper, 'Edit settings')
     await vi.waitFor(() => expect(wrapper.get('section[aria-label="Native authorization"] h3').text())
       .toBe('Telegram bot authorization saved'))
     await clickButton(wrapper, 'Done')
+    await wrapper.get('button[aria-label="Manage Second Bot"]').trigger('click')
     await clickButton(wrapper, 'Review verification')
     await vi.waitFor(() => expect(wrapper.get('section[aria-label="Native authorization"] h3').text())
       .toBe('Verify Telegram bot'))
@@ -716,7 +723,7 @@ describe('AccountsView', () => {
     await clickButton(wrapper, 'Save and continue')
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Enter your phone number'))
-    expect(wrapper.findAll('button').map((button) => button.text())).toContain('Sign in')
+    expect(wrapper.get('[aria-label="Native authorization"]').text()).toContain('Enter your phone number')
     expect(writes.filter(({ url }) => url === '/api/v1/auth/accounts/telegram')).toEqual([
       {
         url: '/api/v1/auth/accounts/telegram',
@@ -755,12 +762,11 @@ describe('AccountsView', () => {
 
     await clickButton(wrapper, 'Done')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Sign-in saved'))
-    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').classes()).not.toContain(
-      'bg-warning-subtle',
-    )
+    expect(wrapper.find('ul[aria-label="Telegram Accounts"] > li').attributes('data-attention')).toBeUndefined()
     expect(wrapper.text()).not.toContain('Account saved. Start local authorization')
     expect(wrapper.findAll('button').some((button) => button.text() === 'Authorize')).toBe(false)
     expect(wrapper.findAll('button').some((button) => button.text() === 'Sign in')).toBe(false)
+    await clickButton(wrapper, 'Manage')
     await clickButton(wrapper, 'Manage sign-in')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Telegram sign-in saved'))
     expect(writes.filter(({ url }) => url === '/api/v1/auth/accounts/telegram')).toHaveLength(1)
@@ -1041,7 +1047,9 @@ describe('AccountsView', () => {
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Sign-in saved'))
     expect(wrapper.text()).toContain('Disconnected')
+    await clickButton(wrapper, 'Manage')
     expect(wrapper.findAll('button').map((button) => button.text())).toContain('Manage sign-in')
+    await clickButton(wrapper, 'Close')
     expect(wrapper.findAll('button').map((button) => button.text())).not.toContain('Authorize')
     await clickButton(wrapper, 'Test')
     await vi.waitFor(() => expect(testCount).toBe(1))
@@ -1119,22 +1127,26 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Firecrawl - Archive'))
-    const groups = wrapper.findAll('section[aria-labelledby^="account-provider-"]')
+    const groups = wrapper.findAll('section.provider')
     expect(groups).toHaveLength(2)
     expect(groups[0].text()).toContain('Firecrawl')
     expect(groups[1].text()).toContain('Slack')
     expect(wrapper.text()).toContain('Archive crawler')
     expect(wrapper.text()).toContain('Flow Monkey workspace')
-    expect(wrapper.text()).toContain('cred_firecrawl_expired')
-    expect(wrapper.text()).toContain('cred_slack_ops')
-    expect(wrapper.text()).toContain('Not attached')
-    expect(wrapper.text()).toContain('never tested')
+    await wrapper.get('button[aria-label="Manage Firecrawl - Archive"]').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('cred_firecrawl_expired')
+    await clickButton(wrapper, 'Close')
+    await wrapper.get('button[aria-label="Manage Slack - Operations"]').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('cred_slack_ops')
+    await clickButton(wrapper, 'Close')
+    expect(wrapper.text()).toContain('Unattached')
+    expect(wrapper.text()).toContain('No test yet')
     expect(wrapper.text()).toContain('expires')
 
     await wrapper
-      .find<HTMLInputElement>('input[placeholder="Find an Account, provider, or project…"]')
+      .find<HTMLInputElement>('input[placeholder="Search accounts or projects"]')
       .setValue('Flow Monkey workspace')
-    expect(wrapper.findAll('section[aria-labelledby^="account-provider-"]')).toHaveLength(1)
+    expect(wrapper.findAll('section.provider')).toHaveLength(1)
     expect(wrapper.text()).toContain('Slack - Operations')
     expect(wrapper.text()).not.toContain('Firecrawl - Archive')
   })
@@ -1222,7 +1234,7 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Operator Slack needs a Slack webhook'))
-    const accountRows = wrapper.findAll('li.px-4')
+    const accountRows = wrapper.findAll('li.account-row')
     const usedRow = accountRows.find((row) => row.text().includes('Slack - Operations'))
     const spareRow = accountRows.find((row) => row.text().includes('Slack - Spare'))
     expect(usedRow?.text()).toContain('Operator Slack needs a Slack webhook update')

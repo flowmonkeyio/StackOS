@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, ref, type ComputedRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, proxyRefs, ref, type ComputedRef } from 'vue'
 import { storeToRefs } from 'pinia'
 
 import type {
@@ -10,17 +10,17 @@ import type {
 } from '@/api'
 import { AuthStartRequestAuthorization_mode } from '@/api'
 import { useConnectionForm } from '@/composables/useConnectionForm'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import {
   type TelegramAccountSessionStatus,
   useStackOsCatalogStore,
 } from '@/stores/plugins'
 import {
+  accountRowNeedsAttention,
   connectionActionKey,
   credentialTestMessage,
   providerActionKey,
-  providerGroupLabel,
 } from '@/views/connections/formatters'
 import { connectionFieldInputId } from '@/views/connections/fieldIds'
 import { credentialVerificationMessage } from '@/views/connections/credentialPresentation'
@@ -57,14 +57,19 @@ type NativeAuthorizationMode = 'phone' | 'qr'
 
 export function useAccountCredentials(attachProjectId: ComputedRef<number | null>) {
   const catalogStore = useStackOsCatalogStore()
-  const { globalAccountsStatus, authProviders, accountsLoading, accountsError } = storeToRefs(catalogStore)
+  const { globalAccountsStatus, authProviders, accountsLoading, accountsError, accountsReadAt } = storeToRefs(catalogStore)
+  const loaded = computed(() => globalAccountsStatus.value !== null)
+  const scope = attachProjectId.value
   const usageLoading = ref(false)
   const usageError = ref<string | null>(null)
+  const usageReadAt = ref<string | null>(null)
   const loading = computed(() => accountsLoading.value || usageLoading.value)
   const error = computed(() => accountsError.value ?? usageError.value)
   let loadGeneration = 0
   let retired = false
-  onBeforeUnmount(() => { retired = true; loadGeneration += 1 })
+  onBeforeUnmount(() => { retired = true; loadGeneration += 1; closeAccount() })
+  const current = () => !retired && scope === attachProjectId.value && loaded.value &&
+    (scope === null || (catalogStore.connectionProjectId === scope && catalogStore.authStatus !== null))
   const {
     selectedProviderKey,
     authMethods,
@@ -84,11 +89,19 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     setDisplayNameValue: setRawDisplayNameValue,
     setSelectedProvider: setRawSelectedProvider,
     clearForm,
-    clearProviderForms,
+    resetForms,
+    displayNameByForm,
+    formKey,
     populateForm,
   } = useConnectionForm()
 
   const panelOpen = ref(false)
+  const managedRef = ref<string | null>(null)
+  const draftDirty = ref(false)
+  const drawerVisit = ref(0)
+  const lastSavedRef = ref<string | null>(null)
+  const initialAttention = ref<Set<string> | null>(null)
+  const authorizationPending = ref(false)
   const busyAction = ref<string | null>(null)
   const providerMessages = ref<MessageMap>({})
   const accountMessages = ref<MessageMap>({})
@@ -122,19 +135,12 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     for (const provider of visibleAuthProviders.value) rows.set(provider.key, provider)
     return rows
   })
-  const providerOptions = computed(() =>
-    visibleAuthProviders.value.map((provider) => ({
-      value: provider.key,
-      label: provider.name,
-      group: providerGroupLabel(provider),
-    })),
-  )
-  const selectedProvider = computed(() => {
-    if (selectedProviderKey.value) {
-      const provider = providerByKey.value.get(selectedProviderKey.value)
-      if (provider) return provider
-    }
-    return visibleAuthProviders.value[0] ?? null
+  const selectedProvider = computed(() => providerByKey.value.get(selectedProviderKey.value) ?? null)
+  const managedAccount = computed<AccountRow | null>(() => {
+    if (!managedRef.value || !current()) return null
+    const rows = scope === null ? globalAccountsStatus.value : catalogStore.authStatus
+    const row = rows?.accounts.find(item => item.credential_ref === managedRef.value)
+    return row ? { ...row, id: row.credential_ref, project_ids: row.project_ids ?? [] } : null
   })
   const nativeAuthorizationEnabled = computed(
     () => isNativeAuthorization(selectedProvider.value ? selectedMethod(selectedProvider.value) : null),
@@ -168,37 +174,44 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     if (retired) return
     const generation = ++loadGeneration
     usageLoading.value = true
-    await Promise.all([
-      catalogStore.refreshAccounts(),
-      (async () => {
+    const cold = !loaded.value
+    const inventory = catalogStore.refreshAccounts()
+    if (cold) await inventory
+    if (retired || generation !== loadGeneration) return
+    if (loaded.value && !initialAttention.value) {
+      initialAttention.value = new Set(accounts.value.filter(accountRowNeedsAttention).map(row => row.provider_key))
+    }
+    await Promise.all([inventory, (async () => {
         try {
           const usage = await callOperation<{ uses: CommunicationAccountUse[] }>('communicationProfile.accountUsage', {})
           if (retired || generation !== loadGeneration) return
           communicationAccountUses.value = usage.uses ?? []
+          usageReadAt.value = new Date().toISOString()
           usageError.value = null
         } catch (cause) {
-          if (!retired && generation === loadGeneration) usageError.value = formatApiError(cause, 'Could not refresh Account usage.')
+          if (retired || generation !== loadGeneration) return
+          if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+            communicationAccountUses.value = []
+            usageReadAt.value = null
+          }
+          usageError.value = formatApiError(cause, 'Could not refresh Account usage.')
         } finally {
           if (!retired && generation === loadGeneration) usageLoading.value = false
         }
       })(),
     ])
-  }
-
-  function ensureSelectableProvider(): void {
-    const providers = visibleAuthProviders.value
-    if (!providers.length) {
-      selectedProviderKey.value = ''
-      return
-    }
-    if (!providerByKey.value.has(selectedProviderKey.value)) {
-      selectedProviderKey.value = providers[0]?.key ?? ''
+    if (!retired && generation === loadGeneration && !loaded.value) {
+      initialAttention.value = null
+      closeAccount()
+      communicationAccountUses.value = []
+      accountMessages.value = {}
+      pendingRevoke.value = null
     }
   }
 
   function seedDisplayName(provider: SchemaAuthProviderOut): void {
     const method = selectedMethod(provider)
-    if (!method || displayNameValue(provider.key, method.key).trim()) return
+    if (!method || Object.hasOwn(displayNameByForm.value, formKey(provider.key, method.key))) return
     const existingNames = new Set(
       accounts.value
         .filter((account) => account.provider_key === provider.key)
@@ -206,42 +219,69 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     )
     const defaultName = `${provider.name} - Default`
     if (!existingNames.has(defaultName.toLocaleLowerCase())) {
-      setDisplayNameValue(provider.key, method.key, defaultName)
+      setRawDisplayNameValue(provider.key, method.key, defaultName)
       return
     }
     let suffix = 2
     while (existingNames.has(`${provider.name} - ${suffix}`.toLocaleLowerCase())) suffix += 1
-    setDisplayNameValue(provider.key, method.key, `${provider.name} - ${suffix}`)
+    setRawDisplayNameValue(provider.key, method.key, `${provider.name} - ${suffix}`)
   }
 
-  function openAddAccount(providerKey?: string): void {
+  function closeAccount(): void {
+    panelOpen.value = false
+    managedRef.value = null
+    authorizationPending.value = false
+    draftDirty.value = false
+    telegramApplicationRequestId += 1
+    telegramApplicationBusy.value = false
+    telegramApplicationConfigured.value = null
+    telegramApplicationError.value = null
+    providerMessages.value = {}
+    fieldErrors.value = {}
+    resetForms()
     editingCredentialRef.value = null
     editingSecretPresent.value = {}
     nativeAccountDraftDirty.value = false
     clearNativeAuthorization()
-    if (providerKey && providerByKey.value.has(providerKey)) {
-      setRawSelectedProvider(providerKey)
-    }
-    ensureSelectableProvider()
-    const provider = selectedProvider.value
-    if (provider) {
-      clearProviderForms(provider.key)
-      if (authMethods(provider).length > 1) {
-        setRawSelectedMethod(provider.key, '')
-      } else {
-        seedDisplayName(provider)
-      }
-    }
-    fieldErrors.value = {}
+  }
+
+  function openManageAccount(credentialRef: string): void {
+    if (busyAction.value || retired) return
+    lastSavedRef.value = null
+    closeAccount()
+    drawerVisit.value += 1
+    managedRef.value = credentialRef
     panelOpen.value = true
-    if (provider?.key === 'telegram') void refreshTelegramApplicationStatus()
+  }
+
+  // Clear drafts without changing the layer's key, history or original trigger.
+  function showSaved(credentialRef: string): void {
+    closeAccount()
+    if (!current()) return
+    managedRef.value = credentialRef
+    panelOpen.value = true
+  }
+
+  function openAddAccount(providerKey?: string): void {
+    if (!current() || busyAction.value) return
+    closeAccount()
+    if (scope === null) drawerVisit.value += 1
+    panelOpen.value = true
+    selectProvider(providerKey ?? (visibleAuthProviders.value.length === 1 ? visibleAuthProviders.value[0]?.key ?? '' : ''))
   }
 
   async function openEditAccount(account: AccountRow): Promise<void> {
+    if (!current() || busyAction.value || account.credential_ref !== managedRef.value) return
+    const visit = drawerVisit.value
+    clearAccountMessage(account.credential_ref)
     nativeAccountDraftDirty.value = false
     busyAction.value = connectionActionKey(account.credential_ref, 'edit')
     try {
       const state = await catalogStore.getCredential(account.credential_ref)
+      if (!current() || visit !== drawerVisit.value || account.credential_ref !== managedRef.value) return
+      if (!managedAccount.value || state.account.credential_ref !== account.credential_ref ||
+          state.account.provider_key !== account.provider_key || state.account.auth_method_key !== account.auth_method_key)
+        throw new Error('Account details changed. Refresh the Account before editing.')
       const provider = providerByKey.value.get(state.account.provider_key)
       if (!provider) throw new Error('The provider is no longer available.')
       const method = authMethods(provider).find(
@@ -252,6 +292,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       setRawSelectedMethod(provider.key, method.key)
       const values: Record<string, string> = {}
       for (const [key, value] of Object.entries(state.values)) {
+        const field = method.fields?.find(item => item.key === key)
+        if (!field || isSecretField(field)) continue
         if (Array.isArray(value)) values[key] = value.map(String).join(',')
         else if (value !== null && ['string', 'number', 'boolean'].includes(typeof value)) {
           values[key] = String(value)
@@ -288,14 +330,13 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   }
 
   function selectProvider(value: string | number | null): void {
+    if (busyAction.value || editing.value || nativeAuthorizationActive.value) return
     fieldErrors.value = {}
     clearNativeAuthorization()
     setRawSelectedProvider(value)
     const provider = providerByKey.value.get(String(value ?? ''))
     if (!provider) return
-    clearProviderForms(provider.key)
-    if (authMethods(provider).length > 1) setRawSelectedMethod(provider.key, '')
-    else seedDisplayName(provider)
+    seedDisplayName(provider)
     if (provider.key === 'telegram') void refreshTelegramApplicationStatus()
   }
 
@@ -322,10 +363,12 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   }
 
   function setSelectedMethod(providerKey: string, value: string | number | null): void {
+    if (busyAction.value || editing.value || nativeAuthorizationActive.value) return
     const provider = providerByKey.value.get(providerKey)
     const methodKey = String(value ?? '')
     if (!provider || !authMethods(provider).some((method) => method.key === methodKey)) return
-    clearProviderForms(providerKey)
+    fieldErrors.value = {}
+    clearProviderMessage(providerKey)
     clearNativeAuthorization()
     setRawSelectedMethod(providerKey, methodKey)
     seedDisplayName(provider)
@@ -343,6 +386,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       fieldErrors.value = next
     }
     setRawFieldValue(providerKey, methodKey, fieldKey, value)
+    draftDirty.value = true
     markNativeAccountDraftDirty(providerKey, methodKey)
   }
 
@@ -357,6 +401,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       fieldErrors.value = next
     }
     setRawDisplayNameValue(providerKey, methodKey, value)
+    draftDirty.value = true
     markNativeAccountDraftDirty(providerKey, methodKey)
   }
 
@@ -385,10 +430,10 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       if (provider.key === 'telegram' && ['api_id', 'api_hash'].includes(field.key)) continue
       const value = fieldValue(provider.key, method.key, field.key)
       const blank = value.trim() === ''
-      const preservedSecret = editing.value && field.secret && editingSecretPresent.value[field.key]
+      const preservedSecret = editing.value && isSecretField(field) && editingSecretPresent.value[field.key]
       if (field.required && blank && !preservedSecret)
         errors[field.key] = `${field.label} is required.`
-      if (editing.value && field.secret && blank) continue
+      if (editing.value && isSecretField(field) && blank) continue
       if (!editing.value && blank) continue
       fields[field.key] = value
     }
@@ -431,6 +476,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     provider: SchemaAuthProviderOut,
     onNativeSaved?: () => void,
   ): Promise<string | null> {
+    if (!current() || busyAction.value || selectedProvider.value?.key !== provider.key) return null
     const method = selectedMethod(provider)
     if (!method || method.payload_format === 'none') return null
     const draft = accountDraft(provider, method)
@@ -443,8 +489,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
           display_name: draft.displayName,
           fields: draft.fields,
         })
+        if (!current()) return null
+        lastSavedRef.value = credentialRef
+        draftDirty.value = false
         nativeAccountDraftDirty.value = false
         if (isNativeAuthorization(method)) {
+          for (const field of method.fields ?? []) {
+            if (!isSecretField(field) || !draft.fields[field.key]) continue
+            editingSecretPresent.value[field.key] = true
+            setRawFieldValue(provider.key, method.key, field.key, '')
+          }
           clearProviderMessage(provider.key)
           nativeAuthorizationCredentialRef.value = credentialRef
           nativeAuthorization.value = {
@@ -477,25 +531,31 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         } else {
           setAccountMessage(credentialRef, 'success', 'Account updated.')
         }
-        clearForm(provider.key, method.key)
-        editingCredentialRef.value = null
-        editingSecretPresent.value = {}
-        panelOpen.value = false
+        showSaved(credentialRef)
         return credentialRef
       }
       const response = await catalogStore.storeCredential(provider.key, {
         auth_method_key: method.key,
         display_name: draft.displayName,
         fields: draft.fields,
-        attach_project_id: attachProjectId.value,
+        attach_project_id: scope,
       })
+      if (!current()) return null
       const credentialRef = response.data.credential_ref
+      lastSavedRef.value = credentialRef
+      draftDirty.value = false
       if (provider.key === 'telegram') telegramApplicationConfigured.value = true
       clearForm(provider.key, method.key)
-      if (attachProjectId.value) {
-        await catalogStore.refreshAuth(attachProjectId.value, { silent: true })
-      }
       if (isNativeAuthorization(method)) {
+        editingCredentialRef.value = credentialRef
+        editingSecretPresent.value = Object.fromEntries(
+          (method.fields ?? []).filter(field => isSecretField(field) && draft.fields[field.key])
+            .map(field => [field.key, true]),
+        )
+        populateForm(provider.key, method.key, Object.fromEntries(
+          (method.fields ?? []).filter(field => !isSecretField(field) && draft.fields[field.key] != null)
+            .map(field => [field.key, String(draft.fields[field.key])]),
+        ), draft.displayName)
         clearProviderMessage(provider.key)
         nativeAuthorizationCredentialRef.value = credentialRef
         nativeAuthorizationMode.value = 'phone'
@@ -541,7 +601,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
           `Account saved, but verification did not complete. ${formatApiError(testError, 'Retry from Accounts.')}`,
         )
       }
-      panelOpen.value = false
+      showSaved(credentialRef)
       return credentialRef
     } catch (err) {
       setProviderMessage(provider.key, 'danger', formatApiError(err, 'failed to save Account'))
@@ -557,12 +617,13 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     if (provider.key !== 'telegram' || nativeAccountKind(method) !== 'user' || editing.value)
       return null
     const credentialRef = await saveAccount(provider)
-    if (!credentialRef) return null
+    if (!credentialRef || !current()) return null
     await startNativeAuthorization(credentialRef, 'phone')
     return credentialRef
   }
 
   async function startProvider(provider: SchemaAuthProviderOut): Promise<string | null> {
+    if (!current() || busyAction.value || selectedProvider.value?.key !== provider.key) return null
     const method = selectedMethod(provider)
     if (!method?.interactive) return null
     const draft = accountDraft(provider, method)
@@ -572,35 +633,47 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     try {
       let credentialRef = editingCredentialRef.value
       if (credentialRef) {
-        await catalogStore.updateCredential(credentialRef, {
-          display_name: draft.displayName,
-          fields: draft.fields,
-        })
+        if (!authorizationPending.value || draftDirty.value) {
+          await catalogStore.updateCredential(credentialRef, {
+            display_name: draft.displayName,
+            fields: draft.fields,
+          })
+        }
       } else {
         const stored = await catalogStore.storeCredential(provider.key, {
           auth_method_key: method.key,
           display_name: draft.displayName,
           fields: draft.fields,
-          attach_project_id: attachProjectId.value,
+          attach_project_id: scope,
         })
         credentialRef = stored.data.credential_ref
+      }
+      if (!current()) return null
+      // Saving and starting OAuth are separate effects. A failed start must
+      // resume the same saved Account and never submit its secrets again.
+      editingCredentialRef.value = credentialRef
+      lastSavedRef.value = credentialRef
+      authorizationPending.value = true
+      draftDirty.value = false
+      for (const field of method.fields ?? []) {
+        if (!isSecretField(field) || !draft.fields[field.key]) continue
+        editingSecretPresent.value[field.key] = true
+        setRawFieldValue(provider.key, method.key, field.key, '')
       }
       const response = await catalogStore.startCredential(provider.key, {
         auth_method_key: method.key,
         credential_ref: credentialRef,
-        attach_project_id: attachProjectId.value,
-        return_surface: attachProjectId.value ? 'project-connections' : 'accounts',
+        attach_project_id: scope,
+        return_surface: scope ? 'project-connections' : 'accounts',
         authorization_mode: AuthStartRequestAuthorization_mode.phone,
       })
+      if (!current()) return null
       const safeUrl = safeAuthorizationUrl(response.data.authorization_url)
       if (!safeUrl || response.data.credential_ref !== credentialRef) {
         setProviderMessage(provider.key, 'danger', 'The provider returned an invalid setup URL.')
         return null
       }
-      clearForm(provider.key, method.key)
-      editingCredentialRef.value = null
-      editingSecretPresent.value = {}
-      panelOpen.value = false
+      closeAccount()
       return safeUrl
     } catch (err) {
       setProviderMessage(provider.key, 'danger', formatApiError(err, 'failed to start auth flow'))
@@ -611,9 +684,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   }
 
   async function testAccount(account: AccountRow): Promise<void> {
+    if (!current() || busyAction.value || scope !== null ||
+        !accounts.value.some(item => item.credential_ref === account.credential_ref &&
+          !item.revoked_at && item.status !== 'revoked')) return
+    clearAccountMessage(account.credential_ref)
     busyAction.value = connectionActionKey(account.credential_ref, 'test')
     try {
       const response = await catalogStore.testCredential(account.credential_ref)
+      if (!current()) return
+      if (response.data.credential_ref !== account.credential_ref || response.data.provider_key !== account.provider_key)
+        throw new Error('The test returned a different Account. Refresh Accounts and try again.')
       setAccountMessage(
         account.credential_ref,
         response.data.ok ? 'success' : 'danger',
@@ -643,6 +723,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     const provider = selectedProvider.value
     const method = provider ? selectedMethod(provider) : null
     if (
+      !current() || busyAction.value || nativeAuthorizationCredentialRef.value !== credentialRef ||
       nativeAccountDraftDirty.value ||
       !provider ||
       provider.key !== 'telegram' ||
@@ -683,18 +764,22 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
 
   async function refreshNativeAuthorization(credentialRef?: string): Promise<void> {
     const target = credentialRef ?? nativeAuthorizationCredentialRef.value
-    if (!target || nativeAuthorizationCredentialRef.value !== target) return
+    if (!current() || !target || nativeAuthorizationCredentialRef.value !== target) return
+    const previous = busyAction.value
+    if (!credentialRef && previous) return
     busyAction.value = connectionActionKey(target, 'authorize')
     try {
       const state = await catalogStore.getAccountAuthorization(target)
-      if (nativeAuthorizationCredentialRef.value === target) nativeAuthorization.value = state
+      if (!current() || nativeAuthorizationCredentialRef.value !== target) return
+      if (state.credential_ref !== target) throw new Error('Refresh this Account to check authorization.')
+      nativeAuthorization.value = state
       clearProviderMessage('telegram')
     } catch (err) {
       const message = formatApiError(err, 'failed to refresh Telegram authorization')
       setProviderMessage('telegram', 'danger', message)
       setAccountMessage(target, 'danger', message)
     } finally {
-      busyAction.value = null
+      busyAction.value = previous
     }
   }
 
@@ -709,13 +794,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     answer: Record<string, string>
   }): Promise<void> {
     const credentialRef = nativeAuthorizationCredentialRef.value
-    if (nativeAccountDraftDirty.value || !credentialRef) return
+    if (!current() || busyAction.value || nativeAccountDraftDirty.value || !credentialRef) return
+    if (value.generation !== nativeAuthorization.value?.challenge?.generation) return
     busyAction.value = connectionActionKey(credentialRef, 'authorize')
     try {
       const response = await catalogStore.submitAccountAuthorization(credentialRef, value)
-      if (nativeAuthorizationCredentialRef.value === credentialRef) {
-        nativeAuthorization.value = response.data
+      if (!current() || nativeAuthorizationCredentialRef.value !== credentialRef) return
+      if (response.data.credential_ref !== credentialRef || response.data.provider_key !== 'telegram') {
+        throw new Error('Refresh this Account to check authorization.')
       }
+      nativeAuthorization.value = response.data
       clearProviderMessage('telegram')
       clearAccountMessage(credentialRef)
       await refreshNativeSession(credentialRef, { silent: true })
@@ -730,13 +818,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
 
   async function cancelNativeAuthorization(generation: number): Promise<void> {
     const credentialRef = nativeAuthorizationCredentialRef.value
-    if (!credentialRef) return
+    if (!current() || busyAction.value || !credentialRef) return
+    if (generation !== (nativeAuthorization.value?.challenge?.generation ?? nativeAuthorization.value?.generation)) return
     busyAction.value = connectionActionKey(credentialRef, 'authorize')
     try {
       const response = await catalogStore.cancelAccountAuthorization(credentialRef, generation)
-      if (nativeAuthorizationCredentialRef.value === credentialRef) {
-        nativeAuthorization.value = response.data
+      if (!current() || nativeAuthorizationCredentialRef.value !== credentialRef) return
+      if (response.data.credential_ref !== credentialRef || response.data.provider_key !== 'telegram') {
+        throw new Error('Refresh this Account to check authorization.')
       }
+      nativeAuthorization.value = response.data
       clearProviderMessage('telegram')
       await refreshNativeSession(credentialRef, { silent: true })
     } catch (err) {
@@ -755,11 +846,21 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     nativeSession.value = null
   }
 
+  function acceptSession(target: string, state: TelegramAccountSessionStatus) {
+    if (!current() || nativeAuthorizationCredentialRef.value !== target) return false
+    if (state.credential_ref !== target || state.provider_key !== 'telegram') {
+      throw new Error('Refresh this Account to check its Telegram session.')
+    }
+    nativeSession.value = state
+    return true
+  }
+
   async function refreshNativeSession(
     credentialRef?: string,
     options: { silent?: boolean } = {},
   ): Promise<void> {
-    const projectId = attachProjectId.value
+    if (!current() || (!options.silent && busyAction.value)) return
+    const projectId = scope
     const target = credentialRef ?? nativeAuthorizationCredentialRef.value
     if (!projectId || !target || nativeAuthorizationCredentialRef.value !== target) {
       nativeSession.value = null
@@ -768,7 +869,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     if (!options.silent) busyAction.value = connectionActionKey(target, 'session')
     try {
       const state = await catalogStore.getTelegramAccountSession(projectId, target)
-      if (nativeAuthorizationCredentialRef.value === target) nativeSession.value = state
+      acceptSession(target, state)
     } catch (err) {
       const message = formatApiError(err, 'failed to load Telegram session status')
       setProviderMessage('telegram', 'danger', message)
@@ -781,10 +882,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   async function connectNativeSession(): Promise<void> {
     const projectId = attachProjectId.value
     const credentialRef = nativeAuthorizationCredentialRef.value
-    if (nativeAccountDraftDirty.value || !projectId || !credentialRef) return
+    if (!current() || busyAction.value || nativeAccountDraftDirty.value || !projectId || !credentialRef) return
     busyAction.value = connectionActionKey(credentialRef, 'session')
     try {
-      nativeSession.value = await catalogStore.connectTelegramAccountSession(projectId, credentialRef)
+      const session = await catalogStore.connectTelegramAccountSession(projectId, credentialRef)
+      if (!acceptSession(credentialRef, session)) return
       setAccountMessage(credentialRef, 'success', 'Telegram session connect requested.')
     } catch (err) {
       const message = formatApiError(err, 'failed to connect the Telegram session')
@@ -798,10 +900,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   async function disconnectNativeSession(): Promise<void> {
     const projectId = attachProjectId.value
     const credentialRef = nativeAuthorizationCredentialRef.value
-    if (!projectId || !credentialRef) return
+    if (!current() || busyAction.value || !projectId || !credentialRef) return
     busyAction.value = connectionActionKey(credentialRef, 'session')
     try {
-      nativeSession.value = await catalogStore.disconnectTelegramAccountSession(projectId, credentialRef)
+      const session = await catalogStore.disconnectTelegramAccountSession(projectId, credentialRef)
+      if (!acceptSession(credentialRef, session)) return
       setAccountMessage(credentialRef, 'success', 'Telegram session disconnected.')
     } catch (err) {
       const message = formatApiError(err, 'failed to disconnect the Telegram session')
@@ -830,10 +933,6 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     }
   }
 
-  function resetNativeAccountDraft(): void {
-    nativeAccountDraftDirty.value = false
-  }
-
   function setNativeAuthorizationFromStart(
     credentialRef: string,
     result: SchemaAuthStartOut,
@@ -854,15 +953,19 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   }
 
   function requestRevoke(account: AccountRow): void {
+    if (!current() || scope !== null || busyAction.value || draftDirty.value || account.project_ids.length) return
     pendingRevoke.value = account
   }
 
   async function confirmRevoke(): Promise<void> {
     const account = pendingRevoke.value
-    if (!account) return
+    if (!current() || busyAction.value || !account || draftDirty.value ||
+        !accounts.value.some(item => item.credential_ref === account.credential_ref &&
+          !item.project_ids.length && !item.revoked_at && item.status !== 'revoked')) return
     busyAction.value = connectionActionKey(account.credential_ref, 'revoke')
     try {
       await catalogStore.revokeCredential(account.credential_ref)
+      closeAccount()
     } catch (err) {
       setAccountMessage(
         account.credential_ref,
@@ -885,7 +988,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       error: { tone: 'danger', text: `${name} authorization could not be completed.` },
     }
     oauthReturnMessage.value = messages[status]
-    panelOpen.value = false
+    closeAccount()
   }
 
   function setProviderMessage(providerKey: string, tone: MessageTone, text: string): void {
@@ -910,7 +1013,24 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     accountMessages.value = next
   }
 
-  return {
+  return proxyRefs({
+    scope,
+    loaded,
+    accountsReadAt,
+    accountsError,
+    usageReadAt,
+    usageError,
+    providerByKey,
+    drawerVisit,
+    draftDirty,
+    managedRef,
+    managedAccount,
+    lastSavedRef,
+    clearSavedRef: () => { lastSavedRef.value = null },
+    initialAttention,
+    authorizationPending,
+    closeAccount,
+    openManageAccount,
     loading,
     error,
     panelOpen,
@@ -953,12 +1073,10 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     accounts,
     communicationAccountUses,
     visibleAuthProviders,
-    providerOptions,
     selectedProvider,
     load,
     openAddAccount,
     openEditAccount,
-    resetNativeAccountDraft,
     saveAccount,
     saveAndContinueNativeAuthorization,
     startProvider,
@@ -976,8 +1094,10 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     confirmRevoke,
     applyOAuthReturn,
     connectionActionKey,
-  }
+  })
 }
+
+export type AccountCredentials = ReturnType<typeof useAccountCredentials>
 
 function isNativeAuthorization(method: AuthMethod | null): boolean {
   return method?.config?.native_authorization === true

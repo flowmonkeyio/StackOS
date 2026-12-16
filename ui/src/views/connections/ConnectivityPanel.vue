@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import {
   UiBadge,
   UiButton,
@@ -9,7 +10,8 @@ import {
   UiEmptyState,
   UiMedallion,
   UiSectionHeader,
-  UiSkeleton,
+  UiLoadingState,
+  UiConfirmDialog,
 } from '@/components/ui'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { copyTextToClipboard } from '@/lib/clipboard'
@@ -25,11 +27,12 @@ const props = defineProps<{
   message: { tone: MessageTone; text: string } | null
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'configure'): void
   (e: 'sync'): void
   (e: 'confirm-manual', route: IngressEndpointRoute): void
+  (e: 'bots'): void
 }>()
 
 const driverLabel = (): string => {
@@ -66,28 +69,49 @@ function manualRouteInstruction(route: IngressEndpointRoute): string {
   return `Copy this webhook URL and update ${providerLabel(route.provider_key)} in the provider console.`
 }
 
+const selected = ref<IngressEndpointRoute | null>(null)
+const pending = computed(() => props.ingressStatus?.routes?.find(row =>
+  selected.value && routeKey(row) === routeKey(selected.value)
+    && row.ingress_url === selected.value.ingress_url && row.ingress_url
+    && routeActionUrl(row) === row.ingress_url && routeNeedsManualProviderUpdate(row)))
+const notice = ref('')
+function confirmUpdate() {
+  if (!pending.value || props.syncing || props.loading || localTunnelIsStale()) return
+  emit('confirm-manual', pending.value)
+  selected.value = null
+}
 async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
   const url = routeActionUrl(route)
-  if (!url) return
-
-  await copyTextToClipboard(url)
+  if (!url || localTunnelIsStale()) return
+  notice.value = await copyTextToClipboard(url)
+    ? 'Webhook URL copied.' : 'Copy failed. Select the URL and copy it manually.'
 }
 </script>
 
 <template>
-  <section class="space-y-3" aria-label="Connectivity">
+  <section
+    class="space-y-3"
+    aria-label="Connectivity"
+  >
     <UiSectionHeader
       title="Connectivity"
-      description="The public address webhook providers use to reach their configured routes. Telegram bot and user updates stay inside the Account's TDLib session."
+      description="Manage the public address for incoming webhooks. Telegram uses the Account session."
       as="h3"
     >
       <template #actions>
         <StatusBadge
+          v-if="ingressStatus"
           domain="system"
           :status="ingressStatus?.ready ? 'ok' : 'degraded'"
           :label="ingressStatus?.ready ? 'Reachable' : 'Not reachable'"
         />
-        <UiButton size="sm" variant="secondary" icon-left="settings" @click="$emit('configure')">
+        <UiButton
+          size="sm"
+          variant="secondary"
+          icon-left="settings"
+          :disabled="!ingressStatus || loading || syncing"
+          @click="$emit('configure')"
+        >
           Set up
         </UiButton>
         <UiButton
@@ -96,7 +120,7 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
           variant="secondary"
           icon-left="bolt"
           :loading="syncing"
-          :disabled="localTunnelIsStale()"
+          :disabled="loading || localTunnelIsStale()"
           :title="
             localTunnelIsStale()
               ? 'Refresh the local tunnel before refreshing provider routes.'
@@ -113,37 +137,60 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
           :loading="loading"
           @click="$emit('refresh')"
         >
-          Refresh
+          {{ message && message.tone !== 'success' ? 'Retry' : 'Refresh' }}
         </UiButton>
       </template>
     </UiSectionHeader>
 
-    <UiCallout v-if="message" :tone="message.tone">
+    <UiCallout
+      v-if="message"
+      :tone="message.tone"
+    >
       {{ message.text }}
     </UiCallout>
 
-    <UiCallout v-else-if="localTunnelIsStale()" tone="warning">
+    <UiCallout
+      v-else-if="localTunnelIsStale()"
+      tone="warning"
+    >
       This local tunnel is stale. Choose <strong>Set up</strong> to refresh it before refreshing or
       confirming provider webhooks.
     </UiCallout>
 
-    <UiCallout v-else-if="ingressStatus?.blocked_uses?.length" tone="warning">
+    <UiCallout
+      v-else-if="ingressStatus?.blocked_uses?.length"
+      tone="warning"
+    >
       <strong>Repair or disable the affected bot profile before refreshing provider routes.</strong>
       {{ ingressStatus.blocked_uses[0]?.repair_message }}
     </UiCallout>
 
-    <UiCallout v-else-if="ingressStatus && !ingressStatus.ready" tone="info">
+    <UiCallout
+      v-else-if="ingressStatus && !ingressStatus.ready"
+      tone="info"
+    >
       Inbound messaging isn’t reachable yet. Bots can still send replies, but they won’t receive new
       messages until a public address is set. Choose <strong>Set up</strong> to add one, then
       <strong>Refresh routes</strong> to get the required provider URLs.
     </UiCallout>
 
-    <UiCard v-if="loading && !ingressStatus" aria-label="Loading connectivity">
-      <UiSkeleton shape="line" :lines="3" />
-    </UiCard>
+    <p
+      v-if="notice"
+      role="status"
+    >
+      {{ notice }}
+    </p>
+    <UiLoadingState
+      v-if="loading && !ingressStatus"
+      label="Loading connectivity"
+      shape="detail"
+    />
 
     <template v-else-if="ingressStatus">
-      <UiCard section aria-label="Public endpoint">
+      <UiCard
+        section
+        aria-label="Public endpoint"
+      >
         <template #header>
           <div class="flex min-w-0 items-center gap-3">
             <UiMedallion
@@ -151,7 +198,9 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
               shape="square"
               :tone="ingressStatus?.ready ? 'success' : 'warning'"
             />
-            <h4 class="t-h3 text-fg-strong">Public endpoint</h4>
+            <h4 class="t-h3 text-fg-strong">
+              Public endpoint
+            </h4>
           </div>
         </template>
         <UiDescriptionList
@@ -167,8 +216,14 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
         />
       </UiCard>
 
-      <section class="space-y-3" aria-label="Bot routes">
-        <UiSectionHeader title="Bot routes" as="h4">
+      <section
+        class="space-y-3"
+        aria-label="Bot routes"
+      >
+        <UiSectionHeader
+          title="Bot routes"
+          as="h4"
+        >
           <template #actions>
             <UiCountBadge :value="ingressStatus?.routes?.length ?? 0" />
           </template>
@@ -181,11 +236,27 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
           title="No routes yet"
           description="Each bot that listens for messages gets its own inbound route here once connectivity is set up."
           framed
-        />
+        >
+          <template #actions>
+            <UiButton @click="$emit('bots')">
+              Review bots
+            </UiButton>
+          </template>
+        </UiEmptyState>
 
-        <UiCard v-else section :padded="false" class="overflow-hidden" aria-label="Route list">
+        <UiCard
+          v-else
+          section
+          :padded="false"
+          class="overflow-hidden"
+          aria-label="Route list"
+        >
           <ul class="divide-y divide-border-subtle">
-            <li v-for="route in ingressStatus.routes" :key="routeKey(route)" class="px-4 py-3">
+            <li
+              v-for="route in ingressStatus.routes"
+              :key="routeKey(route)"
+              class="px-4 py-3"
+            >
               <div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
                 <div class="flex min-w-0 flex-wrap items-center gap-2">
                   <h5 class="min-w-0 truncate text-sm font-medium text-fg-strong">
@@ -206,7 +277,8 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
                     size="sm"
                     variant="secondary"
                     icon-left="copy"
-                    :aria-label="`Copy ${providerLabel(route.provider_key)} webhook URL`"
+                    :disabled="localTunnelIsStale()"
+                    :aria-label="(route.next_action?.label ?? 'Copy webhook URL') + ' for ' + route.profile_key"
                     @click="copyRouteUrl(route)"
                   >
                     {{ route.next_action?.label ?? 'Copy webhook URL' }}
@@ -216,13 +288,13 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
                     size="sm"
                     variant="primary"
                     :loading="syncing"
-                    :disabled="localTunnelIsStale()"
+                    :disabled="loading || localTunnelIsStale() || !route.ingress_url || routeActionUrl(route) !== route.ingress_url"
                     :title="
                       localTunnelIsStale()
                         ? 'Refresh the local tunnel before confirming this Slack URL.'
                         : undefined
                     "
-                    @click="$emit('confirm-manual', route)"
+                    @click="selected = route"
                   >
                     I’ve updated Slack
                   </UiButton>
@@ -246,7 +318,10 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
                 v-if="route.notes?.length"
                 class="mt-2 list-disc space-y-1 pl-5 text-xs text-fg-muted"
               >
-                <li v-for="note in route.notes" :key="note">
+                <li
+                  v-for="note in route.notes"
+                  :key="note"
+                >
                   {{ note }}
                 </li>
               </ul>
@@ -255,5 +330,20 @@ async function copyRouteUrl(route: IngressEndpointRoute): Promise<void> {
         </UiCard>
       </section>
     </template>
+    <UiConfirmDialog
+      :model-value="!!pending"
+      title="Confirm Slack update"
+      description="Confirm that you pasted the following webhook URL into Slack. StackOS will record the update for this route."
+      confirm-label="Confirm update"
+      cancel-label="Cancel"
+      :loading="loading || syncing"
+      @update:model-value="selected = null"
+      @confirm="confirmUpdate"
+    >
+      <strong>{{ pending?.profile_key }}</strong>
+      <p class="break-all font-mono text-[13px]">
+        {{ pending?.ingress_url }}
+      </p>
+    </UiConfirmDialog>
   </section>
 </template>
