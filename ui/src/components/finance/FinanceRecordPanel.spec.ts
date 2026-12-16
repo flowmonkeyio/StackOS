@@ -54,14 +54,20 @@ afterEach(() => {
 describe('reviewed save and private originals', () => {
   it('retains typed facts during authority validation and rejects late previews until current again', async () => {
     let finishPreview!: (value: unknown) => void
-    vi.mocked(callOperation).mockImplementation(async name => name === 'finance.record.get'
-      ? { data: detail } : new Promise(resolve => { finishPreview = resolve }))
+    vi.mocked(callOperation).mockImplementation(async (name) =>
+      name === 'finance.record.get'
+        ? { data: detail }
+        : new Promise((resolve) => {
+            finishPreview = resolve
+          }),
+    )
     const panel = mount(FinanceRecordPanel, { props, global: { stubs: { teleport: true } } })
     await flushPromises()
     await panel.get('[data-test="edit-record"]').trigger('click')
     await panel.get('[data-test="date"]').setValue('2026-09-01')
     await panel.get('[data-test="reason"]').setValue('Sourced correction')
-    await panel.get('form').trigger('submit'); await flushPromises()
+    await panel.get('form').trigger('submit')
+    await flushPromises()
     await panel.setProps({ authorityCurrent: false })
     expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('09/01/2026')
     expect(panel.get('[data-test="preview-edit"]').attributes('disabled')).toBeDefined()
@@ -70,18 +76,21 @@ describe('reviewed save and private originals', () => {
     const calls = vi.mocked(callOperation).mock.calls.length
     await panel.get('form').trigger('submit')
     expect(vi.mocked(callOperation).mock.calls).toHaveLength(calls)
-    finishPreview({ data: { preview_digest: 'b'.repeat(64), source_snapshot: snapshot, state: 'valid' } }); await flushPromises()
+    finishPreview({
+      data: { preview_digest: 'b'.repeat(64), source_snapshot: snapshot, state: 'valid' },
+    })
+    await flushPromises()
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
     await panel.setProps({ authorityCurrent: true })
     expect(panel.get<HTMLInputElement>('[data-test="date"]').element.value).toBe('09/01/2026')
     expect(panel.get('[data-test="preview-edit"]').attributes('disabled')).toBeUndefined()
     panel.unmount()
   })
-  it.each(['success', 'stale', 'uncertain'])(
+  it.each(['success', 'stale', 'uncertain', '500', '502'])(
     'preserves exact preview and scope through %s save',
     async (outcome) => {
       let attempts = 0
-      vi.mocked(callOperation).mockImplementation(async (name) => {
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
         if (name === 'finance.record.get') return { data: detail }
         if (name === 'finance.record.preview')
           return {
@@ -100,11 +109,13 @@ describe('reviewed save and private originals', () => {
             detail: 'Source changed',
             data: { finance_code: 'stale_snapshot' },
           })
+        if (['500', '502'].includes(outcome) && attempts === 1)
+          throw new ApiError('Gateway error', Number(outcome), 'Gateway error')
         if (outcome === 'uncertain' && attempts === 1)
           throw new Error('Synthetic interrupted response')
         return {
           data: {
-            request_id: 'synthetic',
+            request_id: args.request_id,
             changed_refs: ['receipt:replacement'],
             snapshot: { ...snapshot, revision: 2 },
             reread_result: 'verified',
@@ -157,6 +168,71 @@ describe('reviewed save and private originals', () => {
             .at(-1)![1],
         ).toEqual(saved)
       }
+      panel.unmount()
+    },
+  )
+  it.each(['writer_busy', 'commit_failed', 'intent_conflict'])(
+    'recovers the draft from an initial %s without dropping a previous unconfirmed intent',
+    async (code) => {
+      const rejection = new ApiError('Rejected', 409, {
+        detail: 'Rejected',
+        data: { finance_code: code },
+      })
+      let writes = 0
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
+        if (name === 'finance.record.get') return { data: detail }
+        if (name === 'finance.record.preview')
+          return {
+            data: {
+              state: 'valid',
+              preview_digest: 'b'.repeat(64),
+              source_snapshot: snapshot,
+              diff: { fields: args.fields },
+            },
+          }
+        ++writes
+        if (writes === 1 || writes === 3) throw rejection
+        if (writes === 2) throw new ApiError('Gateway error', 502, 'Gateway error')
+        return { data: { request_id: args.request_id, reread_result: 'verified' } }
+      })
+      const panel = mount(FinanceRecordPanel, {
+        props,
+        attachTo: document.body,
+        global: { stubs: { teleport: true } },
+      })
+      await flushPromises()
+      await panel.get('[data-test="edit-record"]').trigger('click')
+      await panel.get('[data-test="date"]').setValue('2026-09-01')
+      await panel.get('[data-test="reason"]').setValue('Keep the source facts')
+      const preview = async () => {
+        await panel.get('form').trigger('submit')
+        await flushPromises()
+      }
+      const save = async () => {
+        await panel.get('[data-test="save-edit"]').trigger('click')
+        await flushPromises()
+      }
+      await preview()
+      await save()
+      expect(panel.get('[data-test="cancel-edit"]').attributes('disabled')).toBeUndefined()
+      expect(panel.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+        'Keep the source facts',
+      )
+      expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
+      expect(panel.get('[role=alert]').text()).toMatch(/preview/i)
+      await preview()
+      await save()
+      await save()
+      expect(panel.get('[data-test="cancel-edit"]').attributes('disabled')).toBeDefined()
+      expect(panel.get('[data-test="save-edit"]').text()).toBe('Recheck same save')
+      await save()
+      const commits = vi
+        .mocked(callOperation)
+        .mock.calls.filter(([name]) => name === 'finance.record.commit')
+      expect(commits[0]![1].request_id).not.toBe(commits[1]![1].request_id)
+      expect(commits[2]).toEqual(commits[1])
+      expect(commits[3]).toEqual(commits[1])
+      expect(panel.emitted('saved')).toHaveLength(1)
       panel.unmount()
     },
   )
@@ -297,6 +373,10 @@ describe('invoice and receipt originals', () => {
     )
     const panel = mountPanel()
     await flushPromises()
+    await panel
+      .findAll('[role=tab]')
+      .find((tab) => tab.text() === 'Documents')!
+      .trigger('click')
     expect(panel.get('section[aria-label="Invoice"]').text()).toContain('Invoice · Available · 1')
     expect(panel.get('section[aria-label="Receipt"]').text()).toContain('Receipt · Available · 1')
     expect(panel.text()).toContain('1 linked · 1 available · 0 unavailable · 0 not verified')
@@ -306,8 +386,10 @@ describe('invoice and receipt originals', () => {
     )
     expect(panel.text()).toContain('Current receipt record: receipt:current')
     for (const document of [invoice, receipt]) {
+      if (document === receipt)
+        await panel.findAll('[role=dialog]').at(-1)!.get('footer button').trigger('click')
       const button = panel.get(`[data-document-ref="${document.attachment_ref}"]`)
-      expect(button.attributes('aria-label')).toBe(`Open ${document.filename}`)
+      expect(button.attributes('aria-label')).toBe(`Open original · ${document.filename}`)
       expect(button.element.tagName).toBe('BUTTON')
       expect(button.classes()).toContain('focus-ring')
       ;(button.element as HTMLButtonElement).focus()
@@ -327,9 +409,12 @@ describe('invoice and receipt originals', () => {
       ])
       expect(panel.get('a[download]').text()).toBe(`Download ${document.filename}`)
       expect(panel.get('a[download]').attributes('download')).toBe('stored-original.pdf')
-      expect(panel.get('iframe').attributes('title')).toBe(
-        `Verified original: ${document.filename}`,
-      )
+      expect(panel.find('iframe').exists()).toBe(false)
+      const file = panel.get('[aria-label="Verified file details"]')
+      expect(file.text()).toContain('PDF')
+      expect(file.text()).toContain(document.filename)
+      expect(file.text()).toContain('30 bytes')
+      expect(file.text()).toContain('Download')
     }
     expect(create).toHaveBeenCalledTimes(2)
     expect(revoke).toHaveBeenCalledTimes(1)
@@ -351,14 +436,14 @@ describe('invoice and receipt originals', () => {
       await flushPromises()
       await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
       await flushPromises()
-      expect(panel.find('iframe').exists()).toBe(true)
+      expect(panel.find('[aria-label="Verified file details"]').exists()).toBe(true)
       await panel.get('[data-document-ref="attachment:receipt"]').trigger('click')
       await flushPromises()
       expect(revoke).toHaveBeenCalledWith('blob:document')
       expect(panel.find('iframe').exists()).toBe(false)
       expect(panel.find('a[download]').exists()).toBe(false)
-      expect(panel.get('section[aria-label="Receipt"]').text()).toContain(
-        'Couldn’t open this document. Refresh its availability to try again.',
+      expect(panel.get('section[aria-label="Receipt"] [role="alert"]').text()).toContain(
+        'Payment receipt.pdf cannot',
       )
       expect(panel.get('section[aria-label="Receipt"]').text()).toContain(
         'Available · verified in this snapshot',
@@ -425,7 +510,7 @@ describe('invoice and receipt originals', () => {
     expect(panel.text()).toContain('original is quarantined')
     const legacy = panel.get('[data-document-ref="attachment:unknown"]')
     expect(legacy.attributes('disabled')).toBeUndefined()
-    expect(legacy.attributes('aria-label')).toBe(`Verify and open ${unsafe}`)
+    expect(legacy.attributes('aria-label')).toBe(`Verify and open original · ${unsafe}`)
     expect(panel.text()).toContain(unsafe)
     expect(panel.find('img').exists()).toBe(false)
     expect(panel.text()).toContain('ask your finance agent')
@@ -467,6 +552,48 @@ describe('invoice and receipt originals', () => {
       panel.unmount()
     },
   )
+  it('keeps the verified image available inline only when the source permits it', async () => {
+    blobSpies()
+    vi.mocked(callOperation).mockImplementation(async (name) =>
+      name === 'finance.record.get'
+        ? { data: documentDetail }
+        : { ...content('image.png'), content_type: 'image/png' },
+    )
+    const panel = mountPanel()
+    await flushPromises()
+    await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
+    await flushPromises()
+    expect(panel.get('img').attributes('src')).toBe('blob:document')
+    await panel.setProps({ authorityCurrent: false })
+    expect(panel.find('img').exists()).toBe(false)
+    panel.unmount()
+  })
+  it('presents a verified file separately and revokes the download before rechecking access', async () => {
+    const { revoke } = blobSpies()
+    vi.mocked(callOperation).mockImplementation(async (name) =>
+      name === 'finance.record.get' ? { data: documentDetail } : content(),
+    )
+    const panel = mountPanel()
+    await flushPromises()
+    await panel
+      .findAll('[role=tab]')
+      .find((tab) => tab.text() === 'Documents')!
+      .trigger('click')
+    await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
+    await flushPromises()
+    expect(panel.findAll('[role=dialog]')).toHaveLength(2)
+    await panel.findAll('[role=dialog]').at(-1)!.get('footer button').trigger('click')
+    await flushPromises()
+    expect(revoke).toHaveBeenCalledOnce()
+    expect(panel.find('a[download]').exists()).toBe(false)
+    await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
+    await flushPromises()
+    await panel.setProps({ authorityCurrent: false })
+    expect(revoke).toHaveBeenCalledTimes(2)
+    expect(panel.find('iframe').exists()).toBe(false)
+    expect(panel.find('a[download]').exists()).toBe(false)
+    panel.unmount()
+  })
   it('ignores a late original after another document opens', async () => {
     const { create } = blobSpies()
     let finish!: (value: unknown) => void
@@ -572,6 +699,7 @@ describe('sourced finance editor', () => {
     })
     await flushPromises()
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(true)
+    await panel.get('[data-test="cancel-edit"]').trigger('click')
     expect((panel.get('[data-test="date"]').element as HTMLInputElement).value).toBe('09/01/2026')
     expect((panel.get('[data-test="reason"]').element as HTMLTextAreaElement).value).toBe(
       'Keep this sourced draft',
@@ -640,13 +768,19 @@ describe('sourced finance editor', () => {
     expect(facts.text()).toContain('Synthetic vendor')
     expect(facts.text()).not.toContain('receipt:legacy')
     expect(facts.text()).not.toContain('Prepared/unposted')
-    const history = panel.findAll('details').find(item => item.get('summary').text() === 'History and source details')!
+    const history = panel
+      .findAll('details')
+      .find((item) => item.get('summary').text() === 'History and source details')!
     expect(history.attributes('open')).toBeUndefined()
     expect(history.text()).toContain('receipt:legacy')
     expect(history.text()).toContain('source:synthetic')
     await panel.get('[data-test="edit-record"]').trigger('click')
     await panel.get('[data-test="date"]').setValue('2026-09-01')
     await panel.get('[data-test="cancel-edit"]').trigger('click')
+    await panel
+      .findAll('button')
+      .find((b) => b.text() === 'Discard changes')!
+      .trigger('click')
     expect(vi.mocked(callOperation).mock.calls.map((c) => c[0])).toEqual(['finance.record.get'])
     expect(panel.text()).toContain('0001-01-01')
     panel.unmount()
@@ -759,16 +893,21 @@ describe('canonical precision and correction history', () => {
     panel.unmount()
   })
 
-  it('uses the selected date and retires a reviewed or pending save on the first draft edit', async () => {
+  it('uses the selected date, retires a reviewed save on Back and cancels pending previews on the first draft edit', async () => {
     let reply!: (value: unknown) => void
     vi.mocked(callOperation)
       .mockResolvedValueOnce({ data: knownDetail })
       .mockResolvedValueOnce(previewResult)
-      .mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            reply = resolve
+          }),
+      )
     const panel = mountPanel()
     await flushPromises()
     await panel.get('[data-test="edit-record"]').trigger('click')
-    const input = panel.get<HTMLInputElement>('[data-test="date"]')
+    let input = panel.get<HTMLInputElement>('[data-test="date"]')
     expect(input.element.required).toBe(true)
     expect(input.element.value).toBe('01/01/0001')
     await panel.get('[data-test="reason"]').setValue('Check the source calendar date')
@@ -778,6 +917,9 @@ describe('canonical precision and correction history', () => {
     await flushPromises()
     expect(vi.mocked(callOperation).mock.calls.at(-1)![1].fields).toEqual({ date: '0001-01-02' })
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(true)
+    await panel.get('[data-test="cancel-edit"]').trigger('click')
+    input = panel.get<HTMLInputElement>('[data-test="date"]')
+    expect(input.element.value).toBe('01/02/0001')
     input.element.value = '02/'
     await input.trigger('input')
     expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
@@ -826,13 +968,13 @@ describe('canonical precision and correction history', () => {
   ])(
     'preserves canonical reporting for a date-only correction from %s',
     async (_entryPoint, rowReporting) => {
-      vi.mocked(callOperation).mockImplementation(async (name) => {
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
         if (name === 'finance.record.get')
           return { data: { ...knownDetail, reporting: canonicalReporting } }
         if (name === 'finance.record.preview') return previewResult
         return {
           data: {
-            request_id: 'synthetic',
+            request_id: args.request_id,
             changed_refs: ['bookkeeping:replacement'],
             snapshot: { ...snapshot, revision: 2 },
             reread_result: 'verified',
@@ -899,6 +1041,21 @@ describe('canonical precision and correction history', () => {
     await panel.get('form').trigger('submit')
     await flushPromises()
     const intent = vi.mocked(callOperation).mock.calls.at(-1)![1]
+    const compared = panel.get('[aria-label="Proposed changes"]').text()
+    for (const fact of [
+      'expense',
+      'event:approved',
+      'component:principal',
+      'accrual',
+      'posting',
+      'source:classification',
+      'source:replacement',
+      'policy:approved',
+      'event:related',
+      'vendor:approved',
+      'Approved vendor',
+    ])
+      expect(compared).toContain(fact)
     expect(intent.fields).toEqual({
       date: '2026-09-01',
       reporting: { ...canonicalReporting, source_refs: ['source:replacement'] },
@@ -975,6 +1132,7 @@ describe('canonical precision and correction history', () => {
       await panel.get('form').trigger('submit')
       await flushPromises()
       expect(panel.find('[data-test="save-edit"]').exists()).toBe(true)
+      await panel.get('[data-test="cancel-edit"]').trigger('click')
       await panel.get(selector).setValue(first)
       expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
       await panel.get('form').trigger('submit')
@@ -998,12 +1156,12 @@ describe('canonical precision and correction history', () => {
   ])(
     'preserves entered %s at precision %s without classifying, including reload',
     async (amount, exponent, minor) => {
-      vi.mocked(callOperation).mockImplementation(async (name) => {
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
         if (name === 'finance.record.preview') return previewResult
         if (name === 'finance.record.commit')
           return {
             data: {
-              request_id: 'synthetic',
+              request_id: args.request_id,
               changed_refs: ['bookkeeping:current'],
               snapshot: { ...snapshot, revision: 2 },
               reread_result: 'verified',
@@ -1056,7 +1214,7 @@ describe('canonical precision and correction history', () => {
 
   it('prefers fresh detail over stale row precision and keeps exact correction money', async () => {
     let saved = false
-    vi.mocked(callOperation).mockImplementation(async (name) => {
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
       if (name === 'finance.record.get')
         return {
           data: saved
@@ -1067,7 +1225,7 @@ describe('canonical precision and correction history', () => {
         saved = true
         return {
           data: {
-            request_id: 'synthetic',
+            request_id: args.request_id,
             changed_refs: ['bookkeeping:current'],
             snapshot: { ...snapshot, revision: 2 },
             reread_result: 'verified',
@@ -1220,7 +1378,10 @@ describe('canonical precision and correction history', () => {
     })
     const panel = mountPanel()
     await flushPromises()
-    await panel.get('details > summary').trigger('click')
+    await panel
+      .findAll('[role=tab]')
+      .find((tab) => tab.text() === 'History')!
+      .trigger('click')
     const rows = panel.findAll('[data-test="correction-history-item"]')
     expect(rows).toHaveLength(2)
     expect(rows[0]!.text()).toContain('A <source> correction')
@@ -1296,13 +1457,17 @@ describe('canonical precision and correction history', () => {
       const panel = mountPanel()
       await flushPromises()
       try {
+        await panel
+          .findAll('[role=tab]')
+          .find((tab) => tab.text() === 'History')!
+          .trigger('click')
         const button = panel.get('[data-test="correction-history-item"] button')
         ;(button.element as HTMLButtonElement).focus()
         expect(document.activeElement).toBe(button.element)
         await button.trigger('click')
         await flushPromises()
         expect(document.activeElement).not.toBe(document.body)
-        expect(panel.element.contains(document.activeElement)).toBe(true)
+        expect(panel.get('[role=dialog]').element.contains(document.activeElement)).toBe(true)
         expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe(
           'Close panel',
         )
@@ -1310,7 +1475,7 @@ describe('canonical precision and correction history', () => {
         else fail(new Error('Synthetic unavailable source'))
         await flushPromises()
         expect(document.activeElement).not.toBe(document.body)
-        expect(panel.element.contains(document.activeElement)).toBe(true)
+        expect(panel.get('[role=dialog]').element.contains(document.activeElement)).toBe(true)
         if (outcome === 'error')
           expect(panel.get('[role="alert"]').text()).toContain('Record unavailable')
       } finally {
@@ -1370,4 +1535,115 @@ describe('canonical precision and correction history', () => {
       if (state !== 'unmounted') panel.unmount()
     },
   )
+})
+
+describe('Finance transaction drawer', () => {
+  it('makes source notes and exact old and proposed facts reviewable before commit', async () => {
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.record.get')
+        return {
+          data: { ...detail, amount: { minor: '9007199254740993', currency: 'USD', exponent: 2 } },
+        }
+      return {
+        data: {
+          state: 'valid',
+          source_snapshot: snapshot,
+          preview_digest: 'a'.repeat(64),
+          diff: { fields: args.fields },
+        },
+      }
+    })
+    const panel = mount(FinanceRecordPanel, { props, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    await panel.get('[data-test="edit-record"]').trigger('click')
+    await panel.get('[data-test="amount"]').setValue('98.76')
+    await panel.get('[data-test="reason"]').setValue('Updated from the original')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    const comparison = panel.get('[aria-label="Change preview"]').text()
+    for (const label of [
+      'Current',
+      'Proposed',
+      'USD 90,071,992,547,409.93',
+      'USD 98.76',
+      'source:synthetic',
+      'Updated from the original',
+    ])
+      expect(comparison).toContain(label)
+    await panel.setProps({ recordRef: null })
+    await panel.get('[data-test="date"]').setValue('2026-10-12')
+    await panel.get('[data-test="amount"]').setValue('12')
+    await panel.findAll('textarea').at(-2)!.setValue('Receipt details from operator')
+    await panel.get('[data-test="reason"]').setValue('New transaction')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(panel.get('[aria-label="Change preview"]').text()).toContain(
+      'Receipt details from operator',
+    )
+    panel.unmount()
+  })
+  it('offers to keep or discard a typed correction on dismissal and sends neither preview nor save', async () => {
+    vi.mocked(callOperation).mockResolvedValue({ data: detail })
+    const panel = mount(FinanceRecordPanel, {
+      props,
+      attachTo: document.body,
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+    await panel.get('[data-test="edit-record"]').trigger('click')
+    await panel.get('[data-test="reason"]').setValue('Retain this correction')
+    const dismiss = () => panel.get('[aria-label="Close panel"]').trigger('click')
+    await dismiss()
+    expect(panel.emitted('update:modelValue')).toBeUndefined()
+    expect(panel.text()).toContain('Discard unsaved changes?')
+    await panel
+      .findAll('button')
+      .find((b) => b.text() === 'Keep editing')!
+      .trigger('click')
+    expect(panel.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+      'Retain this correction',
+    )
+    await dismiss()
+    await panel
+      .findAll('button')
+      .find((b) => b.text() === 'Discard changes')!
+      .trigger('click')
+    expect(panel.emitted('update:modelValue')).toEqual([[false]])
+    expect(vi.mocked(callOperation).mock.calls.map(([name]) => name)).toEqual([
+      'finance.record.get',
+    ])
+    panel.unmount()
+  })
+
+  it('requires a verified readback for this request before confirming any save', async () => {
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.record.get') return { data: detail }
+      if (name === 'finance.record.preview')
+        return {
+          data: {
+            state: 'valid',
+            preview_digest: 'b'.repeat(64),
+            source_snapshot: snapshot,
+            diff: { fields: { date: '2026-03-04' } },
+          },
+        }
+      return { data: { request_id: args.request_id, reread_result: 'unconfirmed' } }
+    })
+    const panel = mount(FinanceRecordPanel, { props, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    await panel.get('[data-test="edit-record"]').trigger('click')
+    await panel.get('[data-test="date"]').setValue('2026-03-04')
+    await panel.get('[data-test="reason"]').setValue('A correction')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    await panel.get('[data-test="save-edit"]').trigger('click')
+    await flushPromises()
+    expect(panel.emitted('saved')).toBeUndefined()
+    expect(panel.text()).toContain('Recheck same save')
+    const calls = vi.mocked(callOperation).mock.calls
+    await panel.get('[data-test="save-edit"]').trigger('click')
+    await flushPromises()
+    expect(calls[3]).toEqual(calls[2])
+    panel.unmount()
+  })
 })

@@ -7,6 +7,7 @@ import type {
   SchemaFinanceRecordOut,
   SchemaFinanceSnapshotOut,
 } from '@/api'
+import { financeRecordChanges } from './financeRecordChanges'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import {
@@ -48,6 +49,39 @@ function emptyDraft() {
 
 export type FinanceRecordDraft = ReturnType<typeof emptyDraft>
 
+const previewRemedies: Record<string, string> = {
+  source_required: 'Add a supporting source reference before previewing this correction.',
+  unknown_source:
+    'Check the source references under Supporting sources. Use current records from this project.',
+  invalid_candidate:
+    'Check the transaction details and supporting sources. The proposed entry could not be validated.',
+  missing_creation_facts: 'Enter the date, amount and category details for this transaction.',
+  invalid_reason: 'Review the reason for this entry.',
+  invalid_fields: 'Check the proposed details and try again.',
+  invalid_money: 'Check the amount, three-letter currency code and decimal places.',
+  invalid_project_ref: 'Enter a valid project reference in Additional fields.',
+  unsupported_reporting:
+    'Check the reporting treatment, transaction and component identities, and source references.',
+  unsupported_field: 'Check the editable details for this record.',
+}
+const rejectedSaves = new Map([
+  ['writer_busy', 'Another change is being saved. Preview again when it finishes.'],
+  [
+    'commit_failed',
+    'The save failed before the record changed. Check your draft and preview it again.',
+  ],
+  [
+    'intent_conflict',
+    'This request was used for a different change. Check your draft and preview it again.',
+  ],
+])
+function errorCode(cause: unknown) {
+  return cause instanceof ApiError ? text(object(cause.data).finance_code) : ''
+}
+function staleSource(code: string) {
+  return ['stale_snapshot', 'stale_target', 'stale_preview'].includes(code)
+}
+
 export function useFinanceRecordEditor(
   props: FinanceRecordScope,
   detail: Ref<SchemaFinanceRecordOut | null>,
@@ -64,6 +98,7 @@ export function useFinanceRecordEditor(
   const heldIntent = ref<Record<string, unknown> | null>(null)
   const draft = ref(emptyDraft())
   const originalDraft = ref('')
+  const changed = ref(false)
   let active = true,
     editSequence = 0
   const allowed = computed(() =>
@@ -97,6 +132,7 @@ export function useFinanceRecordEditor(
   function cancelEdit() {
     editSequence++
     editing.value = false
+    changed.value = false
     previewing.value = false
     preview.value = null
     heldIntent.value = null
@@ -134,12 +170,19 @@ export function useFinanceRecordEditor(
       attestation: '',
       reason: '',
     }
+    changed.value = false
     originalDraft.value = JSON.stringify(draft.value)
     preview.value = null
     heldIntent.value = null
     editing.value = true
   }
   function invalidateDraft() {
+    if (saving.value || uncertain.value) return
+    changed.value = true
+    if (!stale.value) error.value = ''
+    revokePreview()
+  }
+  function revokePreview() {
     editSequence++
     preview.value = null
     heldIntent.value = null
@@ -243,7 +286,17 @@ export function useFinanceRecordEditor(
     }
   }
   async function requestPreview() {
-    if (!canEdit.value || props.authorityCurrent === false) return
+    if (
+      !editing.value ||
+      !canEdit.value ||
+      props.authorityCurrent === false ||
+      previewing.value ||
+      saving.value ||
+      uncertain.value ||
+      stale.value ||
+      preview.value
+    )
+      return
     error.value = ''
     preview.value = null
     heldIntent.value = null
@@ -263,17 +316,33 @@ export function useFinanceRecordEditor(
       )
       if (!active || sequence !== editSequence || !editing.value || !props.authorityCurrent) return
       if (
-        result.data.state !== 'valid' ||
+        result.data.source_snapshot.revision !== props.snapshot.revision ||
         result.data.source_snapshot.sha256 !== props.snapshot.sha256
-      )
-        throw new Error('Source changed. Refresh before previewing again.')
+      ) {
+        stale.value = true
+        error.value = 'The source changed. Refresh current data before previewing again.'
+        return
+      }
+      if (result.data.state !== 'valid' || !result.data.preview_digest)
+        throw new Error('Preview unavailable.')
       preview.value = result.data
       heldIntent.value = intent
     } catch (cause) {
       if (active && sequence === editSequence) {
-        handlers.denied(cause)
-        error.value =
-          'Preview failed or facts are unsupported. Check the sources and refresh if the snapshot changed.'
+        const code = errorCode(cause)
+        const remedy =
+          code === 'source_required' && !props.recordRef
+            ? 'Add a source reference or enter a supporting note of up to 2,000 characters.'
+            : previewRemedies[code]
+        stale.value = staleSource(code)
+        if (
+          (!remedy && !stale.value) ||
+          (cause instanceof ApiError && [401, 403, 404].includes(cause.status))
+        )
+          handlers.denied(cause)
+        error.value = stale.value
+          ? 'The source changed. Refresh current data before previewing again.'
+          : remedy || 'Preview failed. Check the details and supporting sources and try again.'
       }
     } finally {
       if (active && sequence === editSequence) previewing.value = false
@@ -305,17 +374,32 @@ export function useFinanceRecordEditor(
         },
       )
       if (!active || sequence !== editSequence) return
+      if (result.data.request_id !== intent.request_id || result.data.reread_result !== 'verified')
+        throw new Error('Save confirmation unavailable.')
       cancelEdit()
       notice.value = 'Changes saved.'
       handlers.saved(result.data)
     } catch (e) {
       if (!active || sequence !== editSequence) return
-      handlers.denied(e)
-      const code = e instanceof ApiError ? text(object(e.data).finance_code) : 'outcome_unknown'
-      uncertain.value = code === 'outcome_unknown'
-      stale.value = !uncertain.value
+      const code = errorCode(e)
+      const rejection = rejectedSaves.get(code)
+      // A refused retry cannot establish the outcome of an earlier interrupted save.
+      if (!uncertain.value && rejection && e instanceof ApiError && e.status === 409) {
+        revokePreview()
+        error.value = rejection
+        return
+      }
+      if (
+        e instanceof ApiError &&
+        ([401, 403, 404].includes(e.status) ||
+          (code && !staleSource(code) && code !== 'outcome_unknown' && !rejection))
+      )
+        handlers.denied(e)
+      // An HTTP failure alone cannot establish whether the write was applied.
+      stale.value = !uncertain.value && staleSource(code)
+      uncertain.value = !stale.value
       error.value = uncertain.value
-        ? 'Save outcome is uncertain. Recheck this same save to reconcile its existing request; do not create another entry.'
+        ? 'Save outcome is uncertain. Recheck this same save before making another entry.'
         : 'Save blocked or source changed. Refresh and review current facts before another save.'
     } finally {
       if (active) saving.value = false
@@ -323,7 +407,7 @@ export function useFinanceRecordEditor(
   }
 
   function suspend() {
-    if (!saving.value && !uncertain.value) invalidateDraft()
+    if (!saving.value && !uncertain.value) revokePreview()
   }
   onBeforeUnmount(() => {
     active = false
@@ -332,6 +416,8 @@ export function useFinanceRecordEditor(
   })
   return {
     draft,
+    changes: computed(() => financeRecordChanges(detail.value, heldIntent.value)),
+    changed,
     editing,
     previewing,
     saving,

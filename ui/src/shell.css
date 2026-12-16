@@ -67,6 +67,14 @@
 .rail-about button { width: 34px; }
 .rail-about a { flex: 1; justify-content: flex-start; }
 .mobile-toggle { display: none; }
+.notice-stack {
+  --notice-top: calc(var(--edge) + var(--shelf) + 12px);
+  top: var(--notice-top);
+  max-height: calc(100dvh - var(--notice-top) - 12px);
+}
+@media (max-width: 940px) {
+  .notice-stack { --notice-top: calc(var(--edge) + 2 * var(--shelf) + 24px); }
+}
 .toast-enter { animation: toast-slide-in var(--duration-base) var(--easing-enter); }
 @keyframes toast-slide-in {
   from { opacity: 0; transform: translateY(-4px); }

@@ -1,42 +1,42 @@
 <script setup lang="ts">
 import type { SchemaFinancePreviewOut } from '@/api'
-import {
-  UiButton,
-  UiDescriptionList,
-  UiFormField,
-  UiInput,
-  UiSelect,
-  UiTextarea,
-} from '@/components/ui'
-import { formatMoney, object, text } from '@/lib/finance'
+import { UiCallout, UiFormField, UiInput, UiSelect, UiTextarea } from '@/components/ui'
+import DataTable from '@/components/DataTable.vue'
+import type { FinanceRecordChange } from './financeRecordChanges'
 import type { FinanceRecordDraft } from './useFinanceRecordEditor'
 
 defineProps<{
   recordRef: string | null
   allowed: string[]
-  authorityCurrent: boolean
-  canEdit: boolean
+  formId: string
+  error: string
   saving: boolean
   uncertain: boolean
-  previewing: boolean
-  stale: boolean
   preview: SchemaFinancePreviewOut | null
+  changes: FinanceRecordChange[]
 }>()
 const draft = defineModel<FinanceRecordDraft>({ required: true })
 const emit = defineEmits<{
-  (e: 'change' | 'preview' | 'save' | 'cancel' | 'refresh'): void
+  (e: 'change' | 'preview'): void
 }>()
 </script>
 
 <template>
   <form
-    class="mt-5 space-y-4"
+    :id="formId"
+    class="space-y-4 [overflow-wrap:anywhere]"
     @submit.prevent="emit('preview')"
   >
-    <h3 class="t-h3">
-      {{ recordRef ? 'Edit transaction' : 'Transaction details' }}
-    </h3>
+    <UiCallout
+      v-if="error"
+      variant="danger"
+      role="alert"
+      tabindex="-1"
+    >
+      {{ error }}
+    </UiCallout>
     <fieldset
+      v-if="!preview"
       :disabled="saving || uncertain"
       class="space-y-4"
     >
@@ -53,7 +53,7 @@ const emit = defineEmits<{
             min="0001-01-01"
             max="9999-12-31"
             :disabled="saving || uncertain"
-            @input="(preview || previewing) && emit('change')"
+            @input="emit('change')"
             @update:model-value="emit('change')"
           />
         </UiFormField>
@@ -79,6 +79,7 @@ const emit = defineEmits<{
             v-model="draft.amount"
             inputmode="decimal"
             data-test="amount"
+            placeholder="0.00"
             @update:model-value="emit('change')"
           />
         </UiFormField>
@@ -97,7 +98,7 @@ const emit = defineEmits<{
         <summary class="focus-ring cursor-pointer text-sm">
           Additional fields
         </summary>
-        <div class="mt-3 grid grid-cols-2 gap-4">
+        <div class="mt-3 grid grid-cols-1 min-[420px]:grid-cols-2 gap-4">
           <UiFormField
             v-if="allowed.includes('amount')"
             label="Currency decimal places"
@@ -233,71 +234,48 @@ const emit = defineEmits<{
         <UiTextarea
           v-model="draft.reason"
           data-test="reason"
+          placeholder="Why should this entry be added or changed?"
           @update:model-value="emit('change')"
         />
       </UiFormField>
     </fieldset>
     <section
       v-if="preview"
-      class="space-y-2 rounded-md border border-default p-3"
+      class="space-y-4"
       aria-label="Change preview"
     >
-      <h3 class="t-h3">
-        Review before saving
-      </h3>
-      <UiDescriptionList
-        :items="
-          Object.entries(object(preview.diff.fields)).map(([key, value]) => ({
-            label: key.replaceAll('_', ' '),
-            value:
-              key === 'amount'
-                ? formatMoney({
-                  ...object(value),
-                  exponent: /^\d$/.test(draft.precision) ? Number(draft.precision) : null,
-                })
-                : typeof value === 'string'
-                  ? value
-                  : key === 'reporting'
-                    ? text(object(value).treatment)
-                    : text(object(value).category_ref) || text(object(value).state),
-          }))
-        "
+      <p
+        data-stage
+        tabindex="-1"
+        class="text-sm text-fg-muted"
+      >
+        Check each change against your sources before saving.
+      </p>
+      <DataTable
+        class="change-preview"
+        aria-label="Proposed changes"
+        :columns="[
+          { key: 'field', label: 'Field' },
+          ...(recordRef ? [{ key: 'current' as const, label: 'Current' }] : []),
+          { key: 'proposed', label: 'Proposed' },
+        ]"
+        :items="changes"
       />
     </section>
-    <div class="flex flex-wrap gap-2">
-      <UiButton
-        data-test="cancel-edit"
-        :disabled="saving || uncertain"
-        @click="emit('cancel')"
-      >
-        Cancel
-      </UiButton>
-      <UiButton
-        v-if="!preview"
-        data-test="preview-edit"
-        type="submit"
-        :loading="previewing"
-        :disabled="authorityCurrent === false || !canEdit || saving || stale"
-        variant="primary"
-      >
-        Preview changes
-      </UiButton>
-      <UiButton
-        v-else
-        data-test="save-edit"
-        :loading="saving"
-        :disabled="authorityCurrent === false || !canEdit || stale"
-        variant="primary"
-        @click="emit('save')"
-      >
-        {{ uncertain ? 'Recheck same save' : 'Save reviewed changes' }}
-      </UiButton>
-      <UiButton
-        v-if="stale"
-        @click="emit('refresh')"
-      >
-        Refresh current source
-      </UiButton>
-    </div>
   </form>
 </template>
+
+<style scoped>
+.change-preview :deep(table) {
+  table-layout: fixed;
+}
+.change-preview :deep(:is(td, dd)) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
+}
+.change-preview :deep(:is(td, th)) {
+  padding-inline: 10px;
+  vertical-align: top;
+}
+</style>

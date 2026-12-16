@@ -23,7 +23,7 @@ describe('cohesive Overview presentation', () => {
     })
     expect(
       wrapper.findAllComponents({ name: 'UiMetricCard' }).map((card) => card.props('value')),
-    ).toEqual(['USD 20.00', 'USD 30.00', 'USD 10.00'])
+    ).toEqual(['USD 30.00', 'USD 20.00', 'USD 10.00', '1'])
     expect(
       wrapper.findComponent({ name: 'FinanceOverviewCharts' }).props('currencies')[0].totals[0]
         .currentText,
@@ -41,6 +41,8 @@ describe('cohesive Overview presentation', () => {
       label: 'Source category',
       included_record_refs: ['book:expense'],
     })
+    wrapper.getComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', 'date')
+    await wrapper.vm.$nextTick()
     expect(wrapper.get('table[aria-label="Finance trend"]').text()).toContain('USD 30.00')
     wrapper.unmount()
   })

@@ -163,6 +163,15 @@ if (!fs.existsSync(uiFaviconPath)) {
 mustContain("src/main.js", "contextIsolation: true");
 mustContain("src/main.js", "nodeIntegration: false");
 mustContain("src/main.js", "sandbox: true");
+// These two local documents are visible before the console can read a preference.
+mustContain("src/main.js", "nativeTheme.shouldUseDarkColors");
+mustContain("src/main.js", "prefers-color-scheme: dark");
+mustContain("src/main.js", "prefers-reduced-motion: reduce");
+mustContain("src/main.js", '<html lang="en">');
+mustContain("src/main.js", 'data-loading-track role="progressbar"');
+mustContain("src/main.js", 'data-loading-phase aria-live="polite"');
+mustContain("src/main.js", "<summary>Technical details</summary>");
+mustContain("src/main.js", "${escapeHtml(details)}");
 mustContain("src/main.js", "stackos:mcp-host-status");
 mustContain("src/preload.js", "hostStatuses");
 mustContain("src/main.js", "readPackagedBuildInfo");

@@ -4,7 +4,7 @@ import { storeToRefs } from 'pinia'
 import { isNavigationFailure, NavigationFailureType, RouterView, useRoute, useRouter } from 'vue-router'
 import { appPages, projectsPage } from '@/lib/stackos/appNavigation'
 import { isStackOsNavItemActive } from '@/lib/stackos/nav'
-import { modalRoot } from '@/components/ui/overlayStack'
+import { modalRoot, useModalOpen } from '@/components/ui/overlayStack'
 import { UiButton, UiIcon, UiInput, UiLoadingState, UiSidePanel } from '@/components/ui'
 import ShellSearch from '@/components/ShellSearch.vue'
 import ShellService from '@/components/ShellService.vue'
@@ -24,6 +24,8 @@ const route = useRoute()
 useTaskNotifications()
 
 const { items: toastItems } = storeToRefs(toasts)
+const modalOpen = useModalOpen(toasts.setModalOpen)
+const visibleToasts = computed(() => toastItems.value.filter(item => !modalOpen.value || !item.deferInModal))
 const {
   projectItems,
   currentProject,
@@ -412,13 +414,13 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
       @close="onProjectDeleteClosed"
     />
     <ul
-      v-if="toastItems.length > 0 && tool !== 'attention'"
-      class="focus-ring pointer-events-auto fixed inset-x-4 top-3 z-toast mx-auto flex max-h-[calc(100dvh-1.5rem)] w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain rounded-lg sm:left-auto sm:right-4 sm:mx-0"
+      v-if="visibleToasts.length > 0 && tool !== 'attention'"
+      class="notice-stack focus-ring pointer-events-auto fixed inset-x-4 z-toast mx-auto flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain rounded-lg sm:left-auto sm:right-4 sm:mx-0"
       aria-label="Notifications"
       tabindex="0"
     >
       <li
-        v-for="t in toastItems"
+        v-for="t in visibleToasts"
         :key="t.id"
         class="toast-enter shrink-0"
       >

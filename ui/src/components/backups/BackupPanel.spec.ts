@@ -1,8 +1,11 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { configureBackups, createBackup, loadBackupStatus, type BackupStatus } from '@/lib/backups'
+import { ApiError } from '@/lib/client'
 import type { DesktopBackupResult } from '@/lib/desktop'
 import BackupPanel from './BackupPanel.vue'
+import LocalSetupView from '@/views/LocalSetupView.vue'
 
 vi.mock('@/lib/backups', () => ({
   configureBackups: vi.fn(),
@@ -63,7 +66,9 @@ function mountPanel(options: { attachTo?: Element | string } = {}) {
 }
 async function chooseManage(wrapper: VueWrapper, label: string) {
   await button(wrapper, 'Manage').trigger('click')
-  await button(wrapper, label).trigger('click')
+  const item = wrapper.findAll('[role="menuitem"]').find(entry => entry.text() === label)
+  if (!item) throw new Error('Missing Manage item: ' + label)
+  await item.trigger('click')
   await flushPromises()
 }
 async function closePanel(wrapper: VueWrapper) {
@@ -101,6 +106,162 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('local backup console', () => {
+  it('retires a previous result and output path when the next native restore is cancelled', async () => {
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    native.restoreBackup
+      .mockResolvedValueOnce({ ok: true, status: 'completed', message: 'Restored.', outputPath: '/old/restore' })
+      .mockResolvedValueOnce({ ok: false, status: 'cancelled', message: 'Cancelled.' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await button(wrapper, 'Restore backup').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('/old/restore')
+    await button(wrapper, 'Restore backup').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="backup-feedback"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('/old/restore')
+    expect(native.restoreBackup).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a manual create pending through a real setup route round trip before status reflects it', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/setup', component: LocalSetupView }, { path: '/', component: { template: '<h1>Home</h1>' } }],
+    })
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    let finish!: () => void
+    vi.mocked(createBackup).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await router.push('/setup')
+    const wrapper = mount({ template: '<RouterView />' }, { global: { plugins: [router] } })
+    await flushPromises()
+    await button(wrapper, 'Back up now').trigger('click')
+    await router.push('/')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Home')
+    await router.push('/setup')
+    await flushPromises()
+    const trigger = button(wrapper, 'Back up now')
+    const blocked = trigger.attributes('disabled')
+    await trigger.trigger('click')
+    finish()
+    await flushPromises()
+    expect(createBackup).toHaveBeenCalledTimes(1)
+    expect(blocked).toBeDefined()
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeUndefined()
+    expect(loadBackupStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('guards a running attempt and offers explicit recovery only after a matching fresh read', async () => {
+    const running = configured({ last_attempt: { started_at: new Date().toISOString(), status: 'running' } })
+    vi.mocked(loadBackupStatus)
+      .mockResolvedValueOnce(configured({ last_attempt: { started_at: '2026-12-14T10:00:00Z', status: 'running' } }))
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValue(configured())
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('In progress')
+    await button(wrapper, 'Back up now').trigger('click')
+    await flushPromises()
+    expect(createBackup).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('Retry interrupted backup')
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Retry interrupted backup')
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeDefined()
+    await button(wrapper, 'Retry interrupted backup').trigger('click')
+    await flushPromises()
+    expect(createBackup).toHaveBeenCalledTimes(1)
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeUndefined()
+  })
+
+  it('marks a failed refresh as stale, retries in place and clears private facts after denial', async () => {
+    const snapshot = configured({
+      last_success: { path: '/custom/backups/receipt.sbak', created_at: '2026-10-13T10:00:00Z' },
+    })
+    vi.mocked(loadBackupStatus)
+      .mockResolvedValueOnce(snapshot)
+      .mockRejectedValueOnce(new ApiError('Offline', 503, null))
+      .mockResolvedValueOnce(snapshot)
+      .mockRejectedValueOnce(new ApiError('Forbidden', 403, null))
+    const wrapper = mountPanel()
+    expect(wrapper.get('[role="status"]').text()).toMatch(/Checking backup/)
+    await flushPromises()
+    const primary = button(wrapper, 'Back up now').element
+    expect(wrapper.text()).toContain('receipt.sbak')
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Last checked')
+    expect(wrapper.text()).toContain('receipt.sbak')
+    expect(button(wrapper, 'Export backup').attributes('disabled')).toBeDefined()
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeDefined()
+    await button(wrapper, 'Retry').trigger('click')
+    await flushPromises()
+    expect(button(wrapper, 'Back up now').element).toBe(primary)
+    expect(button(wrapper, 'Export backup').attributes('disabled')).toBeUndefined()
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toMatch(/receipt.sbak|custom\/backups|Books/)
+    expect(wrapper.get('[role="alert"]').text()).toContain('access')
+    expect(createBackup).not.toHaveBeenCalled()
+    expect(native.exportLatestBackup).not.toHaveBeenCalled()
+  })
+
+  it('guards a dirty settings drawer through Escape, cancellation and discard', async () => {
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    const wrapper = mountPanel({ attachTo: document.body })
+    await flushPromises()
+    await chooseManage(wrapper, 'Backup settings')
+    await wrapper.get('input[type="number"]').setValue('12')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.findAll('[role="dialog"]')).toHaveLength(2)
+    await button(wrapper, 'Keep editing').trigger('click')
+    expect(numberValues(wrapper)).toEqual(['12', '11'])
+    await closePanel(wrapper)
+    await button(wrapper, 'Discard changes').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    await chooseManage(wrapper, 'Backup settings')
+    expect(numberValues(wrapper)).toEqual(['6', '11'])
+    expect(configureBackups).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending save in its drawer and rejects concurrent dismissal and submit', async () => {
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    let finish!: (value: BackupStatus) => void
+    vi.mocked(configureBackups).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountPanel()
+    await flushPromises()
+    await chooseManage(wrapper, 'Backup settings')
+    await wrapper.get('input[type="number"]').setValue('12')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.get('form').trigger('submit')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(configureBackups).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[role="dialog"] [role="status"]').text()).toContain('Saving backup settings')
+    finish(configured({ interval_hours: 12 }))
+    await flushPromises()
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Backup settings saved.')
+  })
+
+  it('retains partial native setup guidance even if the following status check fails', async () => {
+    vi.mocked(loadBackupStatus).mockResolvedValueOnce(fixture()).mockRejectedValueOnce(new Error('Offline'))
+    native.setupBackups.mockResolvedValueOnce({
+      ok: false, status: 'partial', message: 'Keep the recovery key. The first backup did not finish.',
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await button(wrapper, 'Enable backups').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Keep the recovery key')
+    expect(wrapper.text()).toContain('Offline')
+    expect(button(wrapper, 'Enable backups').attributes('disabled')).toBeDefined()
+  })
+
   it('opening an existing custom policy only reads status', async () => {
     vi.mocked(loadBackupStatus).mockResolvedValue(configured())
     const wrapper = mountPanel()
@@ -149,7 +310,7 @@ describe('local backup console', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(configureBackups).toHaveBeenCalledWith({ enabled: false })
-    expect(wrapper.text()).toContain('Automatic backups paused')
+    expect(wrapper.get('[aria-label="Backup status"] .ui-badge').text()).toBe('Paused')
     expect(wrapper.text()).toContain('Backup settings saved.')
     expect(numberValues(wrapper)).toEqual(['6', '11'])
     await wrapper.get('input[type="checkbox"]').setValue(true)
@@ -267,7 +428,8 @@ describe('local backup console', () => {
     expect(button(wrapper, 'Back up now').element).toBe(backupButton)
     expect(button(wrapper, 'Restore backup').element).toBe(restoreButton)
     expect(button(wrapper, 'Back up now').attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('Every 6 hours · Keep 11 backups')
+    expect(wrapper.get('.cadence p').text()).toBe('Every 6 hours')
+    expect(wrapper.get('.cadence span').text()).toBe('Keep 11 scheduled backups')
     expect(wrapper.text()).toContain('/custom/backups')
     finish(configured())
     await flushPromises()
@@ -289,7 +451,8 @@ describe('local backup console', () => {
     expect(createBackup).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('Enable backups')
     expect(button(wrapper, 'Back up now').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Every 6 hours · Keep 11 backups')
+    expect(wrapper.get('.cadence p').text()).toBe('Every 6 hours')
+    expect(wrapper.get('.cadence span').text()).toBe('Keep 11 scheduled backups')
   })
 
   it('keeps a cancelled first-time setup quiet without reloading or changing policy', async () => {
@@ -342,7 +505,8 @@ describe('local backup console', () => {
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('already configured')
     expect(wrapper.text()).not.toContain('Enable backups')
-    expect(wrapper.text()).toContain('Every 6 hours · Keep 11 backups')
+    expect(wrapper.get('.cadence p').text()).toBe('Every 6 hours')
+    expect(wrapper.get('.cadence span').text()).toBe('Keep 11 scheduled backups')
     expect(configureBackups).not.toHaveBeenCalled()
   })
 
@@ -413,7 +577,7 @@ describe('local backup console', () => {
     expect(loadBackupStatus).toHaveBeenCalledTimes(1)
   })
 
-  it('preserves unsaved settings and page state when a native recovery action is cancelled', async () => {
+  it('keeps native recovery out of a dirty drawer and preserves the policy on cancellation', async () => {
     vi.mocked(loadBackupStatus).mockResolvedValue(configured())
     native.restoreBackup.mockResolvedValue({
       ok: false,
@@ -427,8 +591,15 @@ describe('local backup console', () => {
     await closePanel(wrapper)
     await button(wrapper, 'Restore backup').trigger('click')
     await flushPromises()
-    await chooseManage(wrapper, 'Backup settings')
+    expect(native.restoreBackup).not.toHaveBeenCalled()
     expect(numberValues(wrapper)).toEqual(['12', '11'])
+    await button(wrapper, 'Discard changes').trigger('click')
+    await flushPromises()
+    await button(wrapper, 'Restore backup').trigger('click')
+    await flushPromises()
+    expect(native.restoreBackup).toHaveBeenCalledTimes(1)
+    await chooseManage(wrapper, 'Backup settings')
+    expect(numberValues(wrapper)).toEqual(['6', '11'])
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     expect(loadBackupStatus).toHaveBeenCalledTimes(1)
     expect(configureBackups).not.toHaveBeenCalled()
@@ -588,56 +759,56 @@ describe('local backup console', () => {
       const wrapper = mountPanel()
       await flushPromises()
       const primary = button(wrapper, 'Enable backups').element
-      const retained = [
-        'Restore backup',
-        'Refresh backups',
-        'Export backup',
-        'Export key',
-        'Manage',
-      ].map((label) => ({ label, element: button(wrapper, label).element }))
+      const retained = ['Restore backup', 'Refresh backups'].map(
+        label => ({ label, element: button(wrapper, label).element }),
+      )
       const assertLayout = () => {
-        expect(
-          wrapper
-            .get('.ui-page-header')
-            .element.contains(button(wrapper, 'Restore backup').element),
-        ).toBe(true)
-        const band = wrapper.get('section[aria-label="Backup status"]')
-        expect(band.element.contains(primary)).toBe(true)
-        expect(band.element.contains(button(wrapper, 'Refresh backups').element)).toBe(true)
-        const files = wrapper.get('section[aria-label="Recovery files"]')
-        expect(files.element.contains(button(wrapper, 'Export backup').element)).toBe(true)
-        expect(files.element.contains(button(wrapper, 'Export key').element)).toBe(true)
+        const header = wrapper.get('.ui-page-header').element
+        expect(header.contains(primary)).toBe(true)
+        for (const item of retained) {
+          expect(header.contains(item.element)).toBe(true)
+          expect(button(wrapper, item.label).element).toBe(item.element)
+        }
         expect(wrapper.find('.ui-card').exists()).toBe(false)
         expect(wrapper.find('details').exists()).toBe(false)
       }
       assertLayout()
+      expect(wrapper.get('[aria-label="Backup status"]').text()).toContain('Save your recovery key separately')
+      expect(wrapper.find('[aria-label="Recovery files"]').exists()).toBe(false)
       await button(wrapper, 'Enable backups').trigger('click')
       assertLayout()
+      expect(wrapper.find('[aria-label="Recovery files"]').exists()).toBe(false)
       finish({ ok: resultStatus === 'completed', status: resultStatus, message: 'Setup result.' })
       await flushPromises()
       expect(button(wrapper, 'Back up now').element).toBe(primary)
-      for (const item of retained) expect(button(wrapper, item.label).element).toBe(item.element)
       assertLayout()
+      const files = wrapper.get('section[aria-label="Recovery files"]')
+      expect(files.element.contains(button(wrapper, 'Export backup').element)).toBe(true)
+      expect(files.element.contains(button(wrapper, 'Export key').element)).toBe(true)
+      expect(wrapper.get('[aria-label="Backup status"]').element.contains(button(wrapper, 'Manage').element)).toBe(true)
+      const feedback = wrapper.get('[data-test="backup-feedback"]').element
+      expect(feedback.compareDocumentPosition(primary) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
     },
   )
 
-  it('keeps feedback after the fixed page controls and shows the current cadence', async () => {
+  it('shows the current cadence and keeps the header ahead of action feedback', async () => {
     vi.mocked(loadBackupStatus).mockResolvedValue(configured())
     const wrapper = mountPanel()
     await flushPromises()
     expect(wrapper.get('h1').text()).toBe('Backups')
-    expect(wrapper.get('h2').text()).toBe('Automatic backups on')
-    expect(wrapper.get('section[aria-label="Backup status"]').text()).toContain(
-      'Every 6 hours · Keep 11 backups',
-    )
+    const status = wrapper.get('section[aria-label="Backup status"]')
+    expect(status.get('h2').text()).toBe('Automatic backups')
+    expect(status.get('.ui-badge').text()).toBe('On')
+    expect(status.get('.cadence p').text()).toBe('Every 6 hours')
+    expect(status.get('.cadence span').text()).toBe('Keep 11 scheduled backups')
+    const buttons = wrapper.get('.ui-page-header').findAll('button')
+    await button(wrapper, 'Back up now').trigger('click')
+    await flushPromises()
     const feedback = wrapper.get('[data-test="backup-feedback"]').element
-    for (const control of wrapper.findAll('button')) {
-      expect(
-        feedback.compareDocumentPosition(control.element) & Node.DOCUMENT_POSITION_PRECEDING,
-      ).toBeTruthy()
+    for (const control of buttons) {
+      expect(feedback.compareDocumentPosition(control.element) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
     }
   })
-
   it.each([
     ['ArrowDown', 'Backup settings'],
     ['End', 'Included data and history'],
@@ -695,13 +866,19 @@ describe('local backup console', () => {
       await wrapper.get('input[type="number"]').setValue('12')
       const saveButton = button(wrapper, 'Save backup settings').element as HTMLButtonElement
       saveButton.focus()
+      expect(document.activeElement).toBe(saveButton)
+      const original = wrapper.get('[role="dialog"]').element
       wrapper
         .get('form')
         .element.dispatchEvent(
           new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: saveButton }),
         )
       await flushPromises()
-      expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element)
+      expect(configureBackups).toHaveBeenCalledTimes(1)
+      expect(saveButton.isConnected).toBe(true)
+      expect(original).toBe(wrapper.get('[role="dialog"]').element)
+      expect(wrapper.findAll('[role="dialog"]')).toHaveLength(1)
+      expect(document.activeElement).toBe(original)
       if (focus === 'body') loseFocusToBody()
       if (outcome === 'completed') finish(configured({ interval_hours: 12 }))
       else fail(new Error('Could not save this schedule.'))

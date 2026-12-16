@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { SchemaFinanceRecordOut } from '@/api'
 import { UiButton } from '@/components/ui'
 import { formatMoney, object, objects, refs, text } from '@/lib/finance'
-const props = defineProps<{ detail: SchemaFinanceRecordOut }>()
+const props = defineProps<{ detail: SchemaFinanceRecordOut; visible: boolean }>()
 const emit = defineEmits<{ (e: 'inspect', recordRef: string, event: Event): void }>()
 const currentAmount = computed(
   () => props.detail.amount ?? { ...object(props.detail.record.amount), exponent: null },
@@ -11,7 +11,16 @@ const currentAmount = computed(
 </script>
 
 <template>
-  <details class="mt-5 text-sm">
+  <p
+    v-if="!detail.correction_history?.length"
+    class="text-fg-muted mb-4"
+  >
+    No corrections recorded.
+  </p>
+  <details
+    :open="visible"
+    class="space-y-3 text-sm [overflow-wrap:anywhere]"
+  >
     <summary class="focus-ring cursor-pointer">
       History and source details
     </summary>
