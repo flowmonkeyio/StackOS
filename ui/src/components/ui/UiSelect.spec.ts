@@ -394,6 +394,56 @@ describe('UiSelect', () => {
     }
   })
 
+  it('includes string and numeric values in searches by default', async () => {
+    const wrapper = mount(UiSelect, {
+      props: {
+        searchable: true,
+        options: [{ label: 'First', value: 'key-250' }, { label: 'Second', value: 1250 }],
+      },
+      attachTo: document.body,
+    })
+    try {
+      await wrapper.get('button').trigger('click')
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      await menu.get<HTMLInputElement>('input').setValue('250')
+      expect(menu.findAll('[role="option"]').map(row => row.text())).toEqual(['First', 'Second'])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('can exclude internal values while retaining labels, groups, details and selection identity', async () => {
+    const wrapper = mount(UiSelect, {
+      props: {
+        searchable: true,
+        searchValue: false,
+        options: [
+          { label: 'Studio 1', value: 'key-250' },
+          { label: 'Studio 2', value: 1250 },
+          { label: 'Studio 250', value: 'key-3', group: 'Team', rightLabel: 'Ready', rightMeta: 'Bot', searchText: 'Shared' },
+        ],
+      },
+      attachTo: document.body,
+    })
+    try {
+      await wrapper.get('button').trigger('click')
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      const input = menu.get<HTMLInputElement>('input')
+      await input.setValue('key-250')
+      expect(menu.findAll('[role="option"]')).toHaveLength(0)
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('change')).toBeUndefined()
+      for (const query of ['team', 'ready', 'bot', 'shared', '250']) {
+        await input.setValue(query)
+        expect(menu.findAll('[role="option"]').map(row => row.attributes('title'))).toEqual(['Studio 250'])
+      }
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('change')).toEqual([['key-3']])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('filters searchable option lists by label, value, and group', async () => {
     const wrapper = mount(UiSelect, {
       props: {

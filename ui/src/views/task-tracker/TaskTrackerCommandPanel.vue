@@ -204,7 +204,7 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
 <style>
 .ui-select__menu:has(.tracker-command-panel__option) {
   container-type: inline-size;
-  [role="listbox"] { grid-auto-rows: max-content; padding-block: 4px; }
+  [role="listbox"] { margin-block: 4px; }
   [role="option"] { min-height: 48px; gap: 12px; padding: 10px; }
   .ui-select__right-chip { font-size: 12px; padding: 5px 9px; border-radius: 99px; }
   .ui-select__right-meta { font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; }

@@ -53,6 +53,8 @@ export interface UiSelectProps {
   id?: string
   ariaDescribedby?: string
   searchable?: boolean
+  /** Set false when values are internal identifiers that users should not search. */
+  searchValue?: boolean
   /** Preferred width for long, multi-column results. Always clamped to the viewport. */
   menuMinWidth?: number
   /** Size a variable-height result list to whole options when it opens. */
@@ -80,6 +82,7 @@ const props = withDefaults(defineProps<UiSelectProps>(), {
   id: undefined,
   ariaDescribedby: undefined,
   searchable: false,
+  searchValue: true,
   searchPlaceholder: 'Search',
   menuMinWidth: undefined,
   emptyLabel: 'No options found',
@@ -194,7 +197,8 @@ function isSelected(option: NormalizedOption): boolean {
 }
 
 function optionSearchText(option: NormalizedOption): string {
-  return [option.label, option.value, option.group, option.rightLabel, option.rightMeta, option.searchText]
+  const value = props.searchValue ? option.value : undefined
+  return [option.label, value, option.group, option.rightLabel, option.rightMeta, option.searchText]
     .filter((part) => part !== undefined && part !== null)
     .join(' ')
     .toLowerCase()
