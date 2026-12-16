@@ -7,9 +7,9 @@ import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { useProjectsStore } from '@/stores/projects'
 import ConnectionCapabilityReadiness from '../connections/ConnectionCapabilityReadiness.vue'
 import { accountLabel, methodLabel, telegramAuthorizationSaved } from '../connections/formatters'
-import { credentialVerificationMessage } from '../connections/credentialPresentation'
-import type { AccountRow, CommunicationAccountUse } from './useAccountCredentials'
 import type { MessageMap } from '../connections/types'
+import type { AccountRow, CommunicationAccountUse } from './useAccountCredentials'
+import { accountCheck, type AccountTest } from './viewModel'
 
 const props = defineProps<{
   account: AccountRow
@@ -20,23 +20,24 @@ const props = defineProps<{
   busy: boolean
   testing: boolean
   message?: MessageMap[string]
+  retainedTest?: AccountTest
 }>()
 defineEmits<{ remove: [] }>()
 const projects = useProjectsStore()
-const test = computed(() => props.account.last_test)
-const checked = computed(() => props.account.last_tested_at ?? test.value?.checked_at)
-const result = computed(() => test.value ? credentialVerificationMessage(test.value) : '')
+const test = computed(() => accountCheck(props.account, props.message, props.retainedTest))
 const testStatus = computed(() => {
   if (props.testing) return 'Testing connection'
-  if (!test.value) return 'Connection unverified'
+  if (test.value.ok === undefined) return 'Connection unverified'
+  if (test.value.ok === null) return 'Connection test could not complete'
   return test.value.ok ? 'Connection test passed' : 'Connection test failed'
 })
 const testDetail = computed(() => {
   if (props.testing) {
-    if (!test.value) return 'No previous test recorded'
-    return test.value.ok ? 'Previous test passed' : 'Previous test failed'
+    if (!test.value.confirmed) return 'No previous test recorded'
+    return test.value.confirmed.ok ? 'Previous test passed' : 'Previous test failed'
   }
-  return checked.value ? 'Last tested ' + formatAbsoluteDateTime(checked.value) : 'No test recorded'
+  if (!test.value.checked) return 'No test recorded'
+  return (test.value.ok === null ? 'Last attempt ' : 'Last tested ') + formatAbsoluteDateTime(test.value.checked)
 })
 const identity = computed(() => accountLabel(props.account))
 const notice = ref('')
@@ -62,10 +63,10 @@ async function copyReference() {
       >
         <span
           class="grid size-[42px] shrink-0 place-items-center rounded-full"
-          :class="!testing && test ? (test.ok ? 'bg-success-subtle text-success-fg' : 'bg-danger-subtle text-danger-fg') : 'bg-bg-surface text-fg-muted'"
+          :class="!testing && test.ok !== undefined ? (test.ok ? 'bg-success-subtle text-success-fg' : 'bg-danger-subtle text-danger-fg') : 'bg-bg-surface text-fg-muted'"
         >
           <UiIcon
-            :name="testing ? 'clock' : test ? (test.ok ? 'check-circle' : 'alert-octagon') : 'minus'"
+            :name="testing ? 'clock' : test.ok !== undefined ? (test.ok ? 'check-circle' : 'alert-octagon') : 'minus'"
             class="size-[23px]"
             aria-hidden="true"
           />
@@ -80,22 +81,31 @@ async function copyReference() {
       <p v-if="testing">
         Checking the saved settings for this account.
       </p>
-      <p v-else-if="result">
-        {{ result }}
+      <p v-else-if="test.detail">
+        {{ test.detail }}
       </p>
-      <p v-else-if="!test">
+      <p v-else-if="test.ok === undefined">
         {{ projectId ? 'Check this account in Accounts.' : 'Select Test to check the saved settings.' }}
       </p>
+      <p v-if="!testing && test.identity">
+        {{ test.identity }}
+      </p>
+      <details v-if="!testing && test.ok === null && test.confirmed">
+        <summary class="focus-ring mt-2 min-h-6 cursor-pointer text-[13px]">
+          Previous test {{ test.confirmed.ok ? 'passed' : 'failed' }} · {{ formatAbsoluteDateTime(test.confirmed.checked) }}
+        </summary>
+        <p>{{ test.confirmed.detail }}</p>
+      </details>
       <p v-if="telegramAuthorizationSaved(account)">
         Authorization is saved. A test leaves the session disconnected.
       </p>
     </section>
     <UiCallout
-      v-if="message && message.text !== result"
-      :tone="message.tone"
+      v-if="test.notice"
+      :tone="test.notice.tone"
       density="compact"
     >
-      {{ message.text }}
+      {{ test.notice.text }}
     </UiCallout>
     <UiCallout
       v-if="dirty"

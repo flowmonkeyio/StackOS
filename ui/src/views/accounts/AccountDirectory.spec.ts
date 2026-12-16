@@ -93,6 +93,8 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     const before = calls.slice()
     const trigger = page().get<HTMLButtonElement>('section[aria-label="Telegram"] button[role=combobox]')
     expect(trigger.attributes('title')).toBeUndefined()
+    expect(trigger.get('.service-title').text()).toBe('Telegram')
+    expect(trigger.get('.service-meta').text()).toContain('2 accounts')
     expect(page().get('.identity').text().match(/@Avery_Northshore/g)).toHaveLength(1)
     trigger.element.focus()
     await trigger.trigger('keydown', { key: 'Enter' })
@@ -115,6 +117,7 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     expect(options()).toHaveLength(0)
     expect(page().get('.account-name').text()).toBe(accounts[1]!.display_name)
     expect(page().get('.identity').text()).toContain('@northshore_bot')
+    expect(page().get('.method').findAll('span').map(part => part.text())).toEqual(['Bot', '@northshore_bot'])
     expect(page().get('.status').text()).toContain('Connected')
     expect(page().get('.check-result').text()).toContain('Untested')
     expect(page().get('button[aria-label^="Manage "]').attributes('aria-label')).toBe('Manage ' + accounts[1]!.display_name)
@@ -123,6 +126,109 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     expect(options()).toHaveLength(0)
     expect(document.activeElement).toBe(trigger.element)
     expect(calls).toEqual(before)
+  })
+
+  it('keeps the displayed account when another account first needs attention on refresh', async () => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Beta')
+    let warning = false
+    await open(project, url => {
+      if (url === globalUrl || url === projectUrl)
+        return json({ providers, accounts: [alpha, warning ? { ...beta, last_test: issue.last_test } : beta] })
+    })
+    expect(card().get('.account-name').text()).toBe('Alpha')
+    warning = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(card().get('.account-name').text()).toBe('Alpha')
+    expect(switcher().attributes('aria-label')).toContain('1 other account needs attention')
+    await switcher().trigger('click')
+    expect(page().get('[role=option][aria-selected=true] .choice-name').text()).toBe('Alpha')
+    expect(options().find(option => option.text().includes('Beta'))!.text()).toContain('Needs attention')
+  })
+
+  it.each(['search', 'status', 'combined'])('keeps a %s match through refresh when a sibling gains a warning', async filter => {
+    const alpha = { ...account(1, 'Alpha'), last_test: priorPass }
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let warning = false
+    const { calls } = await open(project, url => {
+      if (url === globalUrl || url === projectUrl) return json({
+        providers, accounts: [alpha, beta, warning ? { ...gamma, setup_required: true } : gamma, linear],
+      })
+    })
+    const active = () => card().get('.account-name').text()
+    expect(active()).toBe('Alpha')
+    if (filter === 'combined') {
+      await button('Service category').trigger('click')
+      await options().find(option => option.text() === 'Research')!.trigger('click')
+      expect(page().find('section[aria-label=Linear]').exists()).toBe(false)
+    }
+    if (filter !== 'status') await search().setValue('Desk')
+    if (filter !== 'search') await statusButton('Untested').trigger('click')
+    expect(active()).toBe('Desk Beta')
+    warning = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('Desk Beta')
+    expect(switcher().attributes('aria-label')).toContain('1 other account needs attention')
+    expect(card().get('.actions button[aria-label^="Manage "]').attributes('aria-label')).toBe('Manage Desk Beta')
+    if (filter !== 'status') await search().setValue('')
+    if (filter !== 'search') await statusButton('All accounts').trigger('click')
+    expect(active()).toBe('Alpha')
+    expect(calls.some(url => url.endsWith('/test'))).toBe(false)
+  })
+
+  it.each([false, true])('does not jump to a newly matching preference on refresh (explicit %s)', async explicit => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let accounts = [alpha, beta, gamma]
+    await open(project, url => url === globalUrl || url === projectUrl ? json({ providers, accounts }) : undefined)
+    const active = () => card().get('.account-name').text()
+    const choose = async (name: string) => {
+      await switcher().trigger('click')
+      await options().find(option => option.get('.choice-name').text() === name)!.trigger('click')
+      await flushPromises()
+    }
+    if (explicit) await choose('Alpha')
+    await search().setValue('Desk')
+    expect(active()).toBe('Desk Beta')
+    accounts = [{ ...alpha, display_name: 'Desk Alpha' }, beta, gamma]
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(active()).toBe('Desk Beta')
+    if (explicit) await choose('Desk Alpha')
+    else await search().setValue('')
+    expect(active()).toBe('Desk Alpha')
+    await search().setValue('Gamma')
+    expect(active()).toBe('Desk Gamma')
+    await search().setValue('')
+    expect(active()).toBe('Desk Alpha')
+  })
+
+  it.each(['no matches', 'empty inventory', 'access loss'])('retires a filtered match after %s', async loss => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Desk Beta')
+    const gamma = account(3, 'Desk Gamma')
+    let state = 'initial'
+    await open(project, url => {
+      if (url !== globalUrl && url !== projectUrl) return
+      if (state === 'access loss') return json({ detail: 'Unavailable' }, 403)
+      const accounts = state === 'no matches' ? [alpha] : state === 'empty inventory' ? [] :
+        [alpha, beta, { ...gamma, setup_required: state === 'restored' }]
+      return json({ providers, accounts })
+    })
+    await search().setValue('Desk')
+    expect(card().get('.account-name').text()).toBe('Desk Beta')
+    state = loss
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(page().find('.account-name').exists()).toBe(false)
+    state = 'restored'
+    await button(loss === 'access loss' ? 'Retry' : 'Refresh').trigger('click')
+    await flushPromises()
+    expect(card().get('.account-name').text()).toBe('Desk Gamma')
   })
 
   it('offers search at six matches and direct choices at five in the same service', async () => {
@@ -394,6 +500,201 @@ it.each(['webhook', 'binding'])('matches global %s repair warnings in the picker
   expect(statusButton('Needs attention').text()).toMatch(/0$/)
 })
 
+it.each(['passed', 'failed', 'network error', 'failed refresh', 'older refresh'])('keeps one inspectable verdict through a pending test and %s', async outcome => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  // The client clock may lag the provider's last recorded test.
+  const previous = {
+    ...issue.last_test, ok: true, summary: 'Previous check.', next_action: '',
+    checked_at: outcome === 'network error' ? '2099-01-01T00:00:00Z' : issue.last_test.checked_at,
+  }
+  const ok = outcome === 'passed' || outcome === 'failed refresh'
+  const result = {
+    credential_ref: issue.credential_ref, provider_key: issue.provider_key, ok,
+    summary: ok ? 'Account verified.' : 'Wrong region.', next_action: ok ? '' : 'Select a different region.',
+    checked_at: '2026-12-15T12:00:00Z',
+  }
+  let tested = false
+  let newer = false
+  const { calls } = await open(false, url => {
+    if (url.endsWith('/test')) {
+      tested = true
+      return pending
+    }
+    if (url === globalUrl) {
+      if (tested && outcome === 'failed refresh') return json({ detail: 'Readback unavailable.' }, 503)
+      const last_test = newer ? { ...previous, checked_at: '2099-01-02T00:00:00Z', summary: 'Checked again.' }
+        : tested && outcome !== 'older refresh' ? result : previous
+      return json({ providers, accounts: [{ ...issue, last_test, last_tested_at: last_test.checked_at }, account(3, 'Workshop'), linear] })
+    }
+  })
+  const test = button('Test Testing')
+  const manage = button('Manage Testing')
+  const verdict = card().get<HTMLButtonElement>('.check-result button')
+  const status = () => card().get('.check-result [role=status]').text()
+  const stable = () => {
+    expect(card().find('.row-hint, .ui-callout').exists()).toBe(false)
+    expect(card().get('.check-result button').element).toBe(verdict.element)
+    expect(button('Test Testing').element).toBe(test.element)
+    expect(button('Manage Testing').element).toBe(manage.element)
+    expect(card().get('.status').text()).toContain('Connected')
+  }
+  expect(verdict.text()).toContain('Passed')
+  await test.trigger('click')
+  expect(verdict.text()).toContain('Checking')
+  expect(card().text()).not.toContain('Passed')
+  expect(status()).toContain('Checking')
+  stable()
+  const interrupted = outcome === 'network error'
+  finish(interrupted ? json({ detail: 'Test unavailable.' }, 503) : json({ data: result }))
+  await flushPromises()
+  const expected = interrupted ? 'Error' : ok ? 'Passed' : 'Failed'
+  expect(verdict.text()).toContain(expected)
+  expect(status()).toContain(expected)
+  expect(card().text()).not.toContain('Previous check.')
+  stable()
+  if (outcome === 'failed refresh') {
+    expect(page().get('.ui-page-header').text()).toContain('Showing data from')
+    await button('Stale data').trigger('click')
+    expect(page().get('.ui-popover__panel').text()).toContain('Readback unavailable.')
+    await button('Stale data').trigger('click')
+  }
+  verdict.element.focus()
+  await verdict.trigger('click')
+  await flushPromises()
+  const diagnostic = page().get('.ui-sidepanel .result').text()
+  expect(diagnostic).toContain(interrupted ? 'Test unavailable.' : result.summary)
+  if (!interrupted && !ok) expect(diagnostic).toContain(result.next_action)
+  if (!ok) expect(diagnostic).not.toContain('Connection test passed')
+  await button('Close').trigger('click')
+  await flushPromises()
+  expect(document.activeElement).toBe(verdict.element)
+  await switcher().trigger('click')
+  const selected = page().get('[role=option][aria-selected=true]')
+  expect(selected.text()).toContain('Test ' + expected.toLowerCase())
+  if (!interrupted && !ok) expect(statusButton('Needs attention').text()).toMatch(/1$/)
+  if (interrupted || outcome === 'older refresh') {
+    await switcher().trigger('keydown', { key: 'Escape' })
+    newer = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(verdict.text()).toContain('Passed')
+    expect(status()).toContain('Checked again.')
+    expect(statusButton('Needs attention').text()).toMatch(/0$/)
+  }
+  expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_2/test'])
+})
+
+const priorPass = { ...issue.last_test, ok: true, summary: 'Previously checked.', next_action: '' }
+const rejection = {
+  ...issue.last_test, checked_at: '2026-12-15T12:00:00Z',
+  credential_ref: issue.credential_ref, provider_key: issue.provider_key,
+}
+
+it.each([
+  ['Failed', 'back'], ['Failed', 'error'], ['Error', 'back'], ['Error', 'error'],
+])('keeps the %s result through settings %s without saving', async (verdict, action) => {
+  const row = { ...issue, last_test: priorPass }
+  const target = globalUrl + '/' + row.credential_ref
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: [row] })
+    if (url === target + '/test') return verdict === 'Failed' ? json({ data: rejection }) : json({ detail: 'Offline.' }, 503)
+    if (url === target) return action === 'back'
+      ? json({ account: row, secret_present: { api_key: true }, values: {} })
+      : json({ detail: 'Settings unavailable.' }, 503)
+  })
+  await button('Test Testing').trigger('click')
+  await flushPromises()
+  await button('Manage Testing').trigger('click')
+  await flushPromises()
+  await page().get('[data-edit-account]').trigger('click')
+  await flushPromises()
+  if (action === 'back') {
+    expect(page().get<HTMLInputElement>('#account-display-name').element.value).toBe('Testing')
+    await page().get('[data-back]').trigger('click')
+    await flushPromises()
+  } else expect(page().get('.ui-sidepanel').text()).toContain('Settings unavailable.')
+  expect(card().get('.check-result button').text()).toBe(verdict)
+  expect(page().get('.ui-sidepanel .result').text()).toContain(verdict === 'Failed' ? rejection.summary : 'Offline.')
+  expect(calls.filter(url => url.startsWith(target))).toEqual([target + '/test', target])
+})
+
+it.each(['mismatch', 'unavailable'])('keeps a Telegram authorization notice in Manage after a test (%s)', async failure => {
+  const method = {
+    key: 'tdlib-user-session', label: 'User account', auth_type: 'tdlib-user-session',
+    config: { native_authorization: true, account_kind: 'user' }, fields: [],
+  }
+  const telegram = authProvider('telegram', 'Telegram', 'tdlib', [method])
+  const row = { ...issue, provider_key: telegram.key, auth_method_key: method.key, auth_type: method.auth_type }
+  const target = globalUrl + '/' + row.credential_ref
+  const diagnostic = failure === 'mismatch' ? 'Refresh this Account to check authorization.' : 'Authorization unavailable.'
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers: [telegram], accounts: [row] })
+    if (url === target) return json({ account: row, secret_present: {}, values: {} })
+    if (url === target + '/authorization') return failure === 'mismatch'
+      ? json({ credential_ref: 'another', provider_key: 'telegram' }) : json({ detail: diagnostic }, 503)
+    if (url === target + '/test') return json({ detail: 'Test interrupted.' }, 503)
+  })
+  const manage = button('Manage Testing')
+  await manage.trigger('click')
+  await flushPromises()
+  await page().get('[data-edit-account]').trigger('click')
+  await flushPromises()
+  await button('Back').trigger('click')
+  await flushPromises()
+  await button('Close').trigger('click')
+  await flushPromises()
+  const notice = () => {
+    expect(page().find('.account-row .ui-callout').exists()).toBe(false)
+    expect(manage.attributes('aria-label')).toBe('Manage Testing')
+    expect(manage.find('.text-danger-fg').exists()).toBe(true)
+    expect(document.getElementById(manage.attributes('aria-describedby')!)?.textContent).toContain(diagnostic)
+  }
+  notice()
+  await button('Test Testing').trigger('click')
+  await flushPromises()
+  notice()
+  await manage.trigger('click')
+  await flushPromises()
+  expect(page().get('.ui-sidepanel .result').text()).toContain('Test interrupted.')
+  expect(page().get('.ui-sidepanel .ui-callout').text()).toContain(diagnostic)
+  expect(calls.filter(url => url.startsWith(target))).toEqual([target, target + '/authorization', target + '/test'])
+})
+
+it.each([true, false])('keeps the last confirmed rejection through an interrupted retry and catch-up read (missing test %s)', async missing => {
+  let saved = missing ? null : priorPass
+  let posts = 0
+  await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: [{ ...issue, last_test: saved }, account(3, 'Workshop')] })
+    if (url.endsWith('/test')) return ++posts === 1 ? json({ data: rejection }) : json({ detail: 'Offline.' }, 503)
+  })
+  const click = async (label: string) => {
+    await button(label).trigger('click')
+    await flushPromises()
+  }
+  await click('Test Testing')
+  expect(card().get('.check-result button').text()).toBe('Failed')
+  await click('Test Testing')
+  for (const state of ['stale', 'caught up']) {
+    if (state === 'caught up') {
+      saved = rejection
+      await click('Refresh')
+    }
+    expect(card().get('.check-result button').text()).toBe('Error')
+    expect(statusButton('Needs attention').text()).toMatch(/1$/)
+    expect(statusButton('Untested').text()).toMatch(/1$/)
+  }
+  await click('Manage Testing')
+  expect(page().get('.ui-sidepanel .result').text()).toContain('Offline.')
+  expect(page().get('.ui-sidepanel .result').text()).toContain(rejection.next_action)
+  await click('Close')
+  saved = { ...priorPass, checked_at: '2026-12-16T12:00:00Z' }
+  await click('Refresh')
+  expect(card().get('.check-result button').text()).toBe('Passed')
+  expect(statusButton('Needs attention').text()).toMatch(/0$/)
+  expect(posts).toBe(2)
+})
+
 it.each(['same service', 'removed service', 'moved'])('retires the old Test control on readback with %s', async outcome => {
   const remaining = outcome === 'removed service' ? linear : account(3, 'Other')
   let removed = false
@@ -508,6 +809,11 @@ it('reveals the newly saved Account and releases it on the next explicit choice'
   await button('Close').trigger('click')
   await flushPromises()
   expect(card().get('.account-name').text()).toBe('New team')
+  expect(button('Manage New team').attributes('aria-describedby')).toBeTruthy()
+  await button('Test New team').trigger('click')
+  await flushPromises()
+  expect(card().get('.check-result button').text()).toBe('Passed')
+  expect(button('Manage New team').attributes('aria-describedby')).toBeUndefined()
   await switcher().trigger('click')
   await options().find(option => option.text().includes('Testing'))!.trigger('click')
   expect(card().get('.account-name').text()).toBe('Testing')

@@ -30,6 +30,7 @@ import type {
   MessageTone,
   OAuthReturnStatus,
 } from '@/views/connections/types'
+import { latestAccountTest, type AccountTest } from './viewModel'
 
 export type AccountRow = Omit<SchemaAccountOut, 'project_ids'> & {
   id: string
@@ -54,6 +55,7 @@ export interface CommunicationAccountUse {
 }
 
 type NativeAuthorizationMode = 'phone' | 'qr'
+type NoticeSource = 'verification' | 'authorization'
 
 export function useAccountCredentials(attachProjectId: ComputedRef<number | null>, inspectionRef?: string) {
   const catalogStore = useStackOsCatalogStore()
@@ -104,7 +106,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   const authorizationPending = ref(false)
   const busyAction = ref<string | null>(null)
   const providerMessages = ref<MessageMap>({})
-  const accountMessages = ref<MessageMap>({})
+  const accountMessages = ref<Record<string, MessageMap[string] & { source?: NoticeSource }>>({})
+  const accountTests = ref<Record<string, AccountTest>>({})
   const oauthReturnMessage = ref<{ tone: MessageTone; text: string } | null>(null)
   const fieldErrors = ref<Record<string, string>>({})
   const pendingRevoke = ref<AccountRow | null>(null)
@@ -200,7 +203,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         }
       })(),
     ])
-    if (!retired && generation === loadGeneration && !loaded.value) {
+    if (retired || generation !== loadGeneration) return
+    if (Object.keys(accountTests.value).length) {
+      const retained: Record<string, AccountTest> = {}
+      for (const row of accounts.value) {
+        const test = accountTests.value[row.id]
+        if (test && !row.revoked_at && row.status !== 'revoked') retained[row.id] = latestAccountTest(row, test)
+      }
+      accountTests.value = retained
+    }
+    if (!loaded.value) {
       initialAttention.value = null
       // Keep only the Home request target for a local retry. Clear the entire
       // editor first, including authorization, provider forms and dirty drafts.
@@ -496,6 +508,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
           display_name: draft.displayName,
           fields: draft.fields,
         })
+        delete accountTests.value[credentialRef]
         if (!current()) return null
         lastSavedRef.value = credentialRef
         draftDirty.value = false
@@ -530,10 +543,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
               tested.data.ok ? 'success' : 'danger',
               credentialVerificationMessage(tested.data) ||
                 (tested.data.ok ? 'Account verified.' : 'Replace the API key and test again.'),
+              'verification',
             )
           } catch (testError) {
             setAccountMessage(credentialRef, 'danger',
-              formatApiError(testError, 'Account updated. Test the current API key again.'))
+              formatApiError(testError, 'Account updated. Test the current API key again.'), 'verification')
           }
         } else {
           setAccountMessage(credentialRef, 'success', 'Account updated.')
@@ -600,12 +614,14 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
                 credentialVerificationMessage(tested.data) || 'Account verified.',
               )
             : `${credentialVerificationMessage(tested.data)} The Account was saved.`,
+          'verification',
         )
       } catch (testError) {
         setAccountMessage(
           credentialRef,
           'danger',
           `Account saved, but verification did not complete. ${formatApiError(testError, 'Retry from Accounts.')}`,
+          'verification',
         )
       }
       showSaved(credentialRef)
@@ -646,6 +662,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
             display_name: draft.displayName,
             fields: draft.fields,
           })
+          delete accountTests.value[credentialRef]
         }
       } else {
         const stored = await catalogStore.storeCredential(provider.key, {
@@ -700,30 +717,25 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     if (!current() || busyAction.value || scope !== null ||
         !accounts.value.some(item => item.credential_ref === account.credential_ref &&
           !item.revoked_at && item.status !== 'revoked')) return
-    clearAccountMessage(account.credential_ref)
+    const previous = latestAccountTest(account, accountTests.value[account.id])
+    if (accountMessages.value[account.id]?.source === 'verification') clearAccountMessage(account.id)
     busyAction.value = connectionActionKey(account.credential_ref, 'test')
     try {
       const response = await catalogStore.testCredential(account.credential_ref)
       if (!current()) return
       if (response.data.credential_ref !== account.credential_ref || response.data.provider_key !== account.provider_key)
         throw new Error('The test returned a different Account. Refresh Accounts and try again.')
-      setAccountMessage(
-        account.credential_ref,
-        response.data.ok ? 'success' : 'danger',
-        response.data.ok
-          ? credentialTestMessage(
-              response.data.provider_key,
-              response.data.metadata,
-              credentialVerificationMessage(response.data),
-            )
-          : credentialVerificationMessage(response.data),
-      )
+      const detail = credentialVerificationMessage(response.data)
+      const identity = response.data.ok ? credentialTestMessage(response.data.provider_key, response.data.metadata, detail) : detail
+      const confirmed = { ok: response.data.ok, checked: response.data.checked_at, detail, identity: identity !== detail ? identity : undefined }
+      const refreshed = accounts.value.find(row => row.id === account.id && row.provider_key === account.provider_key)
+      if (refreshed) accountTests.value[account.id] = latestAccountTest(refreshed, { confirmed })
     } catch (err) {
-      setAccountMessage(
-        account.credential_ref,
-        'danger',
-        formatApiError(err, 'failed to test Account'),
-      )
+      if (!current()) return
+      accountTests.value[account.id] = {
+        confirmed: previous.confirmed,
+        interruption: { checked: new Date().toISOString(), detail: formatApiError(err, 'failed to test Account') },
+      }
     } finally {
       busyAction.value = null
     }
@@ -787,10 +799,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       if (state.credential_ref !== target) throw new Error('Refresh this Account to check authorization.')
       nativeAuthorization.value = state
       clearProviderMessage('telegram')
+      if (accountMessages.value[target]?.source === 'authorization') clearAccountMessage(target)
     } catch (err) {
       const message = formatApiError(err, 'failed to refresh Telegram authorization')
       setProviderMessage('telegram', 'danger', message)
-      setAccountMessage(target, 'danger', message)
+      setAccountMessage(target, 'danger', message, 'authorization')
     } finally {
       busyAction.value = previous
     }
@@ -978,6 +991,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     busyAction.value = connectionActionKey(account.credential_ref, 'revoke')
     try {
       await catalogStore.revokeCredential(account.credential_ref)
+      delete accountTests.value[account.id]
       closeAccount()
     } catch (err) {
       setAccountMessage(
@@ -1015,8 +1029,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     providerMessages.value = next
   }
 
-  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string): void {
-    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text } }
+  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string, source?: NoticeSource): void {
+    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text, source } }
   }
 
   function clearAccountMessage(credentialRef: string): void {
@@ -1050,6 +1064,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     busyAction,
     providerMessages,
     accountMessages,
+    accountTests,
     oauthReturnMessage,
     fieldErrors,
     pendingRevoke,

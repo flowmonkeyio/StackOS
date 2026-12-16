@@ -1,14 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
-import { UiButton, UiCallout, UiIcon } from '@/components/ui'
+import { UiButton, UiIcon } from '@/components/ui'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
-import {
-  connectionStatusKey, credentialVerificationMessage, serviceName,
-  telegramAuthorizationSaved,
-} from '../connections/formatters'
-import type { MessageMap, ServiceGroup } from '../connections/types'
+import { connectionStatusKey, serviceName, telegramAuthorizationSaved } from '../connections/formatters'
+import type { ServiceGroup } from '../connections/types'
 import AccountServiceHeading from './AccountServiceHeading.vue'
 import type { AccountRow } from './useAccountCredentials'
 import type { AccountOption } from './viewModel'
@@ -20,7 +17,6 @@ const props = defineProps<{
   active: AccountOption
   available: boolean
   testing: boolean
-  message?: MessageMap[string]
   projectName: (id: number) => string
 }>()
 const emit = defineEmits<{
@@ -30,10 +26,21 @@ const emit = defineEmits<{
   test: [account: AccountRow, button: EventTarget | null]
 }>()
 const row = computed(() => props.active.row)
-const reserveIdentity = computed(() => !props.active.identity && props.choices.some(choice => choice.identity))
-const checked = computed(() => row.value.last_tested_at ?? row.value.last_test?.checked_at)
-const verdict = computed(() => !row.value.last_test ? 'Untested' : row.value.last_test.ok ? 'Passed' : 'Failed')
-const error = computed(() => row.value.last_test?.ok === false ? credentialVerificationMessage(row.value.last_test) : '')
+const check = computed(() => props.active.check)
+const noticeId = useId()
+const noticeIcons = {
+  danger: { name: 'alert-octagon', color: 'text-danger-fg' },
+  warning: { name: 'alert-triangle', color: 'text-warning-fg' },
+  success: { name: 'check-circle', color: 'text-success-fg' },
+  info: { name: 'info', color: 'text-info-fg' },
+}
+const manageIcon = computed(() => check.value.notice && noticeIcons[check.value.notice.tone])
+const verdict = computed(() => {
+  if (props.testing) return 'Checking…'
+  if (check.value.ok === undefined) return 'Untested'
+  if (check.value.ok === null) return 'Error'
+  return check.value.ok ? 'Passed' : 'Failed'
+})
 const name = ref<HTMLButtonElement>()
 async function choose(value: string) {
   emit('choose', value)
@@ -74,11 +81,10 @@ async function choose(value: string) {
             >
               {{ active.label }}
             </button>
-            <small v-if="active.identity">{{ active.identity }}</small>
-            <small
-              class="method"
-              :class="{ 'reserve-identity': reserveIdentity }"
-            >{{ active.method }}</small>
+            <small class="method">
+              <span>{{ active.method }}</span>
+              <span v-if="active.identity">{{ active.identity }}</span>
+            </small>
           </div>
           <div class="status">
             <StatusBadge
@@ -137,50 +143,41 @@ async function choose(value: string) {
             >Review connectivity</RouterLink>
           </template>
         </div>
-        <p
-          v-if="error"
-          class="row-hint text-warning-fg"
-        >
-          <UiIcon
-            name="alert-triangle"
-            class="mt-0.5 size-4 shrink-0"
-            aria-hidden="true"
-          />
-          <span><span class="sr-only">Verification failed. </span>{{ error }}</span>
-        </p>
-        <UiCallout
-          v-if="message && message.text !== error"
-          :tone="message.tone"
-          density="compact"
-        >
-          {{ message.text }}
-        </UiCallout>
         <div class="account-footer">
-          <div
-            class="check-result"
-            :aria-busy="testing"
-          >
+          <div class="check-result">
             <button
               type="button"
               class="focus-ring inline-flex min-h-6 items-center gap-1.5"
-              :class="row.last_test ? (row.last_test.ok ? 'text-success-fg' : 'text-danger-fg') : 'text-fg-muted'"
+              :class="testing || check.ok === undefined ? 'text-fg-muted' : check.ok ? 'text-success-fg' : 'text-danger-fg'"
               :disabled="!available"
               :aria-label="verdict + ' · ' + active.label"
+              aria-haspopup="dialog"
               @click="$emit('manage', row)"
             >
               <UiIcon
-                :name="row.last_test ? row.last_test.ok ? 'check-circle' : 'alert-octagon' : 'minus'"
+                :name="testing ? 'clock' : check.ok === undefined ? 'minus' : check.ok ? 'check-circle' : 'alert-octagon'"
                 class="size-4 shrink-0"
                 aria-hidden="true"
               />
               {{ verdict }}
             </button>
-            <span v-if="testing">Checking…</span>
             <time
-              v-else-if="checked"
-              :datetime="checked"
-              :title="formatAbsoluteDateTime(checked)"
-            >{{ formatRelativeDateTime(checked) }}</time>
+              v-if="!testing && check.checked"
+              :datetime="check.checked"
+              :title="formatAbsoluteDateTime(check.checked)"
+            >{{ formatRelativeDateTime(check.checked) }}</time>
+            <span
+              class="sr-only"
+              role="status"
+              aria-atomic="true"
+            >
+              {{ active.label }} · {{ verdict }}
+              <template v-if="!testing">
+                <template v-if="check.ok === false">Verification failed.</template>
+                {{ check.detail }}
+                {{ check.identity }}
+              </template>
+            </span>
           </div>
           <div class="actions">
             <UiButton
@@ -197,13 +194,27 @@ async function choose(value: string) {
             </UiButton>
             <UiButton
               size="sm"
-              icon-right="chevron-right"
               :aria-label="'Manage ' + active.label"
+              :aria-describedby="check.notice ? noticeId : undefined"
               :disabled="!available"
               @click="$emit('manage', row)"
             >
               Manage
+              <template #iconRight>
+                <UiIcon
+                  :name="manageIcon?.name ?? 'chevron-right'"
+                  class="size-[1.07em] shrink-0"
+                  :class="manageIcon?.color"
+                  aria-hidden="true"
+                />
+              </template>
             </UiButton>
+            <span
+              v-if="check.notice"
+              :id="noticeId"
+              class="sr-only"
+              :role="check.notice.tone === 'danger' ? 'alert' : 'status'"
+            >{{ check.notice.text }}</span>
           </div>
         </div>
       </li>
@@ -214,24 +225,30 @@ async function choose(value: string) {
 <style scoped>
 ul, .account-row { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .account-row { gap: 10px; }
-.connection-details { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
-.account-name { min-height: 24px; max-width: 100%; font-size: 14px; font-weight: 555; text-align: left; overflow-wrap: anywhere; }
+.connection-details { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 8px; }
+.identity { display: contents; }
+.account-name { grid-column: 1/-1; justify-self: start; min-height: 24px; max-width: 100%; font-size: 14px; font-weight: 555; text-align: left; overflow-wrap: anywhere; }
 .account-name:hover, .check-result button:hover, a:hover { text-decoration: underline; text-underline-offset: 3px; }
 small { display: block; margin-top: 1px; color: var(--muted); font-size: 12.5px; }
-/* Keep the footer still if another choice needs a separate identity line. */
-.reserve-identity { min-height: calc(2lh + 1px); }
+.method { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .status { max-width: 122px; text-align: right; }
 .status :deep(.ui-badge) { max-width: 100%; white-space: normal; }
 .projects, .profile { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; color: var(--muted); min-height: 24px; font-size: 13px; }
 .projects:has(a + a) a { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
 a { display: inline-flex; align-items: center; min-height: 24px; color: var(--teal); font-weight: 480; }
-.row-hint { display: flex; gap: 7px; font-size: 13px; line-height: 1.5; }
-.account-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 6px; margin-top: auto; padding-top: 4px; }
-.check-result { display: flex; align-items: center; flex-wrap: wrap; flex: 1 1 76px; gap: 0 7px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.account-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 6px; margin-top: auto; }
+.check-result { display: flex; flex-direction: column; align-items: start; flex: 1 1 88px; min-height: 40px; color: var(--muted); font-size: 12.5px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.check-result button { white-space: nowrap; }
 .actions { display: flex; align-items: center; gap: 3px; margin-left: auto; }
+@container service (min-width: 346px) {
+  .check-result { flex-direction: row; align-items: center; gap: 7px; min-height: 30px; }
+}
 @container service (max-width: 296px) {
   .actions > button { padding-inline: 9px; }
+  .connection-details { column-gap: 5px; }
+  .method { font-size: 12px; letter-spacing: -.01em; }
   .status { max-width: 102px; }
+  .status :deep(.ui-badge) { padding-inline: 7px; gap: 4px; }
 }
 @container service (max-width: 246px) {
   .connection-details { grid-template-columns: minmax(0, 1fr); }
