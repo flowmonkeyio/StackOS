@@ -241,9 +241,6 @@
   --color-neutral-fg: var(--muted);
   --color-neutral-border: var(--line-strong);
 
-  --service-ink: radial-gradient(ellipse at 60% 0%, #45453b, transparent 55%), #22221b;
-  --on-service: #fff;
-  --on-service-muted: #d1d2c6;
   --color-chart-work: var(--chart-violet);
 
   --sb-bg: var(--panel);

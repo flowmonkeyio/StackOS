@@ -577,8 +577,11 @@ with the same public version still reruns install/repair once.
 The macOS bundle icon is generated from the high-resolution desktop PNG:
 `desktop/assets/stackos-icon.png`. `desktop/scripts/build-icons.mjs` builds
 `desktop/assets/stackos-icon.icns` from that PNG for electron-builder. Keep
-`ui/public/favicon.png` visually aligned with the desktop PNG; `desktop doctor`
-checks both assets are present.
+`ui/src/assets/stackos-icon.png` visually aligned with the desktop PNG. Vite
+fingerprints the console icon for the browser tab, header and recovery screens.
+On macOS, Electron sets the running Dock icon at readiness from the packaged
+`desktop/src/stackos-splash.png`. Desktop doctor checks the console and splash
+PNGs match. A Dock failure leaves the bundle icon in place and startup continues.
 
 ## Update Flow
 

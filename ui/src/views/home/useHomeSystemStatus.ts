@@ -1,36 +1,51 @@
-import { computed, getCurrentInstance, onBeforeUnmount, ref, type App } from 'vue'
+import { computed, inject, onBeforeUnmount, provide, ref, type InjectionKey } from 'vue'
 
 import type { UiMetadataStripItem } from '@/components/ui/UiMetadataStrip.vue'
 import { apiFetch } from '@/lib/client'
-import { desktop } from '@/lib/desktop'
+import { desktop, isDesktopShell } from '@/lib/desktop'
 import type { DesktopDoctorResult } from '@/lib/desktop'
 import { formatDurationMinutes } from '@/lib/stackos/time'
 import { useToastsStore } from '@/stores/toasts'
 import type { SchemaHealthResponse } from '@/api'
 
-export type HealthState =
+type HealthState =
   | { kind: 'loading' }
   | { kind: 'ok'; data: SchemaHealthResponse }
   | { kind: 'down' }
 
-export type SystemAction = 'restart' | 'doctor' | 'repair'
-
-const retained = new WeakMap<App, HealthState>()
+type SystemAction = 'restart' | 'doctor' | 'repair'
 
 interface UseHomeSystemStatusOptions {
   onDoctorResult?: (result: DesktopDoctorResult | null) => void
   onRepairComplete?: () => Promise<void> | void
 }
 
-export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
+const serviceKey: InjectionKey<ReturnType<typeof createSystemStatus>> = Symbol('local-service')
+
+// The shell owns the installation snapshot. Only the mounted dashboard
+// receives native host updates, including when the panel opens from Help.
+export function useHomeSystemStatus(options?: UseHomeSystemStatusOptions) {
+  const owner = inject(serviceKey, null)
+  const service = owner ?? createSystemStatus()
+  if (!owner) provide(serviceKey, service)
+  if (options) service.connectDashboard(options)
+  return service
+}
+
+function createSystemStatus() {
   const toasts = useToastsStore()
-  const app = getCurrentInstance()?.appContext.app
   let disposed = false
-  if (app) onBeforeUnmount(() => { disposed = true })
-  const health = ref<HealthState>((app && retained.get(app)) || { kind: 'loading' })
+  onBeforeUnmount(() => { disposed = true })
+  const health = ref<HealthState>({ kind: 'loading' })
   const checking = ref(false)
-  let request = 0
+  let pending: Promise<void> | undefined
+  let dashboard: UseHomeSystemStatusOptions | undefined
   const systemBusy = ref<SystemAction | null>(null)
+
+  function connectDashboard(options: UseHomeSystemStatusOptions) {
+    dashboard = options
+    onBeforeUnmount(() => { if (dashboard === options) dashboard = undefined })
+  }
 
   const statusTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => {
     if (health.value.kind === 'loading') return 'neutral'
@@ -39,7 +54,7 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
   })
 
   const statusLabel = computed(() => {
-    if (health.value.kind === 'loading') return 'Checking...'
+    if (health.value.kind === 'loading') return 'Checking…'
     if (health.value.kind === 'down') return 'Service unreachable'
     return health.value.data.db_status === 'ok' ? 'Running' : 'Storage degraded'
   })
@@ -57,26 +72,24 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
     return facts
   })
 
-  async function loadHealth(): Promise<void> {
-    if (disposed) return
-    const current = ++request
+  function loadHealth(): Promise<void> {
+    if (disposed) return Promise.resolve()
+    if (pending) return pending
     checking.value = true
-    try {
-      const data = await apiFetch<SchemaHealthResponse>('/api/v1/health')
-      if (disposed || request !== current) return
-      health.value = { kind: 'ok', data }
-      if (app) retained.set(app, health.value)
-    } catch {
-      if (disposed || request !== current) return
-      health.value = { kind: 'down' }
-      if (app) retained.delete(app)
-    } finally {
-      if (request === current) checking.value = false
-    }
+    pending = apiFetch<SchemaHealthResponse>('/api/v1/health')
+      .then(data => {
+        if (!disposed) health.value = data?.db_status ? { kind: 'ok', data } : { kind: 'down' }
+      })
+      .catch(() => { if (!disposed) health.value = { kind: 'down' } })
+      .finally(() => {
+        checking.value = false
+        pending = undefined
+      })
+    return pending
   }
 
   async function runSystemAction(action: SystemAction): Promise<void> {
-    if (systemBusy.value || disposed) return
+    if (!isDesktopShell() || systemBusy.value || checking.value || disposed) return
     systemBusy.value = action
     try {
       if (action === 'restart') {
@@ -86,12 +99,12 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
       } else if (action === 'doctor') {
         const result = await desktop.runDoctor()
         toastResult(result?.ok ?? false, 'Doctor passed', 'Doctor found issues - see the StackOS log')
-        options.onDoctorResult?.(result)
+        dashboard?.onDoctorResult?.(result)
       } else if (action === 'repair') {
         const result = await desktop.installOrRepair()
         toastResult(result?.ok ?? false, 'Install or repair complete', 'Install or repair failed')
         await loadHealth()
-        await options.onRepairComplete?.()
+        await dashboard?.onRepairComplete?.()
       }
     } catch {
       toasts.error('Service action failed', 'Check the local service and try again.')
@@ -106,6 +119,7 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
   }
 
   return {
+    connectDashboard,
     health,
     checking,
     systemBusy,

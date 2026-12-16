@@ -133,6 +133,7 @@ for (const relativePath of [
   "assets/stackos-icon.png",
   "src/main.js",
   "src/launch.css",
+  "src/stackos-splash.png",
   "src/preload.js",
   "src/service.js",
   "src/updates.js",
@@ -156,9 +157,12 @@ for (const relativePath of [
   mustExist(relativePath);
 }
 
-const uiFaviconPath = path.join(desktopDir, "..", "ui", "public", "favicon.png");
-if (!fs.existsSync(uiFaviconPath)) {
-  fail("ui/public/favicon.png is missing");
+const uiIcon = path.join(repoRoot, "ui", "src", "assets", "stackos-icon.png");
+const nativeIcon = path.join(desktopDir, "src", "stackos-splash.png");
+if (!fs.existsSync(uiIcon)) {
+  fail("ui/src/assets/stackos-icon.png is missing");
+} else if (fs.existsSync(nativeIcon) && !fs.readFileSync(uiIcon).equals(fs.readFileSync(nativeIcon))) {
+  fail("Console and running Dock artwork differ");
 }
 
 mustContain("src/main.js", "contextIsolation: true");

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 const service = require("../src/service");
 
 function makeUserDataPath() {
@@ -16,8 +17,43 @@ function cleanup(paths) {
   }
 }
 
+// Run the real ready callback up to service startup without launching Electron.
+async function checkDockIcon(mainSource, platform, unavailable = false) {
+  const src = path.resolve(__dirname, "../src");
+  const icons = [];
+  let ready;
+  const app = {
+    on() {},
+    whenReady: () => ({ then: (callback) => { ready = callback; } }),
+    setName() {},
+    dock: {
+      setIcon(icon) {
+        icons.push(icon);
+        if (unavailable) throw new Error("Dock unavailable");
+      },
+    },
+  };
+  const startup = new Error("reached service startup");
+  vm.runInNewContext(mainSource, {
+    __dirname: src,
+    process: { platform },
+    require(name) {
+      if (name === "electron") return { app };
+      if (name === "node:path") return path;
+      if (name === "./service") return { setPackagedRuntime() { throw startup; } };
+      return {};
+    },
+  });
+  assert.deepEqual(icons, [], "wait for app readiness");
+  await assert.rejects(ready(), (error) => error === startup);
+  assert.deepEqual(icons, platform === "darwin" ? [path.join(src, "stackos-splash.png")] : []);
+}
+
 async function main() {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  await checkDockIcon(mainSource, "darwin");
+  await checkDockIcon(mainSource, "darwin", true);
+  await checkDockIcon(mainSource, "linux");
   assert.match(
     mainSource,
     /prepareInstalledVersion\(\{[\s\S]*repairPreparedInstallBeforeReady:\s*true/,

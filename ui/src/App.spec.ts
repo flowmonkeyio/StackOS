@@ -52,7 +52,7 @@ describe('App', () => {
       if (input.includes('/plugins?')) return json([])
       throw new Error('Unexpected request ' + input)
     })
-    if (firstCatalog) reads.mockImplementationOnce(() => firstCatalog)
+    if (firstCatalog) reads.mockResolvedValueOnce(json({ version: '3', db_status: 'ok' })).mockImplementationOnce(() => firstCatalog)
     globalThis.fetch = reads as typeof fetch
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     await flushPromises()
@@ -114,7 +114,7 @@ describe('App', () => {
       finish(json([plugin()]))
       await flushPromises()
       await router.push('/projects/1/tasks')
-      expect(reads).toHaveBeenCalledTimes(1)
+      expect(reads.mock.calls.map(([url]) => url)).toEqual(['/api/v1/health', '/api/v1/plugins?project_id=1&compact=true'])
       reads.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'No access' }), {
         status: 403, headers: { 'Content-Type': 'application/json' },
       }))
@@ -122,7 +122,7 @@ describe('App', () => {
       await flushPromises()
       expect(wrapper.get('#enabled-plugins').text()).toContain('No access')
       expect(wrapper.find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(false)
-      expect(reads).toHaveBeenCalledTimes(2)
+      expect(reads).toHaveBeenCalledTimes(3)
     } finally { wrapper.unmount() }
   })
 
@@ -162,8 +162,7 @@ describe('App', () => {
   it('opens a matching task with the keyboard without changing the rail or leaving a duplicate history visit', async () => {
     const { wrapper, router, reads, dialog } = await tools()
     try {
-      expect(reads).toHaveBeenCalledOnce()
-      expect(reads.mock.calls[0]![0]).toContain('/plugins?project_id=1&compact=true')
+      expect(reads.mock.calls.map(([url]) => url)).toEqual(['/api/v1/health', '/api/v1/plugins?project_id=1&compact=true'])
       window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
       await flushPromises()
       const field = dialog().get('input[type=search]')
@@ -206,10 +205,39 @@ describe('App', () => {
       await dialog().findAll('button').find(b => b.text() === 'Local service')!.trigger('click')
       await flushPromises()
       expect(dialog().text()).toContain('Running')
-      await dialog().get('a[href="/#local-service"]').trigger('click')
+      expect(dialog().find('a[href="/#local-service"]').exists()).toBe(false)
+      router.back()
       await flushPromises()
-      expect(router.currentRoute.value.fullPath).toBe('/#local-service')
+      expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks')
       expect(document.querySelector('[role=dialog]')).toBeNull()
+      await wrapper.get('.mobile-toggle').trigger('click')
+      await dialog().findAll('button').find(b => b.text() === 'Local service')!.trigger('click')
+      await flushPromises()
+      expect(dialog().text()).toContain('Running')
+      expect(document.querySelectorAll('[role=dialog]')).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('opens a local service deep link on first load and in-app navigation without a second panel', async () => {
+    const router = createRouter({ history: withDialogHistory(createMemoryHistory()), routes: [
+      { path: '/', component: { template: '<div />' } },
+    ] })
+    await router.push('/#local-service')
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    vi.mocked(fetch).mockImplementation(async () => json({ version: '3.0.0', db_status: 'ok' }))
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
+    try {
+      for (let visit = 0; visit < 2; visit++) {
+        if (visit) await router.push('/#local-service')
+        await flushPromises()
+        expect(document.querySelectorAll('[role=dialog]')).toHaveLength(1)
+        expect(document.querySelector('[role=dialog]')?.textContent).toContain('Local service')
+        expect(scroll).not.toHaveBeenCalled()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushPromises()
+        expect(document.querySelector('[role=dialog]')).toBeNull()
+        expect(router.currentRoute.value.fullPath).toBe('/')
+      }
     } finally { wrapper.unmount() }
   })
 
@@ -222,11 +250,11 @@ describe('App', () => {
     })
     await router.push('/projects/1/finance')
     let finish!: (response: Response) => void
-    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    vi.mocked(fetch).mockResolvedValueOnce(json({ db_status: 'ok' })).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const wrapper = mount(App, { global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     await flushPromises()
     try {
-      expect(fetch).toHaveBeenCalledOnce()
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/v1/health', '/api/v1/plugins?project_id=1&compact=true'])
       const expand = wrapper.get('[aria-controls="enabled-plugins"]')
       expect(expand.attributes('aria-expanded')).toBe('true')
       expect(wrapper.text()).toContain('Loading enabled plugins')
@@ -236,7 +264,7 @@ describe('App', () => {
       await wrapper.get('#enabled-plugins button').trigger('click')
       await flushPromises()
       expect(wrapper.get('#enabled-plugins').text()).toContain('No enabled plugin pages')
-      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledTimes(3)
     } finally { wrapper.unmount() }
   })
 
@@ -262,17 +290,18 @@ describe('App', () => {
       await resize(960)
       const toggle = wrapper.get('[aria-controls="enabled-plugins"]')
       expect(toggle.attributes('aria-expanded')).toBe('true')
-      expect(reads).toHaveBeenCalledOnce()
+      expect(reads.mock.calls.map(([url]) => url)).toEqual(['/api/v1/plugins?project_id=1&compact=true', '/api/v1/health'])
       await toggle.trigger('click')
       await resize(390)
       await router.push('/projects/2/tasks')
       await resize(1140)
       expect(toggle.attributes('aria-expanded')).toBe('false')
-      expect(reads).toHaveBeenCalledOnce()
+      expect(reads).toHaveBeenCalledTimes(3)
+      expect(reads.mock.calls[2]![0]).toBe('/api/v1/health')
       await toggle.trigger('click')
       await flushPromises()
-      expect(reads).toHaveBeenCalledTimes(2)
-      expect(reads.mock.calls[1]![0]).toContain('project_id=2')
+      expect(reads).toHaveBeenCalledTimes(4)
+      expect(reads.mock.calls[3]![0]).toContain('project_id=2')
     } finally { wrapper.unmount() }
   })
 
@@ -282,13 +311,13 @@ describe('App', () => {
     await router.push('/accounts')
     const wrapper = mount(App, { global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     try {
-      expect(fetch).not.toHaveBeenCalled()
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/api/v1/health'])
       vi.mocked(fetch).mockResolvedValueOnce(json([plugin()]))
       projects.items = [projectFixture(1, 'First')]
       projects.setActiveProjectId(1)
       await flushPromises()
       expect(wrapper.find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(true)
-      expect(fetch).toHaveBeenCalledOnce()
+      expect(fetch).toHaveBeenCalledTimes(2)
     } finally { wrapper.unmount() }
   })
 
@@ -358,7 +387,7 @@ describe('App', () => {
 
     const brand = wrapper.get('a[aria-label="StackOS overview"]')
     expect(brand.attributes('href')).toBe('/')
-    expect(brand.get('img').attributes()).toMatchObject({ src: '/favicon.png', alt: '' })
+    expect(brand.get('img').attributes()).toMatchObject({ src: '/src/assets/stackos-icon.png', alt: '' })
     expect(wrapper.get('[data-test="project-navigation"]').text()).not.toBe('0')
     expect(wrapper.get('.rail-about a').attributes('aria-current')).toBeUndefined()
     expect(wrapper.text()).not.toContain('Open a project to see its operating navigation')

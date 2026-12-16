@@ -93,8 +93,9 @@ text. The console track conveys no additional progress to assistive technology.
 The entry listener retires on module load. On a failed module request,
 removing the track hides the stones and reveals the recovery icon with
 Retry at the same URL. The header link to Overview, the browser tab and
-`AuthErrorView` use `/favicon.png`. Native recovery uses the matching
-`desktop/src/stackos-splash.png`.
+`AuthErrorView` share `ui/src/assets/stackos-icon.png` with entry recovery and
+the unknown host fallback. Vite fingerprints this URL for upgrades. Native
+recovery and the running macOS Dock use the matching `desktop/src/stackos-splash.png`.
 
 `ProjectSwitcher` consumes this primitive for the complete, stored project
 catalog. Its trigger retains its geometry while the open menu can use more width. Project names select through `useProjectNavigation`; separate row actions
@@ -261,10 +262,16 @@ exception is signed off.
 
 `HomeDashboard` renders the header and reporting period control for Overview
 and project Home. Each route keeps its own scope. The dashboard supplies
-`HomeAgentHostStatus`, `DeliveryActivity` and
-`HomeSystemStatusCard` through slots in `ActiveTaskList`. Manage opens the Local
-service inspector. Desktop-only controls stay disabled and explained in the
-browser. Usage follows the dashboard and each route supplies Connected tools.
+`HomeAgentHostStatus` and `DeliveryActivity` through slots in `ActiveTaskList`.
+Tasks span the dashboard. Usage follows the dashboard and each route supplies
+Connected tools.
+
+`App` shares one `useHomeSystemStatus` instance with `ShellService` and the
+mounted dashboard. The rail footer, Project pages, Help and `/#local-service`
+open the same inspector. Concurrent health checks share a request. Dashboard
+Refresh updates the rail. Run doctor updates the mounted host list and confirmed
+repair refreshes connections and allowances. Desktop-only controls stay
+disabled and explained in the browser.
 
 `HomeWorkSummary` uses the same task counts and status filter as the list.
 In progress, Stopped, Waiting and All select rows. `DeliveryCapacityControl`
@@ -611,7 +618,9 @@ Provider logo paths and presentation kinds are an adjacent one-brain contract:
 edit [`../provider-presentation.json`](../provider-presentation.json), not a
 view-local map. Website and desktop UI keep separate Vue mark components, while
 the website catalog sync validates both public asset trees against that shared
-manifest.
+manifest. For a catalog entry mapped to `/images/stackos-icon.png`, the
+console's `providerLogo` resolver uses its fingerprinted StackOS icon. The two
+public catalog assets remain byte-identical.
 
 Agent host marks have their own existing owner in
 `ui/src/lib/stackos/agentIdentity.ts`, shared by Overview connection cards and

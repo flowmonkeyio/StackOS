@@ -145,7 +145,7 @@ it('removes the target from the actual Overview list and selector while a late p
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: HomeView }] })
   await router.push('/')
   const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
-    DesktopUpdatePrompt: true, HomeSystemStatusCard: true, AgentActivitySection: true,
+    DesktopUpdatePrompt: true, AgentActivitySection: true,
     HomePortfolioOverview: true, TicketStatusChart: true,
   } } })
   await flushPromises()

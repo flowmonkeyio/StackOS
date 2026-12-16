@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import { ProjectPageHeader } from '@/components/domain'
-import { UiButton, UiConfirmDialog, UiIcon, UiIconButton, UiPageHeader, UiSegmentedControl, UiSkeleton } from '@/components/ui'
+import { UiButton, UiIcon, UiIconButton, UiPageHeader, UiSegmentedControl, UiSkeleton } from '@/components/ui'
 import { isDesktopShell } from '@/lib/desktop'
 import type { AgentStatsFilters } from '@/lib/agentActivity'
 import { formatDeliveryValue } from '@/lib/deliveryTrends'
 import ActiveTaskList from './ActiveTaskList.vue'
 import DeliveryCapacityControl from './DeliveryCapacityControl.vue'
 import HomeAgentHostStatus from './HomeAgentHostStatus.vue'
-import HomeSystemStatusCard from './HomeSystemStatusCard.vue'
 import DeliveryActivity from './DeliveryActivity.vue'
 import ReportingPeriod from './ReportingPeriod.vue'
 import { useHomeAgentHostStatuses } from './useHomeAgentHostStatuses'
@@ -24,7 +23,6 @@ const props = defineProps<{
   refreshScope: () => Promise<unknown>
 }>()
 const isShell = isDesktopShell()
-const repairOpen = ref(false)
 const activeTasks = ref<InstanceType<typeof ActiveTaskList>>()
 const capacityControl = ref<InstanceType<typeof DeliveryCapacityControl>>()
 const period = ref<InstanceType<typeof ReportingPeriod>>()
@@ -60,7 +58,7 @@ const quotas = useHomeSubscriptions()
 async function refreshHostPanel() {
   await Promise.all([loadHostStatuses(), quotas.load(true)])
 }
-const { health, checking, systemBusy, statusTone, statusLabel, systemFacts, loadHealth, runSystemAction } =
+const { loadHealth, systemBusy } =
   useHomeSystemStatus({ onDoctorResult: applyHostStatuses, onRepairComplete: refreshHostPanel })
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
@@ -80,10 +78,6 @@ async function refresh() {
     await Promise.all([props.refreshScope(), activeTasks.value?.refresh(), capacityControl.value?.refresh(),
       agents.load(), loadHealth(), refreshHostPanel()])
   } finally { refreshing.value = false }
-}
-function confirmRepair() {
-  repairOpen.value = false
-  void runSystemAction('repair')
 }
 </script>
 
@@ -211,21 +205,6 @@ function confirmRepair() {
         @retry="agents.load()"
       />
     </template>
-    <template #brief>
-      <HomeSystemStatusCard
-        :health="health"
-        :checking="checking"
-        :is-shell="isShell"
-        :status-tone="statusTone"
-        :status-label="statusLabel"
-        :system-facts="systemFacts"
-        :system-busy="systemBusy"
-        @restart="runSystemAction('restart')"
-        @doctor="runSystemAction('doctor')"
-        @repair="repairOpen = true"
-        @refresh="loadHealth"
-      />
-    </template>
   </ActiveTaskList>
   <div
     ref="usage"
@@ -262,16 +241,6 @@ function confirmRepair() {
     :visibility="projectId ? undefined : usageVisibility"
     :scopes="scopes"
     @apply="applyDates"
-  />
-  <UiConfirmDialog
-    v-model="repairOpen"
-    title="Install or repair StackOS?"
-    description="This reinstalls local StackOS assets and restarts the service. The service will be briefly unavailable."
-    confirm-label="Install or repair"
-    cancel-label="Cancel"
-    tone="primary"
-    @confirm="confirmRepair"
-    @cancel="repairOpen = false"
   />
 </template>
 

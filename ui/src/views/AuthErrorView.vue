@@ -65,7 +65,7 @@ async function retry(): Promise<void> {
     <main class="console-launch">
       <div class="console-launch__panel">
         <img
-          src="/favicon.png"
+          src="@/assets/stackos-icon.png"
           width="45"
           height="45"
           alt="StackOS"

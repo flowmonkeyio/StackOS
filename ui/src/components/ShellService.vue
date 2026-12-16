@@ -8,18 +8,12 @@ import { useHomeSystemStatus } from '@/views/home/useHomeSystemStatus'
 const props = defineProps<{ mode: 'service' | 'help' }>()
 const emit = defineEmits<{ close: []; service: [] }>()
 const desktop = isDesktopShell()
-const { health, statusLabel, systemFacts, systemBusy, loadHealth, runSystemAction } = useHomeSystemStatus()
-const refreshing = ref(false)
+const { health, checking, statusLabel, systemFacts, systemBusy, loadHealth, runSystemAction } = useHomeSystemStatus()
 const confirm = ref(false)
-async function refresh() {
-  if (refreshing.value) return
-  refreshing.value = true
-  try { await loadHealth() } finally { refreshing.value = false }
-}
-onMounted(() => { if (props.mode === 'service') void refresh() })
+onMounted(() => { if (props.mode === 'service') void loadHealth() })
 function openService() {
   emit('service')
-  void refresh()
+  void loadHealth()
 }
 function repair() {
   confirm.value = false
@@ -52,7 +46,7 @@ function repair() {
       </template>
       <template v-else>
         <UiLoadingState
-          v-if="refreshing"
+          v-if="checking"
           label="Checking local service…"
           :inline="health.kind !== 'loading'"
         />
@@ -76,36 +70,34 @@ function repair() {
         </dl>
         <div class="flex flex-wrap gap-2">
           <UiButton
-            :loading="refreshing"
+            :loading="checking"
             :disabled="!!systemBusy"
             icon-left="refresh"
-            @click="refresh"
+            @click="loadHealth"
           >
             {{ health.kind === 'down' ? 'Try again' : 'Refresh' }}
           </UiButton>
-          <template v-if="desktop">
-            <UiButton
-              :loading="systemBusy === 'restart'"
-              :disabled="!!systemBusy || refreshing"
-              @click="runSystemAction('restart')"
-            >
-              Restart
-            </UiButton>
-            <UiButton
-              :loading="systemBusy === 'doctor'"
-              :disabled="!!systemBusy || refreshing"
-              @click="runSystemAction('doctor')"
-            >
-              Run doctor
-            </UiButton>
-            <UiButton
-              :disabled="!!systemBusy || refreshing"
-              :loading="systemBusy === 'repair'"
-              @click="confirm = true"
-            >
-              Install or repair
-            </UiButton>
-          </template>
+          <UiButton
+            :loading="systemBusy === 'restart'"
+            :disabled="!desktop || !!systemBusy || checking"
+            @click="runSystemAction('restart')"
+          >
+            Restart
+          </UiButton>
+          <UiButton
+            :loading="systemBusy === 'doctor'"
+            :disabled="!desktop || !!systemBusy || checking"
+            @click="runSystemAction('doctor')"
+          >
+            Run doctor
+          </UiButton>
+          <UiButton
+            :disabled="!desktop || !!systemBusy || checking"
+            :loading="systemBusy === 'repair'"
+            @click="confirm = true"
+          >
+            Install or repair
+          </UiButton>
         </div>
         <p
           v-if="!desktop"
@@ -113,11 +105,6 @@ function repair() {
         >
           Service controls live in the StackOS desktop app.
         </p>
-        <RouterLink
-          v-if="!systemBusy"
-          class="focus-ring text-fg-link"
-          to="/#local-service"
-        >Open service details on Overview</RouterLink>
       </template>
       <UiButton
         :href="GETTING_STARTED_URL"

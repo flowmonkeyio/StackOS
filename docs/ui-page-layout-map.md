@@ -8,8 +8,10 @@ Status: layout contract for every routed desktop page.
 navigation. Overview, Accounts, Backups and Patterns share the App group above
 the workspace and remain available without a project. The masthead also holds
 theme, search, Needs attention and Help. The chooser sits above the project
-links. Projects and Local service follow those links. At 940px and below, App
-pages occupy a second row and **Project pages** opens the navigation drawer.
+links. Projects and the Local service status control share the rail footer.
+At 940px and below, App pages occupy a second row and **Project pages** opens
+the navigation drawer with the same service action. Help and `/#local-service`
+also open the inspector.
 
 On desktop the rail sticks 16px from the top and fits the available height.
 **Enabled plugins** starts open. Keep the chooser above the links and Projects
@@ -31,10 +33,10 @@ use the existing Vue recovery route.
 
 | Route | Human surface | Page-shell owner | Inner layout |
 | --- | --- | --- | --- |
-| `/` | Workspace overview | `HomeView` | AI tool connections, active tasks across projects, queues, delivery activity, Local service, Usage with project visibility and date controls, connected accounts |
+| `/` | Workspace overview | `HomeView` | Work and queues, AI tool connections, delivery activity, full-width active tasks across projects, Usage with project visibility and date controls, connected accounts |
 | `/?view=projects` | Projects | `HomeProjectsSection` via `App.vue` | Project state, search, ticket status and order, project management, scoped links to Work |
 | `/auth-error` | Local service recovery | `AuthErrorView` | centered recovery content within the full shell |
-| `/projects/:id` | Project Home | `HomeConsoleView` | Project header and applicable setup reminder, AI tools, scoped active tasks, queues, delivery activity, Local service, Usage and connections. A task opens its graph. |
+| `/projects/:id` | Project Home | `HomeConsoleView` | Project header and applicable setup reminder, work and queues, AI tools, delivery activity, full-width project tasks, Usage and connections. A task opens its graph. |
 | `/projects/:id/setup` | Project setup | `ProjectSetupView` | contextual Home child for the retained setup attempt; no standalone sidebar destination or native host conversation link |
 | `/setup` | Backups | `LocalSetupView` | installation-wide backup settings and coverage |
 | `/projects/:id/schedules` | Automations | `ProjectDetailView` | `SchedulesTab` supplies its header, schedules and Runs with scoped inspection |

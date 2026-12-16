@@ -254,6 +254,7 @@ it.each([null, 7])(
     expect(reloaded.get('[aria-label="Backup status"] h2').text()).toBe('Automatic backups')
     expect(reloaded.get('[aria-label="Backup status"] .ui-badge').text()).toBe('Paused')
     expect(requests.slice(beforeReload)).toEqual([
+      { url: '/api/v1/health', args: undefined },
       { url: '/api/v1/operations/backup.status/call', args: { response_mode: 'raw' } },
     ])
     reloaded.unmount()

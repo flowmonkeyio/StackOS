@@ -372,9 +372,11 @@ Size the [project setup reminder](../views/HomeConsoleView.vue) to its own colum
 
 | Dashboard width | Reading order |
 | --- | --- |
-| 1100px and wider | Current work, AI tool connections and Delivery activity align across the first row. Local service sits below Current work. The task list spans the other two columns. |
-| 680px to below 1100px | Tools and delivery share the first row. Work controls, the task list and Local service each use the full width below. |
-| Below 680px | Stack tools, work controls, tasks, delivery and Local service in that order. |
+| 1100px and wider | Current work, AI tool connections and Delivery activity align across the first row. Active tasks spans all three columns below. |
+| 680px to below 1100px | Tools and delivery share the first row. Work controls and the task list each use the full width below. |
+| Below 680px | Stack tools, work controls, tasks and delivery in that order. |
+
+Keep Local service in one 34px control alongside Projects in the rail footer. Pair the status dot with a muted version and settings icon. Reserve the same space during checks and show Warning or Offline on failure. At 940px and below, keep the service inspector accessible from Project pages and Help.
 
 [AI tool connections](../views/home/HomeAgentHostStatus.vue) measures its own content width. Use two equal columns with an 8px gap from 302px, one column below. Reserve 53px per window. From 302px to below 380px, put the model scope below the balance and reserve 77px per window for both loading and measured states. Below 340px, give the check time and reset zone separate lines.
 

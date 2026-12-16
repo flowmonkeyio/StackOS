@@ -315,12 +315,6 @@ defineExpose({ refresh, count, jump })
         </template>
       </UiDialog>
     </section>
-    <div
-      v-if="$slots.brief"
-      class="brief"
-    >
-      <slot name="brief" />
-    </div>
   </div>
 </template>
 
@@ -329,7 +323,6 @@ defineExpose({ refresh, count, jump })
 .dash-sections > * { grid-column: 1 / -1; min-width: 0; }
 .tools, .delivery { display: grid; grid-template-columns: minmax(0, 1fr); }
 .active-task-list { padding: var(--inset); border-radius: var(--radius); background: var(--panel); container: active-tasks / inline-size; scroll-margin-top: 18px; }
-.brief { display: grid; align-content: start; gap: var(--space); }
 .task-controls { display: grid; grid-template-columns: 1fr auto; gap: 14px 8px; align-items: center; margin-bottom: 14px; }
 h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025em; }
 .task-search, .task-error, .task-foot, .empty { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -362,11 +355,6 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
   .work-summary { grid-area: 1 / 1; }
   .tools { grid-area: 1 / 2; }
   .delivery { grid-area: 1 / 3; }
-  .active-task-list { grid-area: 2 / 2 / 3 / -1; }
-  .brief { grid-area: 2 / 1; align-self: start; }
-  @media (min-height: 520px) {
-    .brief { position: sticky; top: 16px; }
-  }
 }
 @container active-tasks (max-width: 825px) {
   .task-table { --task-columns: minmax(0, 1fr) 18% 101px 104px 68px 32px; --task-gap: 7px; }

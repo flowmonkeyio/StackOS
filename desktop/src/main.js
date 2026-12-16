@@ -722,6 +722,14 @@ app.on("before-quit", () => {
 
 app.whenReady().then(async () => {
   app.setName("StackOS");
+  if (process.platform === "darwin") {
+    try {
+      // A same-version upgrade can leave an older tile in the running Dock.
+      app.dock?.setIcon(path.join(__dirname, "stackos-splash.png"));
+    } catch {
+      // Keep the bundle icon if the Dock or packaged artwork is unavailable.
+    }
+  }
   service.setPackagedRuntime(app.isPackaged);
   availabilityController = createAvailabilityController({ app, powerMonitor, service });
   app.setAsDefaultProtocolClient("stackos");

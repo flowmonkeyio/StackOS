@@ -1,4 +1,5 @@
 import providerPresentation from '../../../../provider-presentation.json'
+import stackosIcon from '@/assets/stackos-icon.png'
 
 export interface ProviderLogo {
   src: string
@@ -19,10 +20,10 @@ const AUTH_TYPE_LABELS: Record<string, string> = {
 
 export function providerLogo(providerKey: string, pluginSlug?: string | null): ProviderLogo | null {
   const exact = pluginSlug ? PROVIDER_LOGOS[`${pluginSlug}.${providerKey}`] : undefined
-  if (exact) return exact
-  return (
-    Object.entries(PROVIDER_LOGOS).find(([key]) => key.endsWith(`.${providerKey}`))?.[1] ?? null
-  )
+  const logo = exact ?? Object.entries(PROVIDER_LOGOS).find(([key]) => key.endsWith(`.${providerKey}`))?.[1] ?? null
+  // The shared catalog keeps its public path. Console images use the same
+  // fingerprinted artwork as the header on upgrades.
+  return logo?.src === '/images/stackos-icon.png' ? { ...logo, src: stackosIcon } : logo
 }
 
 export function formatAuthType(authType: string | null | undefined): string {

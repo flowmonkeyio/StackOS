@@ -200,7 +200,7 @@ it.each(['/projects/1', '/'])(
     const app = mount(App, {
       attachTo: document.body,
       global: { plugins: [pinia, router], stubs: {
-        DesktopUpdatePrompt: true, HomeSystemStatusCard: true, AgentActivitySection: true,
+        DesktopUpdatePrompt: true, AgentActivitySection: true,
         HomePortfolioOverview: true, TicketStatusChart: true,
       } },
     })
@@ -281,7 +281,7 @@ it.each([['/projects/1', true], ['/projects/1', false], ['/', true], ['/', false
     const app = mount(App, {
       attachTo: document.body,
       global: { plugins: [pinia, router], stubs: {
-        DesktopUpdatePrompt: true, HomeSystemStatusCard: true, AgentActivitySection: true,
+        DesktopUpdatePrompt: true, AgentActivitySection: true,
         HomePortfolioOverview: true, TicketStatusChart: true,
       } },
     })

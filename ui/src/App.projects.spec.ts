@@ -112,6 +112,7 @@ it('hydrates the routed project past the initial 50, then refuses an overlapping
   }))
   let overlap = false
   const reads = vi.fn(async (path: string) => {
+    if (path === '/api/v1/health') return json({ db_status: 'ok' })
     if (path === '/api/v1/plugins?project_id=51&compact=true') return json([])
     if (!path.includes('/api/v1/projects?')) throw new Error('Unexpected read ' + path)
     return path.includes('after=50')
@@ -130,6 +131,7 @@ it('hydrates the routed project past the initial 50, then refuses an overlapping
   await flushPromises()
   expect(app.get('.project-choose').text()).toContain('Named 51')
   expect(reads.mock.calls.map(([url]) => url).sort()).toEqual([
+    '/api/v1/health',
     '/api/v1/plugins?project_id=51&compact=true',
     '/api/v1/projects?limit=50',
     '/api/v1/projects?limit=50&after=50',

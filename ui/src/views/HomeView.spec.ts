@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import { DeliveryMetricCoverageOutStatus, TaskDeliveryStateOutStatus } from '@/api'
 import HomeView from './HomeView.vue'
+import App from '@/App.vue'
 import { activeTaskFixture, activeTasksFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import { localActivityFilters } from '@/lib/agentActivity'
@@ -236,19 +237,23 @@ describe('HomeView', () => {
   it('shows real host reads and disabled native lifecycle controls in a plain browser', async () => {
     globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
 
-    const wrapper = await mountHome()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Local service'))
-
-    expect(wrapper.text()).toContain('Running')
+    const wrapper = await mountHome(true)
+    const trigger = wrapper.get('.rail-about button[aria-label="Local service"]')
+    expect(trigger.text()).toContain('v1.0.3')
+    expect(trigger.attributes('title')).toContain('Running')
+    expect(wrapper.find('#cs-main [aria-label="System status"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="Local backups"]').exists()).toBe(false)
     expect(globalThis.fetch).not.toHaveBeenCalledWith(
       '/api/v1/operations/backup.status/call', expect.anything(),
     )
-    const service = wrapper.get('[aria-label="System status"]')
-    await service.get('button[aria-haspopup="dialog"]').trigger('click')
+    await trigger.trigger('click')
+    await flushPromises()
+    const service = new DOMWrapper(document.body).get('[role="dialog"]')
+    expect(service.text()).toContain('Running')
+    expect(service.findAll('dt').map(label => label.text())).toEqual(['Service', 'Version', 'Uptime', 'Storage', 'Automation'])
     expect(service.findAll('.ui-sidepanel__body button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
-      'Restart',
       'Refresh',
+      'Restart',
       'Run doctor',
       'Install or repair',
     ])
@@ -291,12 +296,44 @@ describe('HomeView', () => {
       expect(fastIndex).toBeGreaterThan(-1)
       expect(fastIndex).toBeLessThan(subscriptionsIndex)
     }
-    const guide = wrapper.get('a[href="https://stackos.flowmonkey.io/getting-started"]')
+    const guide = service.get('a[href="https://stackos.flowmonkey.io/getting-started"]')
     expect(guide.text()).toContain('Getting started')
     expect(guide.attributes('target')).toBe('_blank')
     expect(guide.attributes('rel')).toBe('noopener noreferrer')
   })
 
+  it('shares an in-flight service check, reports failure, retries and refreshes the rail from Overview', async () => {
+    let finish!: (result: Response) => void
+    const health = vi.fn<() => Promise<Response>>()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(json({ db_status: 'degraded', version: '1.0.3' }))
+      .mockResolvedValueOnce(json({ db_status: 'ok', version: '3.0.0' }))
+    globalThis.fetch = vi.fn(async (url, init) => String(url) === '/api/v1/health' ? health() : defaultFetch(String(url), init)) as typeof fetch
+    const wrapper = await mountHome(true)
+    const trigger = wrapper.get<HTMLButtonElement>('.rail-about button')
+    trigger.element.focus()
+    expect(trigger.attributes('title')).toContain('Checking')
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(health).toHaveBeenCalledOnce()
+    finish(json({}, 503))
+    await flushPromises()
+    const service = new DOMWrapper(document.body).get('[role="dialog"]')
+    expect(service.get('[role="alert"]').text()).toContain('Service unreachable')
+    expect(trigger.text()).toContain('Offline')
+    await service.findAll('button').find(button => button.text() === 'Try again')!.trigger('click')
+    await flushPromises()
+    expect(trigger.text()).toContain('Warning')
+    expect(service.text()).toContain('Storage degraded')
+    await service.findAll('button').find(button => button.text() === 'Close')!.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger.element)
+    await wrapper.get('.ui-page-header [aria-label="Refresh"]').trigger('click')
+    await flushPromises()
+    expect(health).toHaveBeenCalledTimes(3)
+    expect(trigger.text()).toContain('v3.0.0')
+    expect(trigger.attributes('title')).toContain('Running')
+  })
 
   it('shows every allowance window in Pacific time and the same values in the inspector', async () => {
     const periods = ['2026-01-02T00:30:00Z', '2026-07-02T00:30:00Z', null]
@@ -373,7 +410,7 @@ describe('HomeView', () => {
     const wrapper = await mountHome()
     try {
       expect(wrapper.findAll('[aria-label="System status"], [aria-label="Active tasks"], [aria-label="Agent activity"], [aria-label="Connected tools"]').map(node => node.attributes('aria-label')))
-        .toEqual(['Active tasks', 'System status', 'Agent activity', 'Connected tools'])
+        .toEqual(['Active tasks', 'Agent activity', 'Connected tools'])
       const active = wrapper.get('[aria-label="Active tasks"]')
       const before = active.text()
       const calls = () => vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes('tracker.activeTasksAll')).length
@@ -529,9 +566,9 @@ describe('HomeView', () => {
         }),
       ],
     }))
-    const installOrRepair = vi.fn()
-    const restartService = vi.fn()
-    const runDoctor = vi.fn()
+    const installOrRepair = vi.fn(async () => ({ ok: true }))
+    const restartService = vi.fn(async () => ({ ok: true }))
+    const runDoctor = vi.fn(async () => ({ ok: true, parsed: { info: { mcp_hosts: [host({})] } } }))
     Object.defineProperty(window, 'stackosDesktop', {
       configurable: true,
       value: {
@@ -547,7 +584,7 @@ describe('HomeView', () => {
       },
     })
 
-    const wrapper = await mountHome()
+    const wrapper = await mountHome(true)
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('AI tool connections'))
     expect(hostStatuses).toHaveBeenCalledTimes(1)
@@ -583,11 +620,12 @@ describe('HomeView', () => {
       expect(card.find('time').exists()).toBe(false)
       expect(card.get('.app-cell').classes()).toContain('compact')
     }
-    const service = wrapper.get('[aria-label="System status"]')
-    await service.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('.rail-about button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
+    const service = new DOMWrapper(document.body).get('[role="dialog"]')
     expect(service.findAll('.ui-sidepanel__body button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
-      'Restart',
       'Refresh',
+      'Restart',
       'Run doctor',
       'Install or repair',
     ])
@@ -598,10 +636,26 @@ describe('HomeView', () => {
     expect(restartService).not.toHaveBeenCalled()
     expect(runDoctor).not.toHaveBeenCalled()
     expect(installOrRepair).not.toHaveBeenCalled()
+    const action = (name: string) => service.findAll('button').find(button => button.text() === name)!.trigger('click')
+    await action('Run doctor')
+    await flushPromises()
+    expect(runDoctor).toHaveBeenCalledOnce()
+    expect(connections.findAll('h3').map(heading => heading.text())).toEqual(['Codex'])
+    await action('Install or repair')
+    expect(installOrRepair).not.toHaveBeenCalled()
+    await new DOMWrapper(document.body).get('.ui-dialog__footer').findAll('button').find(button => button.text() === 'Install or repair')!.trigger('click')
+    await flushPromises()
+    expect(installOrRepair).toHaveBeenCalledOnce()
+    expect(hostStatuses).toHaveBeenCalledTimes(2)
+    expect(connections.findAll('ul > li')).toHaveLength(6)
+    await action('Restart')
+    await flushPromises()
+    expect(restartService).toHaveBeenCalledOnce()
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/health'))).toHaveLength(4)
   })
 })
 
-async function mountHome() {
+async function mountHome(shell = false) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: HomeView }, { path: '/projects/:id/tasks', component: { template: '<div>Task graph</div>' } }],
@@ -609,12 +663,12 @@ async function mountHome() {
   await router.push('/')
   await router.isReady()
   const wrapper = mount(
-    { template: '<RouterView />' },
+    shell ? App : { template: '<RouterView />' },
     {
       attachTo: document.body,
       global: {
         plugins: [router, createPinia()],
-        stubs: { teleport: true, TicketStatusChart: true, AgentActivityChart: true, DeliveryTrendChart: true },
+        stubs: { teleport: !shell, DesktopUpdatePrompt: true, TicketStatusChart: true, AgentActivityChart: true, DeliveryTrendChart: true },
       },
     },
   )

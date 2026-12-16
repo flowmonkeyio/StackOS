@@ -449,7 +449,7 @@ questions:
 The project picker sits immediately above project navigation. The masthead
 holds Overview, Accounts, Backups and Patterns in an App group, available
 without a project. Overview opens the workspace dashboard with AI tools,
-active tasks, delivery activity, Local service and Usage. Projects has its
+active tasks, delivery activity and Usage. Projects has its
 own directory at `/?view=projects`. Backups retains `/setup` and Patterns
 uses `/patterns`.
 
@@ -493,7 +493,7 @@ master/detail for large inspectable collections. Keep metrics compact and do not
 push the list or selected object below promotional content.
 
 On a wide dashboard, Current work, AI tool connections and Delivery activity
-share the first row. Local service sits beside Active tasks. Keep Task queues
+share the first row. Active tasks spans the full dashboard. Keep Task queues
 with the work controls as the layout narrows. Project Home places setup and
 update choices in the work summary. Usage and Connected tools follow.
 
@@ -518,7 +518,8 @@ date, grouping and global Active/Archived/All project controls. Global active
 reads remain local-admin-only. A blocker remains a separate work condition,
 not a new lifecycle status. Detailed action history stays on its audit surface.
 
-Local service summarizes runtime health. Manage opens the service inspector
+Local service summarizes runtime health beside Projects in the rail footer.
+Select the status or open Local service in Project pages or Help for the inspector
 with runtime facts, Refresh, Restart, Run doctor and Install or repair. In a
 browser, authenticated status remains available and the desktop-only lifecycle
 buttons are visibly disabled with an explanation. The browser never invokes

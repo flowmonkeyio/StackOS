@@ -86,8 +86,12 @@
 .rail-content { min-height: 0; border-radius: 22px; background: var(--panel); padding: 10px; }
 .rail-about { flex: none; padding: 6px 8px; }
 .rail-about > * { color: var(--muted); min-height: 34px; font-size: 13px; padding: 6px 11px; gap: 9px; }
-.rail-about button { width: 34px; }
-.rail-about a { flex: 1; justify-content: flex-start; }
+.rail-about a { padding-inline: 8px; gap: 6px; }
+.rail-service { flex: 1; min-width: 0; justify-content: flex-end; padding-inline: 6px; gap: 5px; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.rail-service::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.rail-service[data-tone="success"]::before { background: var(--color-success-default); }
+.rail-service[data-tone="warning"] { color: var(--color-warning-fg); }
+.rail-service[data-tone="danger"] { color: var(--color-danger-fg); }
 .mobile-toggle { display: none; }
 .notice-stack {
   --notice-top: calc(var(--edge) + var(--shelf) + 12px);

@@ -53,7 +53,7 @@ it('presents selected outcomes through the real shell/store/UiToast and opens th
   const view = await shell()
   receive(notice)
   await flushPromises()
-  expect(view.get('[role="status"]').text()).toContain(notice.body)
+  expect(view.get('.ui-toast[role="status"]').text()).toContain(notice.body)
   await view.findAll('button').find((button) => button.text() === 'Open task')!.trigger('click')
   expect(openTask).toHaveBeenCalledWith({ projectId: 1, taskId: 9, taskKey: 'work' })
   // New state replaces the same task; the old completion timer cannot remove it.

@@ -222,6 +222,7 @@ export function useProjectNavigation() {
   }
 
   return {
+    desktopRail: desktop,
     projectItems,
     navigationProjectId,
     currentProject,

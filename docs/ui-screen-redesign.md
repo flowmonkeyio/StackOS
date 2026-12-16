@@ -110,7 +110,7 @@ blockers, or portfolio progress.
 
 **Target composition:**
 
-1. Compact local runtime health and recovery actions.
+1. Local service status in the sidebar with recovery actions in its inspector.
 2. Portfolio metrics: projects with active work, active top-level tasks,
    in-progress delivery steps, and blocked steps.
 3. Every active top-level work stream across active projects, with its project,

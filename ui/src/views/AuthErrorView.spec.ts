@@ -49,6 +49,7 @@ describe('local console recovery', () => {
     const wrapper = mount(AuthErrorView, { global: { plugins: [pinia, router] } })
     try {
       expect(wrapper.text()).not.toMatch(/private bootstrap|authenticat|sign in/i)
+      expect(wrapper.get('img').attributes('src')).toBe('/src/assets/stackos-icon.png')
       const retry = wrapper.get('button')
       expect(retry.text()).toBe('Retry')
       await retry.trigger('click')

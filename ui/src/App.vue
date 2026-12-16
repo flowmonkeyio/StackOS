@@ -18,6 +18,7 @@ import UiToast from '@/components/ui/UiToast.vue'
 import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import { useProjectNavigation } from '@/composables/useProjectNavigation'
 import { useToastsStore } from '@/stores/toasts'
+import { useHomeSystemStatus } from '@/views/home/useHomeSystemStatus'
 
 const toasts = useToastsStore()
 const route = useRoute()
@@ -27,6 +28,7 @@ const { items: toastItems } = storeToRefs(toasts)
 const modalOpen = useModalOpen(toasts.setModalOpen)
 const visibleToasts = computed(() => toastItems.value.filter(item => !modalOpen.value || !item.deferInModal))
 const {
+  desktopRail,
   projectItems,
   currentProject,
   projectNavSections,
@@ -59,6 +61,17 @@ const theme = ref<'light' | 'dark'>(document.documentElement.dataset.theme === '
 
 const router = useRouter()
 const tool = ref<'pages' | 'service' | 'help' | 'attention' | 'search' | null>(null)
+const { health, statusLabel, statusTone, loadHealth } = useHomeSystemStatus()
+const serviceVersion = computed(() => health.value.kind === 'ok' && health.value.data.version
+  ? 'v' + health.value.data.version : '')
+const serviceCaption = computed(() => {
+  if (statusTone.value === 'danger') return 'Offline'
+  if (statusTone.value === 'warning') return 'Warning'
+  if (statusTone.value === 'neutral') return '…'
+  return serviceVersion.value || statusLabel.value
+})
+const serviceDescription = computed(() => [statusLabel.value, serviceVersion.value].filter(Boolean).join(' · '))
+const serviceLink = computed(() => route.path === '/' && route.hash === '#local-service')
 const pageQuery = ref('')
 const mobileExpanded = ref(false)
 const compactSections = computed(() => [
@@ -76,6 +89,10 @@ function closeTool() {
   pageQuery.value = ''
   mobileExpanded.value = false
 }
+function closeService() {
+  closeTool()
+  if (serviceLink.value) void router.replace({ path: '/', query: route.query })
+}
 function toggleMobilePlugins(open: boolean, retry = false) {
   mobileExpanded.value = open
   if (open) loadPluginLinks(retry)
@@ -88,10 +105,9 @@ function filterPages(value: string | number | null) {
 const removeAfterEach = router.afterEach((to, from, failure) => {
   if ((!failure && to.fullPath !== from.fullPath) || isNavigationFailure(failure, NavigationFailureType.duplicated)) {
     closeTool()
-    if (!failure && from.path === '/' && from.query.view === 'projects' && (window.scrollX || window.scrollY))
+    if (serviceLink.value) tool.value = 'service'
+    else if (!failure && from.path === '/' && from.query.view === 'projects' && (window.scrollX || window.scrollY))
       window.scrollTo(0, 0)
-    if (to.path === '/' && to.hash === '#local-service')
-      void nextTick(() => document.getElementById('local-service')?.scrollIntoView?.())
   }
 })
 const projectSwitcher = ref<InstanceType<typeof ProjectSwitcher> | null>(null)
@@ -139,6 +155,7 @@ function shortcut(event: KeyboardEvent) {
 
 onMounted(() => {
   applyTheme()
+  if (serviceLink.value) tool.value = 'service'
   window.addEventListener('keydown', shortcut)
 })
 onBeforeUnmount(() => {
@@ -169,7 +186,7 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
       >
         <img
           class="brand-symbol"
-          src="/favicon.png"
+          src="@/assets/stackos-icon.png"
           width="41"
           height="41"
           alt=""
@@ -307,7 +324,11 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
             @expand="requestPluginLinks"
           />
         </nav>
-        <div class="rail-about">
+        <div
+          v-if="desktopRail"
+          class="rail-about"
+          @vue:mounted="loadHealth"
+        >
           <RouterLink
             class="focus-ring-inset"
             :to="projectsPage.to"
@@ -315,14 +336,23 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
           ><UiIcon name="folder" />Projects</RouterLink>
           <button
             type="button"
-            class="focus-ring-inset"
+            class="focus-ring-inset rail-service"
             aria-label="Local service"
-            title="Local service"
+            aria-haspopup="dialog"
+            aria-describedby="rail-service-status"
+            :data-tone="statusTone"
+            :title="'Local service · ' + serviceDescription"
             @click="tool = 'service'"
           >
+            <span class="truncate">{{ serviceCaption }}</span>
+            <span
+              id="rail-service-status"
+              class="sr-only"
+              role="status"
+            >{{ serviceDescription }}</span>
             <UiIcon
               name="settings"
-              class="size-[19px]"
+              class="size-4"
             />
           </button>
         </div>
@@ -393,7 +423,7 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
       v-if="tool === 'service' || tool === 'help'"
       :mode="tool"
       @service="tool = 'service'"
-      @close="closeTool"
+      @close="closeService"
     />
     <ProjectRenameDialog
       v-if="renameProjectTarget"

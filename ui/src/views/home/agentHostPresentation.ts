@@ -1,4 +1,5 @@
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
+import stackosIcon from '@/assets/stackos-icon.png'
 import { resolveAgentHostLogo } from '@/lib/stackos/agentIdentity'
 
 // Reserve the usual one- and two-window shapes while the *first* probe runs.
@@ -66,7 +67,7 @@ export function agentHostLabel(host: DesktopMcpHostStatus): string {
 }
 
 export function agentHostLogo(host: DesktopMcpHostStatus): string {
-  return resolveAgentHostLogo(host.host_key) ?? '/images/stackos-icon.png'
+  return resolveAgentHostLogo(host.host_key) ?? stackosIcon
 }
 
 export function agentHostPresentation(host: DesktopMcpHostStatus): AgentHostPresentation {

@@ -1,7 +1,19 @@
+import type { Page } from '@playwright/test'
 import { ready } from '../routes'
 import { createProject, expect, operation, test, type Daemon } from '../helpers'
 
+async function expectFullWidthTasks(page: Page) {
+  const tasks = page.getByRole('region', { name: 'Active tasks' })
+  await expect(tasks).toBeVisible()
+  const grid = await page.locator('.dash-sections').boundingBox()
+  const bounds = await tasks.boundingBox()
+  expect(bounds!.x).toBeCloseTo(grid!.x, 0)
+  expect(bounds!.width).toBeCloseTo(grid!.width, 0)
+  await expect(page.getByRole('region', { name: 'System status' })).toHaveCount(0)
+}
+
 test('opens actual status-filtered tickets without implying live agents', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1600, height: 900 })
   const project = await createProject(daemon, { name: 'Work Project', slug: 'work-project', domain: 'work.example.com' })
   await seedTickets(daemon, project.id)
   await page.goto('/projects/' + project.id)
@@ -11,6 +23,7 @@ test('opens actual status-filtered tickets without implying live agents', async 
   }
   await expect(page.getByText(/Agents are working|Agents at work|Latest action calls/)).toHaveCount(0)
   await ready(page)
+  await expectFullWidthTasks(page)
   await page.goto('/?view=projects')
   const count = page.getByRole('link', { name: 'In Progress 1 · Work Project tickets' })
   await expect(count).toHaveAttribute('href', '/projects/' + project.id + '/tasks?work_entry=tickets%3Ain-progress')
@@ -28,12 +41,15 @@ test('opens actual status-filtered tickets without implying live agents', async 
 })
 
 test('filters the directory and shows local service controls without granting desktop actions', async ({ page, daemon }) => {
+  await page.setViewportSize({ width: 1600, height: 900 })
   const project = await createProject(daemon, { name: 'Directory Project', slug: 'directory-project', domain: 'directory.example.com' })
   await createProject(daemon, { name: 'Another Project', slug: 'another-project', domain: 'another.example.com' })
   await seedTickets(daemon, project.id)
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'AI tool connections' })).toBeVisible()
-  await page.getByRole('region', { name: 'System status' }).getByRole('button', { name: 'Manage' }).click()
+  await expectFullWidthTasks(page)
+  const trigger = page.getByRole('button', { name: 'Local service', exact: true })
+  await trigger.press('Enter')
   const service = page.getByRole('dialog', { name: 'Local service' })
   await expect(service.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
   for (const name of ['Restart', 'Run doctor', 'Install or repair']) {
@@ -41,6 +57,7 @@ test('filters the directory and shows local service controls without granting de
     await expect(service.getByRole('button', { name, exact: true })).toBeDisabled()
   }
   await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
   await page.getByRole('main').getByRole('link', { name: 'Projects', exact: true }).click()
   const link = page.getByTitle('Open Directory Project Home')
   const other = page.getByTitle('Open Another Project Home')
