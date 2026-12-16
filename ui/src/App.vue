@@ -167,10 +167,13 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
         class="brand focus-ring"
         aria-label="StackOS overview"
       >
-        <span
+        <img
           class="brand-symbol"
-          aria-hidden="true"
-        />
+          src="/favicon.png"
+          width="41"
+          height="41"
+          alt=""
+        >
         <span>StackOS</span>
       </RouterLink>
       <nav

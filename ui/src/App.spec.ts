@@ -356,6 +356,9 @@ describe('App', () => {
     })
     await flushPromises()
 
+    const brand = wrapper.get('a[aria-label="StackOS overview"]')
+    expect(brand.attributes('href')).toBe('/')
+    expect(brand.get('img').attributes()).toMatchObject({ src: '/favicon.png', alt: '' })
     expect(wrapper.get('[data-test="project-navigation"]').text()).not.toBe('0')
     expect(wrapper.get('.rail-about a').attributes('aria-current')).toBeUndefined()
     expect(wrapper.text()).not.toContain('Open a project to see its operating navigation')
