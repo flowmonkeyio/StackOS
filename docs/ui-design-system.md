@@ -16,10 +16,11 @@ prototypes stay outside production routes.
 
 ## 2. Visual language
 
-- Use a warm canvas, raised neutral surfaces and ink for primary actions and selected navigation. Coral identifies the StackOS mark, focus and specific data series. The first allowance tile uses a warm gradient in both themes. Its position carries no status meaning.
+- Use a warm canvas, raised neutral surfaces and ink for primary actions and selected navigation. The Mac app icon, console header and favicon share five stacked stones with one orange stone. Keep coral for focus and specific data series. The first allowance tile uses a warm gradient in both themes. Its position carries no status meaning.
 - Use Inter for interface text and JetBrains Mono for identifiers or technical values. Keep numbers tabular where columns update. Let names and labels wrap before reducing type.
 - Group related navigation and actions in compact rounded controls. Give panels and fields distinct surfaces and radii. Reserve elevation for actual depth, especially menus, dialogs and drawers.
 - Local chart legends define each series. Daily tokens uses ink Input, striped coral Cache and ochre Output. Pair marks with labels, exact counts and a keyboard path to the table. Distinguish measured zero from unavailable coverage.
+- Keep the first-review acceptance scale fixed at 0–100%. Let the line markers extend into the chart padding so the whole dot remains visible at either limit. Leave gaps for missing readings.
 - The console supports both light and dark themes and reduced motion. Reuse shared focus, overlay, loading and transition styles so every state stays recognizable.
 
 ## 3. Tokens
@@ -210,9 +211,14 @@ unless the primitive cannot express the layout.
 Verify the local console in Chromium at small and large desktop sizes,
 short-wide windows and phone widths down to 320px. Include both themes,
 keyboard-only use, reduced motion, long labels, delayed reads and denied or
-failed requests. Check the built entry as well as mounted routes. A module
-failure replaces the launch track with Retry at the original URL. A slow
-valid read keeps its announced phase until a response arrives.
+failed requests. Check the built entry as well as mounted routes.
+
+Keep the five stones, title and track centered as the native splash gives
+way to the console. Only the native splash animates the stones into place.
+Hold the last native fill at 94% while the console announces the current
+read. A direct browser launch uses an indeterminate track. Respect reduced
+motion in both paths. If the entry module fails, replace the artwork and
+track with the app icon, a recovery message and Retry at the original URL.
 
 ## 8. Dark mode
 

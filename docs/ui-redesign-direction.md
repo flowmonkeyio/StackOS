@@ -538,26 +538,24 @@ results. Follow the [console design guide](../ui/src/design/DESIGN.md) and
 - Use Inter for interface copy, tabular figures for changing metrics and JetBrains Mono for technical identifiers.
 - Size controls for legibility, keyboard focus and pointer access. Standard medium text buttons start at 38px and fields at 39px.
 - Use quiet borders, soft neutral panels and the shared radius scale. Give menus and dialogs distinct elevation.
-- Use ink for selected navigation and primary actions. Keep coral for the application mark, focus and labeled data series. Reserve semantic status colors for real state.
+- Use ink for selected navigation and primary actions. Keep coral for focus and labeled data series. Reserve semantic status colors for real state.
 - Keep labels, statuses, timestamps, sources and selections visible in both themes. Support reduced motion, visible focus, zoom and WCAG AA contrast.
 - Use compact page headers and metric groups. Keep decorative backgrounds, marketing headlines and promotional workflow cards away from operational data.
 
-Carry the identity through native startup, recovery, updates and notifications.
-Preserve the black launch icon on the splash and local service recovery screens
-and the coral navigation mark inside the console. Keep the app bundle icon and
-favicon consistent with their existing uses.
+Use the same five stacked stones with the angled orange stone second from
+the bottom on the Mac app icon, console header, favicon and recovery screens.
+Keep the larger splash artwork centered through the transition from native
+startup to the console.
 
 ### Splash contract
 
-The splash is a lifecycle surface, not an AI state:
-
-- show the StackOS identity and the current startup/repair phase;
-- use real progress states when available;
-- avoid “thinking,” assistant, conversation, or autonomous-work metaphors;
-- transition directly into readiness or the last valid project;
-- provide a human repair screen if startup fails;
-- render crisply at normal and Retina scale;
-- match the installed app icon and native failure/update visuals.
+Show the current startup or repair phase beneath StackOS. Use the shared
+launch styles at normal and Retina scale. The native track follows actual
+milestones. Keep its final fill steady while the console waits for the local
+service. A direct browser visit shows an indeterminate track. Announce the
+phase and respect reduced motion. Open the requested screen or last valid
+project when ready. On failure, show the recovery action in place of the
+loading artwork.
 
 ## 9. Human-facing read models
 

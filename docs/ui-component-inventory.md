@@ -82,10 +82,19 @@ the limits can continue down or up the page.
 Its filters, order, project actions and Work links stay independent from
 dashboard filters.
 
-`ui/index.html` owns the launch panel before Vue mounts. A failed entry module
-replaces the progress indicator with local Retry at the same URL. The listener
-retires on module load. `main.ts` announces connection and project reads and
-`AuthErrorView` handles local service recovery after startup.
+`desktop/src/launch.css` draws the five stones and orange track for both
+startup documents. Electron embeds it in `desktop/src/main.js` and updates
+the phase and progress in place. `ui/src/style.css` imports the same rules
+for `ui/index.html`. The desktop entry holds the last native fill at 94%
+without replaying the entrance. A direct browser entry shows an indeterminate
+track. `main.ts` announces connection and project reads through the status
+text. The console track conveys no additional progress to assistive technology.
+
+The entry listener retires on module load. On a failed module request,
+removing the track hides the stones and reveals the recovery icon with
+Retry at the same URL. The header link to Overview, the browser tab and
+`AuthErrorView` use `/favicon.png`. Native recovery uses the matching
+`desktop/src/stackos-splash.png`.
 
 `ProjectSwitcher` consumes this primitive for the complete, stored project
 catalog. Its trigger retains its geometry while the open menu can use more width. Project names select through `useProjectNavigation`; separate row actions
@@ -365,7 +374,10 @@ zero remains zero. The token chart and six trend charts share the existing
 `useUsageCanvas` visibility/size/theme/paint owner, with Chart.js animation and
 responsive scheduling disabled. `AgentActivityChart` and `DeliveryTrendChart`
 constrain the canvas to its container even when offscreen resizing or zoom
-defers painting until the chart becomes visible. Comparable, changed live data receives one
+defers painting until the chart becomes visible. `DeliveryTrendChart` lets
+the first-review acceptance line draw into the existing canvas padding so
+markers at 0% and 100% remain whole. Bar clipping and the percentage scale
+stay unchanged. Comparable, changed live data receives one
 160ms opacity fade on the painted canvas; initial/revealed charts, scope/metric
 changes and pointer/focus inspection do not restart motion. Work is bounded by
 displayed daily buckets, not receipt histories. Pointer/focus selection does not rebuild geometry.
