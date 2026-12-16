@@ -66,8 +66,14 @@ const compactSections = computed(() => [
 ])
 const isDirectory = computed(() => route.path === '/' && route.query.view === 'projects')
 const rail = ref<HTMLElement>()
+const main = ref<HTMLElement>()
 const tall = ref(false)
 let observer: ResizeObserver | undefined
+function skipToContent() {
+  // A fragment visit would refocus main when returning from a dialog.
+  main.value?.focus({ preventScroll: true })
+  main.value?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
+}
 function measure() {
   tall.value = Boolean(rail.value && rail.value.offsetHeight + 32 > window.innerHeight)
 }
@@ -164,7 +170,8 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
   >
     <a
       href="#cs-main"
-      class="sr-only z-toast rounded-full bg-accent px-3 py-2 text-fg-on-accent focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
+      class="skip-link focus-ring"
+      @click.prevent="skipToContent"
     >
       Skip to content
     </a>
@@ -335,6 +342,8 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
       </aside>
       <main
         id="cs-main"
+        ref="main"
+        class="focus-ring"
         tabindex="-1"
       >
         <HomeProjectsSection

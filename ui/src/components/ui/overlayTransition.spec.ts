@@ -29,6 +29,46 @@ const cases = [
 ] as const
 
 describe('overlay transitions', () => {
+  it.each([
+    ['UiSidePanel', 'ui-sidepanel-slide'],
+    ['UiDialog', 'ui-dialog-slide'],
+  ])('enters an already-open %s on each visit and traps Tab before the first paint', async (component, transition) => {
+    const wrapper = mount({
+      components: { UiDialog, UiSidePanel },
+      data: () => ({ visit: 0, open: false }),
+      template: `<button @click="visit++; open = true">Open</button>
+        <${component} :key="visit" v-model="open" title="Options">
+          <input data-autofocus>
+        </${component}>`,
+    }, { attachTo: document.body, global: { stubs: { transition: false } } })
+    try {
+      const trigger = wrapper.get('button').element
+      trigger.focus()
+      for (let visit = 0; visit < 2; visit++) {
+        trigger.click()
+        await nextTick()
+        await nextTick()
+        const input = document.activeElement as HTMLInputElement
+        expect(input.matches('input[data-autofocus]')).toBe(true)
+        expect(input.value).toBe('')
+        const frame = input.closest('[role=dialog]')!
+        expect(frame.parentElement!.classList).toContain(transition + '-enter-from')
+        expect(frame.parentElement!.classList).toContain(transition + '-enter-active')
+        input.value = 'First draft'
+        const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+        input.dispatchEvent(tab)
+        expect(tab.defaultPrevented).toBe(true)
+        expect(document.activeElement).toBe(frame.querySelector('button'))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await nextTick()
+        expect(document.activeElement).toBe(trigger)
+        expect(frame.hasAttribute('inert')).toBe(true)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('restores a reused surface after leave cancellation without enabling previously inert content', async () => {
     const action = vi.fn()
     const wrapper = mount({

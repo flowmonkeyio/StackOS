@@ -87,6 +87,7 @@ defineExpose({ body: bodyRef, focusTitle });
   <Teleport to="body">
     <transition
       name="ui-dialog-slide"
+      appear
       v-bind="overlayTransition"
     >
       <div

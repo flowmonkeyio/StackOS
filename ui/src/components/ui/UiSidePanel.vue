@@ -70,6 +70,7 @@ const descriptionId = computed(() =>
   <Teleport to="body">
     <transition
       name="ui-sidepanel-slide"
+      appear
       v-bind="overlayTransition"
     >
       <div

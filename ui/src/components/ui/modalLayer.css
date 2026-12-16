@@ -47,11 +47,11 @@
 
 .ui-sidepanel--right {
   border-radius: 20px 0 0 20px;
-  --drawer-offset: 100%;
+  --drawer-offset: 12px;
 }
 .ui-sidepanel--left {
   border-radius: 0 20px 20px 0;
-  --drawer-offset: -100%;
+  --drawer-offset: -12px;
 }
 
 .ui-dialog--detail {
@@ -85,31 +85,35 @@
 }
 .ui-dialog__overlay[data-contextual] .ui-dialog__title { font-size: 19px; }
 
-.ui-dialog-slide-enter-active,
-.ui-dialog-slide-leave-active,
-.ui-sidepanel-slide-enter-active,
-.ui-sidepanel-slide-leave-active {
-  transition: opacity var(--duration-base) ease;
-}
-.ui-dialog-slide-enter-from,
-.ui-dialog-slide-leave-to,
-.ui-sidepanel-slide-enter-from,
-.ui-sidepanel-slide-leave-to {
-  opacity: 0;
-}
-.ui-dialog-slide-enter-active > .ui-dialog,
-.ui-dialog-slide-leave-active > .ui-dialog,
-.ui-sidepanel-slide-enter-active > .ui-sidepanel,
-.ui-sidepanel-slide-leave-active > .ui-sidepanel {
-  transition: transform var(--duration-base) ease;
-}
-.ui-dialog-slide-enter-from > .ui-dialog,
-.ui-dialog-slide-leave-to > .ui-dialog {
-  transform: translateY(6px) scale(.985);
-}
-.ui-sidepanel-slide-enter-from > .ui-sidepanel,
-.ui-sidepanel-slide-leave-to > .ui-sidepanel {
-  transform: translateX(var(--drawer-offset));
+/* Vue keeps enter-from until the next paint even with transitions disabled.
+   Reduced motion should show the focused surface immediately. */
+@media (prefers-reduced-motion: no-preference) {
+  .ui-dialog-slide-enter-active,
+  .ui-dialog-slide-leave-active,
+  .ui-sidepanel-slide-enter-active,
+  .ui-sidepanel-slide-leave-active {
+    transition: opacity var(--duration-base) var(--easing-standard);
+  }
+  .ui-dialog-slide-enter-from,
+  .ui-dialog-slide-leave-to,
+  .ui-sidepanel-slide-enter-from,
+  .ui-sidepanel-slide-leave-to {
+    opacity: 0;
+  }
+  .ui-dialog-slide-enter-active > .ui-dialog,
+  .ui-dialog-slide-leave-active > .ui-dialog,
+  .ui-sidepanel-slide-enter-active > .ui-sidepanel,
+  .ui-sidepanel-slide-leave-active > .ui-sidepanel {
+    transition: transform var(--duration-base) var(--easing-standard);
+  }
+  .ui-dialog-slide-enter-from > .ui-dialog,
+  .ui-dialog-slide-leave-to > .ui-dialog {
+    transform: translateY(6px) scale(.985);
+  }
+  .ui-sidepanel-slide-enter-from > .ui-sidepanel,
+  .ui-sidepanel-slide-leave-to > .ui-sidepanel {
+    transform: translateX(var(--drawer-offset));
+  }
 }
 
 @media (max-width: 680px) {
