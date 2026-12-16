@@ -238,7 +238,7 @@ describe('HomeView', () => {
     globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
 
     const wrapper = await mountHome(true)
-    const trigger = wrapper.get('.rail-about button[aria-label="Local service"]')
+    const trigger = wrapper.get('.rail-about button[aria-label="Local service v1.0.3"]')
     expect(trigger.text()).toContain('v1.0.3')
     expect(trigger.attributes('title')).toContain('Running')
     expect(wrapper.find('#cs-main [aria-label="System status"]').exists()).toBe(false)
@@ -311,7 +311,15 @@ describe('HomeView', () => {
     globalThis.fetch = vi.fn(async (url, init) => String(url) === '/api/v1/health' ? health() : defaultFetch(String(url), init)) as typeof fetch
     const wrapper = await mountHome(true)
     const trigger = wrapper.get<HTMLButtonElement>('.rail-about button')
+    function expectStatus(caption: string, detail: string) {
+      expect(trigger.get('.truncate').text()).toBe(caption)
+      expect(trigger.attributes('aria-label')).toBe('Local service ' + caption)
+      const description = wrapper.get('#' + trigger.attributes('aria-describedby'))
+      expect(description.attributes('role')).toBe('status')
+      expect(description.text()).toBe(detail)
+    }
     trigger.element.focus()
+    expectStatus('…', 'Checking…')
     expect(trigger.attributes('title')).toContain('Checking')
     await trigger.trigger('click')
     await flushPromises()
@@ -320,10 +328,10 @@ describe('HomeView', () => {
     await flushPromises()
     const service = new DOMWrapper(document.body).get('[role="dialog"]')
     expect(service.get('[role="alert"]').text()).toContain('Service unreachable')
-    expect(trigger.text()).toContain('Offline')
+    expectStatus('Offline', 'Service unreachable')
     await service.findAll('button').find(button => button.text() === 'Try again')!.trigger('click')
     await flushPromises()
-    expect(trigger.text()).toContain('Warning')
+    expectStatus('Warning', 'Storage degraded · v1.0.3')
     expect(service.text()).toContain('Storage degraded')
     await service.findAll('button').find(button => button.text() === 'Close')!.trigger('click')
     await flushPromises()
@@ -331,7 +339,7 @@ describe('HomeView', () => {
     await wrapper.get('.ui-page-header [aria-label="Refresh"]').trigger('click')
     await flushPromises()
     expect(health).toHaveBeenCalledTimes(3)
-    expect(trigger.text()).toContain('v3.0.0')
+    expectStatus('v3.0.0', 'Running')
     expect(trigger.attributes('title')).toContain('Running')
   })
 

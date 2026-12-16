@@ -79,7 +79,7 @@ test('an expanded project menu keeps both ends reachable without extending the W
     await expect(last).toBeInViewport({ ratio: 0.99 })
     await expect(rail.getByRole('button', { name: /Switch project/ })).toBeInViewport({ ratio: 0.99 })
     await expect(projects).toBeInViewport({ ratio: 0.99 })
-    await expect(rail.getByRole('button', { name: 'Local service' })).toBeInViewport({ ratio: 0.99 })
+    await expect(rail.getByRole('button', { name: /^Local service v/ })).toBeInViewport({ ratio: 0.99 })
     expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
   }
   await home.focus()

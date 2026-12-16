@@ -70,7 +70,8 @@ const serviceCaption = computed(() => {
   if (statusTone.value === 'neutral') return '…'
   return serviceVersion.value || statusLabel.value
 })
-const serviceDescription = computed(() => [statusLabel.value, serviceVersion.value].filter(Boolean).join(' · '))
+const serviceFacts = computed(() => [statusLabel.value, serviceVersion.value].filter(Boolean))
+const serviceDescription = computed(() => serviceFacts.value.filter(fact => fact !== serviceCaption.value).join(' · '))
 const serviceLink = computed(() => route.path === '/' && route.hash === '#local-service')
 const pageQuery = ref('')
 const mobileExpanded = ref(false)
@@ -337,11 +338,11 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
           <button
             type="button"
             class="focus-ring-inset rail-service"
-            aria-label="Local service"
+            :aria-label="'Local service ' + serviceCaption"
             aria-haspopup="dialog"
             aria-describedby="rail-service-status"
             :data-tone="statusTone"
-            :title="'Local service · ' + serviceDescription"
+            :title="'Local service · ' + serviceFacts.join(' · ')"
             @click="tool = 'service'"
           >
             <span class="truncate">{{ serviceCaption }}</span>
