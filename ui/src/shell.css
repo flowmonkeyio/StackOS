@@ -44,15 +44,7 @@
 }
 .brand, .capsule { height: var(--shelf); padding: 7px; }
 .brand { gap: 9px; padding-right: 20px; justify-self: start; font-size: 17px; letter-spacing: -.032em; font-weight: 625; }
-.brand-symbol { display: grid; place-items: center; width: 41px; height: 41px; border-radius: 50%; background: var(--brand-disc); flex: none; }
-.brand-symbol::after {
-  content: '';
-  width: 26px;
-  height: 28px;
-  background: var(--on-orange);
-  mask: url('./assets/stackos-pebbles.svg') center / contain no-repeat;
-  transform: rotate(-4deg);
-}
+.brand-symbol { width: 41px; height: 41px; flex: none; }
 .app-nav { gap: 2px; }
 .app-nav > span { color: var(--faint); font-size: 14px; font-weight: 490; padding: 0 17px 0 12px; border-right: 1px solid var(--line-strong); margin-right: 8px; }
 .app-nav a, .icon-btn, .rail-about > *, .mobile-toggle {
