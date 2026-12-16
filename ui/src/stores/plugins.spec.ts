@@ -444,6 +444,7 @@ describe('StackOS catalog store auth controls', () => {
     }) as typeof fetch
     const store = useStackOsCatalogStore()
     const old = store.refresh(1)
+    await vi.waitFor(() => expect(actionCalls).toBe(1))
     await store.refresh(2)
     await store.refresh(1)
     oldActions.resolve(json({ items: [{ key: 'obsolete' }], count: 1 }))

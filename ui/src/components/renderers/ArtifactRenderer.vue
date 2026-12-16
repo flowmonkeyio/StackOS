@@ -10,6 +10,7 @@ import SourceDetailRenderer from './SourceDetailRenderer.vue'
 const props = defineProps<{
   artifact: SchemaArtifactOut
   embedded?: boolean
+  inReader?: boolean
 }>()
 
 const pluginSlug = computed(() => props.artifact.plugin_slug)
@@ -20,12 +21,16 @@ const previewFailed = ref(false)
 const title = computed(() => String(sanitizeForDisplay(props.artifact.name || `Artifact #${props.artifact.id}`)))
 const referenceIdentity = () => JSON.stringify([props.artifact.id, props.artifact.project_id, props.artifact.uri])
 let renderedReference = referenceIdentity()
+function closePreview() {
+  previewing.value = false
+  previewFailed.value = false
+}
+defineExpose({ previewing, closePreview })
 onBeforeUpdate(() => {
   const next = referenceIdentity()
   if (next === renderedReference) return
   renderedReference = next
-  previewing.value = false
-  previewFailed.value = false
+  closePreview()
 })
 </script>
 
@@ -41,6 +46,7 @@ onBeforeUpdate(() => {
         <div class="min-w-0 flex-1 space-y-2">
           <div class="min-w-0">
             <h3
+              v-if="!inReader"
               class="break-words text-fg-strong"
               :class="embedded ? 'line-clamp-3 text-xl font-semibold leading-snug' : 't-h3'"
               :title="title"
@@ -111,10 +117,18 @@ onBeforeUpdate(() => {
         class="text-sm text-fg-muted"
         :class="embedded && 'order-1'"
       >
-        Preview unavailable. The saved reference is retained in Details.
+        Preview unavailable. The saved reference is retained in {{ inReader ? 'Source data' : 'Details' }}.
+        <UiButton
+          v-if="reference.preview"
+          size="sm"
+          @click="previewFailed = false"
+        >
+          Retry preview
+        </UiButton>
       </p>
       <SourceDetailRenderer
         :source="source"
+        :mode="inReader ? 'overview' : undefined"
         :reading="embedded"
         :class="embedded && 'order-3'"
       >

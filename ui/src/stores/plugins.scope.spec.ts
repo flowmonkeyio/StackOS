@@ -151,6 +151,9 @@ describe('shared catalog authorization lifetime', () => {
 
   it.each(['/capabilities?', '/providers?', 'action.list/call'])('catalog denial at %s retires pending plugin reads without blocking a new read', async deniedPath => {
     const store = useStackOsCatalogStore()
+    // A parallel refresh is possible once the first plugin inventory has been accepted.
+    globalThis.fetch = vi.fn(async input => catalogResponse(input)) as typeof fetch
+    await store.refreshPlugins(1)
     const oldPlugins = deferred<Response>()
     globalThis.fetch = vi.fn(async input => String(input).includes('/plugins?') ? oldPlugins.promise
       : String(input).includes(deniedPath) ? json({ detail: 'Inventory denied' }, 403) : catalogResponse(input)) as typeof fetch

@@ -6,6 +6,18 @@ import type {
   SchemaIntegrationListItemOut,
 } from '@/api'
 
+import { resolveStatus } from '@/design/status'
+import { domainPage, isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
+import { domainLocation } from '../plugin-domain/viewModel'
+
+export function pluginEnablement(plugin: SchemaPluginOut) {
+  return resolveStatus('plugin', isProjectPluginEnabled(plugin) ? 'enabled' : plugin.enabled_for_project === false ? 'disabled' : 'setup_required')
+}
+export function pluginHref(projectId: number, plugin: SchemaPluginOut) {
+  if (plugin.slug === 'finance') return `/projects/${projectId}/finance`
+  return isProjectPluginEnabled(plugin) && domainPage(plugin).sections.length ? domainLocation(projectId, plugin.slug) : undefined
+}
+
 /** The fields this view consumes from the canonical integration.list operation. */
 export type IntegrationAvailability = Pick<SchemaIntegrationListItemOut,
   'plugin_slug' | 'provider_key' | 'state' | 'total_action_count'
@@ -59,6 +71,7 @@ export function buildPluginDirectory(
           provider.name,
           provider.key,
           provider.description,
+          provider.auth_type,
         ]),
         ...pluginActions.flatMap((action) => [
           action.name,

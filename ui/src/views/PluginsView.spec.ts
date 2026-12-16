@@ -7,8 +7,8 @@ import PluginsView from './PluginsView.vue'
 
 const ORIGINAL_FETCH = globalThis.fetch
 
-async function chooseSort(wrapper: ReturnType<typeof mount>, label: string) {
-  const sort = wrapper.get('button[aria-label="Sort catalog"]')
+async function chooseSort(wrapper: ReturnType<typeof mount>, label: string, name = 'Sort catalog') {
+  const sort = wrapper.get(`button[aria-label="${name}"]`)
   await sort.trigger('click')
   const listbox = new DOMWrapper(document.body).get(`[role="listbox"][id="${sort.attributes('aria-controls')}"]`)
   const option = listbox.findAll('[role="option"]').find(option => option.text() === label)
@@ -23,6 +23,33 @@ describe('PluginsView directory', () => {
   afterEach(() => {
     globalThis.fetch = ORIGINAL_FETCH
     vi.restoreAllMocks()
+  })
+
+  it('waits for initial plugin discovery before any related inventory, while warm refresh stays parallel', async () => {
+    let resolve!: (response: Response) => void
+    const calls: string[] = []
+    globalThis.fetch = vi.fn(async input => {
+      const url = String(input)
+      if (url.includes('/plugins?')) return new Promise<Response>(yes => { resolve = yes })
+      if (/providers\?|capabilities\?|\.list\/call/.test(url)) calls.push(url)
+      if (url.endsWith('integration.list/call')) return json({ project_id: 1, items: [] })
+      if (url.endsWith('action.list/call')) return json({ items: [], count: 0 })
+      return json([])
+    }) as typeof fetch
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/plugins', component: PluginsView }] })
+    await router.push('/projects/1/plugins')
+    const wrapper = mount(PluginsView, { global: { plugins: [router, createPinia()] } })
+    await flushPromises()
+    expect(calls).toEqual([])
+    expect(wrapper.get('[aria-label="Loading plugins"]').attributes('aria-busy')).toBe('true')
+    resolve(json([]))
+    await flushPromises()
+    expect(calls).toHaveLength(4)
+    await wrapper.get('button[aria-label="Refresh catalog"]').trigger('click')
+    expect(calls).toHaveLength(8)
+    resolve(json([]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('No plugins installed')
   })
 
   it('brings provider marks, cross-catalog search, and provider browsing into the app', async () => {
@@ -115,17 +142,25 @@ describe('PluginsView directory', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Utilities'))
-    expect(wrapper.text()).toContain('Firecrawl')
+    expect(wrapper.text()).toContain('1 service')
     expect(wrapper.get('img').attributes('src')).toBe('/images/integrations/firecrawl-icon.png')
-    expect(wrapper.text()).toContain('2 of 9 actions executable')
+    const panel = () => new DOMWrapper(document.body).get('[role="dialog"]')
+    await wrapper.get('[aria-label="Details for Utilities"]').trigger('click')
+    expect(panel().text()).toContain('Firecrawl')
+    await panel().get('[data-service="firecrawl"]').trigger('click')
+    expect(panel().text()).toContain('2 of 9 actions executable')
+    await panel().findAll('button').find(button => button.text() === 'Back to Utilities')!.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(panel().get('[data-service="firecrawl"]').element)
+    await panel().findAll('button').find(button => button.text() === 'Close')!.trigger('click')
     expect(wrapper.text()).not.toContain('Open Operations')
     expect(wrapper.find('a[href$="/operations"]').exists()).toBe(false)
 
-    await wrapper.get('section[aria-label="Utilities"] button').trigger('click')
+    await wrapper.get('[data-trigger="services"][data-slug="utils"]').trigger('click')
     expect(wrapper.text()).toContain('Firecrawl')
     // A service whose description mentions the slug must not leak into this exact-plugin view.
     expect(wrapper.text()).not.toContain('Archive service')
-    await wrapper.findAll('button').find((button) => button.text() === 'Clear all')?.trigger('click')
+    await wrapper.get('button[aria-label="Clear filters"]').trigger('click')
     expect(wrapper.text()).toContain('Archive service')
 
     const search = wrapper.get<HTMLInputElement>(
@@ -139,24 +174,26 @@ describe('PluginsView directory', () => {
       .find((button) => button.text().trim() === 'Services')
     expect(providersTab).toBeDefined()
     await providersTab?.trigger('click')
-    expect(wrapper.text()).toContain('Crawl and extract websites.')
+    await wrapper.get('[aria-label="Inspect Firecrawl"]').trigger('click')
+    expect(panel().text()).toContain('Crawl and extract websites.')
     expect(wrapper.text()).toContain('Account repair required')
-    expect(wrapper.text()).toContain('4 hidden from agent discovery')
-    expect(wrapper.text()).toContain('Review the Account permissions.')
-    expect(wrapper.findAll('a').find((link) => link.text() === 'Review connections')?.attributes('href'))
+    expect(panel().text()).toContain('4 hidden from agent discovery')
+    expect(panel().text()).toContain('Review the Account permissions.')
+    expect(panel().findAll('a').find((link) => link.text() === 'Review connections')?.attributes('href'))
       .toBe('/projects/1/connections?section=services')
 
+    await panel().findAll('button').find(button => button.text() === 'Close')!.trigger('click')
     await search.setValue('no matching tool')
     expect(wrapper.text()).toContain('No matching catalog items')
-    await wrapper.findAll('button').find((button) => button.text() === 'Clear search')?.trigger('click')
+    await wrapper.get('button[aria-label="Clear input"]').trigger('click')
     expect(wrapper.text()).toContain('Archive service')
 
     const pluginsTab = wrapper.findAll('button[role="tab"]').find((button) => button.text() === 'Plugins')
     await pluginsTab?.trigger('click')
-    expect(wrapper.findAll('h3').map((heading) => heading.text())).toEqual(['Other tools', 'Utilities'])
+    expect(wrapper.findAll('tbody strong').map((heading) => heading.text())).toEqual(['Other tools', 'Utilities'])
     await chooseSort(wrapper, 'Most actions')
-    expect(wrapper.findAll('h3').map((heading) => heading.text())).toEqual(['Utilities', 'Other tools'])
-    await wrapper.findAll('button').find((button) => button.text() === 'Refresh')?.trigger('click')
+    expect(wrapper.findAll('tbody strong').map((heading) => heading.text())).toEqual(['Utilities', 'Other tools'])
+    await wrapper.get('button[aria-label="Refresh catalog"]').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('Utilities'))
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith('integration.list/call'))).toHaveLength(2)
     expect(vi.mocked(fetch).mock.calls.every(([input, init]) => !init?.method || init.method === 'GET'
@@ -219,18 +256,18 @@ describe('PluginsView directory', () => {
     await router.isReady()
     const wrapper = mount(PluginsView, { global: { plugins: [router, createPinia()] } })
     await vi.waitFor(() => expect(wrapper.text()).toContain('Utilities'))
-    expect(wrapper.text()).toContain(result === 'failed'
-      ? 'Availability unavailable. The catalog is still available; refresh to retry the integration check.'
-      : 'Availability unavailable')
-    const providerLink = wrapper.findAll('button').find((button) => button.text() === 'View services')
-    await providerLink?.trigger('click')
-    expect(wrapper.text()).toContain('Crawl websites.')
+    expect(wrapper.text().includes('Service availability could not be checked.')).toBe(result === 'failed')
+    await wrapper.get('[data-trigger="services"]').trigger('click')
+    await wrapper.get('button[aria-label="Inspect Firecrawl"]').trigger('click')
+    const dialog = new DOMWrapper(document.body).get('[role="dialog"]')
+    expect(dialog.text()).toContain('Crawl websites.')
+    expect(dialog.text()).toContain('Availability unavailable')
     expect(wrapper.text()).toContain('Availability unavailable')
     expect(wrapper.text()).not.toContain('Account repair required')
     wrapper.unmount()
   })
 
-  it('returns to the same plugin list while clearing the chip keeps all services in the current project', async () => {
+  it('returns to the same plugin list, position and focus after clearing the service filter', async () => {
     globalThis.fetch = vi.fn(async (input) => {
       const url = String(input)
       if (url.startsWith('/api/v1/plugins?')) return json([
@@ -247,18 +284,21 @@ describe('PluginsView directory', () => {
     }) as typeof fetch
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/plugins', component: PluginsView }] })
     await router.push('/projects/1/plugins')
-    const wrapper = mount(PluginsView, { global: { plugins: [router, createPinia()] } })
+    const wrapper = mount(PluginsView, { attachTo: document.body, global: { plugins: [router, createPinia()] } })
     await flushPromises()
     const search = wrapper.get<HTMLInputElement>('input[placeholder="Search plugins or services"]')
     await search.setValue('Utilities')
     await chooseSort(wrapper, 'Most actions')
-    await wrapper.get('section[aria-label="Utilities"] button').trigger('click')
+    const catalog = wrapper.get<HTMLElement>('[aria-label="Plugin catalog"]').element
+    catalog.scrollTop = 240
+    await wrapper.get('[role="switch"]').trigger('click')
+    await wrapper.get('[data-trigger="services"][data-slug="utils"]').trigger('click')
     expect(search.element.value).toBe('')
     expect(wrapper.text()).toContain('Crawler')
     expect(wrapper.text()).not.toContain('Auditor')
     const back = () => wrapper.findAll('button').find(button => button.text() === 'Back to plugins')!
     expect(back()).toBeDefined()
-    await wrapper.get('button[aria-label="Remove Plugin filter: Utilities"]').trigger('click')
+    await chooseSort(wrapper, 'All plugins', 'Filter by plugin')
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Services')
     expect(wrapper.text()).toContain('Auditor')
     expect(back()).toBeDefined()
@@ -270,15 +310,18 @@ describe('PluginsView directory', () => {
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Plugins')
     expect(search.element.value).toBe('Utilities')
     expect(wrapper.get('button[aria-label="Sort catalog"]').text()).toBe('Most actions')
-    expect(wrapper.findAll('h3').map(heading => heading.text())).toEqual(['Utilities'])
-    expect(wrapper.find('.ui-badge[aria-label^="Remove Plugin"]').exists()).toBe(false)
+    expect(wrapper.findAll('tbody strong').map(heading => heading.text())).toEqual(['Utilities'])
+    await flushPromises()
+    expect(wrapper.get('[role="switch"]').attributes('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('[data-trigger="services"][data-slug="utils"]').element)
+    expect(wrapper.get<HTMLElement>('[aria-label="Plugin catalog"]').element.scrollTop).toBe(240)
     expect(vi.mocked(fetch).mock.calls).toHaveLength(calls)
-    await wrapper.get('section[aria-label="Utilities"] button').trigger('click')
+    await wrapper.get('[data-trigger="services"][data-slug="utils"]').trigger('click')
     await router.push('/projects/2/plugins'); await flushPromises()
-    await search.setValue('Auditor')
-    await back().trigger('click')
     expect(router.currentRoute.value.path).toBe('/projects/2/plugins')
-    expect(search.element.value).toBe('Auditor')
+    expect(wrapper.text()).not.toContain('Utilities')
+    expect(wrapper.text()).not.toContain('Crawler')
+    expect(wrapper.find('[aria-label="Service catalog"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -302,11 +345,11 @@ describe('PluginsView directory', () => {
       expect(wrapper.text()).toContain('No services available')
       expect(wrapper.text()).not.toContain('No plugins installed')
     }
-    expect(wrapper.findAll('button').find((button) => button.text() === 'Refresh')).toBeDefined()
+    expect(wrapper.find('button[aria-label="Refresh catalog"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('searches past 25 actions and keeps filters, focus and cards mounted during a failed refresh', async () => {
+  it('searches past 25 actions and keeps filters, focus and rows mounted during a failed refresh', async () => {
     let release!: (response: Response) => void
     let pending = false
     globalThis.fetch = vi.fn(async (input) => {
@@ -330,17 +373,17 @@ describe('PluginsView directory', () => {
     const search = wrapper.get<HTMLInputElement>('input[placeholder="Search plugins or services"]')
     await search.setValue('operation.30')
     expect(wrapper.text()).toContain('Utilities')
-    const card = wrapper.get('section[aria-label="Utilities"]').element
+    const row = wrapper.get('[data-trigger="identity"][data-slug="utils"]').element
     search.element.focus()
     pending = true
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
-    expect(wrapper.get('section[aria-label="Utilities"]').element).toBe(card)
+    await wrapper.get('button[aria-label="Refresh catalog"]').trigger('click')
+    expect(wrapper.get('[data-trigger="identity"][data-slug="utils"]').element).toBe(row)
     expect(wrapper.get('input').element).toBe(search.element)
     expect(document.activeElement).toBe(search.element)
     release(json({ detail: 'Catalog retry failed' }, 503))
     await flushPromises()
     expect(wrapper.text()).toContain('Catalog retry failed')
-    expect(wrapper.get('section[aria-label="Utilities"]').element).toBe(card)
+    expect(wrapper.get('[data-trigger="identity"][data-slug="utils"]').element).toBe(row)
     expect(search.element.value).toBe('operation.30')
     expect(document.activeElement).toBe(search.element)
     wrapper.unmount()

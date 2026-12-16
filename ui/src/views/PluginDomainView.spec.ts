@@ -15,16 +15,35 @@ async function open(path = '/projects/1/plugins/engineering') {
   await flushPromises()
   return result
 }
-function button(wrapper: (typeof wrappers)[number], label: string) { return wrapper.findAll('button').find(button => button.text() === label)! }
+function button(wrapper: (typeof wrappers)[number], label: string) { return wrapper.findAll('button').find(button => button.text() === label || button.attributes('aria-label') === label + ' domain')! }
 function defaults(url: string) {
   if (url.startsWith('/api/v1/plugins?')) return [plugin()]
   if (url.includes('/workflow-templates?')) return { templates: [workflow().summary] }
-  if (url.startsWith('/api/v1/resources?')) return [{ id: 1, plugin_slug: 'engineering', key: 'engineering-decision', name: 'Decision' }, { id: 2, plugin_slug: 'engineering', key: 'engineering-evidence', name: 'Evidence' }]
+  if (url.includes('/workflow-templates/')) return workflow()
+  if (url.startsWith('/api/v1/resources?')) return [{ id: 1, plugin_slug: 'engineering', key: 'engineering-decision', name: 'Decision', ui_schema_json: { summary_fields: ['decision'] } }, { id: 2, plugin_slug: 'engineering', key: 'engineering-evidence', name: 'Evidence', ui_schema_json: { summary_fields: ['decision'] } }]
   return page([])
 }
 describe('Plugin domain', () => {
   beforeEach(() => { client.apiFetch.mockReset().mockImplementation(async (url: string) => defaults(url)) })
   afterEach(() => { wrappers.forEach(wrapper => wrapper.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
+
+  it('recovers an unavailable workflow list at its section and previews only the matching contract', async () => {
+    let failed = true
+    client.apiFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/workflow-templates?') && failed) throw new ApiError('Unavailable', 503, {})
+      if (url.includes('/workflow-templates/')) return workflow()
+      return defaults(url)
+    })
+    const { wrapper } = await open()
+    const section = wrapper.get('section[aria-label="Workflows"]')
+    expect(section.text()).toContain('Workflow list unavailable')
+    failed = false
+    await section.get('button').trigger('click')
+    await flushPromises()
+    expect(section.text()).toContain('Prepare')
+    expect(section.text()).toContain('Check')
+    expect(section.find('a[href$="/workflows/engineering.tracked-delivery"]').exists()).toBe(true)
+  })
 
   it.each([401, 403, 404])('consumes shared HTTP %s invalidation and fences a pending list across recovery', async status => {
     const { wrapper } = await open()
@@ -37,7 +56,7 @@ describe('Plugin domain', () => {
     client.apiFetch.mockRejectedValue(new ApiError('Denied', status, { detail: 'Shared catalog denied' }))
     await catalog.refreshPlugins(1); await flushPromises()
     expect(wrapper.find('.domain-workflows').exists()).toBe(false)
-    expect(wrapper.findComponent({ name: 'DomainContentSection' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'LibraryBrowser' }).exists()).toBe(false)
     expect(wrapper.text()).toContain('Shared catalog denied')
     client.apiFetch.mockImplementation(async (url: string) => defaults(url))
     await catalog.refreshPlugins(1)
@@ -46,6 +65,28 @@ describe('Plugin domain', () => {
     expect(wrapper.find('.domain-workflows').exists()).toBe(false)
     await button(wrapper, 'Refresh').trigger('click'); await flushPromises()
     expect(wrapper.get('.domain-workflows').text()).toContain('Tracked delivery')
+  })
+
+  it('does not restore old rows or the drawer after a denied plugin scope is reauthorized', async () => {
+    client.apiFetch.mockImplementation(async (url: string) => url.includes('/resource-records?') ? page([record(1)]) : defaults(url))
+    const { wrapper } = await open()
+    await button(wrapper, 'Saved information').trigger('click')
+    await wrapper.get('[data-source="resource_record:1"]').trigger('click')
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
+    const catalog = useStackOsCatalogStore()
+    client.apiFetch.mockRejectedValue(new ApiError('Denied', 403, { detail: 'Catalog denied' }))
+    await catalog.refreshPlugins(1)
+    await flushPromises()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    client.apiFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/resource-records?')) throw new ApiError('Temporary', 503, { detail: 'Records failed' })
+      return defaults(url)
+    })
+    await button(wrapper, 'Retry').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Records failed')
+    expect(wrapper.find('[data-source="resource_record:1"]').exists()).toBe(false)
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('clears a denied workflow list while retaining saved content, then recovers on retry', async () => {
@@ -113,13 +154,14 @@ describe('Plugin domain', () => {
     expect(wrapper.find('section[aria-label="Workflows"]').exists()).toBe(false)
     const links = wrapper.findAll('a')
     expect(links.map(link => [link.text(), link.attributes('href')])).toEqual([
-      ['Browse plugins and services', '/projects/2/plugins'],
+      ['Back to Plugins', '/projects/2/plugins'],
       ['Manage connections', '/projects/2/connections?section=services'],
+      ['Browse services', '/projects/2/plugins?plugin=publishing'],
       ['Saved information', '/projects/2/library?tab=saved&plugin=publishing'],
       ['Files', '/projects/2/library?tab=files&plugin=publishing'],
     ])
     expect(client.apiFetch.mock.calls.some(([url]) => /workflow-templates|resource-records|artifacts/.test(url))).toBe(false)
-    await links[2]!.trigger('click'); await flushPromises()
+    await links[3]!.trigger('click'); await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/projects/2/library?tab=saved&plugin=publishing')
   })
 
@@ -144,6 +186,7 @@ describe('Plugin domain', () => {
     client.apiFetch.mockImplementation(async (url: string) => url.includes('/resource-records?')
       ? url.includes('after=50') ? page([record(51, 'engineering-evidence')]) : page([record(1), record(2, 'engineering-evidence')], 50) : defaults(url))
     const { wrapper } = await open()
+    await wrapper.get('#cs-tab-saved').trigger('click')
     const section = wrapper.get('section[aria-label="Saved information"]')
     expect(section.text()).toContain('Decision'); expect(section.text()).toContain('Evidence')
     await button(wrapper, 'Load more Saved information').trigger('click'); await flushPromises()
@@ -191,6 +234,7 @@ describe('Plugin domain', () => {
       return Promise.resolve(url.includes('/resource-records?') ? page([record(1)]) : defaults(url))
     })
     const { wrapper } = await open()
+    await wrapper.get('#cs-tab-saved').trigger('click')
     await wrapper.get('[data-source="resource_record:1"]').trigger('click'); await flushPromises()
     const facts = document.body.querySelector('[aria-label="Saved content"]')!
     const disclosure = document.body.querySelector('.ui-sidepanel__body details') as HTMLDetailsElement
@@ -222,6 +266,7 @@ describe('Plugin domain', () => {
   it.each(['Enter', ' '])('retains source inspection after %j default activation when focus enters the drawer', async key => {
     client.apiFetch.mockImplementation(async (url: string) => url.includes('/resource-records?') ? page([record(1)]) : defaults(url))
     const { wrapper } = await open()
+    await wrapper.get('#cs-tab-saved').trigger('click')
     const opener = wrapper.get('[data-source="resource_record:1"]').element as HTMLButtonElement
     opener.focus()
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
@@ -246,18 +291,19 @@ describe('Plugin domain', () => {
     const { wrapper, router } = await open()
     expect(client.apiFetch.mock.calls.filter(([url]) => url.includes('/resource-records?'))).toHaveLength(1)
     expect(client.apiFetch.mock.calls.filter(([url]) => url.includes('/artifacts?'))).toHaveLength(1)
+    await wrapper.get('#cs-tab-saved').trigger('click')
     await wrapper.get('[data-source="resource_record:1"]').trigger('click'); await flushPromises()
     const calls = client.apiFetch.mock.calls.length
     await router.push('/projects/1/plugins/engineering?inspection=retained'); await flushPromises()
     expect(client.apiFetch.mock.calls).toHaveLength(calls)
     expect(document.body.textContent).toContain('Exact saved decision 1')
-    wrapper.findComponent({ name: 'UiSelect' }).vm.$emit('update:modelValue', 'engineering-evidence'); await flushPromises()
+    wrapper.findAllComponents({ name: 'UiSelect' }).find(select => select.attributes('aria-label') === 'Type' || select.find('[aria-label="Type"]').exists())!.vm.$emit('update:modelValue', 'engineering-evidence'); await flushPromises()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(wrapper.findAll('a').some(a => a.attributes('href')?.includes('type=engineering-evidence'))).toBe(true)
     await wrapper.get('[data-source="resource_record:2"]').trigger('click'); await flushPromises()
-    await wrapper.get('input[placeholder="Search this list"]').setValue('no match'); await flushPromises()
+    await wrapper.get('input[placeholder="Search saved information"]').setValue('no match'); await flushPromises()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
-    expect(wrapper.text()).toContain('No matches in the loaded list.')
+    expect(wrapper.text()).toContain('No matches')
   })
 
   it('ignores a delayed workflow list after domain navigation and reloads the prior domain on back', async () => {
@@ -282,6 +328,7 @@ describe('Plugin domain', () => {
   it('keeps the current domain and selection when a later navigation guard cancels a scope change', async () => {
     client.apiFetch.mockImplementation(async (url: string) => url.includes('/resource-records?') ? page([record(1)]) : defaults(url))
     const { wrapper, router } = await open()
+    await wrapper.get('#cs-tab-saved').trigger('click')
     await wrapper.get('[data-source="resource_record:1"]').trigger('click'); await flushPromises()
     const calls = client.apiFetch.mock.calls.length
     router.beforeResolve(to => !to.path.endsWith('/publishing'))
@@ -308,7 +355,7 @@ describe('Plugin domain', () => {
     expect(wrapper.text()).not.toContain('No saved information saved')
     await button(wrapper, 'Retry Saved information').trigger('click'); await flushPromises()
     expect(wrapper.find('[data-source="resource_record:1"]').exists()).toBe(true)
-    const select = wrapper.findComponent({ name: 'UiSelect' })
+    const select = wrapper.findAllComponents({ name: 'UiSelect' }).find(select => select.attributes('aria-label') === 'Type' || select.find('[aria-label="Type"]').exists())!
     select.vm.$emit('update:modelValue', 'engineering-decision'); await flushPromises()
     expect(wrapper.find('a[href*="type=engineering-decision"]').exists()).toBe(true)
     client.apiFetch.mockImplementation((url: string) => url.includes('/projects/1/resource-records?') ? new Promise(value => { resolve = value }) : Promise.resolve(url.includes('/projects/2/resource-records?') ? page([record(2, 'engineering-evidence', 2)]) : defaults(url)))

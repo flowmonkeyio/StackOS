@@ -3,6 +3,8 @@ import { DOMWrapper, mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import LibraryView from './LibraryView.vue'
+import { ApiError } from '@/lib/client'
+import { useProjectDataStore } from '@/stores/projectData'
 import { useStackOsResourcesStore } from '@/stores/stackosResources'
 
 const client = vi.hoisted(() => ({ apiFetch: vi.fn() }))
@@ -10,16 +12,16 @@ vi.mock('@/lib/client', async importOriginal => ({ ...await importOriginal<typeo
 const page = (items: object[], next_cursor: number | null = null) => ({ items, next_cursor, total_estimate: items.length })
 const decision = (id: number, project_id = 1) => ({ id, project_id, title: `Decision ${id}`, decision: `Saved decision ${id}`, rationale: 'Actual reason', status: 'accepted', created_at: '2026-11-09' })
 const wrappers: ReturnType<typeof mount>[] = []
-async function open(path = '/projects/1/library', pinia = createPinia()) {
+async function open(path = '/projects/1/library', pinia = createPinia(), stubTeleport = true) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/library', component: LibraryView }] })
   await router.push(path)
   await router.isReady()
-  const wrapper = mount({ template: '<RouterView />' }, { attachTo: document.body, global: { plugins: [router, pinia], stubs: { ProjectPageHeader: { template: '<header><h1>Library</h1><slot name="actions"/><slot name="tabs"/></header>' } } } })
+  const wrapper = mount({ template: '<RouterView />' }, { attachTo: document.body, global: { plugins: [router, pinia], stubs: { teleport: stubTeleport, ProjectPageHeader: { template: '<header><h1>Library</h1><slot name="actions"/><slot name="tabs"/></header>' } } } })
   wrappers.push(wrapper)
   await flushPromises()
   return { wrapper, router }
 }
-function button(wrapper: ReturnType<typeof mount>, text: string) { return wrapper.findAll('button').find(x => x.text() === text)! }
+function button(wrapper: ReturnType<typeof mount>, text: string) { return wrapper.findAll('button').find(x => x.text() === text || x.attributes('aria-label') === text + ' Library')! }
 
 async function failedRefreshFixture() {
   const state = { fail: false, hold: false, resolve: (() => {}) as () => void }
@@ -46,8 +48,8 @@ async function failedRefreshFixture() {
   const list = view.wrapper.get('table').element.parentElement!
   Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 })
   list.scrollTop = 1200
-  const detail = view.wrapper.get('[data-library-detail]').element
-  ;(view.wrapper.get('[data-library-detail] details').element as HTMLDetailsElement).open = true
+  const detail = view.wrapper.get('[role="dialog"]').element
+  ;(view.wrapper.get('[role="dialog"] details').element as HTMLDetailsElement).open = true
   detail.scrollTop = 90
   state.fail = true
   await button(view.wrapper, 'Refresh').trigger('click')
@@ -59,6 +61,101 @@ async function failedRefreshFixture() {
 describe('Library', () => {
   beforeEach(() => { client.apiFetch.mockReset().mockImplementation(async (url: string) => url.startsWith('/api/v1/resources?') ? [] : page([])) })
   afterEach(() => { wrappers.forEach(x => x.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
+
+  it.each([401, 403, 404])('retires exactly the denied source and its selection on HTTP %i, including a denied next page', async status => {
+    let denied = false
+    client.apiFetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/v1/resources?')) return []
+      if (url.includes('/learnings?')) return page([{ id: 1, project_id: 1, statement: 'Retained sibling' }])
+      if (!url.includes('/decisions?')) return page([])
+      if (denied) throw new ApiError('Denied', status, { detail: 'Read access removed' })
+      return page([decision(1)], 1)
+    })
+    const { wrapper, router } = await open('/projects/1/library?item=decision:1')
+    const data = useProjectDataStore()
+    expect(document.body.textContent).toContain('Saved decision 1')
+    denied = true
+    await button(wrapper, 'Refresh').trigger('click')
+    await flushPromises()
+    expect(data.decisions).toEqual([])
+    expect(data.pages.decisions).toMatchObject({ loaded: false, next_cursor: null, total_estimate: null })
+    expect(router.currentRoute.value.query.item).toBeUndefined()
+    expect(document.body.textContent).not.toContain('Saved decision 1')
+    expect(wrapper.text()).toContain('Retained sibling')
+    denied = false
+    await button(wrapper, 'Retry Decisions').trigger('click')
+    await flushPromises()
+    expect(data.decisions).toHaveLength(1)
+    denied = true
+    await data.loadMore('decisions')
+    expect(data.decisions).toEqual([])
+    expect(data.pages.decisions.next_cursor).toBeNull()
+  })
+
+  it('moves through the filtered typed list in one focused drawer, then restores the opener on Escape', async () => {
+    const warnings = vi.spyOn(console, 'warn')
+    client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/resources?') ? [] :
+      url.includes('/decisions?') ? page([decision(1), decision(2)]) : page([]))
+    const { wrapper, router } = await open('/projects/1/library', createPinia(), false)
+    const row = wrapper.get<HTMLButtonElement>('[data-source="decision:1"]')
+    row.element.focus()
+    await row.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const panel = new DOMWrapper(document.body).get('[role="dialog"]')
+    expect(panel.element.contains(document.activeElement)).toBe(true)
+    await panel.get('[aria-label="Next item"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.item).toBe('decision:2')
+    expect(document.querySelector('[role="dialog"]')).toBe(panel.element)
+    expect(panel.text()).toContain('Saved decision 2')
+    await panel.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(router.currentRoute.value.query.item).toBeUndefined()
+    expect(document.activeElement).toBe(row.element)
+    expect(warnings.mock.calls.flat().join(' ')).not.toContain('Duplicate keys')
+    warnings.mockRestore()
+  })
+
+  it('does not report an empty library when a first read is still pending after empty siblings', async () => {
+    let resolve!: (value: unknown) => void
+    client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/resources?') ? [] :
+      url.includes('/decisions?') ? new Promise(yes => { resolve = yes }) : page([]))
+    const { wrapper } = await open()
+    expect(wrapper.text()).not.toContain('No saved information yet')
+    expect(wrapper.text()).not.toContain('0 loaded')
+    expect(wrapper.text()).toContain('Loading saved information')
+    resolve(page([decision(3)]))
+    await flushPromises()
+    expect(wrapper.find('[data-source="decision:3"]').exists()).toBe(true)
+  })
+
+  it('uses Back and Escape for Source data and the image preview before dismissing one reader visit', async () => {
+    client.apiFetch.mockResolvedValue(page([{ id: 7, project_id: 1, kind: 'image', name: 'Sample image',
+      uri: 'https://example.test/7.png', mime_type: 'image/png' }]))
+    const { wrapper, router } = await open('/projects/1/library?tab=files', createPinia(), false)
+    const opener = wrapper.get<HTMLButtonElement>('[data-source="artifact:7"]')
+    opener.element.focus()
+    await opener.trigger('click')
+    await flushPromises()
+    const panel = new DOMWrapper(document.body).get('[role="dialog"]')
+    const choose = (label: string) => panel.findAll('button').find(button => button.text() === label)!.trigger('click')
+    await choose('Source data')
+    expect(panel.text()).toContain('example.test/7.png')
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.query.item).toBe('artifact:7')
+    expect(panel.text()).toContain('Preview image')
+    await choose('Preview image')
+    expect(panel.find('img').exists()).toBe(true)
+    await panel.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(panel.find('img').exists()).toBe(false)
+    expect(router.currentRoute.value.query.item).toBe('artifact:7')
+    router.back()
+    await flushPromises()
+    expect(router.currentRoute.value.query.item).toBeUndefined()
+    expect(document.activeElement).toBe(opener.element)
+  })
 
   it('exposes exactly two tabs and keeps all human content types with typed identities', async () => {
     client.apiFetch.mockImplementation(async (url: string) => {
@@ -74,8 +171,10 @@ describe('Library', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(4)
     expect(client.apiFetch.mock.calls.some(([url]) => /timeline|snapshots|observations|metrics/.test(url))).toBe(false)
     await wrapper.find('[data-source="decision:1"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     expect(wrapper.get('[aria-label="Selected saved content"]').text()).toContain('Saved decision 1')
-    await wrapper.get('input[placeholder="Search this list"]').setValue('Old learning')
+    await wrapper.get('input[placeholder="Search saved information"]').setValue('Old learning')
+    await flushPromises()
     expect(wrapper.find('[aria-label="Selected saved content"]').exists()).toBe(false)
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
   })
@@ -91,7 +190,7 @@ describe('Library', () => {
     const { wrapper } = await open()
     await wrapper.get('[data-source="resource_record:1"]').trigger('click'); await flushPromises()
     const facts = wrapper.get('[aria-label="Saved content"]').element
-    const details = wrapper.get('[data-library-detail] details').element as HTMLDetailsElement
+    const details = wrapper.get('[role="dialog"] details').element as HTMLDetailsElement
     details.open = true
     slow = true
     await button(wrapper, 'Refresh').trigger('click'); await flushPromises()
@@ -116,6 +215,7 @@ describe('Library', () => {
     const row = wrapper.get('[data-source="decision:51"]')
     ;(row.element as HTMLElement).focus()
     await row.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
     const list = wrapper.get('table').element.parentElement!
     Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 })
     list.scrollTop = 120
@@ -159,6 +259,7 @@ describe('Library', () => {
     expect(wrapper.text()).toContain('Finance files remain available through Finance')
     expect(wrapper.find('a[target="_blank"]').exists()).toBe(false)
     await wrapper.get('[data-source="artifact:5"]').trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('Reference unavailable')
     expect(wrapper.find('a[target="_blank"]').exists()).toBe(false)
   })
@@ -175,18 +276,18 @@ describe('Library', () => {
     await router.push('/projects/1/library?tab=files&item=artifact:2')
     await flushPromises()
     expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe('')
-    expect(wrapper.get('[data-library-detail]').text()).toContain('Saved file')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved file')
 
     router.back()
     await flushPromises()
-    expect(wrapper.get('[data-library-detail]').text()).toContain('Saved decision 1')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved decision 1')
     router.forward()
     await flushPromises()
-    expect(wrapper.get('[data-library-detail]').text()).toContain('Saved file')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved file')
     const reads = client.apiFetch.mock.calls.length
     await router.push('/projects/1/library?tab=files&item=artifact:2&plugin=absent')
     await flushPromises()
-    expect(wrapper.find('[data-library-detail]').exists()).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(router.currentRoute.value.query.item).toBeUndefined()
     expect(client.apiFetch.mock.calls).toHaveLength(reads)
   })
@@ -198,7 +299,7 @@ describe('Library', () => {
     const removeGuard = router.beforeEach(() => false)
     await router.push('/projects/2/library?tab=files')
     await flushPromises()
-    expect(wrapper.get('[data-library-detail]').text()).toContain('Saved decision 1')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved decision 1')
     expect(client.apiFetch.mock.calls).toHaveLength(reads)
     removeGuard()
     wrapper.unmount()
@@ -275,15 +376,15 @@ describe('Library', () => {
 
   it('recovers the original third-page selection and reading position after refresh rehydration fails', async () => {
     const { wrapper, list } = await failedRefreshFixture()
-    expect(wrapper.get('[data-library-detail]').text()).not.toContain('Saved decision 101')
-    // A failed refresh can clamp the actual scroll viewport; retry must retain the original position.
-    list.scrollTop = 500
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved decision 101')
+    // Pages commit together so an interrupted refresh never clamps either viewport.
+    expect(list.scrollTop).toBe(1200)
     await button(wrapper, 'Retry Decisions').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-library-detail]').text()).toContain('Saved decision 101')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('Saved decision 101')
     expect(list.scrollTop).toBe(1200)
-    expect(wrapper.get('[data-library-detail]').element.scrollTop).toBe(90)
-    expect((wrapper.get('[data-library-detail] details').element as HTMLDetailsElement).open).toBe(true)
+    expect(wrapper.get('[role="dialog"]').element.scrollTop).toBe(90)
+    expect((wrapper.get('[role="dialog"] details').element as HTMLDetailsElement).open).toBe(true)
     expect(wrapper.text()).not.toContain('Rehydration unavailable')
   })
 
@@ -299,7 +400,7 @@ describe('Library', () => {
     state.resolve()
     await flushPromises()
     expect(client.apiFetch.mock.calls.length).toBe(before)
-    expect(wrapper.find('[data-library-detail]').exists()).toBe(false)
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(wrapper.find(`[data-source="${change === 'project' ? 'decision' : 'artifact'}:2"]`).exists()).toBe(true)
     expect(list.scrollTop).toBe(7)
     expect(wrapper.text()).not.toContain('Rehydration unavailable')

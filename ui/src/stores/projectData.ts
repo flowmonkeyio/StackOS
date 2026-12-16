@@ -28,9 +28,9 @@ export const useProjectDataStore = defineStore('projectData', () => {
     currentProjectId.value = projectId
   }
   /** Independent reads let mixed lists retry one failed source without losing the others. */
-  function refreshSource(projectId: number, kind: keyof typeof sources) {
+  function refreshSource(projectId: number, kind: keyof typeof sources, active?: () => boolean) {
     ensureScope(projectId)
-    return sources[kind].refresh(projectId)
+    return sources[kind].refresh(projectId, {}, false, active)
   }
   function loadMore(kind: keyof typeof sources) { return sources[kind].loadMore() }
   function reset() {

@@ -50,8 +50,11 @@ describe('useProjectNavigation', () => {
   it('retries navigation after inventory denial while the retired plugin read is still pending', async () => {
     let resolve!: (response: Response) => void
     const pending = new Promise<Response>(yes => { resolve = yes })
-    globalThis.fetch = vi.fn(async () => pending) as typeof fetch
     const harness = await setupNavigation('/projects/1/agents')
+    // Only an already discovered project can have a sibling inventory read
+    // in flight with a pending plugin refresh.
+    expect(harness.catalog.pluginProjectId).toBe(1)
+    globalThis.fetch = vi.fn(async () => pending) as typeof fetch
     const retired = harness.catalog.refreshPlugins(1)
     globalThis.fetch = vi.fn(async input => String(input).includes('/plugins?') ? pending
       : json({ detail: 'Inventory denied' }, 403)) as typeof fetch

@@ -8,18 +8,33 @@ const props = defineProps<{
   availability?: IntegrationAvailability
   loading: boolean
   connectionsHref: string
+  compact?: boolean
 }>()
 
 const state = computed(() => props.availability && resolveStatus('integration', props.availability.state))
 </script>
 
 <template>
+  <template v-if="compact">
+    <UiBadge
+      v-if="state"
+      :tone="state.tone"
+      dot
+    >
+      {{ state.label }}
+    </UiBadge>
+    <span
+      v-else
+      class="text-sm text-fg-muted"
+    >{{ loading ? 'Checking…' : 'Availability unavailable' }}</span>
+  </template>
   <div
+    v-else
     class="mt-3 space-y-2 text-xs"
     aria-label="Integration availability"
   >
     <p
-      v-if="loading"
+      v-if="loading && !availability"
       class="text-fg-muted"
     >
       Checking availability…
@@ -31,7 +46,10 @@ const state = computed(() => props.availability && resolveStatus('integration', 
       >
         {{ state.label }}
       </UiBadge>
-      <details class="text-fg-muted">
+      <details
+        open
+        class="text-fg-muted"
+      >
         <summary class="focus-ring cursor-pointer rounded-sm">
           Availability details
         </summary>

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SchemaResourceOut } from '@/api'
-import { UiAdvancedJsonPanel, UiFactGroups } from '@/components/ui'
+import { UiAdvancedJsonPanel, UiFactGroups, UiJsonBlock } from '@/components/ui'
 import { artifactReference, sourceFactGroups, type LibrarySource } from '@/lib/librarySources'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
 
-const props = defineProps<{ source: LibrarySource; resource?: SchemaResourceOut | null; reading?: boolean }>()
+const props = defineProps<{ source: LibrarySource; resource?: SchemaResourceOut | null; reading?: boolean; mode?: 'overview' | 'source' }>()
 const groups = computed(() => sourceFactGroups(props.source, props.resource))
 const details = computed(() => {
   const { payload, ...identity } = props.source
@@ -30,7 +30,16 @@ const details = computed(() => {
 </script>
 
 <template>
-  <div class="min-w-0 space-y-3">
+  <UiJsonBlock
+    v-if="mode === 'source'"
+    :data="details"
+    aria-label="Source data"
+    wrap
+  />
+  <div
+    v-else
+    class="min-w-0 space-y-3"
+  >
     <UiFactGroups
       v-if="groups.length"
       :groups="groups"
@@ -41,10 +50,11 @@ const details = computed(() => {
       v-else
       class="text-sm text-fg-muted"
     >
-      No readable field hints are declared. Inspect the saved source in Details.
+      No readable field hints are declared. Inspect the saved source in {{ mode ? 'Source data' : 'Details' }}.
     </p>
     <slot name="facts" />
     <UiAdvancedJsonPanel
+      v-if="!mode"
       title="Details"
       summary="Source and data"
       :data="details"

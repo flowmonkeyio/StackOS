@@ -20,6 +20,9 @@ export function workflow(key = 'engineering.tracked-delivery', slug = 'engineeri
 }
 export async function openView(component: Component, path: string) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/projects/:id/plugins', component: { template: '<div>Plugins</div>' } },
+    { path: '/projects/:id/setup', component: { template: '<div>Project setup</div>' } },
+    { path: '/projects/:id/connections', component: { template: '<div>Connections</div>' } },
     { path: '/projects/:id/plugins/:pluginSlug', component },
     { path: '/projects/:id/plugins/:pluginSlug/workflows/:templateKey', component },
     { path: '/projects/:id/workflows/:templateKey', component },

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { DOMWrapper, flushPromises } from '@vue/test-utils'
 import WorkflowDetailView from './WorkflowDetailView.vue'
 import { openView, plugin, workflow } from './plugin-domain/testSupport'
 import { ApiError } from '@/lib/client'
@@ -12,6 +12,13 @@ async function open(path = '/projects/1/plugins/engineering/workflows/engineerin
   const result = await openView(WorkflowDetailView, path)
   wrappers.push(result.wrapper); await flushPromises(); return result
 }
+const dialog = () => new DOMWrapper(document.body).get('[role="dialog"]')
+async function inspectContract(wrapper: typeof wrappers[number]) {
+  await wrapper.findAll('button').find(item => item.text() === 'View details')!.trigger('click')
+  await flushPromises()
+  expect(dialog().text()).toContain('Workflow details')
+  return dialog().element
+}
 describe('Workflow detail', () => {
   beforeEach(() => { client.apiFetch.mockReset().mockImplementation(async (url: string) => url.startsWith('/api/v1/plugins?') ? [plugin(), plugin('support')] : workflow()) })
   afterEach(() => { wrappers.forEach(wrapper => wrapper.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
@@ -21,7 +28,7 @@ describe('Workflow detail', () => {
     let resolve!: (value: unknown) => void
     client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/plugins?')
       ? [plugin()] : new Promise(value => { resolve = value }))
-    await wrapper.findAll('button').find(item => item.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(item => item.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(true)
     client.apiFetch.mockRejectedValue(new ApiError('Denied', status, { detail: 'Shared catalog denied' }))
     await catalog.refreshPlugins(1); await flushPromises()
@@ -34,7 +41,7 @@ describe('Workflow detail', () => {
     expect(wrapper.text()).not.toContain('Obsolete late workflow')
     expect(wrapper.find('ol').exists()).toBe(false)
     client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/plugins?') ? [plugin()] : workflow())
-    await wrapper.findAll('button').find(item => item.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(item => item.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(true)
   })
   it.each([
@@ -67,6 +74,31 @@ describe('Workflow detail', () => {
     expect(wrapper.get('ol').text()).toContain('Prepare')
     expect(client.apiFetch.mock.calls.map(([url]) => url)).toEqual(['/api/v1/projects/1/workflow-templates/customer.weekly-review'])
   })
+  it('uses a verified setup origin above the heading and ignores foreign or stale history', async () => {
+    client.apiFetch.mockResolvedValue(configuredWorkflow())
+    const href = '/projects/1/workflows/customer.weekly-review'
+    const path = '/projects/1/setup?view=results'
+    const { wrapper, router } = await open('/projects/1')
+    const setupOrigin = { path, href, key: 'customer.weekly-review', projectId: 1 }
+    for (const override of [{ key: 'different' }, { path: '/projects/2/setup' }, { href: '/other' }, { projectId: 2 }, {}]) {
+      await router.push(path)
+      await router.push({ path: href, state: { back: path, setupOrigin: { ...setupOrigin, ...override } } })
+      await flushPromises()
+      const link = wrapper.get('a')
+      if (Object.keys(override).length) {
+        expect(link.attributes('href')).toBe('/projects/1')
+        continue
+      }
+      expect(link.text()).toBe('Back to Project setup')
+      expect(link.element.compareDocumentPosition(wrapper.get('h1').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      await link.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(path)
+      router.forward()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(href)
+    }
+  })
   it('retains project/key identity through route reuse and rejects stale non-plugin detail', async () => {
     let resolveOld!: (value: unknown) => void
     client.apiFetch.mockReturnValue(new Promise(resolve => { resolveOld = resolve }))
@@ -75,7 +107,7 @@ describe('Workflow detail', () => {
     await router.push('/projects/1/plugins/engineering/workflows/engineering.tracked-delivery'); await flushPromises()
     resolveOld(configuredWorkflow()); await flushPromises()
     expect(wrapper.get('h1').text()).toBe('Tracked delivery')
-    expect(wrapper.get('a').text()).toBe('Back to workflows')
+    expect(wrapper.get('a').text()).toBe('Back to Engineering workflows')
     expect(wrapper.get('a').attributes('href')).toBe('/projects/1/plugins/engineering')
     client.apiFetch.mockResolvedValue(configuredWorkflow('user.weekly-review'))
     await router.push('/projects/2/workflows/user.weekly-review'); await flushPromises()
@@ -84,7 +116,7 @@ describe('Workflow detail', () => {
     expect(wrapper.get('h1').text()).toBe('Customer weekly review')
   })
   it.each([
-    ['/projects/2/plugins/engineering/workflows/engineering.tracked-delivery', '/projects/2/plugins/engineering', 'Back to workflows'],
+    ['/projects/2/plugins/engineering/workflows/engineering.tracked-delivery', '/projects/2/plugins/engineering', 'Back to Engineering workflows'],
     ['/projects/2/workflows/customer.weekly-review', '/projects/2', 'Back to Home'],
   ])('keeps an explicit safe return destination on a direct link while loading and after failure: %s', async (path, destination, label) => {
     let reject!: (error: Error) => void
@@ -119,13 +151,25 @@ describe('Workflow detail', () => {
     const { wrapper } = await open()
     expect(wrapper.get('h1').text()).toBe('Tracked delivery')
     expect(wrapper.get('ol').text()).toContain('After: Prepare')
-    expect(wrapper.get('[aria-labelledby="workflow-checkpoints"]').text()).toContain('Stages: Check')
-    expect(wrapper.get('[aria-labelledby="workflow-inputs"]').text()).toContain('Optional')
+    await wrapper.get('ol button').trigger('click')
+    expect(dialog().text()).toContain('Prepare')
+    expect(dialog().text()).toContain('No prior stage required.')
+    await dialog().findAll('button').find(button => button.text() === 'Next stage')!.trigger('click')
+    expect(dialog().text()).toContain('Check')
+    expect(dialog().get('section button').text()).toBe('Prepare')
+    await dialog().findAll('button').find(button => button.text() === 'Approval gates')!.trigger('click')
+    expect(dialog().text()).toContain('Confirm before release')
+    expect(dialog().get('article button').text()).toBe('Check')
+    await dialog().findAll('button').find(button => button.text() === 'Back to stage')!.trigger('click')
+    expect(dialog().text()).toContain('Check')
+    await dialog().findAll('button').find(button => button.text() === 'Done')!.trigger('click')
+    await wrapper.get('[aria-labelledby="workflow-inputs"] button').trigger('click')
+    expect(dialog().text()).toContain('Optional')
+    await dialog().findAll('button').find(button => button.text() === 'Done')!.trigger('click')
     expect(wrapper.text()).not.toMatch(/Ready for this project|Start run/)
-    const disclosure = wrapper.get('details').element as HTMLDetailsElement
-    disclosure.open = true
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
-    expect((wrapper.get('details').element as HTMLDetailsElement).open).toBe(true)
+    const disclosure = await inspectContract(wrapper)
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
+    expect(dialog().element).toBe(disclosure)
     expect(client.apiFetch.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
   })
 
@@ -137,15 +181,17 @@ describe('Workflow detail', () => {
     client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/plugins?') ? [plugin()] : initial)
     const { wrapper } = await open(path)
     const stages = wrapper.get('ol').element
-    const details = wrapper.get('details').element as HTMLDetailsElement
-    details.open = true
+
     let reject!: (error: Error) => void
     client.apiFetch.mockImplementation((url: string) => url.startsWith('/api/v1/plugins?') ? Promise.resolve([plugin()]) : new Promise((_resolve, fail) => { reject = fail }))
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.get('ol').element).toBe(stages)
+    const details = await inspectContract(wrapper)
     reject(new Error('Transient workflow outage')); await flushPromises()
     expect(wrapper.get('ol').element).toBe(stages)
-    expect(details.open).toBe(true)
+    expect(dialog().element).toBe(details)
+    expect(dialog().text()).toContain('Last accepted workflow')
+    await dialog().findAll('button').find(button => button.text() === 'Done')!.trigger('click')
     expect(wrapper.text()).toContain('Last accepted workflow')
     expect(wrapper.text()).toContain('Transient workflow outage')
     expect(wrapper.text()).not.toMatch(/Ready for this project|Start run/)
@@ -161,16 +207,32 @@ describe('Workflow detail', () => {
       if (url.startsWith('/api/v1/plugins?')) return [plugin()]
       throw new ApiError('Unavailable', status, { detail: 'Workflow access unavailable' })
     })
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(false)
     expect(wrapper.get('h1').text()).toBe('Workflow')
     expect(wrapper.text()).toContain('Workflow access unavailable')
   })
 
+  it('requires a fresh contract after another consumer disables and re-enables the plugin', async () => {
+    const { wrapper } = await open()
+    const catalog = useStackOsCatalogStore()
+    client.apiFetch.mockResolvedValueOnce([plugin('engineering', ['workflows'], false)])
+    await catalog.refreshPlugins(1)
+    await flushPromises()
+    expect(wrapper.find('ol').exists()).toBe(false)
+    await catalog.refreshPlugins(1)
+    await flushPromises()
+    expect(wrapper.find('ol').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Retry')
+    await wrapper.findAll('button').find(button => button.text() === 'Retry')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('ol').exists()).toBe(true)
+  })
+
   it('retains a catalog outage but clears on confirmed catalog denial and plugin disablement', async () => {
     const { wrapper } = await open()
     client.apiFetch.mockRejectedValue(new ApiError('Temporary', 503, { detail: 'Catalog outage' }))
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(true)
     expect(wrapper.text()).toContain('Last accepted workflow')
     client.apiFetch.mockRejectedValue(new ApiError('Denied', 403, { detail: 'Project denied' }))
@@ -180,7 +242,7 @@ describe('Workflow detail', () => {
     await wrapper.findAll('button').find(button => button.text() === 'Retry')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(true)
     client.apiFetch.mockResolvedValue([plugin('engineering', [], false)])
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.find('ol').exists()).toBe(false)
     expect(wrapper.text()).toContain('disabled for this project')
   })
@@ -194,14 +256,22 @@ describe('Workflow detail', () => {
     resolve(workflow()); await flushPromises()
     expect(wrapper.get('h1').text()).toBe('Investigate')
     expect(wrapper.get('ol').text()).toContain('Read issue')
-    expect(wrapper.find('[aria-labelledby="workflow-checkpoints"]').exists()).toBe(false)
-    expect(wrapper.find('[aria-labelledby="workflow-outputs"]').exists()).toBe(false)
+    const openSection = async (name: string) => {
+      const row = wrapper.findAll('button').find(button => button.text().startsWith(name))!
+      expect(row.text()).toBe(name + '0')
+      await row.trigger('click')
+    }
+    await openSection('Approval gates')
+    expect(dialog().text()).toContain('No approval gates declared.')
+    await dialog().findAll('button').find(button => button.text() === 'Done')!.trigger('click')
+    await openSection('Declared outputs')
+    expect(dialog().text()).toContain('No outputs declared.')
     expect(wrapper.text()).toContain('No inputs declared.')
   })
   it('reports missing or mismatched sources without showing the previous workflow', async () => {
     const { wrapper } = await open()
     client.apiFetch.mockImplementation(async (url: string) => url.startsWith('/api/v1/plugins?') ? [plugin()] : workflow('wrong.key'))
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('does not match this page')
     expect(wrapper.find('ol').exists()).toBe(false)
     client.apiFetch.mockImplementation(async (url: string) => { if (url.startsWith('/api/v1/plugins?')) return [plugin()]; throw new Error('Source unavailable') })
@@ -211,11 +281,11 @@ describe('Workflow detail', () => {
 
   it('retains open Details on query-only navigation and rejects a delayed result from another project', async () => {
     const { wrapper, router } = await open()
-    ;(wrapper.get('details').element as HTMLDetailsElement).open = true
+    const disclosure = await inspectContract(wrapper)
     const calls = client.apiFetch.mock.calls.length
     await router.push('/projects/1/plugins/engineering/workflows/engineering.tracked-delivery?inspection=retained'); await flushPromises()
     expect(client.apiFetch.mock.calls).toHaveLength(calls)
-    expect((wrapper.get('details').element as HTMLDetailsElement).open).toBe(true)
+    expect(dialog().element).toBe(disclosure)
     let resolve!: (value: unknown) => void
     client.apiFetch.mockImplementation((url: string) => {
       if (url.startsWith('/api/v1/plugins?')) return Promise.resolve([plugin()])
@@ -224,22 +294,22 @@ describe('Workflow detail', () => {
       result.spec.name = 'Project two workflow'
       return Promise.resolve(result)
     })
-    await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'Refresh workflow')!.trigger('click'); await flushPromises()
     await router.push('/projects/2/plugins/engineering/workflows/engineering.tracked-delivery'); await flushPromises()
     resolve(workflow()); await flushPromises()
     expect(wrapper.get('h1').text()).toBe('Project two workflow')
-    expect((wrapper.get('details').element as HTMLDetailsElement).open).toBe(false)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
   it('preserves the current workflow and disclosure when navigation is cancelled', async () => {
     const { wrapper, router } = await open()
-    ;(wrapper.get('details').element as HTMLDetailsElement).open = true
+    const disclosure = await inspectContract(wrapper)
     const calls = client.apiFetch.mock.calls.length
     router.beforeResolve(to => !to.path.includes('/support/'))
     await router.push('/projects/1/plugins/support/workflows/support.investigate'); await flushPromises()
     expect(router.currentRoute.value.params.pluginSlug).toBe('engineering')
     expect(client.apiFetch.mock.calls).toHaveLength(calls)
     expect(wrapper.get('h1').text()).toBe('Tracked delivery')
-    expect((wrapper.get('details').element as HTMLDetailsElement).open).toBe(true)
+    expect(dialog().element).toBe(disclosure)
   })
 })

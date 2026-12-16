@@ -61,26 +61,35 @@ export const useStackOsResourcesStore = defineStore('stackosResources', () => {
       if (current) schemaLoading.value = false
     }
   }
-  function refreshRecords(projectId: number, filters: ResourceFilters = {}) {
+  function refreshRecords(projectId: number, filters: ResourceFilters = {}, active?: () => boolean) {
     ensureScope(projectId)
     const query = params(filters)
     if (filters.resourceKey) query.resource_key = filters.resourceKey
-    return recordSource.refresh(projectId, query)
+    return recordSource.refresh(projectId, query, false, active)
   }
-  function refreshArtifacts(projectId: number, filters: ResourceFilters = {}, reuse = false) {
+  function refreshArtifacts(projectId: number, filters: ResourceFilters = {}, reuse = false, active?: () => boolean) {
     ensureScope(projectId)
-    return artifactSource.refresh(projectId, { ...params(filters), include_inactive: 'true' }, reuse)
+    return artifactSource.refresh(projectId, { ...params(filters), include_inactive: 'true' }, reuse, active)
   }
   async function refresh(projectId: number, filters: ResourceFilters = {}) {
     await Promise.all([refreshSchemas(projectId, filters), refreshRecords(projectId, filters), refreshArtifacts(projectId, filters)])
   }
-  function reset() {
+  function clearSchemas() {
     schemaRequests.invalidate()
     resources.value = []
     schemaLoading.value = false
     schemaError.value = null
     schemaLoaded.value = false
     schemaQuery = ''
+  }
+  function releaseDomain(projectId: number, slug: string, section: 'saved' | 'files') {
+    if (currentProjectId.value !== projectId || !slug) return
+    if (section === 'files') return artifactSource.reset(slug)
+    if (new URLSearchParams(schemaQuery).get('plugin_slug') === slug) clearSchemas()
+    recordSource.reset(slug)
+  }
+  function reset() {
+    clearSchemas()
     recordSource.reset()
     artifactSource.reset()
     currentProjectId.value = null
@@ -89,7 +98,7 @@ export const useStackOsResourcesStore = defineStore('stackosResources', () => {
     resources, records: recordSource.items, artifacts: artifactSource.items,
     recordPage: recordSource.page, artifactPage: artifactSource.page,
     loading, error, schemaLoading, schemaError, schemaLoaded, currentProjectId,
-    refresh, refreshSchemas, refreshRecords, refreshArtifacts,
+    refresh, refreshSchemas, refreshRecords, refreshArtifacts, releaseDomain,
     loadMoreRecords: recordSource.loadMore, loadMoreArtifacts: artifactSource.loadMore, reset,
   }
 })

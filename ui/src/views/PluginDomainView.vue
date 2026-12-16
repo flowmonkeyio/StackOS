@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { SchemaWorkflowTemplateSummaryOut } from '@/api'
+import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
-import { UiButton, UiCallout, UiPageShell, UiSectionHeader, UiSkeleton } from '@/components/ui'
+import { UiButton, UiCallout, UiPageShell, UiSelect, UiSkeleton } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
-import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { projectIdFromRoute } from '@/lib/stackos/projectNavigation'
-import { domainPage, isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
+import { domainPage, isProjectPluginEnabled, type DomainSection } from '@/lib/stackos/pluginPage'
 import { useStackOsCatalogStore } from '@/stores/plugins'
-import DomainContentSection from './plugin-domain/DomainContentSection.vue'
-import { workflowLocation } from './plugin-domain/viewModel'
+import LibraryBrowser from './library/LibraryBrowser.vue'
+import type { LibraryQuery } from './library/viewModel'
+import DomainWorkflows from './plugin-domain/DomainWorkflows.vue'
+import { domainLocation } from './plugin-domain/viewModel'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,110 +22,161 @@ const plugin = computed(() => catalog.pluginProjectId === projectId.value
   ? catalog.plugins.find(item => item.slug === slug.value) : undefined)
 const enabled = computed(() => plugin.value && isProjectPluginEnabled(plugin.value))
 const page = computed(() => domainPage(plugin.value))
-const contentSections = computed(() => page.value.sections.filter((section): section is 'saved' | 'files' => section !== 'workflows'))
-const workflowRows = ref<SchemaWorkflowTemplateSummaryOut[]>([])
-const workflowScope = ref<() => boolean>(() => false)
-const workflows = computed(() => plugin.value && workflowScope.value() ? workflowRows.value : [])
-const acceptedWorkflows = ref(false)
-const workflowsLoaded = computed(() => plugin.value && workflowScope.value() && acceptedWorkflows.value)
-const loadingSections = computed(() => plugin.value ? page.value.sections : ['workflows', 'saved'])
-const loading = ref(true)
+const domains = computed(() => catalog.enabledPlugins.filter(item => item.slug !== 'finance' && domainPage(item).sections.length)
+  .map(item => ({ value: item.slug, label: item.name })))
+const content = computed(() => page.value.sections.filter((section): section is 'saved' | 'files' => section !== 'workflows'))
+const workflows = ref<InstanceType<typeof DomainWorkflows>>()
+const readers = ref<InstanceType<typeof LibraryBrowser>[]>([])
+const queries = ref<Record<string, Partial<LibraryQuery>>>({})
+const selected = ref('')
+const labels = { workflows: 'Workflows', saved: 'Saved information', files: 'Files' }
+const tabs = computed(() => page.value.sections.map(key => ({ key, label: labels[key] })))
+const section = computed(() => tabs.value.find(tab => tab.key === selected.value)?.key ?? tabs.value[0]?.key)
+const checking = ref(true)
+const loading = computed(() => checking.value || workflows.value?.loading || readers.value.some(reader => reader.loading))
 const initialized = ref(false)
-const loadError = ref('')
-const error = computed(() => catalog.pluginError ?? loadError.value)
-const contentReaders = ref<InstanceType<typeof DomainContentSection>[]>([])
+const acceptedScope = ref<() => boolean>(() => false)
+const error = computed(() => catalog.pluginError ?? workflows.value?.error)
+const pending = computed(() => checking.value && !initialized.value)
 let generation = 0
-async function load(nextProjectId = projectId.value, nextSlug = slug.value) {
+
+function changeDomain(next: string | number | null) {
+  if (typeof next === 'string' && domains.value.some(item => item.value === next)) {
+    void router.push(domainLocation(projectId.value, next))
+  }
+}
+function update(kind: DomainSection, patch: Partial<LibraryQuery>) {
+  queries.value[kind] = { ...queries.value[kind], ...patch }
+  if (patch.type !== undefined) void nextTick(() => readers.value.forEach(reader => reader.checkSelection()))
+}
+
+async function load(id = projectId.value) {
   const current = ++generation
-  const mountedReaders = [...contentReaders.value]
-  loading.value = true
-  loadError.value = ''
-  if (!Number.isSafeInteger(nextProjectId)) { loading.value = false; return }
-  const ready = await catalog.refreshPlugins(nextProjectId)
+  const mounted = [...readers.value]
+  const list = workflows.value
+  if (!Number.isSafeInteger(id) || id <= 0) { checking.value = false; return }
+  checking.value = true
+  const ready = await catalog.refreshPlugins(id)
   if (current !== generation) return
-  if (ready) {
-    if (!enabled.value || !page.value.sections.includes('workflows')) {
-      workflowRows.value = []
-      acceptedWorkflows.value = false
-    }
-  }
-  if (!ready) {
-    loadError.value = catalog.pluginError ?? 'Plugin availability could not be refreshed.'
-  }
-  else if (enabled.value && page.value.sections.includes('workflows')) {
-    const isCurrentScope = catalog.capturePluginScope(nextProjectId)
-    try {
-      const result = await apiFetch<{ templates: SchemaWorkflowTemplateSummaryOut[] }>(`/api/v1/projects/${nextProjectId}/workflow-templates?plugin_slug=${encodeURIComponent(nextSlug)}`)
-      if (current === generation && isCurrentScope()) {
-        workflowRows.value = result.templates.filter(item => item.plugin_slug === nextSlug)
-        workflowScope.value = isCurrentScope
-        acceptedWorkflows.value = true
-      }
-    } catch (err) {
-      if (current === generation && isCurrentScope()) {
-        loadError.value = formatApiError(err, 'Failed to load workflows')
-        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
-          workflowRows.value = []
-          acceptedWorkflows.value = false
-        }
-      }
-    }
-  }
-  if (current !== generation) return
-  loading.value = false
+  checking.value = false
   initialized.value = true
+  if (!ready || !enabled.value) {
+    if (!enabled.value) queries.value = {}
+    return
+  }
+  if (!acceptedScope.value()) queries.value = {}
+  acceptedScope.value = catalog.capturePluginScope(id, slug.value)
   await nextTick()
   if (current !== generation) return
-  // New sections initialize themselves. Refresh only the retained instances,
-  // preserving their filters and reading state without a prop observer.
-  await Promise.all(contentReaders.value.filter(reader => mountedReaders.includes(reader)).map(reader => reader.refresh()))
+  // Mounted sections own the initial reads and their independent recovery.
+  if (list && list === workflows.value) void list.refresh()
+  for (const reader of readers.value) if (mounted.includes(reader)) void reader.refresh()
 }
-function enterScope(nextProjectId: number, nextSlug: string) {
-  workflowRows.value = []
-  acceptedWorkflows.value = false
+
+function enter(id: number) {
+  queries.value = {}
+  selected.value = ''
   initialized.value = false
-  void load(nextProjectId, nextSlug)
+  void load(id)
 }
 const domainRoute = route.matched[route.matched.length - 1]
-const removeRouteListener = router.afterEach((to, from, failure) => {
+const remove = router.afterEach((to, from, failure) => {
   if (failure) return
   if (!domainRoute || !to.matched.includes(domainRoute)) { generation++; return }
-  const nextProjectId = projectIdFromRoute(to) ?? Number.NaN
-  const nextSlug = String(to.params.pluginSlug ?? '')
-  if (nextProjectId !== projectIdFromRoute(from) || nextSlug !== String(from.params.pluginSlug ?? '')) enterScope(nextProjectId, nextSlug)
+  const next = projectIdFromRoute(to) ?? Number.NaN
+  if (next !== projectIdFromRoute(from) || to.params.pluginSlug !== from.params.pluginSlug) enter(next)
 })
-enterScope(projectId.value, slug.value)
-onBeforeUnmount(() => { generation++; removeRouteListener() })
+enter(projectId.value)
+onBeforeUnmount(() => { generation++; remove() })
 </script>
 
 <template>
   <UiPageShell class="domain-page">
+    <RouterLink
+      v-slot="{ href, navigate }"
+      :to="`/projects/${projectId}/plugins`"
+      custom
+    >
+      <UiButton
+        variant="link"
+        size="sm"
+        icon-left="chevron-left"
+        :href="href"
+        @click="navigate"
+      >Back to Plugins</UiButton>
+    </RouterLink>
     <ProjectPageHeader
       :project-id="projectId"
-      :title="plugin?.name ?? 'Domain'"
-      :description="page.description"
+      :title="plugin?.name ?? (pending ? 'Domain' : 'Plugin unavailable')"
+      :description="enabled ? page.description : undefined"
     >
       <template #actions>
+        <UiSelect
+          v-if="enabled && page.sections.length && domains.some(domain => domain.value === slug)"
+          class="domain-select"
+          :model-value="slug"
+          :options="domains"
+          aria-label="Switch plugin domain"
+          @update:model-value="changeDomain"
+        />
         <UiButton
           icon-left="refresh"
+          icon-only
+          title="Refresh domain"
+          aria-label="Refresh domain"
           :loading="loading"
           @click="load()"
-        >
-          Refresh
-        </UiButton>
+        />
       </template>
     </ProjectPageHeader>
-    <div data-domain-status class="min-h-5 text-xs text-fg-muted" role="status">
+    <div
+      data-domain-status
+      class="text-sm text-fg-muted"
+      role="status"
+    >
       <details v-if="error && enabled">
-        <summary class="focus-ring cursor-pointer rounded-sm">Domain reads need refresh</summary>
-        <UiCallout tone="warning" class="mt-2">
-          {{ error }} <UiButton size="sm" @click="load()">Retry</UiButton>
+        <summary class="focus-ring cursor-pointer rounded-sm">
+          Domain reads need refresh
+        </summary>
+        <UiCallout
+          tone="warning"
+          class="mt-2"
+        >
+          {{ error }} <UiButton
+            size="sm"
+            @click="load()"
+          >
+            Retry
+          </UiButton>
         </UiCallout>
       </details>
-      <p v-else>{{ loading ? initialized ? 'Refreshing domain…' : 'Loading domain…' : error ? 'Domain read failed.' : 'Domain content current.' }}</p>
+      <span
+        v-else
+        class="sr-only"
+      >{{ loading ? initialized ? 'Refreshing domain…' : 'Loading domain…' : error ? 'Domain read failed.' : '' }}</span>
+    </div>
+    <div
+      v-if="pending"
+      aria-label="Loading domain"
+      aria-busy="true"
+      class="domain-surface grid gap-5"
+    >
+      <UiSkeleton
+        width="14rem"
+        :height="36"
+      />
+      <UiSkeleton
+        width="9rem"
+        :height="20"
+      />
+      <UiSkeleton
+        v-for="row in 3"
+        :key="row"
+        :lines="2"
+      />
     </div>
     <UiCallout
-      v-if="error && !enabled"
+      v-else-if="error && !enabled"
       tone="danger"
     >
       {{ error }} <UiButton
@@ -134,115 +186,113 @@ onBeforeUnmount(() => { generation++; removeRouteListener() })
         Retry
       </UiButton>
     </UiCallout>
-    <div
-      v-if="loading && !initialized"
-      aria-label="Loading domain"
-      aria-busy="true"
-      class="min-w-0 space-y-7"
-    >
-      <div v-for="section in loadingSections" :key="section" aria-hidden="true" class="space-y-4 py-5">
-        <UiSkeleton width="9rem" :height="20" />
-        <div class="overflow-hidden rounded-lg border border-default bg-bg-surface">
-          <div v-for="row in 2" :key="row" class="domain-workflow">
-            <UiSkeleton width="65%" />
-            <UiSkeleton width="85%" />
-          </div>
-        </div>
-      </div>
-    </div>
     <UiCallout
-      v-else-if="!enabled && !error"
+      v-else-if="!enabled"
       tone="neutral"
     >
       {{ plugin ? 'This plugin is disabled for this project.' : 'This plugin is unavailable for this project.' }}
+      <RouterLink
+        class="focus-ring ml-2"
+        :to="`/projects/${projectId}/library`"
+      >Open Library</RouterLink>
     </UiCallout>
-    <template v-else-if="enabled">
-      <section
-        v-if="page.sections.includes('workflows')"
-        class="domain-section"
-        aria-label="Workflows"
+    <UiCallout
+      v-else-if="!acceptedScope()"
+      tone="warning"
+    >
+      Refresh this domain to check access.
+      <UiButton
+        size="sm"
+        @click="load()"
       >
-        <UiSectionHeader
-          title="Workflows"
-          as="h2"
+        Retry
+      </UiButton>
+    </UiCallout>
+    <template v-else-if="page.sections.length">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <TabBar
+          :tabs="tabs"
+          :active-key="section ?? ''"
+          aria-label="Domain sections"
+          @change="selected = $event"
         />
-        <div
-          v-if="workflows.length"
-          class="domain-workflows"
+        <RouterLink
+          v-if="section === 'workflows' && !error"
+          v-slot="{ href, navigate }"
+          :to="`/projects/${projectId}/setup`"
+          custom
         >
-          <div
-            v-for="workflow in workflows"
-            :key="`${workflow.source}:${workflow.key}`"
-            class="domain-workflow"
-          >
-            <RouterLink
-              class="focus-ring rounded-sm font-semibold text-fg-link hover:underline"
-              :to="workflowLocation(projectId, slug, workflow.key)"
-              :title="workflow.name"
-            >
-              {{ workflow.name }}
-            </RouterLink>
-            <p>{{ workflow.description }}</p>
-          </div>
-        </div>
-        <p
-          v-else-if="workflowsLoaded"
-          class="text-sm text-fg-muted"
-        >
-          No workflows available for this domain.
-        </p>
-      </section>
-      <DomainContentSection
-        v-for="section in contentSections"
-        ref="contentReaders"
-        :key="`${projectId}:${slug}:${section}`"
-        :project-id="projectId"
-        :plugin-slug="slug"
-        :kind="section"
-      />
+          <UiButton
+            :href="href"
+            icon-left="settings"
+            @click="navigate"
+          >Project setup</UiButton>
+        </RouterLink>
+      </div>
       <div
-        v-if="!page.sections.length"
-        class="grid gap-3 py-5 text-sm text-fg-muted"
+        v-if="page.sections.includes('workflows')"
+        v-show="section === 'workflows'"
+        role="tabpanel"
+        aria-labelledby="cs-tab-workflows"
       >
-        <p>Find this plugin's services in setup and its saved information and files in Library.</p>
-        <div class="flex flex-wrap gap-4">
-          <RouterLink
-            class="focus-ring rounded-sm text-fg-link hover:underline"
-            :to="`/projects/${projectId}/plugins`"
-          >
-            Browse plugins and services
-          </RouterLink>
-          <RouterLink
-            class="focus-ring rounded-sm text-fg-link hover:underline"
-            :to="`/projects/${projectId}/connections?section=services`"
-          >
-            Manage connections
-          </RouterLink>
-          <RouterLink
-            class="focus-ring rounded-sm text-fg-link hover:underline"
-            :to="{ path: `/projects/${projectId}/library`, query: { tab: 'saved', plugin: slug } }"
-          >
-            Saved information
-          </RouterLink>
-          <RouterLink
-            class="focus-ring rounded-sm text-fg-link hover:underline"
-            :to="{ path: `/projects/${projectId}/library`, query: { tab: 'files', plugin: slug } }"
-          >
-            Files
-          </RouterLink>
-        </div>
+        <DomainWorkflows
+          ref="workflows"
+          :key="`${projectId}:${slug}`"
+          :project-id="projectId"
+          :slug="slug"
+        />
+      </div>
+      <div
+        v-for="kind in content"
+        v-show="section === kind"
+        :key="`${projectId}:${slug}:${kind}`"
+        role="tabpanel"
+        :aria-labelledby="`cs-tab-${kind}`"
+      >
+        <LibraryBrowser
+          ref="readers"
+          :project-id="projectId"
+          :query="{ type: '', item: '', ...queries[kind], tab: kind, plugin: slug }"
+          domain
+          @update="update(kind, $event)"
+        />
       </div>
     </template>
+    <div
+      v-else
+      class="domain-surface grid gap-3"
+    >
+      <h2 class="t-h2">
+        Services and saved work
+      </h2>
+      <p>Find this plugin's services in setup and its saved information and files in Library.</p>
+      <div class="flex flex-wrap gap-4">
+        <RouterLink
+          class="focus-ring"
+          :to="`/projects/${projectId}/connections?section=services`"
+        >Manage connections</RouterLink>
+        <RouterLink
+          class="focus-ring"
+          :to="{ path: `/projects/${projectId}/plugins`, query: { plugin: slug } }"
+        >Browse services</RouterLink>
+        <RouterLink
+          class="focus-ring"
+          :to="{ path: `/projects/${projectId}/library`, query: { tab: 'saved', plugin: slug } }"
+        >Saved information</RouterLink>
+        <RouterLink
+          class="focus-ring"
+          :to="{ path: `/projects/${projectId}/library`, query: { tab: 'files', plugin: slug } }"
+        >Files</RouterLink>
+      </div>
+    </div>
   </UiPageShell>
 </template>
 
 <style scoped>
+.domain-page > .ui-button { color: var(--muted); margin-bottom: -5px; }
 .domain-page :deep(.ui-page-header h1) { white-space: normal; overflow-wrap: anywhere; }
-.domain-section { min-width: 0; display: grid; gap: 16px; padding: 20px 0 16px; }
-.domain-section :deep(.ui-section-header) { margin-bottom: 0; }
-.domain-workflows { border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); }
-.domain-workflow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 20px; align-items: center; padding: 14px 16px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
-.domain-workflow + .domain-workflow { border-top: 1px solid var(--color-border-subtle); }
-.domain-workflow p { color: var(--color-fg-muted); }
-@media (max-width: 900px) { .domain-workflow { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
+.domain-select { width: min(100%, 200px); }
+.domain-surface { padding: var(--inset); border-radius: var(--radius); background: var(--panel); }
+.domain-surface a { color: var(--teal); min-height: 30px; }
+[data-domain-status]:not(:has(details)) { position: absolute; margin: 0; }
 </style>
