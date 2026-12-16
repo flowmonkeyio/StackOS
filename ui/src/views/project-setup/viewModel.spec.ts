@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import type { SchemaSetupWorkflowOut } from '@/api'
 import { SetupSourceKind } from '@/api'
 import { setupFixture, updateFixture } from './setupFixtures'
-import { reviewUpdates, setupActivationGaps, setupRows, setupWorkflowPath, setupWorkflowReady, setupWorkflowStatus } from './viewModel'
+import { reviewLaunch, setupActivationGaps, setupRows, setupWorkflowPath, setupWorkflowReady, setupWorkflowStatus } from './viewModel'
 
 const workflow = (patch: Partial<SchemaSetupWorkflowOut> = {}) => ({
   status: 'current', latest_status: 'success', requested_scope: 'ready_to_use',
@@ -46,6 +46,7 @@ it('revalidates applied and available sources including same-version edits to ro
   const state = setupFixture({ workflows: [item] })
   const role = { ...item.available_sources![0]!, key: 'one.role', ref: 'role:one', kind: SetupSourceKind.specialist }
   item.available_sources!.push(role)
+  const reviewUpdates = (value: typeof state, key?: string) => reviewLaunch(value, 'update', key)
   const reviewed = reviewUpdates(state)
   expect(reviewed.valid).toBe(true)
   item.available_sources!.reverse()

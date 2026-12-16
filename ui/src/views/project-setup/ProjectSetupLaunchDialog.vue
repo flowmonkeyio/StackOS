@@ -8,14 +8,14 @@ import { isDesktopShell } from '@/lib/desktop'
 import { useHomeAgentHostStatuses } from '@/views/home/useHomeAgentHostStatuses'
 import { executionAvailable, executionStatus, reasoningChoices as capabilityReasoningChoices, reasoningOptions as capabilityReasoningOptions, reconcileReasoning } from '@/components/domain/agentSelection'
 import { canStartSetup, readProjectSetup, setupErrorMessage } from './useProjectSetup'
-import { reviewUpdates, type SetupUpdate } from './viewModel'
+import { matchesReview, reviewLaunch, type SetupReview } from './viewModel'
 import SetupLaunchWorkflows from './SetupLaunchWorkflows.vue'
 
 const props = defineProps<{
   state: SchemaProjectSetupOut
   pending: boolean
   error: string | null
-  start: (preferences: SchemaMainAgentPreferences, update?: SetupUpdate) => Promise<SchemaSetupAttempt | null>
+  start: (preferences: SchemaMainAgentPreferences, review: SetupReview) => Promise<SchemaSetupAttempt | null>
   updateKey?: string
   updateAll?: boolean
   stale?: boolean
@@ -28,21 +28,26 @@ const catalogError = ref<string | null>(null)
 // Freeze the reviewed scope. Polling may invalidate it, never replace it.
 const initial = props.state
 const updating = !!props.updateKey || props.updateAll || initial.status === 'updates_available'
-const reviewed = shallowRef(initial.summary_only ? null : initial)
-const details = computed(() => {
-  if (reviewed.value?.project_id !== props.state.project_id) return null
-  return !updating && !props.state.summary_only ? props.state : reviewed.value
-})
-const selection = computed(() => updating && details.value ? reviewUpdates(details.value, props.updateKey) : null)
+const preview = shallowRef(initial.summary_only ? null : initial)
+const details = computed(() => preview.value?.project_id === props.state.project_id ? preview.value : null)
+// Show fresh workflow facts for ordinary setup. Updated facts cannot replace
+// the reviewed scope, or change the selected versions in an update dialog.
+const workflows = computed(() => (!updating && props.state !== initial && !props.state.summary_only
+  ? props.state : details.value)?.workflows ?? [])
+const review = computed(() => details.value ? reviewLaunch(details.value, updating ? 'update' : 'setup', props.updateKey) : null)
+const selection = computed(() => updating ? review.value : null)
 const scopeError = computed(() => {
   if (props.stale) return 'Setup could not be refreshed. Close this window and check again.'
-  if (!details.value || loading.value || props.pending) return null
+  if (!details.value || !review.value || loading.value || props.pending) return null
   if (!canStartSetup(props.state) || !canStartSetup(details.value)
     || initial.binding_id !== props.state.binding_id || initial.binding_id !== details.value.binding_id
-    || (!updating && props.state.status === 'updates_available')) return 'Project setup changed. Close this window and check the current results.'
-  const update = selection.value
-  if (update && (!update.valid || (!props.state.summary_only && reviewUpdates(props.state, props.updateKey).identity !== update.identity))) {
-    return 'Available updates changed. Close this window and review the current results.'
+    || (!updating && initial.status !== details.value.status)) return 'Project setup changed. Close this window and check the current results.'
+  // A first full read can populate an empty Home summary. Subsequent summary
+  // polls retain every receipt revision, even when source bodies are omitted.
+  const emptySummary = props.state === initial && initial.summary_only && !initial.workflows?.length
+  if (!review.value.valid || (!emptySummary && !matchesReview(props.state, review.value))) {
+    return updating ? 'Available updates changed. Close this window and review the current results.'
+      : 'Project setup changed. Close this window and review the current results.'
   }
   return null
 })
@@ -115,20 +120,20 @@ async function loadHosts(): Promise<void> {
   catalogError.value = null
   const projectId = props.state.project_id
   try {
-    const [, preview] = await Promise.all([
+    const [, fresh] = await Promise.all([
       loadHostStatuses(),
       props.state.summary_only || !hostKey.value ? readProjectSetup(projectId, !hostKey.value) : null,
     ])
     if (disposed || props.state.project_id !== projectId) return
     if (hostStatuses.value.kind === 'error') throw new Error(hostStatuses.value.message)
-    if (preview) {
-      if (preview.project_id !== projectId || preview.summary_only) throw new Error('Project setup details could not be loaded.')
-      if (initial.summary_only) reviewed.value = preview
+    if (fresh) {
+      if (fresh.project_id !== projectId || fresh.summary_only) throw new Error('Project setup details could not be loaded.')
+      preview.value = fresh
     }
     // Initial host inheritance belongs to the launch resolver, not the user
     // change handler (which intentionally clears incompatible selections).
-    if (!hostKey.value && preview) {
-      const effective = preview.launch_preferences ?? {}
+    if (!hostKey.value && fresh) {
+      const effective = fresh.launch_preferences ?? {}
       const effectiveHost = typeof effective.host_key === 'string' ? effective.host_key : ''
       if (Object.keys(saved).length) {
         hostKey.value = effectiveHost
@@ -150,10 +155,10 @@ async function loadHosts(): Promise<void> {
 }
 onMounted(() => { void loadHosts() })
 async function submit(): Promise<void> {
-  if (props.pending || !ready.value || loading.value) return
+  if (props.pending || !ready.value || !review.value || loading.value) return
   const choices = { host_key: hostKey.value, model: model.value.trim() || null,
     model_reasoning_effort: reasoning.value || null, provider: provider.value.trim() || null, profile: profile.value.trim() || null }
-  const result = selection.value ? await props.start(choices, selection.value) : await props.start(choices)
+  const result = await props.start(choices, review.value)
   if (!disposed && result) emit('started')
 }
 </script>
@@ -182,7 +187,7 @@ async function submit(): Promise<void> {
       </p>
       <SetupLaunchWorkflows
         v-if="details"
-        :workflows="details.workflows ?? []"
+        :workflows="workflows"
         :update="selection"
       />
       <UiLoadingState

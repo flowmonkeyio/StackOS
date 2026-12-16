@@ -73,20 +73,33 @@ function identities(sources: SchemaSetupSource[]) {
     JSON.stringify([ref, kind, key, origin, digest, version])).sort()
 }
 
-export function reviewUpdates(state: SchemaProjectSetupOut, key?: string) {
-  const workflows = (state.workflows ?? []).filter(item => item.status === 'update_available' && (key === undefined || item.workflow_key === key))
+export function reviewLaunch(state: SchemaProjectSetupOut, mode: 'setup' | 'update', key?: string) {
+  const workflows = (state.workflows ?? []).filter(item => mode === 'setup'
+    || (item.status === 'update_available' && (key === undefined || item.workflow_key === key)))
   const keys = workflows.map(item => item.workflow_key)
-  const identitiesByKey = workflows.map(item => JSON.stringify([
-    item.workflow_key, item.receipt_id, item.revision, identities(appliedSources(item)), identities(item.available_sources ?? []),
+  // Home omits large source bodies, but still returns membership and revisions.
+  const receipts = workflows.map(item => JSON.stringify([
+    item.workflow_key, item.receipt_id, item.revision, item.status,
   ])).sort()
+  const sources = workflows.map(item => JSON.stringify([
+    item.workflow_key, identities(appliedSources(item)), identities(item.available_sources ?? []),
+  ])).sort()
+  const summary = JSON.stringify([state.project_id, state.binding_id, state.delivery_defaults_digest,
+    state.current_attempt?.request_id, state.current_attempt?.revision, mode === 'setup' ? state.status : null, receipts])
   return {
-    key, keys,
-    valid: !state.summary_only && !!keys.length && new Set(keys).size === keys.length
-      && workflows.every(item => item.workflow_key && item.available_sources?.some(source => source.kind === 'template' && source.key === item.workflow_key)),
-    identity: JSON.stringify([state.project_id, state.binding_id, identitiesByKey]),
+    mode, key, keys, summary, identity: JSON.stringify(sources),
+    valid: !state.summary_only && new Set(keys).size === keys.length && keys.every(Boolean)
+      && (mode === 'setup' ? ['setup_needed', 'current'].includes(state.status)
+        : !!keys.length && workflows.every(item => item.available_sources?.some(source => source.kind === 'template' && source.key === item.workflow_key))),
   }
 }
-export type SetupUpdate = ReturnType<typeof reviewUpdates>
+export type SetupReview = ReturnType<typeof reviewLaunch>
+
+export function matchesReview(state: SchemaProjectSetupOut, reviewed: SetupReview) {
+  const latest = reviewLaunch(state, reviewed.mode, reviewed.key)
+  return reviewed.valid && latest.summary === reviewed.summary
+    && (state.summary_only || (latest.valid && latest.identity === reviewed.identity))
+}
 
 function strings(value: unknown) {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()) : []

@@ -3,7 +3,7 @@ import type { SchemaMainAgentPreferences, SchemaProjectSetupAnswerInput, SchemaP
 import { usePolling } from '@/composables/usePolling'
 import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
-import { reviewUpdates, setupWorkflowReady, type SetupUpdate } from './viewModel'
+import { matchesReview, setupWorkflowReady, type SetupReview } from './viewModel'
 
 // Setup is a human decision surface. Keep machine routing hints and request
 // metadata in the API/audit rather than appending them to the visible copy.
@@ -22,7 +22,7 @@ type SetupReminder = 'setup' | 'updates' | null
 const retainedReminders = new WeakMap<App, { projectId: number; reminder: SetupReminder; updateCount: number }>()
 
 function projectReminder(value: SchemaProjectSetupOut, readyToUse: boolean): SetupReminder {
-  if (!value.eligible || value.folder_status !== 'available' || (value.work && value.work.run_status !== 'completed')
+  if (!value.eligible || value.attempt_diagnostic || value.folder_status !== 'available' || (value.work && value.work.run_status !== 'completed')
     || (value.current_attempt && value.current_attempt.status !== 'success')) return null
   if ((value.status === 'setup_needed' || (value.status === 'current' && !readyToUse)) && !value.setup_reminder_dismissed_at) return 'setup'
   if (value.status === 'updates_available' && !value.update_reminder_dismissed_at) return 'updates'
@@ -30,7 +30,7 @@ function projectReminder(value: SchemaProjectSetupOut, readyToUse: boolean): Set
 }
 
 function setupReady(value: SchemaProjectSetupOut | null): boolean {
-  return value?.status === 'current' && !!value.workflows?.length
+  return value?.status === 'current' && !value.attempt_diagnostic && !!value.workflows?.length
     && (!value.work || value.work.run_status === 'completed')
     && value.workflows.every(setupWorkflowReady)
     && (value.current_attempt?.workflow_keys ?? []).every(key => value.workflows!.some(item => item.workflow_key === key && setupWorkflowReady(item)))
@@ -84,10 +84,13 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     if (writing.value && !reconciling) return
     const current = revision
     const id = projectId.value
+    // After a conflict keep checking full details while the dialog is open.
+    // The available sources can change without a new receipt revision.
+    const summaryOnly = options.summaryOnly && !launchError.value
     try {
-      const result = await readProjectSetup(id, false, options.summaryOnly)
+      const result = await readProjectSetup(id, false, summaryOnly)
       if (disposed || current !== revision || id !== projectId.value) return
-      if (result.project_id !== id || (!options.summaryOnly && result.summary_only)) throw new Error('Project setup details could not be loaded.')
+      if (result.project_id !== id || (!summaryOnly && result.summary_only)) throw new Error('Project setup details could not be loaded.')
       state.value = result
       readError.value = null
     } catch (cause) {
@@ -121,8 +124,8 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     } finally { if (!disposed) writing.value = false }
   }
 
-  async function start(preferences: SchemaMainAgentPreferences, update?: SetupUpdate): Promise<SchemaSetupAttempt | null> {
-    if (disposed || writing.value || !canStart.value || (update ? !update.valid : state.value?.status === 'updates_available')) return null
+  async function start(preferences: SchemaMainAgentPreferences, review: SetupReview): Promise<SchemaSetupAttempt | null> {
+    if (disposed || writing.value || !canStart.value || !review.valid) return null
     const id = projectId.value
     writing.value = true
     actionError.value = null
@@ -130,21 +133,18 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     const current = ++revision
     let submitted = false
     try {
-      if (update) {
-        const latest = await readProjectSetup(id)
-        if (disposed || id !== projectId.value || current !== revision) return null
-        if (latest.project_id !== id || latest.summary_only) throw new Error('Project setup details could not be loaded.')
-        const checked = reviewUpdates(latest, update.key)
-        if (!canStartSetup(latest) || !checked.valid || checked.identity !== update.identity) {
-          state.value = latest
-          launchError.value = 'Project setup changed. Close this window and review the current results.'
-          return null
-        }
+      const latest = await readProjectSetup(id)
+      if (disposed || id !== projectId.value || current !== revision) return null
+      if (latest.project_id !== id || latest.summary_only) throw new Error('Project setup details could not be loaded.')
+      if (!canStartSetup(latest) || !matchesReview(latest, review)) {
+        state.value = latest
+        launchError.value = 'Project setup changed. Close this window and review the current results.'
+        return null
       }
       submitted = true
       const result = await callOperation<SchemaWriteEnvelopeSetupStartOut>('projectSetup.start', {
         project_id: id, entry_kind: 'managed_ui',
-        ...(update ? { mode: 'update', workflow_keys: update.keys } : { mode: 'setup' }),
+        mode: review.mode, ...(review.mode === 'update' ? { workflow_keys: review.keys } : {}),
         requested_scope: 'ready_to_use', preferences,
       })
       if (disposed || current !== revision || id !== projectId.value || result.data.attempt.project_id !== id) return null
@@ -153,7 +153,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
       return result.data.attempt
     } catch (cause) {
       if (!disposed && id === projectId.value && current === revision && !retire(cause)) {
-        launchError.value = setupErrorMessage(cause, submitted ? 'Setup could not be started.' : 'Updates could not be checked. Try again.')
+        launchError.value = setupErrorMessage(cause, submitted ? 'Setup could not be started.' : 'Setup could not be checked. Try again.')
       }
       return null
     } finally {
@@ -244,7 +244,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
   }
   const actionLabel = computed(() => {
     const current = attempt.value
-    if (state.value?.folder_status === 'unavailable') return 'View setup'
+    if (state.value?.folder_status === 'unavailable' || state.value?.attempt_diagnostic) return 'View setup'
     if (work.value) {
       if (work.value.can_answer) return 'Answer question'
       if (work.value.run_status !== 'completed') return 'View setup'

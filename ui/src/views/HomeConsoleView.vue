@@ -19,6 +19,7 @@ const launchOpen = ref(false)
 const setupTitle = computed(() => {
   if (setupState.value?.folder_status === 'unavailable') return 'Project folder unavailable'
   if (setupError.value) return 'Couldn’t check project setup'
+  if (setupState.value?.attempt_diagnostic) return 'Project setup needs attention'
   if (reminder.value === 'setup') return 'Set up this project'
   if (reminder.value === 'updates') return 'Workflow updates available'
   if (setupState.value?.folder_status === 'directoryless') return 'No project folder'
@@ -29,6 +30,7 @@ const setupTitle = computed(() => {
 const setupDetail = computed(() => {
   if (setupError.value) return setupError.value
   if (setupState.value?.folder_status === 'unavailable') return 'Setup history is retained. Restore access to the folder, then check again.'
+  if (setupState.value?.attempt_diagnostic) return 'Review the retained setup attempt.'
   if (reminderUpdateCount.value && (reminder.value || setupState.value?.eligible)) {
     return `Review ${reminderUpdateCount.value} ${reminderUpdateCount.value === 1 ? 'workflow' : 'workflows'} with updates`
   }
@@ -198,7 +200,7 @@ p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 p[role=alert] { color: var(--color-danger-fg); }
 .home-setup-action { gap: 6px; flex-wrap: wrap; flex: none; max-width: 100%; }
 @container home-console (max-width: 594px) {
-  .home-setup-body { min-height: 104px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
+  .home-setup-body { min-height: 108px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
   .home-setup-action { width: 100%; justify-content: end; }
   .home-setup-action:empty { display: none; }
   .setup-summary > svg { display: none; }

@@ -23,6 +23,7 @@ const updates = computed(() => rows.value.filter(row => row.updatable).length)
 const recoveryStates = ['partial', 'failed', 'interrupted', 'cancelled']
 const heading = computed(() => {
   if (state.value?.folder_status === 'unavailable') return 'Project folder unavailable'
+  if (state.value?.attempt_diagnostic) return 'Project setup needs attention'
   if (ready.value) return 'Your project is ready'
   if (updates.value && (!attempt.value || attempt.value.status === 'success') && canStart.value) {
     return updates.value === 1 ? '1 workflow update' : `${updates.value} workflow updates`
@@ -404,7 +405,7 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
       @read-failure="setup.retire"
       @vue:before-unmount="closeLaunch"
       @close="closeLaunch"
-      @review="closeLaunch"
+      @review="closeLaunch(); refresh()"
       @started="startedAgain"
     />
     <RunAbortDialog

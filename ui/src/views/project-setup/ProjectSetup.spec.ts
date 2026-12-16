@@ -5,11 +5,12 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
-import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status } from '@/api'
+import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status, SetupWorkflowOutActivation_status, SetupWorkflowOutStatus } from '@/api'
 import HomeConsoleView from '../HomeConsoleView.vue'
 import ProjectSetupView from './ProjectSetupView.vue'
 import ProjectSetupLaunchDialog from './ProjectSetupLaunchDialog.vue'
 import { useProjectSetup } from './useProjectSetup'
+import { reviewLaunch } from './viewModel'
 import { attemptFixture, setupFixture, setupHosts, updateFixture, workFixture } from './setupFixtures'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
@@ -38,13 +39,13 @@ beforeEach(() => {
 })
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = '' })
 
-async function home() {
+async function home(path = '/projects/1') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/projects/:id', component: HomeConsoleView },
     { path: '/projects/:id/setup', component: ProjectSetupView },
     { path: '/projects/:id/agents', component: { template: '<p>Agent setup</p>' } },
   ] })
-  await router.push('/projects/1'); await router.isReady()
+  await router.push(path); await router.isReady()
   wrapper = mount({ template: '<RouterView :key="$route.path" />' }, {
     attachTo: document.body,
     global: { plugins: [router, createPinia()], stubs: { teleport: true, ActiveTaskList: true, AgentActivitySection: true, HomeConnectionsSection: true, DeliveryCapacityControl: true } },
@@ -56,6 +57,111 @@ function button(label: string) {
   return wrapper!.findAll('button').find(item => item.text() === label)!
 }
 const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.start', 'projectSetup.setReminders'].includes(name))
+
+function serveSummary() {
+  const operation = vi.mocked(callOperation).getMockImplementation()!
+  vi.mocked(callOperation).mockImplementation(async (name, args) => {
+    if (name !== 'projectSetup.get' || !args.summary_only) return operation(name, args)
+    return { ...state, summary_only: true, workflows: state.workflows!.map(item => ({
+      ...item, successful: null, latest_result: null, available_sources: [],
+    })) }
+  })
+}
+
+describe('setup confirmation from Home and project setup', () => {
+  it.each([
+    ['Home', 'preview', 'updates'], ['Home', 'confirmation', 'binding'], ['Home', 'confirmation', 'busy'],
+    ['Setup', 'preview', 'binding'], ['Setup', 'preview', 'folder'], ['Setup', 'preview', 'updates'],
+    ['Setup', 'preview', 'busy'], ['Setup', 'confirmation', 'updates'], ['Setup', 'confirmation', 'binding'],
+    ['Setup', 'confirmation', 'receipt'], ['Home', 'confirmation', 'source'],
+  ])('blocks a superseded %s launch during %s (%s)', async (source, timing, change) => {
+    state = setupFixture({ workflows: [updateFixture('one', 'First')],
+      launch_preferences: change === 'receipt' || change === 'source' ? { host_key: 'codex' } : {} })
+    serveSummary()
+    await home(source === 'Home' ? '/projects/1' : '/projects/1/setup')
+    const next = { ...state, workflows: [updateFixture('one', 'First')] }
+    if (change === 'binding') next.binding_id = 9
+    if (change === 'folder') next.folder_status = ProjectSetupOutFolder_status.unavailable
+    if (change === 'updates') next.status = ProjectSetupOutStatus.updates_available
+    if (change === 'busy') next.work = workFixture()
+    if (change === 'receipt') next.workflows[0]!.revision++
+    if (change === 'source') next.workflows[0]!.available_sources![0]!.digest = 'c'.repeat(64)
+    if (timing === 'preview') state = next
+    await button('Set up project').trigger('click'); await flushPromises()
+    if (timing === 'confirmation') {
+      expect(button('Start setup').attributes('disabled')).toBeUndefined()
+      state = next
+    }
+    await button('Start setup').trigger('click'); await flushPromises()
+    expect(writes()).toEqual([])
+    expect(button('Start setup').attributes('disabled')).toBeDefined()
+    expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toMatch(/changed|unavailable/i)
+    expect(button('Review results')).toBeDefined()
+  })
+
+  it.each(['poll', '409', '409 same revision', 'replacement'])('invalidates reviewed Home update details after a summary change (%s)', async change => {
+    state = setupFixture({ status: ProjectSetupOutStatus.updates_available, workflows: [updateFixture('one', 'First')],
+      update_count: 1, launch_preferences: { host_key: 'codex' } })
+    serveSummary()
+    await home()
+    await button('Review updates').trigger('click'); await flushPromises()
+    expect(button('Update all (1)').attributes('disabled')).toBeUndefined()
+    const next = updateFixture(change === 'replacement' ? 'other' : 'one', 'New', '4.0')
+    if (change === 'poll' || change === '409') next.revision++
+    const conflict = change.startsWith('409')
+    if (conflict) {
+      const operation = vi.mocked(callOperation).getMockImplementation()!
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
+        if (name !== 'projectSetup.start') return operation(name, args)
+        state = { ...state, workflows: [next] }
+        throw new ApiError('Conflict', 409, null)
+      })
+      await button('Update all (1)').trigger('click')
+    } else {
+      state = { ...state, workflows: [next] }
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    await flushPromises()
+    expect(writes()).toHaveLength(conflict ? 1 : 0)
+    expect(wrapper!.get('[role="dialog"]').text()).toContain('2.0')
+    expect(button('Update all (1)').attributes('disabled')).toBeDefined()
+    expect(button('Review results')).toBeDefined()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(button('Update all (1)').attributes('disabled')).toBeDefined()
+  })
+
+  it('keeps ordinary launch pending through one final read and never sends after leaving', async () => {
+    serveSummary()
+    const router = await home()
+    await button('Set up project').trigger('click'); await flushPromises()
+    let finish!: (value: typeof state) => void
+    vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const start = button('Start setup')
+    const reads = () => vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'projectSetup.get')
+    const before = reads().length
+    await Promise.all([start.trigger('click'), start.trigger('click')])
+    expect(reads().slice(before)).toEqual([['projectSetup.get', { project_id: 1 }]])
+    expect(writes()).toHaveLength(0)
+    await router.push('/projects/2'); await flushPromises()
+    finish(state); await flushPromises()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('keeps verified workflow evidence without claiming overall readiness on a retained attempt diagnostic', async () => {
+    state = setupFixture({ status: ProjectSetupOutStatus.current, attempt_diagnostic: 'Reconcile setup attempts.',
+      workflows: [{ ...updateFixture('one', 'First'), status: SetupWorkflowOutStatus.current,
+        activation_status: SetupWorkflowOutActivation_status.verified, missing_activation_claims: [] }] })
+    serveSummary()
+    const router = await home()
+    expect(wrapper!.text()).not.toContain('Project setup complete')
+    await router.push('/projects/1/setup'); await flushPromises()
+    expect(wrapper!.text()).not.toContain('Your project is ready')
+    expect(wrapper!.text()).toContain('Reconcile setup attempts.')
+    expect(wrapper!.text()).toContain('1 of 1 workflows ready')
+    expect(writes()).toEqual([])
+  })
+})
 
 describe('Home project setup', () => {
   it('opens the cancelled external record even when retained receipts make aggregate setup current', async () => {
@@ -225,8 +331,10 @@ describe('Home project setup', () => {
   it('routes question/running states to internal details and surfaces launch errors', async () => {
     const router = await home()
     await button('Set up project').trigger('click'); await flushPromises()
+    vi.mocked(callOperation).mockResolvedValueOnce(state)
     vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Selected model needs authentication', 409, { detail: 'Selected model needs authentication', data: { next_action: 'repair_agent_auth' } }, 'request-fixture'))
     await button('Start setup').trigger('click'); await flushPromises()
+    expect(writes()).toHaveLength(1)
     expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toContain('Selected model needs authentication')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('repair_agent_auth')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('request-fixture')
@@ -271,7 +379,7 @@ describe('Home project setup', () => {
     state = blockedState
     await controller.refresh()
     expect(controller.canStart.value).toBe(false)
-    expect(await controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null })).toBeNull()
+    expect(await controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }, reviewLaunch(setupFixture(), 'setup'))).toBeNull()
     expect(writes()).toHaveLength(0)
   })
 
@@ -281,8 +389,11 @@ describe('Home project setup', () => {
     wrapper = mount(defineComponent({ setup() { controller = useProjectSetup(projectId); return () => null } }))
     await flushPromises()
     let finish!: (value: unknown) => void
+    if (action === 'start') vi.mocked(callOperation).mockResolvedValueOnce(state)
     vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const pending = action === 'start' ? controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }) : controller.dismiss('setup')
+    const pending = action === 'start' ? controller.start({ host_key: 'codex', model: null, model_reasoning_effort: null, provider: null, profile: null }, reviewLaunch(state, 'setup')) : controller.dismiss('setup')
+    await flushPromises()
+    expect(writes()).toHaveLength(1)
     projectId.value = 2
     expect(controller.state.value).toBeNull()
     state = setupFixture({ project_id: 2 })

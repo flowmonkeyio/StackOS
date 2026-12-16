@@ -3,9 +3,9 @@ import { computed } from 'vue'
 import type { SchemaSetupSource, SchemaSetupWorkflowOut } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { UiIcon } from '@/components/ui'
-import { setupWorkflow, type SetupUpdate } from './viewModel'
+import { setupWorkflow, type SetupReview } from './viewModel'
 
-const props = defineProps<{ workflows: SchemaSetupWorkflowOut[]; update: SetupUpdate | null }>()
+const props = defineProps<{ workflows: SchemaSetupWorkflowOut[]; update: SetupReview | null }>()
 const rows = computed(() => props.workflows
   .filter(item => !props.update || props.update.keys.includes(item.workflow_key))
   .map(setupWorkflow))
