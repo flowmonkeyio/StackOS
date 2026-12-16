@@ -16,6 +16,8 @@ import { computed, ref } from 'vue'
 
 import UiIcon from '@/components/ui/UiIcon.vue'
 import UiButton from '@/components/ui/UiButton.vue'
+import UiCheckbox from '@/components/ui/UiCheckbox.vue'
+import UiLoadingState from '@/components/ui/UiLoadingState.vue'
 
 import type { DataTableColumn, DataTableSortDir } from './types'
 
@@ -159,14 +161,14 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
 </script>
 
 <template>
-  <div class="cs-datatable-wrapper relative">
+  <div class="cs-datatable-wrapper relative min-w-0">
     <div
-      class="hidden overflow-x-auto rounded-lg border border-default bg-bg-surface md:block"
+      class="focus-ring-inset hidden overflow-x-auto rounded-lg bg-bg-surface md:block"
       tabindex="0"
       :style="maxHeight ? { maxHeight, overflowY: 'auto' } : undefined"
     >
       <table
-        class="min-w-full divide-y divide-border-subtle text-sm"
+        class="min-w-full divide-y divide-border-subtle text-[13.5px]"
         :aria-label="ariaLabel"
         :aria-busy="loading"
         :aria-rowcount="displayItems.length"
@@ -184,14 +186,14 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
               v-for="col in columns"
               :key="col.key"
               scope="col"
-              class="whitespace-nowrap px-3 py-2 text-left text-2xs font-semibold uppercase tracking-wide text-fg-muted"
+              class="whitespace-nowrap px-4 py-2.5 text-left font-[470] text-fg-subtle"
               :class="[col.widthClass]"
               :aria-sort="ariaSortFor(col)"
             >
               <button
                 v-if="col.sortable"
                 type="button"
-                class="focus-ring group inline-flex items-center gap-1 rounded-xs uppercase tracking-wide transition-colors duration-fast hover:text-fg-strong"
+                class="focus-ring group inline-flex items-center gap-1 min-h-6 rounded-xs transition-colors duration-fast hover:text-fg-strong"
                 @click="onSortClick(col)"
               >
                 {{ col.label }}
@@ -234,25 +236,24 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
             :aria-selected="isSelected(row)"
             :aria-current="isActive(row) ? 'true' : undefined"
             @click="interactive && emit('row-click', row)"
-            @keydown="onKeydown($event, row, idx)"
+            @keydown.self="onKeydown($event, row, idx)"
             @focus="focusedIndex = idx"
           >
             <td
               v-if="selection"
               class="px-3 py-2"
             >
-              <input
-                type="checkbox"
-                :checked="isSelected(row)"
+              <UiCheckbox
+                :model-value="isSelected(row)"
                 :aria-label="`Select row ${idx + 1}`"
-                class="h-4 w-4 rounded-xs border-border-default accent-accent"
-                @click.stop="toggleSelection(row)"
-              >
+                @click.stop
+                @change="toggleSelection(row)"
+              />
             </td>
             <td
               v-for="col in columns"
               :key="col.key"
-              class="px-3 py-2.5 align-top text-fg-default"
+              class="px-4 py-[13px] align-middle text-fg-default"
               :class="col.cellClass"
             >
               <slot
@@ -272,14 +273,6 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
               {{ emptyMessage }}
             </td>
           </tr>
-          <tr v-if="loading && displayItems.length === 0">
-            <td
-              :colspan="columns.length + (selection ? 1 : 0)"
-              class="px-3 py-10 text-center text-fg-muted"
-            >
-              Loading…
-            </td>
-          </tr>
         </tbody>
       </table>
     </div>
@@ -293,32 +286,31 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
         :key="`mobile-${String(keyOf(row))}`"
         :role="interactive ? 'button' : undefined"
         :tabindex="interactive || selection ? 0 : undefined"
-        class="rounded-lg border border-default bg-bg-surface p-3 shadow-xs"
+        class="focus-ring rounded-lg bg-bg-surface p-[var(--inset)]"
         :class="{ 'bg-accent-subtle': isSelected(row) || isActive(row) }"
         :aria-current="isActive(row) ? 'true' : undefined"
         @click="interactive && emit('row-click', row)"
-        @keydown="onCardKeydown($event, row)"
+        @keydown.self="onCardKeydown($event, row)"
       >
         <div
           v-if="selection"
           class="mb-2 flex items-center gap-2"
         >
-          <input
-            type="checkbox"
-            :checked="isSelected(row)"
+          <UiCheckbox
+            :model-value="isSelected(row)"
+            label="Select"
             :aria-label="`Select row ${String(keyOf(row))}`"
-            class="h-4 w-4 rounded-xs border-border-default accent-accent"
-            @click.stop="toggleSelection(row)"
-          >
-          <span class="text-xs font-medium uppercase text-fg-subtle">Select</span>
+            @click.stop
+            @change="toggleSelection(row)"
+          />
         </div>
         <dl class="grid gap-2">
           <div
             v-for="col in columns"
             :key="`mobile-${String(keyOf(row))}-${col.key}`"
-            class="grid grid-cols-[7.5rem_1fr] gap-2 text-sm"
+            class="grid grid-cols-[minmax(0,35%)_minmax(0,1fr)] gap-2 text-sm [overflow-wrap:anywhere]"
           >
-            <dt class="text-xs font-medium uppercase text-fg-subtle">
+            <dt class="text-xs font-medium text-fg-subtle">
               {{ col.label }}
             </dt>
             <dd
@@ -342,12 +334,17 @@ function onCardKeydown(e: KeyboardEvent, row: T): void {
       >
         {{ emptyMessage }}
       </div>
-      <div
-        v-if="loading && displayItems.length === 0"
-        class="rounded-lg border border-dashed border-default bg-bg-surface p-6 text-center text-sm text-fg-muted"
-      >
-        Loading…
-      </div>
+    </div>
+    <UiLoadingState
+      v-if="loading && displayItems.length === 0"
+      :label="`Loading ${ariaLabel}…`"
+    />
+    <div
+      v-else-if="loading"
+      role="status"
+      class="pointer-events-none absolute inset-x-4 top-0 z-10 h-0.5 animate-pulse rounded-full bg-fg-muted"
+    >
+      <span class="sr-only">Refreshing {{ ariaLabel }}…</span>
     </div>
 
     <div

@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
 
+import UiDialog from './UiDialog.vue'
+import UiSidePanel from './UiSidePanel.vue'
 import UiDropdownMenu from './UiDropdownMenu.vue'
 
 enableAutoUnmount(afterEach)
@@ -42,6 +44,59 @@ describe('UiDropdownMenu', () => {
     wrapper.unmount()
     host.remove()
   })
+  it('keeps Escape, keyboard movement, scroll and return focus with the top layer', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const initial = document.body.style.overflow
+    const wrapper = mount({
+      components: { UiSidePanel, UiDialog, UiDropdownMenu },
+      data: () => ({ drawer: true, nested: false, host: document.body }),
+      template: `
+        <UiSidePanel v-model="drawer" title="Drawer">
+          <button id="launch" @click="nested = true">Open settings</button>
+          <UiDialog v-model="nested" title="Settings">
+            <UiDropdownMenu aria-label="Actions" :portal-target="host"
+              :items="[{ key: 'one', label: 'One' }, { key: 'two', label: 'Two' }]">
+              <template #trigger="{ toggle }"><button id="actions" @click="toggle">Actions</button></template>
+            </UiDropdownMenu>
+          </UiDialog>
+        </UiSidePanel>
+      `,
+    }, { attachTo: document.body })
+    await flushPromises()
+    const launch = document.querySelector<HTMLButtonElement>('#launch')!
+    launch.focus()
+    launch.click()
+    await flushPromises()
+    const trigger = document.querySelector<HTMLButtonElement>('#actions')!
+    const body = document.querySelector<HTMLElement>('.ui-dialog__body')!
+    body.scrollTop = 60
+    trigger.focus()
+    trigger.click()
+    await flushPromises()
+    const key = async (key: string) => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+    await key('End')
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!
+    expect(document.activeElement).toBe(menu)
+    expect(document.getElementById(menu.getAttribute('aria-activedescendant')!)?.textContent).toContain('Two')
+    await key('Escape')
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    expect(body.scrollTop).toBe(60)
+    await key('Escape')
+    expect(document.activeElement).toBe(launch)
+    expect(document.body.style.overflow).toBe('hidden')
+    await key('Escape')
+    expect(document.activeElement).toBe(opener)
+    expect(document.body.style.overflow).toBe(initial)
+    wrapper.unmount()
+    opener.remove()
+  })
+
   it('returns focus to its trigger when Escape dismisses the menu', async () => {
     const wrapper = mount(UiDropdownMenu, {
       attachTo: document.body,

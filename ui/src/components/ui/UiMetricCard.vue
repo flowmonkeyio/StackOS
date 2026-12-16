@@ -8,6 +8,7 @@ import { RouterLink } from 'vue-router';
 
 import { hasIcon } from './icons';
 import UiIcon from './UiIcon.vue';
+import UiSkeleton from './UiSkeleton.vue';
 
 export interface UiMetricCardProps {
   label: string;
@@ -83,9 +84,9 @@ const deltaIconName = computed(() => ({
     :is="to ? RouterLink : 'div'"
     :to="to"
     :class="[
-      'ui-metric-card relative block rounded-lg border border-default bg-bg-surface shadow-xs',
-      density === 'comfortable' ? 'px-4 py-3.5' : 'p-3',
-      to && 'focus-ring transition-all duration-fast hover:border-strong hover:shadow-sm',
+      'ui-metric-card relative block min-w-0 rounded-lg bg-bg-surface',
+      density === 'comfortable' ? 'p-[var(--inset)]' : 'p-3.5',
+      to && 'focus-ring transition-colors duration-fast hover:bg-bg-surface-alt',
     ]"
   >
     <UiIcon
@@ -94,19 +95,24 @@ const deltaIconName = computed(() => ({
       class="absolute right-3.5 top-3.5 h-4 w-4 text-fg-subtle"
       aria-hidden="true"
     />
-    <p class="truncate pr-6 text-xs font-medium text-fg-muted">
+    <p class="pr-6 text-sm font-[490] text-fg-muted [overflow-wrap:anywhere]">
       {{ label }}
     </p>
-    <div class="mt-1.5 flex items-baseline gap-1.5">
-      <p
+    <div class="mt-1.5 flex flex-wrap items-baseline gap-1.5">
+      <span
         v-if="loading"
-        class="ui-skeleton block bg-bg-sunken animate-pulse rounded-xs"
-        :style="{ width: '5ch', height: density === 'comfortable' ? '32px' : '24px' }"
-      />
+        role="status"
+        :aria-label="`Loading ${label}`"
+      >
+        <UiSkeleton
+          width="5ch"
+          :height="density === 'comfortable' ? 32 : 24"
+        />
+      </span>
       <template v-else>
         <span
           :class="[
-            'font-semibold tabular-nums tracking-tight',
+            'font-semibold tabular-nums tracking-tight [overflow-wrap:anywhere]',
             VALUE_TONE_CLASSES[valueTone],
             density === 'comfortable' ? 'text-2xl' : 'text-xl',
           ]"
@@ -124,7 +130,7 @@ const deltaIconName = computed(() => ({
       {{ hint }}
     </p>
     <div
-      v-if="(delta !== undefined && delta !== null) || $slots.spark"
+      v-if="!loading && ((delta !== undefined && delta !== null) || $slots.spark)"
       class="mt-2 flex items-center justify-between gap-2"
     >
       <span

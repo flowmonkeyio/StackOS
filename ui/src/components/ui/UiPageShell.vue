@@ -15,7 +15,7 @@ withDefaults(
   <div
     :class="[
       'ui-page-shell w-full min-w-0',
-      spacing === 'sm' ? 'space-y-3' : spacing === 'lg' ? 'space-y-8' : 'space-y-4',
+      spacing === 'sm' ? 'space-y-3' : spacing === 'lg' ? 'space-y-8' : 'space-y-[var(--space)]',
       paddedBottom ? 'pb-20' : '',
     ]"
   >

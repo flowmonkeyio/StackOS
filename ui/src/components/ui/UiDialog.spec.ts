@@ -1,6 +1,6 @@
 import { defineComponent, nextTick, ref } from 'vue'
 import { describe, expect, it } from 'vitest'
-import { DOMWrapper, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 
 import UiDialog from './UiDialog.vue'
 import UiSidePanel from './UiSidePanel.vue'
@@ -27,6 +27,51 @@ function dialogs(): HTMLElement[] {
 }
 
 describe('UiDialog', () => {
+  it('makes only overflowing content a named keyboard scroll region', async () => {
+    const wrapper = mount(UiDialog, { props: { modelValue: true, title: 'Names' } })
+    try {
+      await flushPromises()
+      const body = dialogs().at(-1)!.querySelector<HTMLElement>('.ui-dialog__body')!
+      expect(body.hasAttribute('tabindex')).toBe(false)
+      Object.defineProperty(body, 'scrollHeight', { get: () => body.textContent ? 200 : 0 })
+      body.textContent = 'More names'
+      await flushPromises()
+      expect(body.getAttribute('role')).toBe('region')
+      expect(body.tabIndex).toBe(0)
+      expect(document.getElementById(body.getAttribute('aria-labelledby')!)?.textContent).toBe('Names')
+      body.textContent = ''
+      await flushPromises()
+      expect(body.hasAttribute('tabindex')).toBe(false)
+      expect(body.hasAttribute('role')).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reveals the first invalid control only in the submitted form', async () => {
+    const wrapper = mount({
+      components: { UiDialog },
+      data: () => ({ invalid: false }),
+      template: `<UiDialog :model-value="true" title="Profile">
+        <form><input aria-invalid="true" /></form>
+        <form id="submitted" @submit.prevent="invalid = true">
+          <input id="name" :aria-invalid="invalid" />
+          <button data-autofocus>Save</button>
+        </form>
+      </UiDialog>`,
+    })
+    try {
+      await flushPromises()
+      const form = document.querySelector('#submitted')!
+      expect(document.activeElement).toBe(form.querySelector('button'))
+      await new DOMWrapper(form).trigger('submit')
+      await flushPromises()
+      expect(document.activeElement).toBe(form.querySelector('input'))
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('retains Tab and Shift+Tab inside a dialog with all controls disabled and restores its opener', async () => {
     const opener = document.createElement('button')
     document.body.append(opener)
@@ -52,11 +97,11 @@ describe('UiDialog', () => {
   })
 
   it('opens, closes and reopens with a Teleport stub without render-driven stack registration', async () => {
-    const w = mount(defineComponent({
+    const w = mount({
       components: { UiConfirmDialog },
       setup: () => ({ open: ref(false) }),
       template: '<button id="open-parent" @click="open = true">Open confirmation</button><UiConfirmDialog v-model="open" title="Detach account?" :description="open ? \'This account remains reusable.\' : undefined" />',
-    }), { attachTo: document.body, global: { stubs: { teleport: true } } })
+    }, { attachTo: document.body, global: { stubs: { teleport: true } } })
     document.body.style.overflow = 'auto'
     const opener = w.get('#open-parent').element as HTMLElement
     opener.focus()
@@ -82,11 +127,11 @@ describe('UiDialog', () => {
   })
 
   it('mounts its backdrop outside a spaced scrolling parent and restores its opener', async () => {
-    const w = mount(defineComponent({
+    const w = mount({
       components: { UiDialog },
       setup: () => ({ open: ref(false) }),
       template: '<main class="space-y-4" style="overflow:auto;transform:translateX(0)"><button id="opener" @click="open = true">Open</button><UiDialog v-model="open" title="Detail" layout="detail" /></main>',
-    }), { attachTo: document.body })
+    }, { attachTo: document.body })
     const opener = w.get('#opener').element as HTMLElement
     opener.focus()
     opener.click()
@@ -102,11 +147,11 @@ describe('UiDialog', () => {
   })
 
   it('keeps a confirmation above its drawer with top-only keyboard handling and scroll lock', async () => {
-    const w = mount(defineComponent({
+    const w = mount({
       components: { UiDialog, UiSidePanel },
       setup: () => ({ drawer: ref(false), confirm: ref(false) }),
       template: '<button id="drawer-opener" @click="drawer = true">Open drawer</button><UiSidePanel v-model="drawer" title="Drawer"><button id="confirm-opener" @click="confirm = true">Confirm action</button></UiSidePanel><UiDialog v-model="confirm" title="Confirmation"><button id="confirm-last">Confirm</button></UiDialog>',
-    }), { attachTo: document.body })
+    }, { attachTo: document.body })
     document.body.style.overflow = 'auto'
     await w.get('#drawer-opener').trigger('click')
     await nextTick()
@@ -136,10 +181,9 @@ describe('UiDialog', () => {
     const detailFrame = new DOMWrapper(dialogs().at(-1)!)
     expect(normalFrame.classes()).not.toContain('ui-dialog--detail')
     expect(detailFrame.classes()).toContain('ui-dialog--detail')
-    expect(detailFrame.classes()).toContain('max-w-2xl')
+    expect(detailFrame.classes()).toContain('max-w-[700px]')
     const close = detailFrame.get('[aria-label="Close dialog"]')
-    expect(close.classes()).toContain('h-8')
-    expect(close.classes()).toContain('w-8')
+    expect(close.classes()).toContain('size-[34px]')
     expect(close.classes()).toContain('shrink-0')
     expect(close.get('svg').classes()).toEqual(expect.arrayContaining(['h-4', 'w-4']))
     normal.unmount()

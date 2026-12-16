@@ -54,17 +54,20 @@ function providerForOption(value: string | number): SchemaAuthProviderOut | null
           </span>
         </template>
         <template #option="{ option }">
-          <span v-if="providerForOption(option.value)" class="flex min-w-0 items-center gap-2.5">
+          <span
+            v-if="providerForOption(option.value)"
+            class="flex min-w-0 items-center gap-2.5"
+          >
             <ProviderMark
               :name="providerForOption(option.value)?.name ?? option.label"
               :provider-key="String(option.value)"
               :plugin-slug="providerForOption(option.value)?.plugin_slug"
               size="xs"
             />
-            <span class="min-w-0 flex-1 truncate font-medium">
+            <span class="min-w-0 flex-1 whitespace-normal font-medium [overflow-wrap:anywhere]">
               {{ option.label }}
             </span>
-            <span class="shrink-0 text-2xs text-fg-muted">
+            <span class="max-w-[37%] shrink-0 text-right text-2xs text-fg-muted [overflow-wrap:anywhere]">
               {{ formatAuthType(providerForOption(option.value)?.auth_type) }}
             </span>
           </span>

@@ -7,7 +7,7 @@
 -->
 <script setup lang="ts">
 withDefaults(defineProps<{
-  /** Show resting elevation (default true). */
+  /** Opt into elevation for floating content. */
   elevated?: boolean;
   /** Apply default body padding (default true). */
   padded?: boolean;
@@ -19,7 +19,7 @@ withDefaults(defineProps<{
   section?: boolean;
   ariaLabel?: string;
 }>(), {
-  elevated: true,
+  elevated: false,
   padded: true,
   density: 'compact',
   variant: 'default',
@@ -33,17 +33,17 @@ withDefaults(defineProps<{
     :is="section ? 'section' : 'div'"
     :aria-label="ariaLabel"
     :class="[
-      'ui-card',
-      variant !== 'plain' && 'rounded-lg border bg-bg-surface',
-      variant === 'subtle' ? 'border-subtle bg-bg-surface-alt' : variant !== 'plain' && 'border-default',
+      'ui-card min-w-0',
+      variant === 'default' && 'rounded-lg bg-bg-surface',
+      variant === 'subtle' && 'rounded-md bg-bg-surface-alt',
       elevated && variant !== 'plain' && 'shadow-xs',
     ]"
   >
     <header
       v-if="$slots.header"
       :class="[
-        'ui-card__header flex items-center justify-between gap-3',
-        variant === 'plain' ? 'mb-4' : ['border-b border-subtle', density === 'comfortable' ? 'px-5 py-4' : 'px-4 py-3'],
+        'ui-card__header flex min-h-[58px] flex-wrap items-center justify-between gap-3',
+        variant === 'plain' ? 'mb-4' : density === 'comfortable' ? 'p-5' : 'p-[var(--inset)]',
       ]"
     >
       <slot name="header" />
@@ -51,7 +51,7 @@ withDefaults(defineProps<{
     <div
       :class="[
         'ui-card__body min-w-0 flex-1',
-        padded && (density === 'comfortable' ? 'p-5' : 'p-4'),
+        padded && (density === 'comfortable' ? 'p-5' : 'p-[var(--inset)]'),
       ]"
     >
       <slot />
@@ -59,7 +59,7 @@ withDefaults(defineProps<{
     <footer
       v-if="$slots.footer"
       :class="[
-        'ui-card__footer flex items-center justify-end gap-2 border-t border-subtle',
+        'ui-card__footer flex flex-wrap items-center justify-end gap-2 border-t border-subtle',
         density === 'comfortable' ? 'px-5 py-4' : 'px-4 py-3',
       ]"
     >

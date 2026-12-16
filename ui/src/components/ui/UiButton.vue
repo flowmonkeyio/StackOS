@@ -2,8 +2,8 @@
   UiButton — primary action element.
 
   Variants:
-    - primary    : main CTA, filled accent
-    - secondary  : default action, surface + border
+    - primary    : main action, contrasting ink
+    - secondary  : default action, soft surface
     - ghost      : low-emphasis, no border
     - danger     : destructive, filled
     - link       : inline, underlined
@@ -62,37 +62,26 @@ defineEmits<{
 
 const isDisabled = computed(() => props.disabled || props.loading)
 
-const variantClass = computed(
-  () =>
-    ({
-      primary:
-        'bg-accent text-fg-on-accent shadow-xs hover:bg-accent-hover active:bg-accent-active disabled:bg-fg-disabled disabled:text-fg-inverse disabled:shadow-none',
-      secondary:
-        'bg-bg-surface text-fg-default border border-default shadow-xs hover:bg-bg-surface-alt hover:border-strong active:bg-bg-sunken disabled:bg-bg-surface disabled:text-fg-disabled disabled:hover:border-default disabled:shadow-none',
-      ghost:
-        'bg-transparent text-fg-muted hover:bg-bg-sunken hover:text-fg-default active:bg-bg-sunken disabled:text-fg-disabled disabled:hover:bg-transparent',
-      danger:
-        'bg-danger text-fg-on-accent shadow-xs hover:bg-danger-fg active:bg-danger-fg disabled:bg-fg-disabled disabled:shadow-none',
-      'danger-ghost':
-        'bg-transparent text-danger-fg hover:bg-danger-subtle active:bg-danger-subtle disabled:text-fg-disabled disabled:hover:bg-transparent',
-      link: 'bg-transparent text-fg-link hover:underline underline-offset-2 px-0 py-0 h-auto disabled:text-fg-disabled disabled:no-underline',
-    })[props.variant],
-)
-
-const sizeClass = computed(
-  () =>
-    ({
-      sm: props.iconOnly ? 'h-7 w-7 px-0 text-xs' : 'h-7 px-2.5 gap-1.5 text-xs',
-      md: props.iconOnly ? 'h-8 w-8 px-0 text-sm' : 'h-8 px-3 gap-1.5 text-sm',
-      lg: props.iconOnly ? 'h-10 w-10 px-0 text-base' : 'h-10 px-4 gap-2 text-base',
-    })[props.size],
-)
+const sizeClass = computed(() => {
+  if (props.variant === 'link' && !props.iconOnly) return 'min-h-6 text-sm'
+  const solid = props.variant === 'primary' || props.variant === 'danger'
+  if (props.iconOnly) {
+    return { sm: 'size-[30px]', md: 'size-[34px]', lg: 'size-10' }[props.size]
+  }
+  return {
+    sm: 'min-h-[30px] text-xs py-[5px] px-[9px]',
+    md: ['min-h-[38px] text-[13.5px] py-[7px]', solid ? 'px-[18px]' : 'px-[15px]'],
+    lg: 'min-h-11 text-base py-2 px-5',
+  }[props.size]
+})
 </script>
 
 <template>
   <component
     :is="href ? 'a' : 'button'"
-    :href="href"
+    :href="isDisabled ? undefined : href"
+    :data-variant="variant"
+    :data-size="size"
     :form="form"
     :type="href ? undefined : type"
     :disabled="!href && isDisabled"
@@ -100,9 +89,9 @@ const sizeClass = computed(
     :aria-busy="loading || undefined"
     :aria-label="ariaLabel"
     :class="[
-      'ui-button focus-ring relative inline-flex items-center font-medium rounded-sm transition-colors duration-fast ease-standard select-none whitespace-nowrap',
+      'ui-button focus-ring relative inline-flex items-center max-w-full gap-[7px] rounded-full transition-colors duration-fast ease-standard select-none',
       align === 'start' && !iconOnly ? 'justify-start' : 'justify-center',
-      variantClass,
+      iconOnly && 'ui-button--icon shrink-0',
       sizeClass,
       block && 'w-full',
       isDisabled && 'cursor-not-allowed',
@@ -152,8 +141,69 @@ const sizeClass = computed(
 </template>
 
 <style scoped>
-.ui-button {
-  line-height: 1;
+@layer components {
+  .ui-button {
+    line-height: 1.42;
+    font-weight: 510;
+    text-decoration: none;
+  }
+  .ui-button__label {
+    min-width: 0;
+    /* Keep short labels at their natural width. Split long unbroken labels
+       only when the whole control has reached its container's max width. */
+    overflow-wrap: break-word;
+  }
+  .ui-button[data-variant='secondary'] {
+    background: var(--soft);
+  }
+  .ui-button:is([data-variant='primary'], [data-variant='danger']) {
+    font-weight: 525;
+  }
+  .ui-button[data-variant='primary'] {
+    color: var(--on-button);
+    background: var(--active-ink);
+  }
+  .ui-button[data-variant='primary']:hover:not([aria-disabled]) {
+    background: var(--color-accent-primary-hover);
+  }
+  .ui-button[data-variant='danger'] {
+    color: var(--on-danger);
+    background: var(--danger-button);
+  }
+  .ui-button[data-variant='danger']:hover:not([aria-disabled]) {
+    background: var(--danger-hover);
+  }
+  .ui-button[data-variant='danger-ghost'] {
+    color: var(--red);
+  }
+  .ui-button[data-variant='danger-ghost']:hover:not([aria-disabled]) {
+    background: var(--red-bg);
+  }
+  .ui-button[data-variant='ghost'].ui-button--icon {
+    color: var(--muted);
+  }
+  .ui-button:is([data-variant='secondary'], [data-variant='ghost']):hover:not([aria-disabled]) {
+    color: var(--text);
+    background: var(--hover);
+  }
+  .ui-button[data-variant='link'] {
+    color: var(--teal);
+    font-weight: 550;
+    border-radius: var(--radius-xs);
+    text-align: left;
+    text-underline-offset: 3px;
+  }
+  .ui-button[data-variant='link']:hover:not([aria-disabled]) {
+    text-decoration: underline;
+  }
+  .ui-button[aria-disabled='true']:not([aria-busy]) {
+    opacity: .55;
+  }
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-button--icon { min-width: 36px; min-height: 36px; }
+  .ui-button[data-size='sm'] { min-height: 36px; }
+  .ui-button[data-variant='link'] { min-height: 28px; }
 }
 .ui-button__icon {
   width: 1.07em;

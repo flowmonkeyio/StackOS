@@ -102,16 +102,22 @@ function select(key: string): void {
 </script>
 
 <template>
-  <nav :aria-label="ariaLabel" class="min-w-0 max-w-full">
+  <nav
+    :aria-label="ariaLabel"
+    class="min-w-0 max-w-full"
+  >
     <div
       role="tablist"
       :aria-label="`${ariaLabel} tabs`"
-      class="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0"
+      class="flex max-w-full gap-1 overflow-x-auto rounded-[24px] bg-bg-surface p-[5px] lg:flex-col lg:gap-0.5 lg:overflow-visible lg:rounded-lg lg:p-2"
     >
-      <template v-for="(group, groupIndex) in groups" :key="group.label ?? `group-${groupIndex}`">
+      <template
+        v-for="(group, groupIndex) in groups"
+        :key="group.label ?? `group-${groupIndex}`"
+      >
         <p
           v-if="group.label"
-          class="t-overline hidden shrink-0 px-2.5 pb-1 pt-4 text-fg-subtle first:pt-1 lg:block"
+          class="text-xs font-medium hidden shrink-0 px-2.5 pb-1 pt-4 text-fg-subtle first:pt-1 lg:block"
         >
           {{ group.label }}
         </p>
@@ -125,10 +131,10 @@ function select(key: string): void {
           :aria-selected="item.key === activeKey"
           :tabindex="item.key === activeKey ? 0 : -1"
           :disabled="item.disabled"
-          class="focus-ring group inline-flex h-9 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-sm font-medium transition-colors duration-fast ease-standard disabled:cursor-not-allowed disabled:text-fg-disabled lg:w-full"
+          class="focus-ring-inset group inline-flex min-h-10 shrink-0 items-center gap-2.5 rounded-full px-3 text-base font-[470] transition-colors duration-fast ease-standard disabled:cursor-not-allowed disabled:text-fg-disabled lg:w-full"
           :class="
             item.key === activeKey
-              ? 'bg-accent-subtle text-accent-fg'
+              ? 'subnav__selected'
               : 'text-fg-muted hover:bg-bg-surface-alt hover:text-fg-default'
           "
           @click="select(item.key)"
@@ -139,14 +145,26 @@ function select(key: string): void {
             :name="item.icon"
             class="h-4 w-4 shrink-0"
             :class="
-              item.key === activeKey ? 'text-accent-fg' : 'text-fg-subtle group-hover:text-fg-muted'
+              item.key === activeKey ? 'text-current' : 'text-fg-subtle group-hover:text-fg-muted'
             "
             aria-hidden="true"
           />
           <span class="truncate">{{ item.label }}</span>
-          <UiCountBadge v-if="typeof item.count === 'number'" :value="item.count" class="ml-auto" />
+          <UiCountBadge
+            v-if="typeof item.count === 'number'"
+            :value="item.count"
+            class="ml-auto"
+          />
         </button>
       </template>
     </div>
   </nav>
 </template>
+
+<style scoped>
+.subnav__selected {
+  color: var(--nav-ink);
+  background: var(--active-ink);
+  font-weight: 500;
+}
+</style>

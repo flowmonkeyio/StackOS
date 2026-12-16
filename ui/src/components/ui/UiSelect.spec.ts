@@ -152,7 +152,7 @@ describe('UiSelect', () => {
     wrapper.unmount()
   })
 
-  it('clips long option content instead of allowing horizontal menu overflow', async () => {
+  it('wraps long option content instead of allowing horizontal menu overflow', async () => {
     const wrapper = mount(UiSelect, {
       props: {
         modelValue: 'very-long',
@@ -181,7 +181,7 @@ describe('UiSelect', () => {
 
     const option = wrapper.get('[role="option"]')
     expect(option.classes()).toContain('overflow-hidden')
-    expect(option.find('span').classes()).toContain('truncate')
+    expect(option.find('span').classes()).toContain('[overflow-wrap:anywhere]')
     expect(option.get('.ui-select__right-meta').classes()).toContain('ui-select__right-meta')
     wrapper.unmount()
   })
@@ -213,6 +213,42 @@ describe('UiSelect', () => {
     await button.trigger('keydown', { key: 'Escape' })
     expect(button.attributes('aria-expanded')).toBe('false')
     wrapper.unmount()
+  })
+
+  it('keeps search outside the scrolling list and moves to enabled boundaries without disturbing typing', async () => {
+    const wrapper = mount(UiSelect, {
+      props: {
+        searchable: true,
+        options: [
+          { label: 'Unavailable', value: 'none', disabled: true },
+          ...Array.from({ length: 20 }, (_, i) => `Choice ${i}`),
+        ],
+      },
+      attachTo: document.body,
+    })
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      const list = menu.get<HTMLElement>('[role="listbox"]')
+      const input = menu.get<HTMLInputElement>('input')
+      expect(menu.classes()).not.toContain('overflow-y-auto')
+      expect(list.classes()).toContain('overflow-y-auto')
+      expect(list.element.contains(input.element)).toBe(false)
+      const active = () => document.getElementById(input.attributes('aria-activedescendant')!)?.textContent
+      await input.trigger('keydown', { key: 'End' })
+      expect(active()).toBe('Choice 19')
+      await list.findAll('[role="option"]')[4].trigger('mouseenter')
+      expect(active()).toBe('Choice 19')
+      await input.trigger('keydown', { key: 'Home' })
+      expect(active()).toBe('Choice 0')
+      await input.setValue('Choice')
+      await input.trigger('keydown', { key: 'End' })
+      expect(active()).toBe('Choice 0')
+      expect(document.activeElement).toBe(input.element)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('filters searchable option lists by label, value, and group', async () => {

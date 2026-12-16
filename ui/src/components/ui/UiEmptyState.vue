@@ -25,14 +25,14 @@ const fallbackIcon = computed(() => (hasIcon(props.icon) ? props.icon : 'info'))
   <div
     :class="[
       'ui-empty-state flex flex-col items-center text-center mx-auto',
-      size === 'sm' ? 'py-6 max-w-sm gap-2' : size === 'lg' ? 'py-16 max-w-md gap-4' : 'py-10 max-w-md gap-3',
-      framed && 'w-full max-w-none rounded-lg border border-dashed border-default bg-bg-surface px-4',
+      size === 'sm' ? 'py-6 max-w-sm gap-2' : size === 'lg' ? 'py-16 max-w-md gap-4' : 'min-h-[275px] p-7 max-w-lg justify-center gap-3',
+      framed && 'w-full max-w-none rounded-lg bg-bg-surface px-4',
     ]"
   >
     <div
       v-if="$slots.icon || icon"
       :class="[
-        'ui-empty-state__icon flex items-center justify-center rounded-full bg-bg-sunken text-fg-subtle',
+        'ui-empty-state__icon flex items-center justify-center text-fg-link',
         size === 'sm' ? 'h-9 w-9 text-lg' : size === 'lg' ? 'h-12 w-12 text-2xl' : 'h-10 w-10 text-xl',
       ]"
     >
@@ -44,13 +44,13 @@ const fallbackIcon = computed(() => (hasIcon(props.icon) ? props.icon : 'info'))
         />
       </slot>
     </div>
-    <div class="flex flex-col gap-1">
+    <div class="flex min-w-0 max-w-full flex-col gap-2 [overflow-wrap:anywhere]">
       <p class="t-h3 text-fg-strong">
         {{ title }}
       </p>
       <p
         v-if="description"
-        class="text-sm text-fg-muted max-w-sm text-balance"
+        class="text-sm text-fg-muted max-w-[50ch] text-pretty"
       >
         {{ description }}
       </p>

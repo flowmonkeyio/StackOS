@@ -13,7 +13,7 @@ withDefaults(defineProps<{
 <template>
   <div
     :class="[
-      'ui-panel rounded-lg border border-subtle bg-bg-surface-alt',
+      'ui-panel min-w-0 rounded-md bg-bg-surface-alt',
       padded && 'p-3',
     ]"
   >

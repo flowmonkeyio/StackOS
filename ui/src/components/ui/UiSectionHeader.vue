@@ -1,7 +1,7 @@
 <!--
   UiSectionHeader — group heading inside a page or card.
   Smaller than UiPageHeader; right-aligned slot for inline actions.
-  `as` sets the semantic heading level only — the visual is always t-h3.
+  Use a level-two section title by default.
 -->
 <script setup lang="ts">
 defineProps<{
@@ -13,11 +13,11 @@ defineProps<{
 </script>
 
 <template>
-  <div class="ui-section-header mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-    <div class="min-w-0 sm:flex-1">
+  <div class="ui-section-header mb-3 flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0 flex-[1_1_14rem]">
       <component
         :is="as ?? 'h2'"
-        class="t-h3 text-fg-strong"
+        :class="['text-fg-strong', as && as !== 'h2' ? 't-h3' : 't-h2']"
       >
         {{ title }}
       </component>
@@ -30,7 +30,7 @@ defineProps<{
     </div>
     <div
       v-if="$slots.actions"
-      class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end"
+      class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end"
     >
       <slot name="actions" />
     </div>

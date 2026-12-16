@@ -3,7 +3,7 @@
   Supports size, prefix/suffix slots, invalid/disabled/readonly states.
 -->
 <script setup lang="ts">
-import { computed, inject, useAttrs } from 'vue'
+import { computed, inject, ref, useAttrs } from 'vue'
 import type { ComputedRef } from 'vue'
 
 import UiIcon from './UiIcon.vue'
@@ -34,6 +34,7 @@ const props = withDefaults(defineProps<UiInputProps>(), {
   size: 'md',
   placeholder: undefined,
   block: true,
+  clearable: undefined,
   id: undefined,
   ariaDescribedby: undefined,
 })
@@ -46,6 +47,7 @@ const emit = defineEmits<{
   (e: 'clear'): void
 }>()
 
+const input = ref<HTMLInputElement | null>(null)
 const attrs = useAttrs()
 const field = inject<{
   id: ComputedRef<string>
@@ -62,9 +64,9 @@ const controlRequired = computed(() => props.required || field?.required.value)
 const sizeClass = computed(
   () =>
     ({
-      sm: 'h-7 text-sm px-2',
-      md: 'h-8 text-sm px-2.5',
-      lg: 'h-10 text-base px-3',
+      sm: 'min-h-8 px-2.5 text-sm',
+      md: 'min-h-[39px] px-3 text-[13px]',
+      lg: 'min-h-11 px-3 text-base',
     })[props.size],
 )
 
@@ -85,19 +87,18 @@ function onChange(ev: Event) {
 function clear() {
   emit('update:modelValue', '')
   emit('clear')
+  input.value?.focus({ preventScroll: true })
 }
 </script>
 
 <template>
   <div
     :class="[
-      'ui-input focus-within:outline focus-within:outline-2 focus-within:outline-focus focus-within:outline-offset-2 inline-flex items-center rounded-sm border bg-bg-surface shadow-xs transition-colors duration-fast',
-      invalid
-        ? 'border-danger'
-        : 'border-default hover:border-strong hover:bg-bg-surface-alt focus-within:border-accent focus-within:bg-bg-surface',
-      disabled &&
-        'bg-bg-sunken text-fg-disabled cursor-not-allowed opacity-70 hover:border-default hover:bg-bg-sunken',
-      readonly && 'bg-bg-surface-alt',
+      'ui-input inline-flex min-w-0 max-w-full items-center font-[440] leading-[1.45] border text-fg-default transition-colors duration-fast focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus',
+      type === 'search' ? 'rounded-[13px]' : 'rounded-[10px]',
+      controlInvalid ? 'border-danger' : 'border-default hover:border-strong',
+      disabled || readonly ? 'bg-bg-sunken' : 'bg-bg-surface',
+      disabled && 'cursor-not-allowed opacity-55',
       block && 'w-full',
       sizeClass,
     ]"
@@ -111,6 +112,7 @@ function clear() {
     <input
       v-bind="attrs"
       :id="controlId"
+      ref="input"
       :type="type"
       :value="modelValue ?? ''"
       :placeholder="placeholder"
@@ -119,22 +121,23 @@ function clear() {
       :required="controlRequired"
       :aria-invalid="controlInvalid || undefined"
       :aria-describedby="controlDescribedBy"
-      class="ui-input__field h-full flex-1 min-w-0 border-0 bg-transparent text-fg-default outline-none placeholder:text-fg-disabled disabled:cursor-not-allowed disabled:text-fg-disabled"
+      class="ui-input__field self-stretch flex-1 min-w-0 border-0 bg-transparent text-fg-default outline-none placeholder:text-fg-subtle disabled:cursor-not-allowed disabled:text-fg-disabled"
       @input="onInput"
       @change="onChange"
       @blur="$emit('blur', $event)"
       @focus="$emit('focus', $event)"
     >
     <button
-      v-if="clearable && modelValue && !disabled && !readonly"
+      v-if="(clearable ?? type === 'search') && modelValue && !disabled && !readonly"
       type="button"
-      class="ui-input__clear flex items-center justify-center w-4 h-4 ml-1 text-fg-subtle hover:text-fg-default rounded-xs"
+      class="ui-input__clear focus-ring-inset grid size-6 shrink-0 place-items-center -mr-1 text-fg-subtle hover:bg-bg-surface-alt hover:text-fg-default rounded-full"
       aria-label="Clear input"
+      @mousedown.prevent
       @click="clear"
     >
       <UiIcon
         name="close"
-        class="h-3 w-3"
+        class="size-3.5"
       />
     </button>
     <span
@@ -145,3 +148,16 @@ function clear() {
     </span>
   </div>
 </template>
+
+<style scoped>
+.ui-input__field[type="search"]::-webkit-search-cancel-button,
+.ui-input__field::-webkit-outer-spin-button,
+.ui-input__field::-webkit-inner-spin-button {
+  appearance: none;
+}
+.ui-input__field[type="number"] { appearance: textfield; }
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-input { min-height: 39px; }
+  .ui-input__clear { width: 32px; height: 32px; }
+}
+</style>

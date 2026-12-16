@@ -248,9 +248,9 @@ onBeforeUnmount(() => observer?.disconnect())
   flex: none;
   align-items: center;
   max-width: 240px;
-  height: 28px;
+  min-height: 32px;
   border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   background: var(--color-bg-surface-alt);
 }
 .ui-filter-chips__chip :deep(.ui-filter-chips__edit) {
@@ -298,7 +298,7 @@ onBeforeUnmount(() => observer?.disconnect())
   max-width: 240px;
   padding: 0 44px 0 8px;
   border: 1px solid transparent;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
   white-space: nowrap;
 }

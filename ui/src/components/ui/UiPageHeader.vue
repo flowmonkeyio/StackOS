@@ -22,12 +22,12 @@ defineProps<{
   <header
     :class="[
       'ui-page-header w-full',
-      sticky && 'sticky top-0 z-sticky border-b border-subtle bg-bg-app/95 backdrop-blur-sm',
+      sticky && 'sticky top-0 z-sticky bg-bg-app',
       compact ? 'pb-1' : 'pb-2',
     ]"
   >
-    <div class="ui-page-header__layout flex flex-col gap-3 sm:flex-row sm:items-start">
-      <div class="min-w-0 flex-1">
+    <div class="ui-page-header__layout flex flex-wrap items-start gap-[18px]">
+      <div class="min-w-0 max-w-full flex-[1_1_18rem]">
         <nav
           v-if="showBreadcrumbs !== false && $slots.breadcrumbs"
           aria-label="Breadcrumb"
@@ -41,15 +41,15 @@ defineProps<{
         >
           {{ eyebrow }}
         </p>
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h1 class="t-h1 truncate text-fg-strong">
+        <div class="flex flex-wrap items-center gap-x-3.5 gap-y-[9px]">
+          <h1 class="t-h1 min-w-0 text-fg-strong">
             {{ title }}
           </h1>
           <slot name="titleMeta" />
         </div>
         <p
           v-if="description"
-          class="mt-1 max-w-prose text-balance text-sm text-fg-muted"
+          class="ui-page-header__description mt-2.5 max-w-[74ch] text-pretty text-[15.5px] text-fg-muted"
         >
           {{ description }}
         </p>
@@ -62,16 +62,27 @@ defineProps<{
       </div>
       <div
         v-if="$slots.actions"
-        class="ui-page-header__actions flex shrink-0 flex-wrap items-center gap-2 sm:justify-end sm:pt-0.5"
+        class="ui-page-header__actions flex min-w-0 max-w-full flex-wrap items-center gap-2.5 sm:justify-end sm:pt-0.5"
       >
         <slot name="actions" />
       </div>
     </div>
     <div
       v-if="$slots.tabs"
-      class="ui-page-header__tabs -mb-2 mt-3 border-b border-subtle"
+      class="ui-page-header__tabs -mb-2 mt-3"
     >
       <slot name="tabs" />
     </div>
   </header>
 </template>
+
+<style scoped>
+.ui-page-header__actions :deep(.ui-button[data-variant='secondary']:not(:hover)) {
+  background: var(--panel);
+}
+@media (max-width: 740px) {
+  .ui-page-header__layout { gap: 14px; }
+  .ui-page-header__description { margin-top: 6px; font-size: 14px; }
+  .ui-page-header__actions { gap: 7px; }
+}
+</style>

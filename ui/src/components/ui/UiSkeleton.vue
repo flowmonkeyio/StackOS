@@ -4,7 +4,7 @@
   larger than what's coming.
 -->
 <script setup lang="ts">
-defineProps<{
+withDefaults(defineProps<{
   /** Shape preset. */
   shape?: 'line' | 'block' | 'circle';
   /** Width — number → px, string → CSS value. */
@@ -13,7 +13,7 @@ defineProps<{
   height?: number | string;
   /** When true, shows a row of N short lines (for paragraphs). */
   lines?: number;
-}>();
+}>(), { shape: 'line', width: undefined, height: undefined, lines: undefined });
 </script>
 
 <template>
@@ -25,20 +25,33 @@ defineProps<{
     <span
       v-for="i in lines"
       :key="i"
-      class="ui-skeleton block rounded-xs bg-bg-sunken animate-pulse"
+      class="ui-skeleton block rounded-full animate-pulse"
       :style="{ height: '0.75em', width: i === lines ? '60%' : '100%' }"
     />
   </div>
   <span
     v-else
     aria-hidden="true"
+    :data-shape="shape"
     :class="[
-      'ui-skeleton block bg-bg-sunken animate-pulse',
-      shape === 'circle' ? 'rounded-full' : shape === 'block' ? 'rounded-md' : 'rounded-xs',
+      'ui-skeleton block animate-pulse',
+      shape === 'circle' ? 'rounded-full' : shape === 'block' ? 'rounded-md' : 'rounded-full',
     ]"
     :style="{
-      width: typeof width === 'number' ? width + 'px' : (width ?? '100%'),
-      height: typeof height === 'number' ? height + 'px' : (height ?? (shape === 'line' ? '0.75em' : '20px')),
+      width: typeof width === 'number' ? width + 'px' : width,
+      height: typeof height === 'number' ? height + 'px' : height,
     }"
   />
 </template>
+
+<style scoped>
+@layer components {
+  .ui-skeleton {
+    width: 100%;
+    height: .75em;
+    background: var(--line-strong);
+  }
+  .ui-skeleton[data-shape='circle'],
+  .ui-skeleton[data-shape='block'] { height: 20px; }
+}
+</style>

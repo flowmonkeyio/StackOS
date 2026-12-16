@@ -16,7 +16,7 @@ defineProps<{
     :role="role ?? 'group'"
     :aria-label="ariaLabel"
     :class="[
-      'ui-button-group inline-flex',
+      'ui-button-group inline-flex max-w-full',
       attached !== false ? 'ui-button-group--attached' : 'gap-2',
     ]"
   >
@@ -29,15 +29,15 @@ defineProps<{
   border-radius: 0;
 }
 .ui-button-group--attached :deep(.ui-button:first-child) {
-  border-top-left-radius: var(--radius-sm);
-  border-bottom-left-radius: var(--radius-sm);
+  border-top-left-radius: var(--radius-full);
+  border-bottom-left-radius: var(--radius-full);
 }
 .ui-button-group--attached :deep(.ui-button:last-child) {
-  border-top-right-radius: var(--radius-sm);
-  border-bottom-right-radius: var(--radius-sm);
+  border-top-right-radius: var(--radius-full);
+  border-bottom-right-radius: var(--radius-full);
 }
 .ui-button-group--attached :deep(.ui-button + .ui-button) {
-  margin-left: -1px;
+  margin-left: 1px;
 }
 .ui-button-group--attached :deep(.ui-button:focus-visible),
 .ui-button-group--attached :deep(.ui-button:hover) {

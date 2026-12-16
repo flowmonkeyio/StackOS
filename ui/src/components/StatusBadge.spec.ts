@@ -26,11 +26,13 @@ describe('StatusBadge', () => {
     expect(w.classes()).toContain('bg-neutral-subtle')
   })
 
-  it('applies the small variant when prop is set', () => {
+  it('applies the small variant when prop is set', async () => {
     const w = mount(StatusBadge, {
       props: { status: 'success', kind: 'run', small: true },
     })
-    expect(w.classes()).toContain('text-2xs')
+    expect(w.classes()).toContain('text-xs')
+    await w.setProps({ small: false, size: 'md' })
+    expect(w.classes()).toContain('text-sm')
   })
 
   it('renders a custom label via the default slot', () => {

@@ -44,12 +44,7 @@ const id = computed(() => props.inputId ?? `ff-${autoId}`);
 const helpId = computed(() => `${id.value}-help`);
 const errorId = computed(() => `${id.value}-err`);
 
-const describedBy = computed(() => {
-  const ids: string[] = [];
-  if (props.help) ids.push(helpId.value);
-  if (props.error) ids.push(errorId.value);
-  return ids.length ? ids.join(' ') : undefined;
-});
+const describedBy = computed(() => props.error ? errorId.value : props.help ? helpId.value : undefined);
 
 // Provide to child inputs that opt in via inject('uiFormField').
 provide('uiFormField', {
@@ -63,15 +58,15 @@ provide('uiFormField', {
 <template>
   <div
     :class="[
-      'ui-form-field',
-      layout === 'inline' ? 'grid grid-cols-[200px_1fr] items-start gap-4' : 'flex flex-col gap-1.5',
+      'ui-form-field min-w-0 gap-1.5 [overflow-wrap:anywhere]',
+      layout === 'inline' ? 'grid grid-cols-1 items-start sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)] sm:gap-4' : 'flex flex-col',
     ]"
   >
-    <div :class="['ui-form-field__label-row flex items-center gap-2', hideLabel && 'sr-only']">
+    <div :class="['ui-form-field__label-row flex flex-wrap items-center gap-2', hideLabel && 'sr-only']">
       <label
         v-if="label"
         :for="id"
-        class="text-xs font-medium text-fg-default"
+        class="text-[13px] font-[560] text-fg-default"
       >
         {{ label }}
         <span
@@ -86,7 +81,7 @@ provide('uiFormField', {
       </label>
       <span
         v-if="dirty"
-        class="inline-flex items-center gap-1 text-2xs font-medium uppercase tracking-wide text-warning-fg"
+        class="inline-flex items-center gap-1 text-xs font-medium text-warning-fg"
         aria-label="Unsaved changes"
       >
         <span
@@ -97,7 +92,7 @@ provide('uiFormField', {
       </span>
       <span
         v-else-if="saved"
-        class="inline-flex items-center gap-1 text-2xs font-medium uppercase tracking-wide text-success-fg"
+        class="inline-flex items-center gap-1 text-xs font-medium text-success-fg"
         aria-live="polite"
       >
         <UiIcon
@@ -107,7 +102,7 @@ provide('uiFormField', {
         saved
       </span>
     </div>
-    <div class="ui-form-field__body flex flex-col gap-1">
+    <div class="ui-form-field__body min-w-0 flex flex-col gap-1">
       <slot
         :id="id"
         :described-by="describedBy"

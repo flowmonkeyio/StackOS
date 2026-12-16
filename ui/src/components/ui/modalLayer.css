@@ -1,0 +1,138 @@
+/* Shared geometry for modal dialogs and edge drawers. Only their content
+   scrolls. Keep controls out of the gutter and headings at a stable origin. */
+.ui-dialog,
+.ui-sidepanel {
+  box-shadow: var(--shadow);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.ui-dialog__header,
+.ui-sidepanel__header {
+  padding: 18px 22px;
+}
+
+.ui-dialog__title,
+.ui-sidepanel__title {
+  margin: 5px 0;
+  font-size: 21px;
+  font-weight: 590;
+  line-height: 1.28;
+  letter-spacing: -.023em;
+}
+
+.ui-dialog__body,
+.ui-sidepanel__body {
+  padding: 22px;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+  scroll-padding-block: 18px;
+}
+.ui-dialog__body:focus-visible,
+.ui-sidepanel__body:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.ui-dialog__footer,
+.ui-sidepanel__footer {
+  padding: 16px 20px;
+}
+
+.ui-sidepanel--right {
+  border-radius: 20px 0 0 20px;
+  --drawer-offset: 100%;
+}
+.ui-sidepanel--left {
+  border-radius: 0 20px 20px 0;
+  --drawer-offset: -100%;
+}
+
+.ui-dialog--detail {
+  height: min(var(--ui-dialog-detail-height, 880px), calc(100dvh - 48px));
+}
+.ui-dialog--detail .ui-dialog__header { min-height: 5rem; }
+.ui-dialog--detail .ui-dialog__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.ui-dialog--detail .ui-dialog__header p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-dialog--detail .ui-dialog__body {
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.ui-dialog--detail .ui-dialog__footer { min-height: 3.5rem; }
+
+.ui-dialog__overlay[data-contextual] {
+  background-color: var(--color-bg-overlay-nested);
+}
+.ui-dialog__overlay[data-contextual] > .ui-dialog {
+  position: absolute;
+  width: calc(100% - 24px);
+}
+.ui-dialog__overlay[data-contextual] .ui-dialog__title { font-size: 19px; }
+
+.ui-dialog-slide-enter-active,
+.ui-dialog-slide-leave-active,
+.ui-sidepanel-slide-enter-active,
+.ui-sidepanel-slide-leave-active {
+  transition: opacity var(--duration-base) ease;
+}
+.ui-dialog-slide-enter-from,
+.ui-dialog-slide-leave-to,
+.ui-sidepanel-slide-enter-from,
+.ui-sidepanel-slide-leave-to {
+  opacity: 0;
+}
+.ui-dialog-slide-enter-active > .ui-dialog,
+.ui-dialog-slide-leave-active > .ui-dialog,
+.ui-sidepanel-slide-enter-active > .ui-sidepanel,
+.ui-sidepanel-slide-leave-active > .ui-sidepanel {
+  transition: transform var(--duration-base) ease;
+}
+.ui-dialog-slide-enter-from > .ui-dialog,
+.ui-dialog-slide-leave-to > .ui-dialog {
+  transform: translateY(6px) scale(.985);
+}
+.ui-sidepanel-slide-enter-from > .ui-sidepanel,
+.ui-sidepanel-slide-leave-to > .ui-sidepanel {
+  transform: translateX(var(--drawer-offset));
+}
+
+@media (max-width: 680px) {
+  .ui-dialog__title,
+  .ui-sidepanel__title { font-size: 18px; }
+  .ui-dialog__header,
+  .ui-sidepanel__header { padding: 15px; }
+  .ui-dialog__body,
+  .ui-sidepanel__body { padding: 16px; }
+  .ui-dialog__footer,
+  .ui-sidepanel__footer { padding: 12px 15px; gap: 6px; }
+  .ui-sidepanel { border-radius: 0; }
+}
+
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-dialog__footer > button,
+  .ui-sidepanel__footer > button,
+  .ui-dialog__header > button,
+  .ui-sidepanel__header > button {
+    min-height: 42px;
+    min-width: 42px;
+  }
+}
+
+@media (max-height: 480px) {
+  .ui-dialog__header,
+  .ui-dialog__footer,
+  .ui-sidepanel__header,
+  .ui-sidepanel__footer { padding-block: 8px; }
+  .ui-dialog__body,
+  .ui-sidepanel__body { padding-block: 11px; }
+}

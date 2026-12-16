@@ -5,7 +5,7 @@
   For long-form contextual help, use UiPopover.
 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 
 export interface UiTooltipProps {
   content: string;
@@ -36,6 +36,8 @@ function hide() {
   visible.value = false;
 }
 
+onBeforeUnmount(hide)
+
 const placementClass = computed(() => ({
   top:    'left-1/2 -translate-x-1/2 bottom-full mb-1.5',
   bottom: 'left-1/2 -translate-x-1/2 top-full mt-1.5',
@@ -43,7 +45,7 @@ const placementClass = computed(() => ({
   right:  'left-full ml-1.5 top-1/2 -translate-y-1/2',
 }[props.placement]));
 
-const isOpen = computed(() => props.open ?? visible.value);
+const isOpen = computed(() => !props.disabled && (props.open ?? visible.value));
 </script>
 
 <template>
@@ -53,13 +55,14 @@ const isOpen = computed(() => props.open ?? visible.value);
     @mouseleave="hide"
     @focusin="show"
     @focusout="hide"
+    @keydown.esc="hide"
   >
     <slot />
     <span
       v-if="isOpen && content"
       role="tooltip"
       :class="[
-        'ui-tooltip__bubble absolute z-tooltip pointer-events-none whitespace-nowrap rounded-sm bg-bg-inverse text-fg-inverse px-2 py-1 text-2xs font-medium shadow-md',
+        'ui-tooltip__bubble absolute z-tooltip pointer-events-none w-max max-w-[min(280px,80vw)] whitespace-normal rounded-sm bg-bg-inverse text-fg-inverse px-2.5 py-1.5 text-xs font-medium shadow-md [overflow-wrap:anywhere]',
         placementClass,
       ]"
     >

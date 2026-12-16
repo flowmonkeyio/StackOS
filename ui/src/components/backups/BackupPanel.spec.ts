@@ -649,9 +649,15 @@ describe('local backup console', () => {
     ;(manageButton.element as HTMLButtonElement).focus()
     await manageButton.trigger('click')
     expect(manageButton.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.get('[role="menu"]').classes()).toEqual(
-      expect.arrayContaining(['bottom-full', 'right-0']),
-    )
+    const anchor = wrapper.get<HTMLElement>('.ui-dropdown').element
+    const menu = wrapper.get<HTMLElement>('[role="menu"]').element
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(new DOMRect(380, 300, 100, 38))
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 120))
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(menu.style.position).toBe('fixed')
+    expect(parseFloat(menu.style.top) + 120 + 4).toBe(300)
+    expect(parseFloat(menu.style.left) + 180).toBe(480)
     document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await flushPromises()
@@ -665,9 +671,14 @@ describe('local backup console', () => {
     expect(configureBackups).not.toHaveBeenCalled()
   })
 
-  it.each(['completed', 'failed'] as const)(
-    'keeps settings focus inside the panel after a save is %s',
-    async (outcome) => {
+  it.each([
+    ['completed', 'panel'],
+    ['failed', 'panel'],
+    ['completed', 'body'],
+    ['failed', 'body'],
+  ] as const)(
+    'keeps settings focus inside the panel after a save is %s with focus on %s',
+    async (outcome, focus) => {
       vi.mocked(loadBackupStatus).mockResolvedValue(configured())
       let finish!: (value: BackupStatus) => void
       let fail!: (reason: Error) => void
@@ -690,7 +701,8 @@ describe('local backup console', () => {
           new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: saveButton }),
         )
       await flushPromises()
-      loseFocusToBody()
+      expect(document.activeElement).toBe(wrapper.get('[role="dialog"]').element)
+      if (focus === 'body') loseFocusToBody()
       if (outcome === 'completed') finish(configured({ interval_hours: 12 }))
       else fail(new Error('Could not save this schedule.'))
       await flushPromises()

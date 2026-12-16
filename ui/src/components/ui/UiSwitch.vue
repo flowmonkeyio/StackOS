@@ -29,16 +29,14 @@ const emit = defineEmits<{
 const dims = computed(() =>
   props.size === 'sm'
     ? { track: 'w-8 h-[18px]', thumb: 'w-3.5 h-3.5', translate: 'translate-x-3' }
-    : { track: 'w-9 h-5', thumb: 'w-4 h-4', translate: 'translate-x-3.5' },
+    : { track: 'w-[34px] h-5', thumb: 'w-3.5 h-3.5', translate: 'translate-x-3.5' },
 )
 
 const trackStateClass = computed(() => {
-  if (props.disabled) {
-    return props.modelValue
-      ? 'cursor-not-allowed bg-fg-disabled border-fg-disabled'
-      : 'cursor-not-allowed bg-bg-sunken border-default'
-  }
-  return props.modelValue ? 'bg-accent border-accent' : 'bg-bg-sunken border-strong'
+  return [
+    props.modelValue ? 'bg-fg-link' : 'bg-fg-subtle',
+    props.disabled && 'cursor-not-allowed opacity-55',
+  ]
 })
 
 function toggle() {
@@ -58,7 +56,7 @@ function toggle() {
     :aria-labelledby="ariaLabelledby"
     :disabled="disabled"
     :class="[
-      'ui-switch focus-ring inline-flex shrink-0 items-center rounded-full border transition-colors duration-fast ease-standard',
+      'ui-switch focus-ring inline-flex shrink-0 items-center rounded-full transition-colors duration-fast ease-standard',
       dims.track,
       trackStateClass,
     ]"
@@ -67,10 +65,21 @@ function toggle() {
     <span
       aria-hidden="true"
       :class="[
-        'ui-switch__thumb pointer-events-none ml-0.5 inline-block rounded-full bg-fg-on-accent shadow-sm transition-transform duration-fast ease-standard',
+        'ui-switch__thumb pointer-events-none ml-[3px] inline-block rounded-full bg-bg-surface transition-transform duration-fast ease-standard',
         dims.thumb,
         modelValue ? dims.translate : 'translate-x-0',
       ]"
     />
   </button>
 </template>
+
+<style scoped>
+.ui-switch {
+  position: relative;
+}
+.ui-switch::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+</style>

@@ -64,13 +64,14 @@ async function copy() {
     :aria-describedby="ariaDescribedby"
     autocomplete="off"
     spellcheck="false"
-    @update:model-value="(v: any) => $emit('update:modelValue', String(v ?? ''))"
+    @update:model-value="(v) => $emit('update:modelValue', String(v ?? ''))"
   >
     <template #suffix>
       <div class="flex items-center gap-0.5">
         <UiIconButton
           v-if="!noReveal"
           :aria-label="revealed ? 'Hide value' : 'Reveal value'"
+          :disabled="disabled"
           size="sm"
           variant="ghost"
           @click="revealed = !revealed"
@@ -80,6 +81,7 @@ async function copy() {
         <UiIconButton
           v-if="!noCopy"
           :aria-label="copied ? 'Copied' : 'Copy value'"
+          :disabled="disabled"
           size="sm"
           variant="ghost"
           @click="copy"

@@ -101,6 +101,37 @@ describe('DataTable', () => {
     expect(w.emitted('row-click')).toBeUndefined()
   })
 
+  it('announces first load separately from refresh and retains the same rows and pagination action', async () => {
+    const w = mount(DataTable, {
+      props: { items: [], columns: columns as never, ariaLabel: 'Patterns', loading: true },
+    })
+    expect(w.get('[role="status"]').text()).toBe('Loading Patterns…')
+    expect(w.findAll('.ui-skeleton').length).toBeGreaterThan(1)
+    expect(w.text()).not.toContain('No rows')
+    await w.setProps({ loading: false, items: rows, nextCursor: 99 })
+    const row = w.get('tbody tr').element
+    const more = w.get('.ui-button')
+    await w.setProps({ loading: true })
+    expect(w.get('tbody tr').element).toBe(row)
+    expect(w.get('[role="status"]').text()).toBe('Refreshing Patterns…')
+    expect(w.find('.ui-skeleton').exists()).toBe(false)
+    expect(more.attributes('aria-busy')).toBe('true')
+    await more.trigger('click')
+    expect(w.emitted('load-more')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('keeps selection on the checkbox independent of row inspection', async () => {
+    const w = mount(DataTable, {
+      props: { items: rows, columns: columns as never, selection: new Set<number>(), interactive: true },
+      attachTo: document.body,
+    })
+    await w.get('tbody input').trigger('click')
+    expect(w.emitted('selection-change')).toEqual([[new Set([1])]])
+    expect(w.emitted('row-click')).toBeUndefined()
+    w.unmount()
+  })
+
   it('renders the empty message when items is empty and not loading', () => {
     const w = mount(DataTable, {
       props: { items: [], columns: columns as never, emptyMessage: 'no rows here' },

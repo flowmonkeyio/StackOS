@@ -41,7 +41,7 @@ function selectOption(value: string | number): void {
   <div
     role="tablist"
     :aria-label="label"
-    class="ui-segmented-control inline-flex flex-wrap items-center gap-0.5 rounded-md border border-subtle bg-bg-sunken p-0.5"
+    class="ui-segmented-control inline-flex flex-wrap items-center max-w-full gap-0.5 rounded-[32px] bg-bg-sunken p-[3px]"
   >
     <button
       v-for="option in options"
@@ -51,13 +51,13 @@ function selectOption(value: string | number): void {
       :aria-selected="modelValue === option.key"
       :disabled="option.disabled"
       :class="[
-        'focus-ring inline-flex items-center gap-1.5 rounded-sm font-medium transition-colors duration-fast ease-standard disabled:cursor-not-allowed',
-        size === 'sm' ? 'h-7 px-2.5 text-sm' : 'h-8 px-3 text-sm',
+        'focus-ring inline-flex items-center gap-1.5 rounded-full font-[520] transition-colors duration-fast ease-standard disabled:cursor-not-allowed',
+        size === 'sm' ? 'min-h-[30px] px-2.5 text-sm' : 'min-h-[34px] px-3 text-sm',
         modelValue === option.key
-          ? ['bg-bg-surface shadow-xs', option.disabled ? 'text-fg-disabled' : 'text-fg-strong']
+          ? ['bg-bg-surface', option.disabled ? 'text-fg-disabled' : 'text-fg-strong']
           : option.disabled
             ? 'text-fg-disabled'
-            : 'text-fg-muted hover:text-fg-default',
+            : 'text-fg-muted hover:text-fg-default hover:bg-bg-surface-alt',
       ]"
       @click="selectOption(option.key)"
     >
@@ -77,5 +77,8 @@ function selectOption(value: string | number): void {
   height: 1.07em;
   flex: none;
   stroke-width: 1.8;
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-segmented-control button { min-height: 36px; }
 }
 </style>

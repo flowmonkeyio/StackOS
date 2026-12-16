@@ -6,9 +6,34 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>StackOS</title>
+    <script>
+      // Resolve the console preference before the first paint, even on a slow local service.
+      {
+        let theme
+        try { theme = localStorage.getItem('cs:theme') } catch { /* Storage is optional. */ }
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        }
+        document.documentElement.dataset.theme = theme
+        document.documentElement.style.colorScheme = theme
+      }
+    </script>
+    <link rel="stylesheet" href="/src/design/colors_and_type.css" />
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body class="bg-bg-app text-fg-default antialiased">
-    <div id="app"></div>
+    <div id="app">
+      <main class="console-launch">
+        <div class="console-launch__panel">
+          <img src="/favicon.png" width="45" height="45" alt="" />
+          <h1>Starting StackOS</h1>
+          <div class="console-launch__progress" aria-hidden="true"></div>
+          <div role="status" aria-labelledby="startup-phase">
+            <p id="startup-phase">Connecting to the local service…</p>
+          </div>
+        </div>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

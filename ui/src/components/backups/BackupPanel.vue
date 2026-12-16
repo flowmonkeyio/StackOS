@@ -216,14 +216,18 @@ async function withActionFocus(
     await nextTick()
     if (
       control?.isConnected &&
-      (document.activeElement === document.body || document.activeElement === control)
+      // A pending panel action may have moved focus to the frame. Preserve
+      // any other choice the user made while the request was in progress.
+      (document.activeElement === document.body ||
+        document.activeElement === control ||
+        document.activeElement === control.closest('[role="dialog"]'))
     ) {
       // A successful save disables its unchanged form action. Keep keyboard
       // focus on an enabled setting instead of leaving it outside the panel.
       const target = control.matches(':disabled')
         ? control.closest('form')?.querySelector<HTMLElement>('input:not(:disabled)')
         : control
-      target?.focus()
+      target?.focus({ preventScroll: true })
     }
   }
 }

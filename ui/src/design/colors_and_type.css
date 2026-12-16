@@ -1,23 +1,7 @@
-/**
- * StackOS Console Design System — CSS Variables
- *
- * Visual language: calm operator console. Neutral working surfaces, a focused
- * StackOS lime accent, a dark sidebar in both themes, semantic status colors,
- * restrained radii, and shallow depth.
- *
- * Three layers:
- *   1. Foundational — typography, spacing, radii, shadows, motion, layout.
- *   2. Semantic content colors — via `[data-theme]` / `.dark`.
- *   3. Sidebar namespace (`--sb-*`) — dark in both themes; only its blend
- *      with the content area shifts per theme.
- *
- * Apply themes by toggling `data-theme="dark"` (or `class="dark"`) on <html>.
- * Mirror of `ui/src/design/tokens.ts`. Update both together.
+/* Console foundations. The HTML entry loads these before Vue mounts.
+ * Keep the semantic utility aliases in tailwind.config.js and the exported
+ * TypeScript values in tokens.ts aligned with this stylesheet.
  */
-
-/* ---------------------------------------------------------------------- */
-/* Foundation — non-color tokens                                           */
-/* ---------------------------------------------------------------------- */
 
 :root {
   /* Type families — variable fonts bundled via @fontsource (see style.css) */
@@ -27,19 +11,19 @@
   /* Type scale — operational density, generous line heights */
   --fs-2xs: 11px;     --lh-2xs: 16px;
   --fs-xs:  12px;     --lh-xs:  18px;
-  --fs-sm:  13px;     --lh-sm:  20px;   /* body */
-  --fs-base:14px;     --lh-base:22px;
+  --fs-sm:  13px;     --lh-sm:  20px;
+  --fs-base:14px;     --lh-base:1.48;
   --fs-lg:  16px;     --lh-lg:  24px;
   --fs-xl:  19px;     --lh-xl:  28px;
   --fs-2xl: 24px;     --lh-2xl: 32px;
   --fs-3xl: 30px;     --lh-3xl: 38px;
 
-  --fw-regular:  400;
+  --fw-regular:  425;
   --fw-medium:   500;
-  --fw-semibold: 600;
+  --fw-semibold: 570;
   --fw-bold:     700;
 
-  --tracking-tight: -0.011em;
+  --tracking-tight: -0.025em;
   --tracking-wide:  0.05em;
 
   /* Spacing — 4px grid */
@@ -57,12 +41,12 @@
   --space-12:   48px;
   --space-16:   64px;
 
-  /* Radius — restrained for dense operational surfaces */
-  --radius-xs:  4px;
-  --radius-sm:  6px;
-  --radius-md:  8px;
-  --radius-lg:  8px;
-  --radius-xl:  10px;
+  /* Radius — fields, wells, panels and dialog frames */
+  --radius-xs:  5px;
+  --radius-sm:  10px;
+  --radius-md:  16px;
+  --radius-lg:  20px;
+  --radius-xl:  21px;
   --radius-full:9999px;
 
   /* Z-index */
@@ -76,15 +60,12 @@
 
   /* Motion */
   --duration-fast: 120ms;
-  --duration-base: 160ms;
+  --duration-base: 200ms;
   --duration-slow: 240ms;
   --duration-live-pulse: 2600ms;
-  --easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --easing-standard: cubic-bezier(.18, .76, .22, 1);
   --easing-enter:    cubic-bezier(0, 0, 0.2, 1);
   --easing-exit:     cubic-bezier(0.4, 0, 1, 1);
-
-  /* Brand */
-  --brand-gradient: linear-gradient(135deg, #84cc16 0%, #bef264 100%);
 
   /* Layout */
   --layout-content-max:    1280px;
@@ -100,219 +81,263 @@
   --layout-gutter-sm:      16px;
 }
 
-/* ---------------------------------------------------------------------- */
-/* Light theme (default)                                                  */
-/* ---------------------------------------------------------------------- */
-
+/* Paired surface, action, status and data colors. */
 :root,
 :root[data-theme="light"],
 .theme-light {
-  /* Backgrounds */
-  --color-bg-app:           #f7f7f8;
-  --color-bg-surface:       #ffffff;
-  --color-bg-surface-alt:   #fafafa;
-  --color-bg-sunken:        #f1f1f3;
-  --color-bg-inverse:       #18181b;
-  --color-bg-provider-logo: #f8f7f2;
-  --color-bg-provider-inverse: #090b10;
-  --color-bg-overlay:       rgba(24, 24, 27, 0.48);
-
-  /* Foreground */
-  --color-fg-default:       #27272a;
-  --color-fg-strong:        #09090b;
-  --color-fg-muted:         #52525b;
-  --color-fg-subtle:        #71717a;
-  --color-fg-disabled:      #a1a1aa;
-  --color-fg-inverse:       #fafafa;
-  --color-fg-link:          #3f6212;
-  --color-fg-on-accent:     #ffffff;
-
-  /* Borders */
-  --color-border-default:   #e4e4e7;
-  --color-border-strong:    #d4d4d8;
-  --color-border-subtle:    #efeff1;
-  --color-border-focus:     #65a30d;
-  --color-border-inverse:   #3f3f46;
-
-  /* Accent — StackOS lime, used for focus and interaction rather than decoration */
-  --color-accent-primary:        #4d7c0f;
-  --color-accent-primary-hover:  #3f6212;
-  --color-accent-primary-active: #365314;
-  --color-accent-primary-subtle: #f7fee7;
-  --color-accent-primary-fg:     #3f6212;
-
-  /* Semantic — success (emerald) */
-  --color-success-default: #059669;
-  --color-success-subtle:  #ecfdf5;
-  --color-success-fg:      #047857;
-  --color-success-border:  #a7f3d0;
-
-  /* Semantic — warning (amber) */
-  --color-warning-default: #d97706;
-  --color-warning-subtle:  #fffbeb;
-  --color-warning-fg:      #b45309;
-  --color-warning-border:  #fde68a;
-
-  /* Semantic — danger (red) */
-  --color-danger-default:  #dc2626;
-  --color-danger-subtle:   #fef2f2;
-  --color-danger-fg:       #b91c1c;
-  --color-danger-border:   #fecaca;
-
-  /* Semantic — info (sky, distinct from accent) */
-  --color-info-default:    #0284c7;
-  --color-info-subtle:     #f0f9ff;
-  --color-info-fg:         #0369a1;
-  --color-info-border:     #bae6fd;
-  --color-chart-work:      #7c3aed;
-
-  /* Semantic — neutral */
-  --color-neutral-default: #52525b;
-  --color-neutral-subtle:  #f4f4f5;
-  --color-neutral-fg:      #3f3f46;
-  --color-neutral-border:  #e4e4e7;
-
-  /* Shadows — soft ambient */
-  --shadow-xs:   0 1px 2px 0 rgba(16, 16, 20, 0.05);
-  --shadow-sm:   0 1px 2px 0 rgba(16, 16, 20, 0.05), 0 2px 8px -2px rgba(16, 16, 20, 0.06);
-  --shadow-md:   0 2px 4px -1px rgba(16, 16, 20, 0.06), 0 8px 24px -6px rgba(16, 16, 20, 0.12);
-  --shadow-lg:   0 4px 8px -2px rgba(16, 16, 20, 0.08), 0 20px 48px -12px rgba(16, 16, 20, 0.2);
-  --shadow-xl:   0 8px 16px -4px rgba(16, 16, 20, 0.1), 0 32px 72px -16px rgba(16, 16, 20, 0.28);
-  --shadow-inset:inset 0 1px 2px 0 rgba(16, 16, 20, 0.05);
-
-  /* Sidebar — dark anchor in light theme */
-  --sb-bg:          #16161c;
-  --sb-bg-elevated: #232329;
-  --sb-bg-hover:    rgba(255, 255, 255, 0.06);
-  --sb-bg-active:   rgba(163, 230, 53, 0.12);
-  --sb-fg:          #d4d4d8;
-  --sb-fg-strong:   #fafafa;
-  --sb-fg-muted:    #94949e;
-  --sb-border:      rgba(255, 255, 255, 0.08);
-  --sb-accent:      #bef264;
-  --sb-ring:        #a3e635;
+  color-scheme: light;
+  --bg: #f6f6f6;
+  --panel: #fff;
+  --soft: #f6f6f6;
+  --hover: #eeeeec;
+  --text: #20211b;
+  --muted: #5f605a;
+  --faint: #6b6c66;
+  --line: #ececea;
+  --line-strong: #dcdcd8;
+  --accent: #bd4416;
+  --accent-bg: #fff0e9;
+  --orange: #f26435;
+  --teal: #25251f;
+  --teal-bg: #f0f0ed;
+  --green: #11754d;
+  --green-bg: #e8faef;
+  --red: #bc3240;
+  --red-bg: #fff0f0;
+  --amber: #955006;
+  --amber-bg: #fff3db;
+  --blue: #355ca5;
+  --blue-bg: #edf3ff;
+  --focus: #b4411c;
+  --radius: 20px;
+  --shadow: 0 16px 48px #28241e1a, 0 2px 10px #28241e09;
+  --button: #202019;
+  --on-button: #fff;
+  --deep: #22221d;
+  --edge: clamp(14px, 1.45vw, 26px);
+  --space: clamp(14px, 1.4vw, 22px);
+  --rail: 54px;
+  --shelf: 56px;
+  --column-gap: var(--space);
+  --inset: clamp(15px, 1.28vw, 22px);
+  --active-ink: radial-gradient(ellipse at 39% 0%, #4e4b43 0%, #2d2b24 38%, #1e1e19 80%) var(--button);
+  --nav-ink: #fff;
+  --on-orange: #fff;
+  --chart-ink: #201f19;
+  --chart-lite: #e7e7e4;
+  --chart-red: #ef6536;
+  --chart-blue: #4981d5;
+  --chart-violet: #8974c1;
+  --chart-green: #2da97d;
+  --token-output: #99632f;
+  --chart-gold: #cc892f;
+  --project-menu: #fff;
+  --menu-shadow: 0 12px 40px #16171322, 0 2px 7px #1617130e;
 }
-
-/* ---------------------------------------------------------------------- */
-/* Dark theme                                                             */
-/* ---------------------------------------------------------------------- */
 
 :root[data-theme="dark"],
 .theme-dark,
 .dark {
-  /* Backgrounds — a real elevation ramp instead of one flat near-black band.
-     sidebar (#0b0b0e) is the darkest rail; the content canvas lifts above it,
-     cards lift above the canvas, raised surfaces above cards. Each step is
-     perceptible (~+8 in luma) so depth reads without relying on borders. */
-  --color-bg-app:           #121216;   /* content canvas */
-  --color-bg-surface:       #1a1a20;   /* cards / primary surface */
-  --color-bg-surface-alt:   #212128;   /* raised: stat cards, nested insets */
-  --color-bg-sunken:        #0e0e12;   /* wells: code, table headers, tracks */
-  --color-bg-inverse:       #fafafa;
-  --color-bg-provider-logo: #f8f7f2;
-  --color-bg-provider-inverse: #090b10;
-  --color-bg-overlay:       rgba(0, 0, 0, 0.66);
-
-  --color-fg-default:       #d8d8dc;
-  --color-fg-strong:        #fafafa;
-  --color-fg-muted:         #9c9ca5;
-  --color-fg-subtle:        #8a8a94;
-  --color-fg-disabled:      #54545d;
-  --color-fg-inverse:       #18181b;
-  --color-fg-link:          #bef264;
-  --color-fg-on-accent:     #17210a;
-
-  /* Borders are quiet hairlines: the tone ramp does the separating, so edges
-     stay soft. Kept near-neutral (minimal blue) so they read as gentle gray,
-     not the cold, drawn-on "white" outline a cooler border gives on dark. */
-  --color-border-default:   #242429;
-  --color-border-strong:    #313139;
-  --color-border-subtle:    #1d1d21;
-  --color-border-focus:     #a3e635;
-  --color-border-inverse:   #d4d4d8;
-
-  /* Accent remains vivid on dark surfaces without becoming ambient decoration. */
-  --color-accent-primary:        #a3e635;
-  --color-accent-primary-hover:  #bef264;
-  --color-accent-primary-active: #84cc16;
-  --color-accent-primary-subtle: rgba(163, 230, 53, 0.14);
-  --color-accent-primary-fg:     #bef264;
-
-  --color-success-default: #10b981;
-  --color-success-subtle:  rgba(16, 185, 129, 0.16);
-  --color-success-fg:      #34d399;
-  --color-success-border:  rgba(16, 185, 129, 0.38);
-
-  --color-warning-default: #f59e0b;
-  --color-warning-subtle:  rgba(245, 158, 11, 0.16);
-  --color-warning-fg:      #fbbf24;
-  --color-warning-border:  rgba(245, 158, 11, 0.38);
-
-  --color-danger-default:  #ef4444;
-  --color-danger-subtle:   rgba(239, 68, 68, 0.16);
-  --color-danger-fg:       #f87171;
-  --color-danger-border:   rgba(239, 68, 68, 0.38);
-
-  --color-info-default:    #0ea5e9;
-  --color-info-subtle:     rgba(14, 165, 233, 0.16);
-  --color-info-fg:         #38bdf8;
-  --color-info-border:     rgba(14, 165, 233, 0.38);
-  --color-chart-work:      #c4b5fd;
-
-  --color-neutral-default: #9c9ca5;
-  --color-neutral-subtle:  rgba(148, 148, 160, 0.14);
-  --color-neutral-fg:      #c2c2ca;
-  --color-neutral-border:  #313139;
-
-  --shadow-xs:   0 1px 2px 0 rgba(0, 0, 0, 0.4);
-  --shadow-sm:   0 1px 2px 0 rgba(0, 0, 0, 0.4), 0 2px 8px -2px rgba(0, 0, 0, 0.4);
-  --shadow-md:   0 2px 4px -1px rgba(0, 0, 0, 0.4), 0 8px 24px -6px rgba(0, 0, 0, 0.5);
-  --shadow-lg:   0 4px 8px -2px rgba(0, 0, 0, 0.5), 0 20px 48px -12px rgba(0, 0, 0, 0.6);
-  --shadow-xl:   0 8px 16px -4px rgba(0, 0, 0, 0.5), 0 32px 72px -16px rgba(0, 0, 0, 0.7);
-  --shadow-inset:inset 0 1px 2px 0 rgba(0, 0, 0, 0.4);
-
-  /* Sidebar — the darkest plane: a true rail that anchors the shell and lets
-     the brighter content stage step forward. Elevated chips match the cards. */
-  --sb-bg:          #0b0b0e;
-  --sb-bg-elevated: #1a1a20;
-  --sb-bg-hover:    rgba(255, 255, 255, 0.055);
-  --sb-bg-active:   rgba(163, 230, 53, 0.12);
-  --sb-fg:          #c8c8cf;
-  --sb-fg-strong:   #fafafa;
-  --sb-fg-muted:    #92929c;
-  --sb-border:      rgba(255, 255, 255, 0.08);
-  --sb-accent:      #bef264;
-  --sb-ring:        #a3e635;
+  color-scheme: dark;
+  --bg: #121310;
+  --panel: #1e1f1c;
+  --soft: #282a26;
+  --hover: #33352f;
+  --text: #f7f7f0;
+  --muted: #b9bab2;
+  --faint: #a3a69c;
+  --line: #32342e;
+  --line-strong: #484a42;
+  --accent: #ff9568;
+  --accent-bg: #3e2a20;
+  --orange: #ff794a;
+  --teal: #f1f1e8;
+  --teal-bg: #383933;
+  --green: #75dfab;
+  --green-bg: #14392b;
+  --red: #ff96a3;
+  --red-bg: #44282a;
+  --amber: #ffc270;
+  --amber-bg: #422f1a;
+  --blue: #93bffe;
+  --blue-bg: #213451;
+  --focus: #ff9467;
+  --button: #f4f3ed;
+  --on-button: #1f201a;
+  --shadow: 0 14px 45px #0007;
+  --deep: #272822;
+  --active-ink: radial-gradient(ellipse at 50% 0%, #fff, #ecece3) var(--button);
+  --nav-ink: #20211b;
+  --chart-ink: #ecece5;
+  --chart-lite: #393a35;
+  --chart-red: #ff7848;
+  --chart-blue: #71a9f6;
+  --chart-violet: #bba8f7;
+  --chart-green: #52d5a9;
+  --token-output: #f6bc68;
+  --chart-gold: #fbbc59;
+  --project-menu: #252622;
+  --menu-shadow: 0 12px 40px #0009, 0 2px 7px #0004;
 }
 
-/* ---------------------------------------------------------------------- */
-/* Base styles                                                            */
-/* ---------------------------------------------------------------------- */
+/* The same variables drive native components, utility classes and chart renderers. */
+:root, .theme-light, .theme-dark, .dark {
+  --color-bg-app: var(--bg);
+  --color-bg-surface: var(--panel);
+  --color-bg-surface-alt: var(--soft);
+  --color-bg-sunken: var(--hover);
+  --color-bg-inverse: var(--button);
+  --color-bg-provider-logo: #f8f7f2;
+  --color-bg-provider-inverse: #090b10;
+  --color-bg-overlay: rgb(12 16 21 / 44%);
+
+  --color-fg-default: var(--text);
+  --color-fg-strong: var(--text);
+  --color-fg-muted: var(--muted);
+  --color-fg-subtle: var(--faint);
+  --color-fg-disabled: var(--faint);
+  --color-fg-inverse: var(--on-button);
+  --color-fg-link: var(--teal);
+  --color-fg-on-accent: var(--on-button);
+
+  --color-border-default: var(--line-strong);
+  --color-border-strong: var(--faint);
+  --color-border-subtle: var(--line);
+  --color-border-focus: var(--focus);
+  --color-border-inverse: var(--muted);
+
+  --color-accent-primary: var(--button);
+  --color-accent-primary-hover: color-mix(in srgb, var(--button) 90%, var(--on-button));
+  --color-accent-primary-active: var(--teal);
+  --color-accent-primary-subtle: var(--accent-bg);
+  --color-accent-primary-fg: var(--accent);
+
+  --color-success-default: var(--green);
+  --color-success-subtle: var(--green-bg);
+  --color-success-fg: var(--green);
+  --color-success-border: color-mix(in srgb, var(--green) 26%, var(--green-bg));
+
+  --color-warning-default: var(--amber);
+  --color-warning-subtle: var(--amber-bg);
+  --color-warning-fg: var(--amber);
+  --color-warning-border: color-mix(in srgb, var(--amber) 26%, var(--amber-bg));
+
+  --color-danger-default: var(--red);
+  --color-danger-subtle: var(--red-bg);
+  --color-danger-fg: var(--red);
+  --color-danger-border: color-mix(in srgb, var(--red) 26%, var(--red-bg));
+
+  --color-info-default: var(--blue);
+  --color-info-subtle: var(--blue-bg);
+  --color-info-fg: var(--blue);
+  --color-info-border: color-mix(in srgb, var(--blue) 26%, var(--blue-bg));
+
+  --color-neutral-default: var(--muted);
+  --color-neutral-subtle: var(--hover);
+  --color-neutral-fg: var(--muted);
+  --color-neutral-border: var(--line-strong);
+
+  --color-chart-work: var(--chart-violet);
+
+  --sb-bg: var(--panel);
+  --sb-bg-elevated: var(--soft);
+  --sb-bg-hover: var(--hover);
+  --sb-bg-active: var(--hover);
+  --sb-fg: var(--text);
+  --sb-fg-strong: var(--text);
+  --sb-fg-muted: var(--muted);
+  --sb-border: var(--line);
+  --sb-accent: var(--accent);
+  --sb-ring: var(--focus);
+
+  --color-bg-overlay-nested: rgb(12 16 21 / 30%);
+  --danger-button: #bd2d3d;
+  --danger-hover: #a01f30;
+  --on-danger: #fff;
+  --pattern: repeating-linear-gradient(135deg, #fff4 0 1px, transparent 1px 5px);
+  --brand-gradient: var(--active-ink);
+  --shadow-xs: 0 1px 2px rgb(22 23 15 / 5%);
+  --shadow-sm: 0 3px 14px rgb(22 23 15 / 5%);
+  --shadow-md: var(--shadow);
+  --shadow-lg: var(--shadow);
+  --shadow-xl: var(--shadow);
+  --shadow-inset: inset 0 1px 2px rgb(22 23 15 / 5%);
+}
 
 html {
   font-family: var(--font-sans);
   font-size: 16px;
-  line-height: var(--lh-sm);
-  color: var(--color-fg-default);
-  background: var(--color-bg-app);
+  color: var(--text);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-  font-feature-settings: 'cv11', 'ss01', 'ss03';
 }
 
 body {
   margin: 0;
-  font-family: inherit;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-sm);
+  font: var(--fw-regular) var(--fs-base)/var(--lh-base) var(--font-sans);
+  letter-spacing: -.016em;
+  font-variant-numeric: tabular-nums;
   color: inherit;
   background: inherit;
+  caret-color: var(--accent);
 }
 
 ::selection {
-  background: var(--color-accent-primary-subtle);
-  color: var(--color-fg-strong);
+  background: var(--button);
+  color: var(--on-button);
+}
+
+/* Ready before either local request. Both startup phases and recovery
+ * share one frame, without implying a measured percentage. */
+.console-launch {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 548px);
+  place-content: center;
+  padding: var(--edge);
+}
+
+.console-launch__panel {
+  display: grid;
+  gap: 23px;
+  padding: clamp(24px, 3vw, 46px);
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+
+.console-launch__panel h1 {
+  font-size: clamp(24px, 2.5vw, 32px);
+  line-height: 1.18;
+  letter-spacing: -.034em;
+  font-weight: 565;
+}
+
+.console-launch__panel p {
+  color: var(--muted);
+}
+
+.console-launch__progress {
+  height: 10px;
+  background: var(--line-strong);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.console-launch__progress::before {
+  content: '';
+  display: block;
+  width: 36%;
+  height: 100%;
+  margin: auto;
+  background: var(--pattern), var(--orange);
+  border-radius: inherit;
+  animation: console-check 1.45s var(--easing-standard) infinite alternate;
+}
+
+@keyframes console-check {
+  from { transform: translateX(-89%); }
+  to { transform: translateX(89%); }
 }
 
 /* Thin, quiet scrollbars everywhere */
@@ -339,28 +364,13 @@ body {
   background-clip: content-box;
 }
 
-/* Scrollbars against the dark sidebar material */
-.scrollbar-dark {
-  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
-}
-.scrollbar-dark::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-.scrollbar-dark::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -370,12 +380,31 @@ body {
 
 .t-display-lg { font-size: var(--fs-3xl); line-height: var(--lh-3xl); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-tight); }
 .t-display-md { font-size: var(--fs-2xl); line-height: var(--lh-2xl); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-tight); }
-.t-h1         { font-size: var(--fs-xl);  line-height: var(--lh-xl);  font-weight: var(--fw-semibold); letter-spacing: var(--tracking-tight); }
-.t-h2         { font-size: var(--fs-lg);  line-height: var(--lh-lg);  font-weight: var(--fw-semibold); letter-spacing: var(--tracking-tight); }
-.t-h3         { font-size: var(--fs-base);line-height: var(--lh-base);font-weight: var(--fw-semibold); }
-.t-body-lg    { font-size: var(--fs-base);line-height: var(--lh-base);font-weight: var(--fw-regular);  }
-.t-body       { font-size: var(--fs-sm);  line-height: var(--lh-sm);  font-weight: var(--fw-regular);  }
-.t-body-sm    { font-size: var(--fs-xs);  line-height: var(--lh-xs);  font-weight: var(--fw-regular);  }
+.t-h1, .t-h2, .t-h3 {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  line-height: 1.27;
+  letter-spacing: var(--tracking-tight);
+}
+
+.t-h1 {
+  font-size: clamp(29px, 2.7vw, 41px);
+  font-weight: 565;
+  letter-spacing: -.034em;
+  line-height: 1.18;
+}
+
+.t-h2 { font-size: 19px; font-weight: 560; }
+.t-h3 { font-size: 16px; font-weight: 565; }
+
+@media (max-width: 740px) {
+  .t-h1 { font-size: 28px; }
+  .t-h2 { font-size: 18px; }
+}
+
+.t-body-lg    { font-size: 15.5px; line-height: 1.5; }
+.t-body       { font-size: var(--fs-base); line-height: var(--lh-base); font-weight: var(--fw-regular); }
+.t-body-sm    { font-size: var(--fs-sm); line-height: var(--lh-sm); font-weight: var(--fw-regular); }
 .t-label      { font-size: var(--fs-xs);  line-height: var(--lh-xs);  font-weight: var(--fw-medium); }
 .t-caption    { font-size: var(--fs-2xs); line-height: var(--lh-2xs); font-weight: var(--fw-regular); }
 .t-overline   { font-size: var(--fs-2xs); line-height: var(--lh-2xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-wide); text-transform: uppercase; }
@@ -383,17 +412,7 @@ body {
 
 .brand-gradient { background: var(--brand-gradient); }
 
-/*
- * Brand logo mark: the matte stone tile is near-black and blends into the dark
- * sidebar. A faint rim-light traces its squircle silhouette (drop-shadow
- * follows the PNG alpha) so it reads as a distinct chip — subtle, matte, no
- * glossy glow.
- */
-.brand-mark {
-  filter:
-    drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.55))
-    drop-shadow(0 0 3px rgba(255, 255, 255, 0.1));
-}
+.brand-mark { border-radius: 20%; }
 
 .fg-default  { color: var(--color-fg-default); }
 .fg-strong   { color: var(--color-fg-strong); }

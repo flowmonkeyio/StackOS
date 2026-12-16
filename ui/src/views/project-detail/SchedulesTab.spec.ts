@@ -131,8 +131,8 @@ describe('Automations and Runs', () => {
     const cells = w.findAll('tbody tr').map(row => row.findAll('td')[3]!)
     expect(cells.map(cell => cell.text())).toEqual(['—', expect.stringContaining('Needs setup'), expect.stringContaining('Failed'), expect.stringContaining('Success')])
     for (const cell of cells.slice(1)) {
-      expect(cell.get('.text-xs[title]').attributes('title')).toBe(new Date(last_run_at).toLocaleString())
-      expect(cell.get('.text-xs[title]').text()).toBe('6h ago')
+      expect(cell.get('span[title]:not(.ui-badge)').attributes('title')).toBe(new Date(last_run_at).toLocaleString())
+      expect(cell.get('span[title]:not(.ui-badge)').text()).toBe('6h ago')
     }
   })
 

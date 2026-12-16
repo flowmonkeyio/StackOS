@@ -12,6 +12,7 @@ import {
   onBeforeUnmount,
   onMounted,
   onUpdated,
+  provide,
   ref,
   useAttrs,
   useId,
@@ -88,10 +89,13 @@ const field = inject<{
   invalid: ComputedRef<boolean>
   required: ComputedRef<boolean>
 } | null>('uiFormField', null)
+// The popup's search is independent of the enclosing field's validation.
+provide('uiFormField', null)
 const autoId = useId()
 const rootRef = ref<HTMLDivElement | null>(null)
 const buttonRef = ref<HTMLButtonElement | null>(null)
 const menuRef = ref<HTMLDivElement | null>(null)
+const listRef = ref<HTMLDivElement | null>(null)
 const menuStyle = ref({ left: '0px', top: '0px', width: '0px', maxHeight: '288px', zIndex: 0 })
 let overlayEntry: OverlayEntry | null = null
 const open = ref(false)
@@ -146,9 +150,9 @@ const activeOptionId = computed(() => {
 const sizeClass = computed(
   () =>
     ({
-      sm: 'h-7 text-sm pl-2 pr-8',
-      md: 'h-8 text-sm pl-2.5 pr-8',
-      lg: 'h-10 text-base pl-3 pr-9',
+      sm: 'min-h-8 text-sm pl-2.5 pr-8',
+      md: 'min-h-[39px] text-[13.5px] pl-[13px] pr-9',
+      lg: 'min-h-11 text-base pl-[13px] pr-9',
     })[props.size],
 )
 
@@ -225,8 +229,9 @@ function setOpen(next: boolean): void {
     overlayEntry = openOverlay(() => menuRef.value, false, buttonRef.value)
     searchQuery.value = ''
     setActiveFromSelection()
-    void nextTick(() => {
+    void nextTick(async () => {
       placeMenu()
+      await nextTick()
       scrollActiveIntoMenu()
       if (props.searchable && open.value) focusSearchInput()
     })
@@ -237,17 +242,18 @@ function setOpen(next: boolean): void {
 }
 
 function placeMenu(): void {
-  if (!open.value || !buttonRef.value || !menuRef.value) return
+  if (!open.value || !buttonRef.value || !menuRef.value || !listRef.value) return
   const rect = buttonRef.value.getBoundingClientRect()
   const margin = 8
   const gap = 4
   const below = Math.max(0, window.innerHeight - rect.bottom - gap - margin)
   const above = Math.max(0, rect.top - gap - margin)
-  const desired = Math.min(288, menuRef.value.scrollHeight)
+  const frame = menuRef.value.offsetHeight - listRef.value.clientHeight
+  const desired = Math.min(288, frame + listRef.value.scrollHeight)
   const upwards = desired > below && above > below
   const maxHeight = Math.min(288, upwards ? above : below)
   const height = Math.min(desired, maxHeight)
-  const width = Math.min(rect.width, window.innerWidth - margin * 2)
+  const width = Math.min(Math.max(160, rect.width), window.innerWidth - margin * 2)
   const next = {
     left: `${Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))}px`,
     top: `${Math.max(margin, upwards ? rect.top - gap - height : rect.bottom + gap)}px`,
@@ -258,15 +264,13 @@ function placeMenu(): void {
 
 // Scroll only the menu; scrollIntoView can also scroll the surrounding form.
 function scrollActiveIntoMenu(): void {
-  const menu = menuRef.value
+  const menu = listRef.value
   const option = activeOptionId.value ? document.getElementById(activeOptionId.value) : null
   if (!menu || !option) return
   const bounds = menu.getBoundingClientRect()
   const item = option.getBoundingClientRect()
-  const searchHeight = menu.querySelector('.ui-select__search')?.getBoundingClientRect().height ?? 0
-  const style = getComputedStyle(menu)
-  const top = bounds.top + menu.clientTop + Math.max(searchHeight, parseFloat(style.paddingTop) || 0)
-  const bottom = bounds.top + menu.clientTop + menu.clientHeight - (parseFloat(style.paddingBottom) || 0)
+  const top = bounds.top + menu.clientTop
+  const bottom = top + menu.clientHeight
   if (item.top < top) menu.scrollTop -= top - item.top
   else if (item.bottom > bottom) menu.scrollTop += item.bottom - bottom
 }
@@ -291,7 +295,7 @@ function selectOption(option: NormalizedOption): void {
 function setSearchQuery(value: string | number | null): void {
   searchQuery.value = String(value ?? '')
   if (open.value) setActiveFromSelection()
-  void nextTick(() => { placeMenu(); scrollActiveIntoMenu() })
+  void nextTick(scrollActiveIntoMenu)
 }
 
 function selectActiveOption(): void {
@@ -341,7 +345,7 @@ function onMenuKeydown(event: KeyboardEvent): void {
     // parent dialog's trap run, so a teleported search has logical tab order.
     setOpen(false)
   } else if (event.key === 'Home' || event.key === 'End') {
-    if (event.target instanceof HTMLInputElement) return
+    if (event.target instanceof HTMLInputElement && event.target.value) return
     event.preventDefault()
     const option = event.key === 'Home' ? visibleActiveOptions()[0] : visibleActiveOptions().at(-1)
     if (option) activeIndex.value = visibleIndexFor(option)
@@ -383,7 +387,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootRef"
     :aria-owns="open ? menuId : undefined"
-    :class="['ui-select relative inline-block', block && 'w-full']"
+    :class="['ui-select relative inline-block min-w-0 max-w-full align-middle', block && 'w-full']"
   >
     <button
       v-bind="attrs"
@@ -400,14 +404,10 @@ onBeforeUnmount(() => {
       :aria-required="controlRequired || undefined"
       :disabled="disabled"
       :class="[
-        'ui-select__button focus-ring flex w-full items-center rounded-sm border bg-bg-surface text-left text-fg-default shadow-xs transition-colors duration-fast',
-        controlInvalid
-          ? 'border-danger'
-          : open
-            ? 'border-accent'
-            : 'border-default hover:border-strong hover:bg-bg-surface-alt',
-        disabled &&
-          'cursor-not-allowed bg-bg-sunken text-fg-disabled hover:border-default hover:bg-bg-sunken',
+        'ui-select__button relative flex w-full min-w-0 items-center rounded-[11px] border bg-bg-surface text-left font-[460] leading-[1.45] tracking-[-.01em] text-fg-default transition-colors duration-fast focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus',
+        controlInvalid ? 'border-danger' : open ? 'border-focus' : 'border-default enabled:hover:border-strong',
+        open && 'outline-1 -outline-offset-1 outline-focus',
+        disabled ? 'cursor-not-allowed opacity-55' : 'hover:bg-bg-surface-alt',
         sizeClass,
       ]"
       @click="setOpen(!open)"
@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
         </span>
       </span>
       <span
-        class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
+        class="pointer-events-none absolute right-[11px] top-1/2 -translate-y-1/2"
         :class="disabled ? 'text-fg-disabled' : 'text-fg-subtle'"
         aria-hidden="true"
       >
@@ -459,12 +459,12 @@ onBeforeUnmount(() => {
         v-if="open && !disabled"
         :id="menuId"
         ref="menuRef"
-        class="ui-select__menu fixed overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg border border-default bg-bg-surface p-1 shadow-md"
+        class="ui-select__menu fixed flex flex-col overflow-x-hidden overflow-y-hidden rounded-[14px] border border-subtle bg-bg-surface p-[5px] text-left text-[13px] font-[440] text-fg-default shadow-md"
         :style="menuStyle"
       >
         <div
           v-if="searchable"
-          class="ui-select__search sticky top-0 z-10 -m-1 mb-1 border-b border-subtle bg-bg-surface p-1.5"
+          class="ui-select__search shrink-0 bg-bg-surface px-[3px] pt-[5px] pb-[9px]"
         >
           <UiInput
             :id="searchInputId"
@@ -492,8 +492,9 @@ onBeforeUnmount(() => {
         </div>
         <div
           :id="listboxId"
+          ref="listRef"
           role="listbox"
-          class="min-w-0"
+          class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 overflow-x-hidden overflow-y-auto overscroll-contain"
           :aria-labelledby="controlId"
         >
           <template
@@ -502,7 +503,7 @@ onBeforeUnmount(() => {
           >
             <div
               v-if="group"
-              class="truncate px-2 py-1.5 text-2xs font-semibold uppercase tracking-wide text-fg-subtle"
+              class="truncate px-2.5 pt-[9px] pb-1 text-xs font-[540] text-fg-subtle"
             >
               {{ group }}
             </div>
@@ -517,20 +518,20 @@ onBeforeUnmount(() => {
               :title="option.label"
               :disabled="option.disabled"
               :class="[
-                'focus-ring-inset flex h-8 w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-sm px-2 text-left text-sm transition-colors duration-fast',
+                'focus-ring-inset flex min-h-[35px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-[9px] px-2.5 py-2 text-left text-[13.5px] leading-[1.4]',
                 option.disabled
                   ? 'cursor-not-allowed text-fg-disabled'
                   : isSelected(option)
-                    ? 'bg-accent-subtle text-accent-fg'
+                    ? 'bg-accent-subtle text-accent-fg font-[575]'
                     : normalized[activeIndex]?.value === option.value
-                      ? 'bg-bg-surface-alt text-fg-strong'
-                      : 'text-fg-default hover:bg-bg-surface-alt',
+                      ? 'bg-[var(--hover)] text-fg-strong'
+                      : 'text-fg-default',
               ]"
-              @mouseenter="activeIndex = visibleIndexFor(option)"
+              @pointermove="!option.disabled && (activeIndex = visibleIndexFor(option))"
               @pointerdown.prevent
               @click="selectOption(option)"
             >
-              <span class="block min-w-0 flex-1 truncate">
+              <span class="block min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
                 <slot
                   name="option"
                   :option="option"
@@ -574,9 +575,22 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .ui-select__icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: none;
   stroke-width: 2;
+}
+.ui-select__button .ui-select__icon { width: 17px; height: 17px; }
+.ui-select__menu { box-shadow: var(--shadow); }
+.ui-select__search :deep(.ui-input) {
+  background: var(--soft);
+  padding-inline: 10px;
+  border: 0;
+  border-radius: 9px;
+  min-height: 37px;
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-select__button { min-height: 39px; }
+  [role="option"] { min-height: 40px; }
 }
 </style>

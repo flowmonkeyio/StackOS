@@ -48,7 +48,7 @@ describe('UiConfirmDialog', () => {
     expect(frame.get('.ui-dialog__body').element.contains(description)).toBe(true)
     const actions = frame.findAll('.ui-dialog__footer button')
     expect(actions.map(button => button.text())).toEqual(['Keep', 'Remove'])
-    expect(actions[1]!.classes()).toContain('bg-danger')
+    expect(actions[1]!.attributes('data-variant')).toBe('danger')
     await actions[1]!.trigger('click')
     expect(wrapper.emitted('confirm')).toHaveLength(1)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()

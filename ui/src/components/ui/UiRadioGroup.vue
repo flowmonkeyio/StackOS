@@ -48,7 +48,7 @@ function isOptionDisabled(optDisabled?: boolean): boolean {
 
 function dotClass(opt: UiRadioOption): string {
   if (isOptionDisabled(opt.disabled)) return 'border-default bg-bg-sunken';
-  if (props.modelValue === opt.value) return 'border-accent bg-bg-surface';
+  if (props.modelValue === opt.value) return 'border-accent bg-accent';
   if (props.invalid) return 'border-danger bg-bg-surface';
   return 'border-strong bg-bg-surface';
 }
@@ -72,9 +72,9 @@ function select(v: string | number, optDisabled?: boolean) {
       v-for="opt in options"
       :key="opt.value"
       :class="[
-        'inline-flex items-start gap-2 select-none',
+        'inline-flex min-h-[27px] items-start gap-[9px] select-none',
         isOptionDisabled(opt.disabled) ? 'cursor-not-allowed' : 'cursor-pointer',
-        variant === 'card' && 'rounded-lg border p-3 shadow-xs transition-colors duration-fast',
+        variant === 'card' && 'rounded-md border p-3 transition-colors duration-fast',
         variant === 'card' &&
           (modelValue === opt.value ? 'border-accent bg-accent-subtle' : 'border-default bg-bg-surface'),
         variant === 'card' &&
@@ -95,7 +95,7 @@ function select(v: string | number, optDisabled?: boolean) {
         >
         <span
           :class="[
-            'w-4 h-4 inline-flex items-center justify-center rounded-full border transition-colors duration-fast',
+            'size-[17px] inline-flex items-center justify-center rounded-full border transition-colors duration-fast',
             dotClass(opt),
             'peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-focus peer-focus-visible:outline-offset-2',
           ]"
@@ -104,13 +104,13 @@ function select(v: string | number, optDisabled?: boolean) {
           <span
             v-if="modelValue === opt.value"
             :class="[
-              'w-2 h-2 rounded-full',
-              isOptionDisabled(opt.disabled) ? 'bg-fg-disabled' : 'bg-accent',
+              'size-[7px] rounded-full',
+              isOptionDisabled(opt.disabled) ? 'bg-fg-disabled' : 'bg-fg-on-accent',
             ]"
           />
         </span>
       </span>
-      <span class="flex flex-col leading-tight">
+      <span class="flex min-w-0 flex-col leading-snug [overflow-wrap:anywhere]">
         <span
           :class="['text-sm', isOptionDisabled(opt.disabled) ? 'text-fg-disabled' : 'text-fg-default']"
         >{{ opt.label }}</span>
@@ -122,3 +122,9 @@ function select(v: string | number, optDisabled?: boolean) {
     </label>
   </div>
 </template>
+
+<style scoped>
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-radio-group label { min-height: 34px; }
+}
+</style>

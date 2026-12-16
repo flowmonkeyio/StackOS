@@ -48,7 +48,7 @@ defineExpose({ closeEditor: () => chipStrip.value?.close() })
   <div
     role="region"
     :aria-label="ariaLabel ?? 'Filters'"
-    class="ui-filter-bar flex flex-col gap-2"
+    class="ui-filter-bar flex min-w-0 flex-col gap-2"
   >
     <div
       :class="['flex items-center gap-2', editableActive ? 'ui-filter-bar__inline' : 'flex-wrap']"
@@ -56,12 +56,15 @@ defineExpose({ closeEditor: () => chipStrip.value?.close() })
       <UiInput
         v-if="!noSearch"
         :model-value="search"
+        :aria-label="searchPlaceholder ?? 'Search'"
+        :disabled="disabled"
+        type="search"
         :placeholder="searchPlaceholder ?? 'Search…'"
         size="sm"
         clearable
         :block="false"
-        class="flex-1 min-w-[200px] max-w-sm"
-        @update:model-value="(v: any) => $emit('update:search', String(v ?? ''))"
+        class="w-full"
+        @update:model-value="(v) => $emit('update:search', String(v ?? ''))"
       >
         <template #prefix>
           <UiIcon
@@ -130,6 +133,10 @@ defineExpose({ closeEditor: () => chipStrip.value?.close() })
 </template>
 
 <style scoped>
+.ui-filter-bar > div > :deep(.ui-input) {
+  flex: 1 1 min(200px, 100%);
+  max-width: 384px;
+}
 .ui-filter-bar__inline {
   flex-wrap: nowrap;
   min-width: 0;

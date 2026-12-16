@@ -2,7 +2,7 @@
   UiTextarea — multiline text. Pair with UiFormField.
 -->
 <script setup lang="ts">
-import { computed, inject, useAttrs } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, onUpdated, ref, useAttrs } from 'vue'
 import type { ComputedRef } from 'vue'
 
 defineOptions({ inheritAttrs: false })
@@ -24,17 +24,13 @@ export interface UiTextareaProps {
   ariaDescribedby?: string
 }
 
-/** Auto-resize metrics — keep in sync with the text-sm line height (20px). */
-const LINE_HEIGHT_PX = 20
-/** Vertical padding total (top + bottom) used by the md size (`py-2`). */
-const PADDING_Y_PX = 16
-
 const props = withDefaults(defineProps<UiTextareaProps>(), {
   modelValue: '',
-  rows: 4,
+  rows: 3,
+  autoResize: true,
   size: 'md',
   placeholder: undefined,
-  resize: 'vertical',
+  resize: 'none',
   maxRows: undefined,
   id: undefined,
   ariaDescribedby: undefined,
@@ -62,20 +58,50 @@ const controlRequired = computed(() => props.required || field?.required.value)
 const sizeClass = computed(
   () =>
     ({
-      sm: 'text-sm px-2 py-1.5',
-      md: 'text-sm px-2.5 py-2',
-      lg: 'text-base px-3 py-2.5',
+      sm: 'text-sm px-2.5 py-[9px]',
+      md: 'text-[13px] px-3 py-[9px]',
+      lg: 'text-base px-3 py-[9px]',
     })[props.size],
 )
 
-function onInput(ev: Event) {
-  const ta = ev.target as HTMLTextAreaElement
-  if (props.autoResize) {
-    ta.style.height = 'auto'
-    const max = props.maxRows ? props.maxRows * LINE_HEIGHT_PX + PADDING_Y_PX : 9999
-    ta.style.height = Math.min(ta.scrollHeight, max) + 'px'
+const area = ref<HTMLTextAreaElement | null>(null)
+const nativeFit = typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content')
+let observer: ResizeObserver | undefined
+let fittedValue: string | undefined
+let fittedWidth = 0
+
+function fit() {
+  const el = area.value
+  if (!el || nativeFit) return
+  if (!props.autoResize) {
+    el.style.height = ''
+    fittedValue = undefined
+    return
   }
-  emit('update:modelValue', ta.value)
+  if (el.value === fittedValue && el.offsetWidth === fittedWidth) return
+  fittedWidth = el.offsetWidth
+  fittedValue = el.value
+  const scroller = el.closest('.ui-dialog__body, .ui-sidepanel__body, #cs-main') ?? document.scrollingElement
+  const top = scroller?.scrollTop
+  el.style.height = '1px'
+  el.style.height = `${el.scrollHeight + 2}px`
+  if (scroller && top !== undefined) scroller.scrollTop = top
+}
+
+onMounted(() => {
+  if (nativeFit || !area.value) return
+  fit()
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(fit)
+    observer.observe(area.value)
+  }
+})
+onUpdated(fit)
+onBeforeUnmount(() => observer?.disconnect())
+
+function onInput(ev: Event) {
+  fit()
+  emit('update:modelValue', (ev.target as HTMLTextAreaElement).value)
 }
 </script>
 
@@ -83,6 +109,7 @@ function onInput(ev: Event) {
   <textarea
     v-bind="attrs"
     :id="controlId"
+    ref="area"
     :rows="rows"
     :value="modelValue ?? ''"
     :placeholder="placeholder"
@@ -92,16 +119,18 @@ function onInput(ev: Event) {
     :aria-invalid="controlInvalid || undefined"
     :aria-describedby="controlDescribedBy"
     :class="[
-      'ui-textarea focus-ring block w-full rounded-sm border bg-bg-surface text-fg-default shadow-xs placeholder:text-fg-disabled transition-colors duration-fast',
-      controlInvalid
-        ? 'border-danger'
-        : 'border-default hover:border-strong hover:bg-bg-surface-alt focus:border-accent focus:bg-bg-surface',
-      disabled &&
-        'bg-bg-sunken text-fg-disabled cursor-not-allowed hover:border-default hover:bg-bg-sunken',
-      readonly && 'bg-bg-surface-alt',
+      'ui-textarea block w-full min-w-0 rounded-[10px] border font-[440] leading-[1.45] text-fg-default placeholder:text-fg-subtle transition-colors duration-fast focus:outline-2 focus:outline-offset-1 focus:outline-focus',
+      controlInvalid ? 'border-danger' : 'border-default hover:border-strong',
+      disabled || readonly ? 'bg-bg-sunken' : 'bg-bg-surface',
+      disabled && 'cursor-not-allowed opacity-55',
       sizeClass,
     ]"
-    :style="{ resize }"
+    :style="{
+      resize,
+      fieldSizing: autoResize ? 'content' : undefined,
+      minHeight: autoResize ? `max(80px, ${rows}lh + 20px)` : undefined,
+      maxHeight: autoResize && maxRows ? `calc(${maxRows}lh + 20px)` : undefined,
+    }"
     @input="onInput"
     @blur="$emit('blur', $event)"
     @focus="$emit('focus', $event)"

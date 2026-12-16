@@ -16,6 +16,7 @@ export interface UiCheckboxProps {
   id?: string
   /** Help or error text associated with the native checkbox. */
   ariaDescribedby?: string
+  ariaLabel?: string
   /** Inline label text. Use slot for richer content. */
   label?: string
   /** Help / description below label. */
@@ -27,6 +28,7 @@ const props = withDefaults(defineProps<UiCheckboxProps>(), {
   size: 'md',
   id: undefined,
   ariaDescribedby: undefined,
+  ariaLabel: undefined,
   label: undefined,
   description: undefined,
 })
@@ -42,7 +44,7 @@ function onChange(ev: Event) {
   emit('change', v)
 }
 
-const boxSize = computed(() => (props.size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4'))
+const boxSize = computed(() => (props.size === 'sm' ? 'size-4' : 'size-[17px]'))
 
 const boxStateClass = computed(() => {
   if (props.disabled) {
@@ -59,11 +61,11 @@ const boxStateClass = computed(() => {
 <template>
   <label
     :class="[
-      'ui-checkbox inline-flex items-start gap-2 select-none',
+      'ui-checkbox inline-flex min-h-[27px] items-center gap-[9px] select-none',
       disabled ? 'cursor-not-allowed' : 'cursor-pointer',
     ]"
   >
-    <span class="relative inline-flex items-center justify-center mt-0.5">
+    <span class="relative inline-flex items-center justify-center shrink-0">
       <input
         :id="id"
         type="checkbox"
@@ -73,6 +75,7 @@ const boxStateClass = computed(() => {
         :required="required"
         :aria-invalid="invalid || undefined"
         :aria-describedby="ariaDescribedby"
+        :aria-label="ariaLabel"
         class="peer sr-only"
         @change="onChange"
       >
@@ -101,7 +104,7 @@ const boxStateClass = computed(() => {
       class="ui-checkbox__text flex flex-col"
     >
       <span
-        :class="['text-sm leading-tight', disabled ? 'text-fg-disabled' : 'text-fg-default']"
+        :class="['text-sm font-[490] leading-tight', disabled ? 'text-fg-disabled' : 'text-fg-default']"
       >
         <slot>{{ label }}</slot>
       </span>
@@ -117,8 +120,11 @@ const boxStateClass = computed(() => {
 
 <style scoped>
 .ui-checkbox__check {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
   stroke-width: 3.5;
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-checkbox { min-height: 34px; }
 }
 </style>

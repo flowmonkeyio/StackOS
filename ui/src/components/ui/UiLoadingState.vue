@@ -1,35 +1,97 @@
-<!--
-  UiLoadingState — generic in-progress state with optional message.
-  Use UiSkeleton for layout-shaped placeholders.
--->
 <script setup lang="ts">
-import UiIcon from './UiIcon.vue';
+import UiSkeleton from './UiSkeleton.vue'
 
-defineProps<{
-  label?: string;
-  size?: 'sm' | 'md' | 'lg';
-  /** Inline (in a row) vs block-centered. */
-  inline?: boolean;
-}>();
+withDefaults(defineProps<{
+  label?: string
+  size?: 'sm' | 'md' | 'lg'
+  /** Keep valid content in place for a same-scope refresh. */
+  inline?: boolean
+  /** Use the default slot for a layout with more specific geometry. */
+  shape?: 'rows' | 'detail' | 'summary'
+}>(), {
+  label: 'Loading…',
+  size: 'md',
+  shape: 'rows',
+})
 </script>
 
 <template>
   <div
-    role="status"
-    :aria-live="'polite'"
+    class="ui-loading-state min-w-0 text-fg-muted"
     :class="[
-      'ui-loading-state inline-flex items-center gap-2 text-fg-muted',
-      !inline && 'w-full justify-center py-8',
+      inline ? 'inline-flex' : 'grid gap-4 p-[var(--inset)]',
+      size === 'sm' ? 'text-xs' : size === 'lg' ? 'text-base' : 'text-sm',
     ]"
   >
-    <UiIcon
-      name="loader"
-      :class="[
-        'animate-spin text-fg-subtle shrink-0',
-        size === 'sm' ? 'h-3 w-3 text-xs' : size === 'lg' ? 'h-5 w-5 text-xl' : 'h-4 w-4 text-lg',
-      ]"
-      aria-hidden="true"
-    />
-    <span :class="[size === 'sm' ? 'text-xs' : 'text-sm']">{{ label ?? 'Loading…' }}</span>
+    <span
+      role="status"
+      :aria-label="label"
+      class="inline-flex items-center gap-2"
+    >
+      <span
+        class="ui-loading-state__signal"
+        aria-hidden="true"
+      />
+      {{ label }}
+    </span>
+    <template v-if="!inline">
+      <slot>
+        <div
+          v-if="shape === 'detail'"
+          class="grid gap-3"
+        >
+          <UiSkeleton
+            width="44%"
+            :height="19"
+          />
+          <UiSkeleton :lines="3" />
+        </div>
+        <div
+          v-else-if="shape === 'summary'"
+          class="grid grid-cols-2 gap-3 sm:grid-cols-3"
+        >
+          <UiSkeleton
+            v-for="n in 3"
+            :key="n"
+            shape="block"
+            :height="68"
+          />
+        </div>
+        <div
+          v-else
+          class="grid gap-4"
+        >
+          <div
+            v-for="n in size === 'sm' ? 1 : size === 'lg' ? 5 : 3"
+            :key="n"
+            class="flex items-center gap-3"
+          >
+            <UiSkeleton
+              shape="circle"
+              :width="28"
+              :height="28"
+            />
+            <UiSkeleton :width="n % 2 ? '45%' : '55%'" />
+            <UiSkeleton
+              width="14%"
+              class="ml-auto"
+            />
+          </div>
+        </div>
+      </slot>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.ui-loading-state__signal {
+  width: 18px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--pattern), var(--faint);
+  animation: checking 1s ease-in-out infinite alternate;
+}
+@keyframes checking {
+  to { opacity: .42; }
+}
+</style>

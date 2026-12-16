@@ -63,15 +63,15 @@ const display = computed(() =>
       :aria-label="ariaLabel"
       :aria-describedby="controlDescribedBy"
       :class="[
-        'ui-range__input flex-1 appearance-none bg-transparent focus-ring',
+        'ui-range__input min-w-0 flex-1 appearance-none bg-transparent focus-ring',
         disabled && 'opacity-60 cursor-not-allowed',
       ]"
-      :style="{ '--range-percent': percent + '%' } as any"
+      :style="{ '--range-percent': percent + '%' }"
       @input="(ev) => $emit('update:modelValue', Number((ev.target as HTMLInputElement).value))"
     >
     <span
       v-if="showValue"
-      class="ui-range__value font-mono text-xs text-fg-muted tabular-nums min-w-[2.5rem] text-right"
+      class="ui-range__value text-sm text-fg-muted tabular-nums min-w-[2.5rem] text-right"
     >
       {{ display }}
     </span>
@@ -80,47 +80,47 @@ const display = computed(() =>
 
 <style scoped>
 .ui-range__input {
-  height: 18px;
+  height: 32px;
 }
 .ui-range__input::-webkit-slider-runnable-track {
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
   background: linear-gradient(
     to right,
     var(--color-accent-primary) 0%,
     var(--color-accent-primary) var(--range-percent),
-    var(--color-bg-sunken) var(--range-percent),
-    var(--color-bg-sunken) 100%
+    var(--line-strong) var(--range-percent),
+    var(--line-strong) 100%
   );
 }
 .ui-range__input::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   border-radius: 9999px;
-  background: var(--color-bg-surface);
-  border: 2px solid var(--color-accent-primary);
-  margin-top: -5px;
+  background: var(--accent);
+  border: 3px solid var(--panel);
+  margin-top: -6px;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
 }
 .ui-range__input::-moz-range-track {
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
-  background: var(--color-bg-sunken);
+  background: var(--line-strong);
 }
 .ui-range__input::-moz-range-progress {
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
   background: var(--color-accent-primary);
 }
 .ui-range__input::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   border-radius: 9999px;
-  background: var(--color-bg-surface);
-  border: 2px solid var(--color-accent-primary);
+  background: var(--accent);
+  border: 3px solid var(--panel);
   cursor: pointer;
 }
 </style>

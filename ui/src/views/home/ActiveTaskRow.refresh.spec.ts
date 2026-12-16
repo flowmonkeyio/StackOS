@@ -74,7 +74,7 @@ it('transitions accepted snapshot changes through the real Active task reader wi
       return animate.mock.calls.length - count
     }
     expect(await refresh(120)).toBe(1)
-    expect(animate.mock.calls[0]).toEqual([[{ opacity: 0.65 }, { opacity: 1 }], expect.objectContaining({ duration: 160 })])
+    expect(animate.mock.calls[0]).toEqual([[{ opacity: 0.65 }, { opacity: 1 }], expect.objectContaining({ duration: 200 })])
     expect(await refresh(120, 'Title only')).toBe(0)
     expect(cancel).not.toHaveBeenCalled() // a compatible refresh does not interrupt the accepted drawing
     expect(await refresh(130, 'Title only')).toBe(1)

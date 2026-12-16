@@ -3,10 +3,11 @@
   Items can be commands, links, separators, or nested groups.
 -->
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, useId, nextTick, onUpdated } from 'vue'
 
 import { hasIcon } from './icons'
 import UiIcon from './UiIcon.vue'
+import { closeOverlay, isTopOverlay, openOverlay, type OverlayEntry } from './overlayStack'
 
 export interface DropdownItem {
   /** Stable key. */
@@ -51,22 +52,30 @@ const open = ref(false)
 const root = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const activeIndex = ref(-1)
+const menuId = `ui-menu-${useId()}`
+const activeId = computed(() => activeIndex.value < 0 ? undefined : `${menuId}-item-${activeIndex.value}`)
+let overlayEntry: OverlayEntry | null = null
 const portalStyle = ref<Record<string, string>>({})
 
 function positionPortal() {
-  if (!props.portalTarget || !root.value || !panel.value) return
+  if (!overlayEntry || !root.value || !panel.value) return
   const anchor = root.value.getBoundingClientRect()
   const bounds = panel.value.getBoundingClientRect()
   const width = Math.min(bounds.width, window.innerWidth - 24)
   const height = Math.min(bounds.height, window.innerHeight - 24)
   const end = props.placement.endsWith('end')
-  const above = props.placement.startsWith('top') || (anchor.bottom + 4 + height > window.innerHeight - 12 && anchor.top > height + 16)
-  portalStyle.value = {
-    position: 'fixed', margin: '0', right: 'auto', bottom: 'auto',
+  const aboveSpace = anchor.top - 16
+  const belowSpace = window.innerHeight - anchor.bottom - 16
+  const above = props.placement.startsWith('top')
+    ? aboveSpace >= height || aboveSpace > belowSpace
+    : belowSpace < height && aboveSpace > belowSpace
+  const next = {
+    position: 'fixed', zIndex: String(overlayEntry.layer + 1),
     left: `${Math.max(12, Math.min(end ? anchor.right - width : anchor.left, window.innerWidth - width - 12))}px`,
     top: `${Math.max(12, Math.min(above ? anchor.top - height - 4 : anchor.bottom + 4, window.innerHeight - height - 12))}px`,
     maxWidth: 'calc(100vw - 24px)', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto',
   }
+  if (JSON.stringify(next) !== JSON.stringify(portalStyle.value)) portalStyle.value = next
 }
 
 const focusableItems = computed(() =>
@@ -76,12 +85,17 @@ const focusableItems = computed(() =>
 )
 
 function setOpen(v: boolean) {
+  if (open.value === v) return
   open.value = v
   if (v) {
+    const trigger = root.value?.querySelector<HTMLElement>('[data-dropdown-trigger], button, a[href]')
+    overlayEntry = openOverlay(() => panel.value, false, trigger)
     activeIndex.value = focusableItems.value[0]?.i ?? -1
     window.addEventListener('resize', positionPortal)
     window.addEventListener('scroll', positionPortal, true)
   } else {
+    closeOverlay(overlayEntry)
+    overlayEntry = null
     window.removeEventListener('resize', positionPortal)
     window.removeEventListener('scroll', positionPortal, true)
   }
@@ -98,29 +112,32 @@ function move(delta: number) {
   activeIndex.value = focusableItems.value[next].i
 }
 
-function selectActive() {
-  const item = props.items[activeIndex.value]
-  if (item) select(item)
-}
-
-function focusTrigger() {
-  root.value?.querySelector<HTMLElement>('[data-dropdown-trigger]')?.focus()
+function scrollActive() {
+  const menu = panel.value
+  const item = activeId.value && document.getElementById(activeId.value)
+  if (!menu || !item) return
+  const top = menu.getBoundingClientRect().top + menu.clientTop
+  const bottom = top + menu.clientHeight
+  const bounds = item.getBoundingClientRect()
+  if (bounds.top < top) menu.scrollTop -= top - bounds.top
+  else if (bounds.bottom > bottom) menu.scrollTop += bounds.bottom - bottom
 }
 
 function select(item: DropdownItem) {
   if (item.disabled || item.as === 'separator' || item.as === 'header') return
+  setOpen(false)
   item.onSelect?.()
   emit('select', item)
-  setOpen(false)
-  focusTrigger()
 }
 
 function onKey(ev: KeyboardEvent) {
-  if (!open.value) return
+  if (!isTopOverlay(overlayEntry)) return
   if (ev.key === 'Escape') {
     setOpen(false)
-    focusTrigger()
     ev.preventDefault()
+    ev.stopImmediatePropagation()
+  } else if (ev.key === 'Tab') {
+    setOpen(false)
   } else if (ev.key === 'ArrowDown') {
     move(1)
     ev.preventDefault()
@@ -128,7 +145,7 @@ function onKey(ev: KeyboardEvent) {
     move(-1)
     ev.preventDefault()
   } else if (ev.key === 'Enter' || ev.key === ' ') {
-    selectActive()
+    panel.value?.querySelector<HTMLElement>(`[id="${activeId.value}"]`)?.click()
     ev.preventDefault()
   } else if (ev.key === 'Home') {
     activeIndex.value = focusableItems.value[0]?.i ?? -1
@@ -136,20 +153,26 @@ function onKey(ev: KeyboardEvent) {
   } else if (ev.key === 'End') {
     activeIndex.value = focusableItems.value.at(-1)?.i ?? -1
     ev.preventDefault()
-  }
+  } else return
+  if (open.value) void nextTick(scrollActive)
 }
 
 function onDocClick(ev: MouseEvent) {
-  if (open.value && root.value && !root.value.contains(ev.target as Node)
-    && !panel.value?.contains(ev.target as Node)) setOpen(false)
+  if (overlayEntry && isTopOverlay(overlayEntry) && !root.value?.contains(ev.target as Node)
+    && !panel.value?.contains(ev.target as Node)) {
+    overlayEntry.returnFocus = null
+    setOpen(false)
+  }
 }
 
 onMounted(() => {
-  document.addEventListener('keydown', onKey)
+  document.addEventListener('keydown', onKey, true)
   document.addEventListener('mousedown', onDocClick)
 })
+onUpdated(positionPortal)
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKey)
+  closeOverlay(overlayEntry)
+  document.removeEventListener('keydown', onKey, true)
   document.removeEventListener('mousedown', onDocClick)
   window.removeEventListener('resize', positionPortal)
   window.removeEventListener('scroll', positionPortal, true)
@@ -157,18 +180,8 @@ onBeforeUnmount(() => {
 
 function onPanelMounted() {
   positionPortal()
-  panel.value?.focus()
+  panel.value?.focus({ preventScroll: true })
 }
-
-const placementClass = computed(
-  () =>
-    ({
-      'bottom-start': 'top-full left-0 mt-1',
-      'bottom-end': 'top-full right-0 mt-1',
-      'top-start': 'bottom-full left-0 mb-1',
-      'top-end': 'bottom-full right-0 mb-1',
-    })[props.placement],
-)
 </script>
 
 <template>
@@ -180,28 +193,28 @@ const placementClass = computed(
       name="trigger"
       :open="open"
       :toggle="onTriggerClick"
+      :menu-id="menuId"
     />
     <Teleport
       :to="portalTarget ?? 'body'"
       :disabled="!portalTarget"
     >
       <transition
-        enter-active-class="transition duration-fast ease-enter"
-        enter-from-class="opacity-0 scale-[0.98]"
-        leave-active-class="transition duration-fast ease-exit"
-        leave-to-class="opacity-0 scale-[0.98]"
+        enter-active-class="transition-opacity duration-fast ease-enter"
+        enter-from-class="opacity-0"
+        leave-active-class="transition-opacity duration-fast ease-exit"
+        leave-to-class="opacity-0"
       >
         <div
           v-if="open"
+          :id="menuId"
           ref="panel"
           tabindex="-1"
           role="menu"
           :aria-label="ariaLabel"
-          :class="[
-            'ui-dropdown__panel absolute z-dropdown min-w-[180px] p-1 rounded-lg border border-default bg-bg-surface shadow-md focus:outline-none',
-            placementClass,
-          ]"
-          :style="[{ width: typeof width === 'number' ? width + 'px' : width }, portalTarget ? portalStyle : {}]"
+          :aria-activedescendant="activeId"
+          class="ui-dropdown__panel fixed z-dropdown min-w-[180px] w-max max-w-[calc(100vw-24px)] overscroll-contain rounded-[14px] border border-subtle bg-bg-surface p-[5px] shadow-md focus:outline-none"
+          :style="[{ width: typeof width === 'number' ? width + 'px' : width }, portalStyle]"
           @vue:mounted="onPanelMounted"
         >
           <template
@@ -216,21 +229,22 @@ const placementClass = computed(
             <div
               v-else-if="item.as === 'header'"
               role="presentation"
-              class="t-overline text-fg-subtle px-2 pt-2 pb-1"
+              class="text-xs font-[540] text-fg-subtle px-2.5 pt-2 pb-1"
             >
               {{ item.label }}
             </div>
             <component
               :is="item.as === 'link' ? 'a' : 'button'"
               v-else
+              :id="`${menuId}-item-${i}`"
               :type="item.as === 'link' ? undefined : 'button'"
-              :href="item.as === 'link' ? item.href : undefined"
+              :href="item.as === 'link' && !item.disabled ? item.href : undefined"
               role="menuitem"
               :tabindex="-1"
               :disabled="item.disabled || undefined"
               :aria-disabled="item.disabled || undefined"
               :class="[
-                'ui-dropdown__item w-full flex items-center gap-2 rounded-sm px-2 h-8 text-sm text-left transition-colors duration-fast ease-standard',
+                'ui-dropdown__item w-full flex items-center gap-2 rounded-[9px] px-2.5 py-2 min-h-[35px] text-[13.5px] font-[440] text-left transition-colors duration-fast ease-standard',
                 item.disabled
                   ? 'text-fg-disabled cursor-not-allowed'
                   : item.tone === 'danger'
@@ -241,7 +255,7 @@ const placementClass = computed(
                   && (item.tone === 'danger' ? 'bg-danger-subtle' : 'bg-bg-surface-alt'),
               ]"
               @click="select(item)"
-              @mouseenter="!item.disabled && (activeIndex = i)"
+              @pointermove="!item.disabled && (activeIndex = i)"
             >
               <span
                 v-if="$slots.icon || hasIcon(item.icon)"
@@ -257,7 +271,7 @@ const placementClass = computed(
                   />
                 </slot>
               </span>
-              <span class="flex-1 truncate">{{ item.label }}</span>
+              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ item.label }}</span>
               <span
                 v-if="item.shortcut"
                 class="text-2xs text-fg-subtle font-mono"
@@ -271,3 +285,10 @@ const placementClass = computed(
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.ui-dropdown__panel { box-shadow: var(--shadow); }
+@media (max-width: 740px), (pointer: coarse) {
+  .ui-dropdown__item { min-height: 40px; }
+}
+</style>

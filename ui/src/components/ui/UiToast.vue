@@ -34,11 +34,11 @@ defineEmits<{
 }>();
 
 const TOAST_TONE_STYLES = {
-  info:    { icon: 'info',           iconClass: 'text-info',    barClass: 'bg-info' },
-  success: { icon: 'check-circle',   iconClass: 'text-success', barClass: 'bg-success' },
-  warning: { icon: 'alert-triangle', iconClass: 'text-warning', barClass: 'bg-warning' },
-  danger:  { icon: 'x-circle',       iconClass: 'text-danger',  barClass: 'bg-danger' },
-  neutral: { icon: 'info',           iconClass: 'text-neutral', barClass: 'bg-neutral' },
+  info:    { icon: 'info',           iconClass: 'bg-info' },
+  success: { icon: 'check-circle',   iconClass: 'bg-success' },
+  warning: { icon: 'alert-triangle', iconClass: 'bg-warning' },
+  danger:  { icon: 'x-circle',       iconClass: 'bg-danger' },
+  neutral: { icon: 'info',           iconClass: 'bg-neutral' },
 } as const;
 
 const toneStyle = computed(() => TOAST_TONE_STYLES[props.tone]);
@@ -48,35 +48,31 @@ const toneStyle = computed(() => TOAST_TONE_STYLES[props.tone]);
   <div
     :role="tone === 'danger' ? 'alert' : 'status'"
     :aria-live="tone === 'danger' ? 'assertive' : 'polite'"
-    class="ui-toast pointer-events-auto relative w-full min-w-0 overflow-hidden rounded-lg border border-default bg-bg-surface p-3 pl-4 text-sm shadow-lg"
+    class="ui-toast pointer-events-auto relative w-full min-w-0 overflow-hidden rounded-[12px] bg-bg-inverse px-[18px] py-3 text-base text-fg-inverse shadow-lg"
   >
-    <span
-      :class="['absolute inset-y-0 left-0 w-1', toneStyle.barClass]"
-      aria-hidden="true"
-    />
     <div class="flex items-start gap-2.5">
       <UiIcon
         :name="toneStyle.icon"
-        :class="['mt-0.5 h-4 w-4 shrink-0', toneStyle.iconClass]"
+        :class="['size-6 shrink-0 rounded-full p-1 text-fg-on-accent', toneStyle.iconClass]"
         aria-hidden="true"
       />
       <div class="flex-1 min-w-0">
         <p
-          class="break-words font-medium text-fg-strong"
+          class="break-words font-medium"
           :title="title"
         >
           {{ title }}
         </p>
         <p
           v-if="description"
-          class="mt-0.5 whitespace-pre-line break-words text-xs text-fg-muted"
+          class="mt-0.5 whitespace-pre-line break-words text-sm"
         >
           {{ description }}
         </p>
         <button
           v-if="actionLabel"
           type="button"
-          class="focus-ring mt-2 rounded-sm text-sm font-medium text-accent-fg hover:underline underline-offset-2"
+          class="focus-ring mt-2 min-h-7 rounded-sm text-sm font-medium underline underline-offset-2"
           @click="$emit('action')"
         >
           {{ actionLabel }}
@@ -86,7 +82,7 @@ const toneStyle = computed(() => TOAST_TONE_STYLES[props.tone]);
         <button
           v-if="dismissible"
           type="button"
-          class="focus-ring -m-1 rounded-sm p-1 text-fg-subtle transition-colors duration-fast hover:text-fg-default"
+          class="focus-ring -m-1 grid size-8 place-items-center rounded-full transition-colors duration-fast hover:bg-bg-surface hover:text-fg-default"
           :aria-label="`Dismiss ${title}`"
           @click="$emit('dismiss')"
         >

@@ -5,7 +5,7 @@
  *   - Keep Tailwind's default scales available (don't `replace`, `extend`).
  *   - Add semantic color aliases (bg-surface, text-fg-default, border-default…)
  *     that resolve via CSS custom properties so dark mode flips for free.
- *   - Add a `sidebar` (sb) namespace for the dark shell chrome.
+ *   - Add a `sidebar` (sb) namespace for the project shell chrome.
  *   - Radius / shadow / spacing aliases match `src/design/colors_and_type.css`.
  */
 
@@ -86,7 +86,7 @@ export default {
           fg:      'var(--color-neutral-fg)',
           border:  'var(--color-neutral-border)',
         },
-        // Sidebar shell — dark in both themes.
+        // Project rail and switcher.
         sb: {
           bg:        'var(--sb-bg)',
           elevated:  'var(--sb-bg-elevated)',
@@ -119,11 +119,11 @@ export default {
         inverse: 'var(--color-border-inverse)',
       },
       borderRadius: {
-        xs:  '4px',
-        sm:  '6px',
-        md:  '8px',
-        lg:  '8px',
-        xl:  '10px',
+        xs:  'var(--radius-xs)',
+        sm:  'var(--radius-sm)',
+        md:  'var(--radius-md)',
+        lg:  'var(--radius-lg)',
+        xl:  'var(--radius-xl)',
       },
       boxShadow: {
         xs:    'var(--shadow-xs)',
@@ -139,18 +139,23 @@ export default {
         mono: ['"JetBrains Mono Variable"', '"JetBrains Mono"', '"SF Mono"', 'Menlo', 'Consolas', 'monospace'],
       },
       fontSize: {
-        // Operational scale — body sits at 13px.
+        // Operational scale — body sits at 14px.
         '2xs': ['11px', { lineHeight: '16px' }],
         'xs':  ['12px', { lineHeight: '18px' }],
         'sm':  ['13px', { lineHeight: '20px' }],
-        'base':['14px', { lineHeight: '22px' }],
+        'base':['14px', { lineHeight: '1.48' }],
         'lg':  ['16px', { lineHeight: '24px' }],
         'xl':  ['19px', { lineHeight: '28px' }],
         '2xl': ['24px', { lineHeight: '32px' }],
         '3xl': ['30px', { lineHeight: '38px' }],
       },
+      fontWeight: {
+        normal: '425',
+        medium: '500',
+        semibold: '570',
+      },
       letterSpacing: {
-        tight: '-0.011em',
+        tight: '-0.025em',
         wide:  '0.05em',
       },
       spacing: {
@@ -181,11 +186,11 @@ export default {
       },
       transitionDuration: {
         fast: '120ms',
-        base: '160ms',
+        base: '200ms',
         slow: '240ms',
       },
       transitionTimingFunction: {
-        standard: 'cubic-bezier(0.2, 0, 0, 1)',
+        standard: 'cubic-bezier(.18, .76, .22, 1)',
         enter:    'cubic-bezier(0, 0, 0.2, 1)',
         exit:     'cubic-bezier(0.4, 0, 1, 1)',
       },
@@ -196,7 +201,7 @@ export default {
         focus: '2px',
       },
       outlineWidth: {
-        focus: '2px',
+        focus: '3px',
       },
       outlineColor: {
         focus: 'var(--color-border-focus)',
@@ -211,25 +216,25 @@ export default {
     function ({ addUtilities }) {
       addUtilities({
         '.focus-ring': {
-          outline: '2px solid transparent',
+          outline: '3px solid transparent',
           outlineOffset: '2px',
           '&:focus-visible': {
-            outline: '2px solid var(--color-border-focus)',
+            outline: '3px solid var(--color-border-focus)',
             outlineOffset: '2px',
           },
         },
         '.focus-ring-inset': {
           '&:focus-visible': {
-            outline: '2px solid var(--color-border-focus)',
-            outlineOffset: '-2px',
+            outline: '3px solid var(--color-border-focus)',
+            outlineOffset: '-3px',
           },
         },
-        // Sidebar variant — lighter ring against the dark shell.
+        // Sidebar variant — lighter ring against the project shell.
         '.focus-ring-sb': {
-          outline: '2px solid transparent',
+          outline: '3px solid transparent',
           outlineOffset: '2px',
           '&:focus-visible': {
-            outline: '2px solid var(--sb-ring)',
+            outline: '3px solid var(--sb-ring)',
             outlineOffset: '2px',
           },
         },

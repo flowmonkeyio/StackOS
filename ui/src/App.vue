@@ -18,10 +18,8 @@ import UiIcon from '@/components/ui/UiIcon.vue'
 import UiToast from '@/components/ui/UiToast.vue'
 import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import { useProjectNavigation } from '@/composables/useProjectNavigation'
-import { useAuthStore } from '@/stores/auth'
 import { useToastsStore } from '@/stores/toasts'
 
-const auth = useAuthStore()
 const toasts = useToastsStore()
 const route = useRoute()
 useTaskNotifications()
@@ -49,7 +47,8 @@ const {
   viewProjectWork,
 } = useProjectNavigation()
 
-const theme = ref<'light' | 'dark'>('light')
+// index.html has already resolved the saved choice or system appearance.
+const theme = ref<'light' | 'dark'>(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
 const drawerOpen = ref(false)
 const projectSwitcher = ref<InstanceType<typeof ProjectSwitcher> | null>(null)
 async function onProjectDeleteClosed(): Promise<void> {
@@ -85,12 +84,6 @@ function onDrawerKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(() => {
-  try {
-    const stored = localStorage.getItem('cs:theme')
-    if (stored === 'dark' || stored === 'light') theme.value = stored
-  } catch {
-    /* ignore */
-  }
   applyTheme()
   window.addEventListener('keydown', onDrawerKeydown)
 })
@@ -111,7 +104,11 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
 </script>
 
 <template>
-  <div class="flex min-h-screen flex-col bg-bg-app text-fg-default md:flex-row">
+  <RouterView v-if="isAuthErrorRoute" />
+  <div
+    v-else
+    class="flex min-h-screen flex-col bg-bg-app text-fg-default md:flex-row"
+  >
     <a
       href="#cs-main"
       class="sr-only z-toast rounded-sm bg-accent px-3 py-2 text-sm font-medium text-fg-on-accent focus:not-sr-only focus:fixed focus:left-3 focus:top-3"
@@ -352,19 +349,6 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
           />
         </li>
       </ul>
-
-      <div
-        v-if="!auth.ready && !isAuthErrorRoute"
-        class="mb-4 flex items-center gap-2.5 rounded-lg border border-warning-border bg-warning-subtle p-3 text-sm text-warning-fg"
-        role="alert"
-      >
-        <UiIcon
-          name="loader"
-          class="h-4 w-4 shrink-0 animate-spin"
-          aria-hidden="true"
-        />
-        Authenticating with the daemon…
-      </div>
 
       <RouterView :key="routeViewKey" />
     </main>

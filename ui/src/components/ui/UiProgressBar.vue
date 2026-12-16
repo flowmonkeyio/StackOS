@@ -24,7 +24,7 @@ const props = withDefaults(defineProps<UiProgressBarProps>(), {
   tone: 'accent',
   size: 'sm',
   format: undefined,
-  ariaLabel: undefined,
+  ariaLabel: 'Progress',
 });
 
 const indeterminate = computed(() => props.value == null);
@@ -32,7 +32,7 @@ const percent = computed(() => indeterminate.value ? 0 : Math.max(0, Math.min(10
 
 const heightClass = computed(() => ({ xs: 'h-1', sm: 'h-1.5', md: 'h-2' }[props.size]));
 const fillBg = computed(() => ({
-  accent:  'bg-accent',
+  accent:  'ui-progressbar__accent',
   info:    'bg-info',
   success: 'bg-success',
   warning: 'bg-warning',
@@ -52,8 +52,8 @@ const fillBg = computed(() => ({
     >
       <div
         v-if="!indeterminate"
-        :class="['absolute inset-y-0 left-0 rounded-full transition-[width] duration-slow ease-standard', fillBg]"
-        :style="{ width: percent + '%' }"
+        :class="['absolute inset-0 origin-left rounded-full transition-transform duration-slow ease-standard', fillBg]"
+        :style="{ transform: `scaleX(${percent / 100})` }"
       />
       <div
         v-else
@@ -62,14 +62,15 @@ const fillBg = computed(() => ({
     </div>
     <span
       v-if="showLabel"
-      class="text-2xs font-mono tabular-nums text-fg-muted shrink-0"
+      class="text-xs tabular-nums text-fg-muted shrink-0"
     >
-      {{ format ? format(value ?? 0, max) : indeterminate ? '…' : `${Math.round(percent)}%` }}
+      {{ indeterminate ? '…' : format ? format(value!, max) : `${Math.round(percent)}%` }}
     </span>
   </div>
 </template>
 
 <style scoped>
+.ui-progressbar__accent { background: var(--pattern), var(--orange); }
 .ui-progressbar__indeterminate {
   animation: ui-progress-slide 1.4s var(--easing-standard) infinite;
 }

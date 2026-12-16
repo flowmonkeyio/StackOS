@@ -8,12 +8,10 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 
-import './design/colors_and_type.css'
-import './style.css'
 import App from './App.vue'
 import router from './router'
 
-import { ApiError, clearAuthStore } from '@/lib/client'
+import { ApiError } from '@/lib/client'
 import { registerAuthStoreWithClient, useAuthStore } from '@/stores/auth'
 import { useToastsStore } from '@/stores/toasts'
 import { useProjectsStore } from '@/stores/projects'
@@ -26,22 +24,32 @@ async function start(): Promise<void> {
 
   const auth = useAuthStore()
   registerAuthStoreWithClient(auth)
-  await auth.bootstrap()
+  await Promise.all([auth.bootstrap(), router.isReady()])
 
+  const projects = useProjectsStore()
   const shouldResolveProjectRoute =
     router.currentRoute.value.path === '/' || router.currentRoute.value.path === '/projects'
-  if (auth.ready) {
-    const refresh = useProjectsStore().refresh()
+  if (auth.ready && router.currentRoute.value.name !== 'auth-error') {
+    const phase = document.getElementById('startup-phase')
+    if (phase) phase.textContent = 'Loading projects…'
+    // Independent deep links can render while the navigation catalog loads.
+    const refresh = projects.refresh()
     if (shouldResolveProjectRoute) await refresh
     else void refresh
+  }
+
+  function showRecovery() {
+    const { name, fullPath } = router.currentRoute.value
+    if (name === 'auth-error') return
+    return router.replace({ name: 'auth-error', state: { returnTo: fullPath } })
   }
 
   const toasts = useToastsStore()
   app.config.errorHandler = (err: unknown) => {
     if (err instanceof ApiError) {
       if (err.status === 401) {
-        clearAuthStore()
-        void router.replace('/auth-error')
+        auth.clear()
+        void showRecovery()
       } else {
         toasts.error('Request failed', err.message)
       }
@@ -50,8 +58,8 @@ async function start(): Promise<void> {
     }
   }
 
-  if (!auth.ready && router.currentRoute.value.name !== 'auth-error') {
-    await router.replace('/auth-error')
+  if (!auth.ready || (shouldResolveProjectRoute && projects.error)) {
+    await showRecovery()
   }
 
   app.mount('#app')

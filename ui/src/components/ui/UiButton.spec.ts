@@ -91,6 +91,16 @@ describe('UiButton', () => {
     expect(wrapper.emitted('click')).toHaveLength(1)
   })
 
+  it('suspends link navigation and activation while the action is pending', async () => {
+    const wrapper = mount(UiButton, { props: { href: '/setup', loading: true } })
+    expect(wrapper.get('a').attributes('href')).toBeUndefined()
+    await wrapper.get('a').trigger('click')
+    expect(wrapper.emitted('click')).toBeUndefined()
+    await wrapper.setProps({ loading: false })
+    expect(wrapper.get('a').attributes('href')).toBe('/setup')
+    wrapper.unmount()
+  })
+
   it('preserves icon-only content and its accessible name across loading', async () => {
     const wrapper = mount(UiButton, {
       props: { iconOnly: true, ariaLabel: 'Refresh backups' },

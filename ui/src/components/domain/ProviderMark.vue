@@ -63,11 +63,10 @@ const initials = computed(() => {
   flex: 0 0 auto;
   place-items: center;
   overflow: hidden;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent-fg);
-  box-shadow: var(--shadow-xs);
+  border: 1px solid var(--line);
+  border-radius: 20%;
+  background: var(--soft);
+  color: var(--text);
 }
 
 .provider-mark--sm {
@@ -78,8 +77,6 @@ const initials = computed(() => {
 .provider-mark--xs {
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-sm);
-  box-shadow: none;
 }
 
 .provider-mark--xs b {

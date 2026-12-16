@@ -24,11 +24,11 @@ const props = withDefaults(defineProps<UiCalloutProps>(), {
 defineEmits<{ (e: 'dismiss'): void }>();
 
 const CALLOUT_TONE_STYLES = {
-  info:    { bg: 'bg-info-subtle',    border: 'border-info-border',    fg: 'text-info-fg',    icon: 'info' },
-  success: { bg: 'bg-success-subtle', border: 'border-success-border', fg: 'text-success-fg', icon: 'check-circle' },
-  warning: { bg: 'bg-warning-subtle', border: 'border-warning-border', fg: 'text-warning-fg', icon: 'alert-triangle' },
-  danger:  { bg: 'bg-danger-subtle',  border: 'border-danger-border',  fg: 'text-danger-fg',  icon: 'x-circle' },
-  neutral: { bg: 'bg-neutral-subtle', border: 'border-neutral-border', fg: 'text-neutral-fg', icon: 'info' },
+  info:    { bg: 'bg-info-subtle',    fg: 'text-info-fg',    icon: 'info' },
+  success: { bg: 'bg-success-subtle', fg: 'text-success-fg', icon: 'check-circle' },
+  warning: { bg: 'bg-warning-subtle', fg: 'text-warning-fg', icon: 'alert-triangle' },
+  danger:  { bg: 'bg-danger-subtle',  fg: 'text-danger-fg',  icon: 'x-circle' },
+  neutral: { bg: 'bg-neutral-subtle', fg: 'text-neutral-fg', icon: 'info' },
 } as const;
 
 const toneStyles = computed(() => CALLOUT_TONE_STYLES[props.tone]);
@@ -39,10 +39,9 @@ const toneStyles = computed(() => CALLOUT_TONE_STYLES[props.tone]);
     role="status"
     :aria-live="tone === 'danger' ? 'assertive' : 'polite'"
     :class="[
-      'ui-callout flex gap-2.5 rounded-lg border',
+      'ui-callout flex gap-2.5 rounded-[13px] [overflow-wrap:anywhere]',
       toneStyles.bg,
-      toneStyles.border,
-      density === 'compact' ? 'p-2.5' : 'p-3',
+      density === 'compact' ? 'p-2.5' : 'px-4 py-3.5',
     ]"
   >
     <UiIcon
@@ -62,7 +61,7 @@ const toneStyles = computed(() => CALLOUT_TONE_STYLES[props.tone]);
       </div>
       <div
         v-if="$slots.actions"
-        class="mt-2 flex gap-2"
+        class="mt-2 flex flex-wrap gap-2"
       >
         <slot name="actions" />
       </div>
@@ -71,7 +70,7 @@ const toneStyles = computed(() => CALLOUT_TONE_STYLES[props.tone]);
       v-if="dismissible"
       type="button"
       :class="[
-        'ui-callout__dismiss focus-ring -m-1 shrink-0 self-start rounded-sm p-1 opacity-60 transition-opacity duration-fast hover:opacity-100',
+        'ui-callout__dismiss focus-ring -m-1 shrink-0 self-start rounded-full p-1.5 opacity-80 transition-opacity duration-fast hover:opacity-100',
         toneStyles.fg,
       ]"
       aria-label="Dismiss"

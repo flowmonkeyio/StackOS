@@ -23,14 +23,14 @@ defineProps<{
     :class="[
       'ui-toolbar flex flex-wrap items-center',
       variant === 'plain' ? 'gap-2' : density === 'comfortable' ? 'gap-3 px-4 py-3' : 'gap-2 px-3 py-2.5',
-      variant === 'plain' ? '' : variant === 'sunken' ? 'bg-bg-surface-alt border-y border-subtle' : 'rounded-lg border border-default bg-bg-surface shadow-xs',
+      variant === 'plain' ? '' : variant === 'sunken' ? 'bg-bg-surface-alt border-y border-subtle' : 'rounded-lg bg-bg-surface',
       sticky && 'sticky top-0 z-sticky',
     ]"
   >
     <slot />
     <div
       v-if="$slots.right"
-      class="ml-auto flex items-center gap-2"
+      class="ml-auto flex min-w-0 flex-wrap items-center gap-2"
     >
       <slot name="right" />
     </div>

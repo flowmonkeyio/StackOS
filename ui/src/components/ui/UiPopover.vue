@@ -23,6 +23,7 @@ export interface UiPopoverProps {
 }
 
 const props = withDefaults(defineProps<UiPopoverProps>(), {
+  modelValue: undefined,
   placement: 'bottom-start',
   closeOnClickOutside: true,
   closeOnEsc: true,
@@ -109,7 +110,7 @@ function onPanelMounted() {
   syncReturnFocus();
   layer.value = overlayEntry.layer + 1;
   place();
-  panel.value?.focus();
+  panel.value?.focus({ preventScroll: true });
 }
 function onPanelClosed() {
   syncReturnFocus();
@@ -134,10 +135,10 @@ onUpdated(() => {
       :set-open="setOpen"
     />
     <transition
-      enter-active-class="transition duration-fast ease-enter"
-      enter-from-class="opacity-0 scale-[0.98]"
-      leave-active-class="transition duration-fast ease-exit"
-      leave-to-class="opacity-0 scale-[0.98]"
+      enter-active-class="transition-opacity duration-fast ease-enter"
+      enter-from-class="opacity-0"
+      leave-active-class="transition-opacity duration-fast ease-exit"
+      leave-to-class="opacity-0"
     >
       <div
         v-if="open"
@@ -146,9 +147,9 @@ onUpdated(() => {
         role="dialog"
         :aria-label="ariaLabel"
         :class="[
-          'ui-popover__panel fixed z-popover rounded-lg border border-default bg-bg-surface shadow-md p-1 focus-ring',
+          'ui-popover__panel fixed z-popover rounded-[14px] border border-subtle bg-bg-surface shadow-md p-[5px] focus-ring overflow-y-auto overscroll-contain',
         ]"
-        :style="{ ...position, zIndex: layer, width: typeof width === 'number' ? width + 'px' : width, maxWidth: 'calc(100vw - 16px)' }"
+        :style="{ ...position, zIndex: layer, width: typeof width === 'number' ? width + 'px' : width, maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100dvh - 16px)' }"
         @vue:mounted="onPanelMounted"
         @vue:before-unmount="onPanelClosed"
       >
