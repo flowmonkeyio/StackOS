@@ -37,6 +37,8 @@ export type UiSelectOption =
       rightLabel?: string
       rightMeta?: string
       rightTone?: UiSelectTone
+      /** Additional search terms that do not duplicate the visible label. */
+      searchText?: string
     }
 
 export interface UiSelectProps {
@@ -65,6 +67,7 @@ interface NormalizedOption {
   rightLabel?: string
   rightMeta?: string
   rightTone?: UiSelectTone
+  searchText?: string
 }
 
 const props = withDefaults(defineProps<UiSelectProps>(), {
@@ -187,7 +190,7 @@ function isSelected(option: NormalizedOption): boolean {
 }
 
 function optionSearchText(option: NormalizedOption): string {
-  return [option.label, option.value, option.group, option.rightLabel, option.rightMeta]
+  return [option.label, option.value, option.group, option.rightLabel, option.rightMeta, option.searchText]
     .filter((part) => part !== undefined && part !== null)
     .join(' ')
     .toLowerCase()
@@ -496,6 +499,7 @@ onBeforeUnmount(() => {
           </UiInput>
         </div>
         <div
+          v-show="filteredNormalized.length > 0"
           :id="listboxId"
           ref="listRef"
           role="listbox"
@@ -566,13 +570,14 @@ onBeforeUnmount(() => {
               </span>
             </button>
           </template>
-          <p
-            v-if="filteredNormalized.length === 0"
-            class="px-2 py-3 text-sm text-fg-muted"
-          >
-            {{ emptyLabel }}
-          </p>
         </div>
+        <p
+          v-if="filteredNormalized.length === 0"
+          role="status"
+          class="px-2 py-3 text-sm text-fg-muted"
+        >
+          {{ emptyLabel }}
+        </p>
       </div>
     </Teleport>
   </div>

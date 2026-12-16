@@ -19,6 +19,10 @@ export function modalRoot(): HTMLElement | null {
   return stack.find(entry => entry.lockScroll)?.element() ?? null
 }
 
+export function topModal(): HTMLElement | null {
+  return [...stack].reverse().find(entry => entry.lockScroll)?.element() ?? null
+}
+
 export function onModalChange(listener: () => void) {
   modalListeners.add(listener)
   return () => modalListeners.delete(listener)

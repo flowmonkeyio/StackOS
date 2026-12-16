@@ -1,6 +1,11 @@
 import { nextTick } from 'vue'
 import type { RouterHistory } from 'vue-router'
-import { modalRoot, onModalChange } from '@/components/ui/overlayStack'
+import { modalRoot, onModalChange, topModal } from '@/components/ui/overlayStack'
+
+function escapeLayer() {
+  const target = document.activeElement ?? window
+  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }))
+}
 
 /**
  * A local dialog and any nested prompts share one visit. Consume that visit
@@ -33,14 +38,21 @@ export function withDialogHistory(history: RouterHistory): RouterHistory {
     unlisten = history.listen((to, from, info) => {
       const previous = visit
       visit = null
+      if (!previous && info.delta === -1 && modalRoot()?.hasAttribute('data-route-dialog')) {
+        const top = topModal()
+        if (top && !top.hasAttribute('data-route-dialog')) {
+          // The route belongs to the parent. Restore its existing visit and let
+          // only the local prompt handle Back, including a locked submission.
+          history.go(1, false)
+          escapeLayer()
+          return
+        }
+      }
       if (previous && info.delta === -1 && to === previous.from) {
         // A replace inside the dialog (e.g. removing a deep-link query)
         // changed the page in place. Preserve that URL on dismissal.
         if (from !== to) history.replace(from)
-        if (!previous.closing) {
-          const target = document.activeElement ?? window
-          target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, bubbles: true }))
-        }
+        if (!previous.closing) escapeLayer()
         // A prompt, pending submission or child menu can retain the dialog.
         void nextTick(sync)
         return

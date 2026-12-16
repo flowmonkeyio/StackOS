@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
 import { TaskDeliveryStateOutStatus } from '@/api'
 import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { agentStatsFixture } from './home/agentStatsFixtures'
@@ -71,8 +71,8 @@ function scoped(snapshot: TrackerSnapshot, projectId: number): TrackerSnapshot {
     tickets: snapshot.tickets.map(ticket => ({ ...ticket, project_id: projectId })) }
 }
 
-async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false) {
-  const router = createRouter({ history: withDialogHistory(createMemoryHistory()), routes: [
+async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false, history = createMemoryHistory()) {
+  const router = createRouter({ history: withDialogHistory(history), routes: [
     { path: '/projects/:id/tasks', component: TaskTrackerView },
     { path: '/other', component: { template: '<div>Other page</div>' } },
   ] })
@@ -105,6 +105,62 @@ async function decideDiscard(label: 'Discard changes' | 'Keep editing') {
 }
 
 describe('Work board navigation', () => {
+  it('consumes Back at the Abort prompt and retires it if the underlying task becomes inaccessible', async () => {
+    dataMock([{ ...taskA, source_kind: 'workflow', source_json: { run_plan_id: 502 } }], [ticketA])
+    const { wrapper, board, router } = await render('/projects/7/tasks', true)
+    const prompt = async () => {
+      await popup().get('.ui-dialog__footer [aria-label^="Run actions for"]').trigger('click')
+      await popup().get('[role="menu"]').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      expect(popup().findAll('[role="dialog"]')).toHaveLength(2)
+    }
+    try {
+      board().vm.$emit('openTask', taskA.key)
+      await flushPromises()
+      await prompt()
+      router.back()
+      await flushPromises()
+      expect(router.currentRoute.value.query.detail).toBe(taskA.key)
+      expect(popup().findAll('[role="dialog"]')).toHaveLength(1)
+      await prompt()
+      mocks.callOperation.mockRejectedValueOnce(new ApiError('Access revoked', 403, {}))
+      await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      expect(popup().findAll('[role="dialog"]')).toHaveLength(1)
+      expect(popup().text()).not.toContain('Abort run?')
+      expect(popup().text()).not.toContain(taskA.title)
+      expect(mocks.callOperation.mock.calls.some(([name]) => name === 'runPlan.abort')).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the task URL and draft through a second browser Back, then honors explicit discard', async () => {
+    dataMock([taskA], [ticketA])
+    const { wrapper, board, router } = await render('/projects/7/tasks', true, false, false, false, createWebHistory())
+    const dialogs = () => popup().findAll('[role="dialog"]')
+    try {
+      board().vm.$emit('openTask', taskA.key)
+      await flushPromises()
+      await popup().get('textarea').setValue('Keep this')
+      router.back()
+      await vi.waitFor(() => expect(dialogs()).toHaveLength(2))
+      await vi.waitFor(() => expect(window.location.search).toBe('?detail=task-a'))
+      router.back()
+      await vi.waitFor(() => expect(dialogs()).toHaveLength(1))
+      await vi.waitFor(() => expect(window.location.search).toBe('?detail=task-a'))
+      expect(popup().get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep this')
+      router.back()
+      await vi.waitFor(() => expect(dialogs()).toHaveLength(2))
+      await decideDiscard('Discard changes')
+      await vi.waitFor(() => expect(dialogs()).toHaveLength(0))
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(window.location.search).toBe('')
+    } finally {
+      wrapper.unmount()
+      router.options.history.destroy()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
   it.each(['', '?view=graph&task=task-a'])('exits a nested ticket to its graph without reviving a dismissed task from %s', async origin => {
     dataMock([taskA], [ticketA])
     const { wrapper, board, router, controls } = await render('/projects/7/tasks' + origin, true)
@@ -157,7 +213,11 @@ describe('Work board navigation', () => {
       const drawer = () => popup().get('[role="dialog"]')
       expect(drawer().text()).toContain(taskA.title)
       const linked = drawer().findAll('button').find(button => button.text() === second.title)!
+      const body = drawer().get<HTMLElement>('.ui-sidepanel__body').element
+      body.scrollTop = 440
       await linked.trigger('click')
+      await flushPromises()
+      expect(body.scrollTop).toBe(0)
       expect(drawer().text()).toContain('Ticket 2 of 2')
       expect(drawer().text()).toContain('Dependency keys')
       expect(drawer().findAll('button').some(button => button.text() === ticketA.title)).toBe(true)
@@ -202,7 +262,28 @@ describe('Work board navigation', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each([
+    ['stopped', 'in-progress', 'Stopped'],
+    ['backlog', 'not-started', 'Backlog'],
+    ['todo', 'not-started', 'Todo'],
+    ['done', 'complete', 'Done'],
+  ] as const)('shows and searches the projected %s status and still matches the lifecycle', async (board_column, status, label) => {
+    dataMock([{ ...taskA, status, board_column }], [ticketA])
+    const { wrapper } = await render('/projects/7/tasks?view=graph&task=task-a', false, true)
+    try {
+      await wrapper.get('[aria-label="Selected task"]').trigger('click')
+      await flushPromises()
+      const search = popup().get('input[aria-label="Search options"]')
+      for (const term of [label, status]) {
+        await search.setValue(term)
+        expect(popup().findAll('[role="option"]')).toHaveLength(1)
+        expect(popup().get('[role="option"]').findAll('.ui-select__right-chip').map(chip => chip.text())).toEqual([label])
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps one searchable status, title, ID, progress and selected check per task', async () => {
+    dataMock()
     const { wrapper } = await render('/projects/7/tasks?view=graph&task=task-a', false, true)
     try {
       await wrapper.get('[aria-label="Selected task"]').trigger('click')

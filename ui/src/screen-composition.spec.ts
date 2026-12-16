@@ -50,6 +50,7 @@ describe('desktop screen composition contract', () => {
     const reorder = source('components/ui/UiReorderList.vue')
     const commands = source('views/task-tracker/TaskTrackerCommandPanel.vue')
     const taskDialog = source('views/task-tracker/TrackerTaskDetailDialog.vue')
+    const rail = source('views/task-tracker/TrackerTicketRail.vue')
     const ticketDialog = source('views/task-tracker/TrackerTicketDetailPanel.vue')
     const ticketContent = source('views/task-tracker/TrackerTicketDetailContent.vue')
 
@@ -68,7 +69,9 @@ describe('desktop screen composition contract', () => {
       ['done', 'Done'], ['aborted', 'Aborted'], ['failed', 'Failed'], ['skipped', 'Skipped'],
     ])
     expect(board).toContain('Object.keys(boardColumnStatus)')
-    expect(board).toContain('Math.max(columns.length, 1)')
+    expect(board).toContain('grid-auto-flow: column')
+    expect(board).toContain('grid-auto-columns: 100%')
+    expect(board).toContain('min-height: 224px')
     expect(board).toContain('row.task.board_column === status')
     expect(board).toContain("@click=\"$emit('openGraph', row.key)\"")
     expect(view).toContain('@open-graph="viewDependencies"')
@@ -91,7 +94,9 @@ describe('desktop screen composition contract', () => {
     expect(ticketDialog).toContain('<TrackerTicketDetailContent')
     expect(ticketDialog).not.toContain('<UiDialog')
     expect(ticketContent.match(/aria-label="Ticket core metadata"/g)).toHaveLength(1)
-    expect(taskDialog).toContain('View graph')
+    expect(taskDialog).toContain('<TrackerTicketRail')
+    expect(taskDialog).toContain("@graph=\"$emit('viewDependencies', task.key)\"")
+    expect(rail).toContain('View graph')
     expect(taskDialog).toContain('Back to task')
   })
 

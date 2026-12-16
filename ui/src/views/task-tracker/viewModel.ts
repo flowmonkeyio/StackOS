@@ -1,6 +1,8 @@
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
 import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { parseStackOsDate } from '@/lib/stackos/time'
+import type { SchemaTaskResultItem } from '@/api'
+import { toLibrarySource, type LibraryPayloads, type LibrarySource } from '@/lib/librarySources'
 import type {
   TrackerSnapshot,
   TrackerStatus,
@@ -23,6 +25,10 @@ export interface TrackerControlFilters {
 export interface TrackerGraphFilters {
   statuses: TrackerStatus[]
   blocks: GraphBlockFilter[]
+}
+
+export function taskResultSource(item: SchemaTaskResultItem): LibrarySource {
+  return toLibrarySource(item.source_kind, item.data as LibraryPayloads[typeof item.source_kind])
 }
 
 export function groupTicketsByTask(tickets: TrackerTicket[]): Map<string, TrackerTicket[]> {

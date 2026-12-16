@@ -16,8 +16,8 @@ let dispose = () => {}
 afterEach(() => { dispose(); useRunAbort().close(); document.body.innerHTML = ''; call.mockReset() })
 
 async function render(automated = false, placement?: UiDropdownMenuProps['placement'], keyboard = false) {
-  const selected = ref({ ...target, automated })
-  const refresh = vi.fn(() => { selected.value.status = 'aborted' })
+  const selected = ref<RunAbortTarget | null>({ ...target, automated })
+  const refresh = vi.fn(() => { if (selected.value) selected.value.status = 'aborted' })
   const wrapper = mount(defineComponent({
     components: { RunAbortAction, RunAbortDialog },
     setup: () => ({ selected, refresh, placement }),
@@ -33,6 +33,49 @@ async function render(automated = false, placement?: UiDropdownMenuProps['placem
 function confirm() { return popup().findAll('button').find(button => button.text() === 'Abort run')! }
 
 describe('shared Abort run action', () => {
+  it.each([null, { ...target, runPlanId: 456 }, { ...target, projectId: 8 }, { ...target, status: 'completed' }])(
+    'retires an open prompt when its owning action changes to %j', async replacement => {
+      const { selected } = await render()
+      selected.value = replacement
+      await flushPromises()
+      expect(popup().find('[role="dialog"]').exists()).toBe(false)
+      expect(useRunAbort().selected.value).toBeNull()
+      await useRunAbort().abort()
+      expect(call).not.toHaveBeenCalled()
+    },
+  )
+
+  it('ignores a late submission failure after the selected run disappears', async () => {
+    let reject!: (error: Error) => void
+    call.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const { selected, refresh } = await render()
+    await confirm().trigger('click')
+    selected.value = null
+    await flushPromises()
+    const retired = !popup().find('[role="dialog"]').exists()
+    reject(new Error('Late failure'))
+    await flushPromises()
+    expect(retired).toBe(true)
+    expect(useRunAbort().open.value).toBe(false)
+    expect(useRunAbort().error.value).toBeNull()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('retires a pending prompt on unmount without publishing its late success', async () => {
+    let finish!: (reply: unknown) => void
+    call.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const { wrapper, refresh } = await render()
+    await confirm().trigger('click')
+    wrapper.unmount()
+    dispose = () => {}
+    finish({ data: { cancellation: { status: 'state_only' } } })
+    await flushPromises()
+    expect(useRunAbort().open.value).toBe(false)
+    expect(useRunAbort().selected.value).toBeNull()
+    expect(useRunAbort().outcome.value).toBeNull()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
   it.each([undefined, 'top-end'] as const)('retains the canonical confirmation and keyboard selection for placement %s', async (placement) => {
     const { wrapper } = await render(false, placement, true)
     expect(wrapper.getComponent(RunAbortAction).props('placement')).toBe(placement ?? 'bottom-end')

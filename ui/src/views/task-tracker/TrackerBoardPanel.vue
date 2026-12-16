@@ -13,6 +13,8 @@ import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
 import { canPlaceTask, type BoardPlacement } from './useTaskBoardEdits'
 import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { activeExecutionTitle, executionStatus } from '@/lib/task-tracker/execution'
+import { sanitizeForDisplay } from '@/lib/stackos/json'
+import { humanLabel } from '@/views/library/viewModel'
 import type { TaskProgressRow } from './viewTypes'
 import TaskPriorityBadge from './TaskPriorityBadge.vue'
 import { taskPriorities, type TaskPriority } from './taskPriority'
@@ -86,9 +88,14 @@ function state(row: TaskProgressRow) {
 function subtitle(row: TaskProgressRow): string {
   if (row.task.status === 'deferred') {
     const scope = row.task.metadata_json?.delivery_scope
-    if (scope && typeof scope === 'object' && 'resume_condition' in scope && typeof scope.resume_condition === 'string') return `Resume when: ${scope.resume_condition}`
+    if (scope && typeof scope === 'object' && 'resume_condition' in scope && typeof scope.resume_condition === 'string') return `Resume when: ${sanitizeForDisplay(scope.resume_condition)}`
   }
-  return (isTerminalTrackerStatus(row.task.status) ? null : taskDeliveryState(row.task)?.reason) ?? row.task.goal
+  const reason = isTerminalTrackerStatus(row.task.status) ? null : taskDeliveryState(row.task)?.reason
+  const summary = reason || row.task.goal
+  if (summary) return String(sanitizeForDisplay(summary))
+  const template = row.task.source_json?.template_key
+  return row.task.source_kind === 'workflow' && typeof template === 'string'
+    ? humanLabel(template.split('.').at(-1) ?? '') : ''
 }
 function blocker(row: TaskProgressRow): string | null {
   if (row.task.active_execution) return null
@@ -281,10 +288,7 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
                     title="Lifetime task usage"
                   />
                 </div>
-                <span
-                  v-if="row.task.owner || row.task.active_execution || row.task.work_duration?.total_seconds != null || isAutomaticDeliveryTask(row.task)"
-                  class="tracker-board__meta"
-                >
+                <span class="tracker-board__meta">
                   <span
                     v-if="!row.task.owner && !row.task.active_execution && !row.task.agent_stats?.last_execution"
                     class="text-xs text-fg-muted"
@@ -355,7 +359,7 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
 .tracker-board__card {
   display: flex;
   flex-direction: column;
-  min-height: 110px;
+  min-height: 224px;
   gap: 8px;
   padding: 12px 15px 0;
   background: var(--panel);
@@ -364,7 +368,6 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
 }
 .tracker-board__card:has(.tracker-board__open:hover) { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
 .tracker-board__card--selected { box-shadow: inset 0 0 0 1px var(--color-border-focus); }
-.tracker-board__card:not(:has(.tracker-board__meta, .tracker-board__blocked)) { padding-bottom: 15px; }
 .tracker-board__identity { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
 .tracker-board__identity :deep(.ui-dropdown) { display: inline-flex; align-items: center; flex: none; }
 .tracker-board__identity :deep(.ui-reorder-handle) { height: 28px; margin-left: -5px; }
@@ -384,11 +387,12 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
 .tracker-board__subtitle { color: var(--muted); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .tracker-board__usage { min-height: 54px; }
 .tracker-board__subtitle:empty { display: none; }
-.tracker-board__progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tracker-board__progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tracker-board__track { display: flex; gap: 3px; flex: 1 1 105px; }
 .tracker-board__track i { flex: 1; height: 9px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .tracker-board__track i::before { content: ''; display: block; height: 100%; width: var(--part); background: var(--orange); }
 .tracker-board__meta { min-height: 56px; display: flex; min-width: 0; align-items: center; margin-top: auto; padding-block: 8px; border-top: 1px solid var(--line); }
+.tracker-board__progress ~ .tracker-board__meta { margin-top: 0; }
 .tracker-board__execution { flex: 1 1 auto; }
 .tracker-board__blocked { overflow-wrap: anywhere; padding: 7px 10px; margin-bottom: 12px; border-radius: var(--radius-sm); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 12px; line-height: 1.45; }
 .tracker-board__empty { padding: 16px 4px; color: var(--muted); font-size: 13px; text-align: center; }

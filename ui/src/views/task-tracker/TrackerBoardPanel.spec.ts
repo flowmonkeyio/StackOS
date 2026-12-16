@@ -279,6 +279,7 @@ describe('Work board presentation', () => {
     const wrapper = mount(TrackerBoardPanel, { props: { rows } })
     const card = wrapper.get('.tracker-board__card')
     expect(card.get('.active-execution-line__agent').text()).toBe('Assigned: delivery.agent')
+    expect(card.get('.tracker-board__subtitle').text()).toBe('Tracked delivery')
     expect(card.get('.active-execution-line__elapsed').text()).toBe('N/A')
     expect(card.find('.tracker-board__source').exists()).toBe(false)
     expect(card.text()).not.toContain('engineering.tracked-delivery')
@@ -290,16 +291,20 @@ describe('Work board presentation', () => {
   })
 
   it('omits empty checklist, blocker and owner decorations without losing the accessible task title', () => {
-    const record = { ...task('not-started'), owner: null, ticket_summary: null, title: 'Long task title '.repeat(20) }
+    const record = { ...task('not-started'), owner: null, ticket_summary: null, title: 'Long task title '.repeat(20), goal: 'Check service token=private-value' }
     const rows = buildTaskProgressRows([record], new Map(), { search: '', status: 'all', workflow: '', assignee: '' })
     const wrapper = mount(TrackerBoardPanel, { props: { rows } })
     const card = wrapper.get('.tracker-board__card')
     expect(card.get('.tracker-board__open').attributes('aria-label')).toBe(`Open graph for task #1: ${record.title}`)
     expect(card.get('.tracker-board__title').attributes('title')).toBe(record.title)
+    expect(card.get('.tracker-board__subtitle').attributes('title')).toBe('Check service token=[redacted]')
+    expect(card.text()).not.toContain('private-value')
     expect(card.find('.tracker-board__owner').exists()).toBe(false)
     expect(card.text()).not.toContain('0/0')
     expect(card.text()).not.toContain('Blocked')
     expect(card.text()).not.toContain('manual')
+    expect(card.get('[aria-label="Work time: N/A · Unavailable"]').text()).toBe('N/A')
+    expect(card.text()).not.toMatch(/tokens/i)
   })
 
   it.each([

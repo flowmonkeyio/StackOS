@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onBeforeUpdate } from 'vue'
 import { UiDropdownMenu, UiIcon, UiIconButton } from '@/components/ui'
 import type { DropdownItem, UiDropdownMenuProps } from '@/components/ui/UiDropdownMenu.vue'
-import { useRunAbort, type RunAbortTarget } from '@/composables/useRunAbort'
+import { canAbortRun, useRunAbort, type RunAbortTarget } from '@/composables/useRunAbort'
 
 const props = withDefaults(defineProps<{
   target: RunAbortTarget | null
@@ -13,15 +13,16 @@ const props = withDefaults(defineProps<{
   placement?: UiDropdownMenuProps['placement']
 }>(), { placement: 'bottom-end', items: () => [], label: undefined })
 const emit = defineEmits<{ refresh: [] }>()
-const { pending, show } = useRunAbort()
-const available = computed(() => props.target && !['aborted', 'failed', 'complete', 'completed', 'skipped'].includes(props.target.status))
-const menuItems = computed<DropdownItem[]>(() => available.value ? [
+const { pending, show, reconcile, retire } = useRunAbort()
+const current = () => props.target
+onBeforeUpdate(() => reconcile(current))
+onBeforeUnmount(() => retire(current))
+const menuItems = computed<DropdownItem[]>(() => canAbortRun(props.target) ? [
   ...props.items,
   { key: 'abort', label: pending.value ? 'Aborting…' : 'Abort run', tone: 'danger', disabled: pending.value, onSelect: select },
 ] : props.items)
 function select() {
-  if (!props.target || pending.value) return
-  show(props.target, () => emit('refresh'))
+  show(current, () => emit('refresh'))
 }
 </script>
 

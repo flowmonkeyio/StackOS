@@ -8,7 +8,7 @@ import { callOperation } from '@/lib/operations'
 import { ApiError, formatApiError } from '@/lib/client'
 import { patchUsageSnapshot, patchUsageAfter, usageCheckpoint } from '@/lib/usageUpdates'
 import type { UsageProjection } from '@/lib/usageUpdates'
-import { resolveStatus } from '@/design/status'
+import { boardColumnStatus, resolveStatus } from '@/design/status'
 import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
@@ -78,12 +78,16 @@ const boardEdits = useTaskBoardEdits({ rows: taskRows, projectId, currentScope, 
   if (!await load({ restartStream: false, quiet: true, minRevision })) throw new Error('Could not refresh the board.')
 } })
 const activeTaskRow = computed(() => allTaskRows.value.find((row) => row.key === mapTaskKey.value) ?? null)
-const taskSelectOptions = computed(() => allTaskRows.value.map((row) => ({
-  value: row.key, label: `#${row.id} ${row.task.title}`,
-  rightLabel: resolveStatus('tracker', row.task.status).label,
-  rightMeta: `${row.completedCount}/${row.totalCount}`,
-  rightTone: resolveStatus('tracker', row.task.status).tone,
-})))
+const taskSelectOptions = computed(() => allTaskRows.value.map((row) => {
+  const lifecycle = resolveStatus('tracker', row.task.status)
+  const status = row.task.board_column ? boardColumnStatus[row.task.board_column] : lifecycle
+  return {
+    value: row.key, label: `#${row.id} ${row.task.title}`,
+    rightLabel: status.label, rightTone: status.tone,
+    rightMeta: `${row.completedCount}/${row.totalCount}`,
+    searchText: `${lifecycle.label} ${row.task.status}`,
+  }
+}))
 const workflowOptions = computed(() => buildWorkflowOptions(tasks.value))
 const assigneeOptions = computed(() => buildAssigneeOptions(tasks.value, snapshot.value?.tickets ?? []))
 const liveTaskKey = computed(() => viewMode.value === 'graph' ? mapTaskKey.value : '')
@@ -544,6 +548,22 @@ async function refreshTaskContent(taskKey: string): Promise<TrackerTask> {
   return task
 }
 
+// A browser traversal has already moved the address bar by the time the
+// guard runs. Veto it immediately while the draft prompt is open, otherwise
+// another Back can leave the application. Replay only the accepted traversal.
+let traversal = 0
+const removeHistoryListener = router.options.history.listen((_to, _from, info) => { traversal = info.delta })
+function confirmInspectionLeave() {
+  const decision = taskDialog.value?.confirmLeave?.() ?? true
+  if (!traversal || typeof decision === 'boolean') return decision
+  const delta = traversal
+  const current = router.currentRoute.value
+  void decision.then(accepted => {
+    if (accepted && currentScope() && router.currentRoute.value === current) router.go(delta)
+  })
+  return false
+}
+
 onBeforeRouteUpdate((to, from) => {
   const sameTask = to.path === from.path && Boolean(from.query.detail)
     && ['detail', 'view', 'task'].every((key) => to.query[key] === from.query[key])
@@ -552,11 +572,11 @@ onBeforeRouteUpdate((to, from) => {
     return true
   }
   if (to.path !== from.path || ['detail', 'ticket', 'view', 'task'].some((key) => to.query[key] !== from.query[key])) {
-    return taskDialog.value?.confirmLeave?.() ?? true
+    return confirmInspectionLeave()
   }
   return true
 })
-onBeforeRouteLeave(() => taskDialog.value?.confirmLeave?.() ?? true)
+onBeforeRouteLeave(confirmInspectionLeave)
 
 function navigate(changes: LocationQueryRaw, replace = false, parent?: 'task' | 'ticket'): void {
   const query: LocationQueryRaw = { ...route.query, ...changes }
@@ -651,6 +671,7 @@ function isCurrentNavigation(query: LocationQuery): boolean {
   return currentScope() && ['view', 'task', 'detail', 'ticket'].every(key => queryText(route.query[key]) === queryText(query[key]))
 }
 const removeRouteListener = router.afterEach(async (to, from, failure) => {
+  traversal = 0
   const requestedGraph = graphAfterTicket
   graphAfterTicket = ''
   if (failure || to.path !== from.path || !currentScope()) return
@@ -712,6 +733,7 @@ useProjectScopedLoader({
     activity.reset()
     void contexts.load(null)
     graph.stopStatusStream()
+    removeHistoryListener()
     removeRouteListener()
   },
 })

@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import type { SchemaTaskResultItem } from '@/api'
 import { UiBadge, UiButton, UiCallout, UiIcon } from '@/components/ui'
-import { toLibrarySource, type LibraryPayloads, type LibrarySource } from '@/lib/librarySources'
+import type { LibrarySource } from '@/lib/librarySources'
+import { taskResultSource as source } from './viewModel'
 import { humanLabel, sourceType } from '@/views/library/viewModel'
 import type { TaskInspectionPageState } from './useTaskInspectionPage'
 
 defineProps<{ state?: TaskInspectionPageState<SchemaTaskResultItem> }>()
 defineEmits<{ open: [source: LibrarySource]; more: []; retry: [] }>()
-function source(item: SchemaTaskResultItem): LibrarySource {
-  return toLibrarySource(item.source_kind, item.data as LibraryPayloads[typeof item.source_kind])
-}
 </script>
 
 <template>

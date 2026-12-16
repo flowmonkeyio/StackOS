@@ -29,6 +29,13 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
   let disposed = false
   let scope = ''
   let readAt = ''
+  const artifactReadAt = new Map<string, string>()
+
+  function clearFiles(contextRef: string) {
+    delete artifacts.value[contextRef]
+    delete artifactPageInfo.value[contextRef]
+    artifactReadAt.delete(contextRef)
+  }
 
   async function load(task: TrackerTask | null, includeArtifacts = true): Promise<void> {
     if (disposed) return
@@ -58,23 +65,33 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
       readAt = new Date().toLocaleTimeString()
       pageInfo.value = paginationInfo(page, 20)
       loading.value = false
-      artifacts.value = {}
-      artifactPageInfo.value = {}
+      const previews = page.items.filter(item => item.context_ref && (item.artifact_count ?? 0) > 0)
+      const retained = new Set(previews.map(item => item.context_ref))
+      for (const ref of artifactReadAt.keys()) {
+        if (!retained.has(ref)) clearFiles(ref)
+      }
       if (!includeArtifacts) return
-      artifactsLoading.value = true
+      artifactsLoading.value = previews.length > 0
       let index = 0
       // Context facts are useful independently of file previews. Keep failures
       // local to a secondary pane and bound the existing per-context requests.
-      await Promise.all(Array.from({ length: Math.min(4, page.items.length) }, async () => {
-        while (current() && index < page.items.length) {
-          const context = page.items[index++]!
+      await Promise.all(Array.from({ length: Math.min(4, previews.length) }, async () => {
+        while (current() && index < previews.length) {
+          const contextRef = previews[index++]!.context_ref
           try {
-            const [contextRef, value] = await loadArtifacts(context, requestProject)
+            const files = await callOperation<TaskExecutionContextArtifactPage>('executionContext.artifact.list', {
+              project_id: requestProject, context_ref: contextRef, limit: 5,
+            })
             if (!current()) return
-            artifacts.value = { ...artifacts.value, [contextRef]: value.items }
-            artifactPageInfo.value = { ...artifactPageInfo.value, [contextRef]: value.info }
+            artifacts.value = { ...artifacts.value, [contextRef]: files.items }
+            artifactPageInfo.value = { ...artifactPageInfo.value, [contextRef]: paginationInfo(files, 5) }
+            artifactReadAt.set(contextRef, new Date().toLocaleTimeString())
           } catch (cause) {
-            if (current()) error.value = formatApiError(cause, 'Could not load context artifacts. Context facts are still available.')
+            if (!current()) return
+            if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) clearFiles(contextRef)
+            const last = artifactReadAt.get(contextRef)
+            const stale = last ? ` Showing files from the last read at ${last}.` : ''
+            error.value = formatApiError(cause, 'Could not load context artifacts. Context facts are still available.') + stale
           }
         }
       }))
@@ -92,30 +109,12 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
     }
   }
 
-  async function loadArtifacts(context: TaskExecutionContext, requestProject: number) {
-    if (!context.context_ref || (context.artifact_count ?? 0) === 0) {
-      return [
-        context.context_ref,
-        { items: [] as TaskExecutionContextArtifact[], info: paginationInfo(null, 5) },
-      ] as const
-    }
-
-    const page = await callOperation<TaskExecutionContextArtifactPage>(
-      'executionContext.artifact.list',
-      {
-        project_id: requestProject,
-        context_ref: context.context_ref,
-        limit: 5,
-      },
-    )
-    return [context.context_ref, { items: page.items, info: paginationInfo(page, 5) }] as const
-  }
-
   function reset(): void {
     scope = ''
     readAt = ''
     contexts.value = []
     artifacts.value = {}
+    artifactReadAt.clear()
     pageInfo.value = null
     artifactPageInfo.value = {}
     loading.value = false

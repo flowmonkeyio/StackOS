@@ -29,7 +29,7 @@ import { taskRunAbortTarget } from '@/composables/useRunAbort'
 import { formatDateTime, sanitizeForDisplay } from '@/lib/stackos/json'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
-import { currentTaskTicket, isOpenTicket } from './viewModel'
+import { currentTaskTicket, isOpenTicket, taskResultSource } from './viewModel'
 import { useTrackerTaskContent } from './useTrackerTaskContent'
 import TrackerTicketDetailContent from './TrackerTicketDetailContent.vue'
 import TrackerTaskResults from './TrackerTaskResults.vue'
@@ -128,7 +128,12 @@ function showSection(value: string | number) {
   if (frame.value?.body) frame.value.body.scrollTop = 0
 }
 const feedback = ref<HTMLElement | null>(null)
-const selectedResult = ref<LibrarySource | null>(null)
+const resultIdentity = ref('')
+const selectedResult = computed(() => {
+  if (!resultIdentity.value) return null
+  const item = props.results?.items.find(row => `${row.source_kind}:${row.source_id}` === resultIdentity.value)
+  return item ? taskResultSource(item) : null
+})
 const resultResource = computed(() => {
   const source = selectedResult.value
   return source?.source_kind === 'resource_record'
@@ -145,7 +150,7 @@ function syncTask(task: TrackerTask | null): void {
   if (identity !== currentTaskKey) {
     currentTaskKey = identity
     section.value = 'Details'
-    selectedResult.value = null
+    resultIdentity.value = ''
     taskScroll = 0
     returnFocus = null
     if (frame.value?.body) frame.value.body.scrollTop = 0
@@ -154,11 +159,8 @@ function syncTask(task: TrackerTask | null): void {
 }
 onBeforeUpdate(() => {
   if (props.task !== renderedTask) syncTask(props.task)
-  const result = selectedResult.value
-  if (result && !props.results?.items.some(item =>
-    item.source_kind === result.source_kind && item.source_id === result.source_id,
-  )) {
-    selectedResult.value = null
+  if (resultIdentity.value && !selectedResult.value) {
+    resultIdentity.value = ''
     void nextTick(() => frame.value?.focusTitle())
   }
 })
@@ -175,14 +177,14 @@ async function openResult(source: LibrarySource): Promise<void> {
   taskScroll = frame.value?.body?.scrollTop ?? 0
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   rail.value?.remember()
-  selectedResult.value = source
+  resultIdentity.value = source.identity
   await nextTick()
   if (frame.value?.body) frame.value.body.scrollTop = 0
   frame.value?.focusTitle()
 }
 
 async function closeResult(): Promise<void> {
-  selectedResult.value = null
+  resultIdentity.value = ''
   await returnToTask()
 }
 
@@ -409,6 +411,11 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
       :class="{ 'work-inspection--split': task && !selectedResult }"
     >
       <div class="work-inspection__reading">
+        <UiLoadingState
+          v-if="loading && task && !ticketKey"
+          inline
+          label="Updating task details…"
+        />
         <div
           :key="task?.key ?? 'loading'"
           ref="taskPane"
@@ -1005,6 +1012,24 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           class="min-w-0 space-y-3"
           data-task-result-detail
         >
+          <UiLoadingState
+            v-if="results?.loading"
+            inline
+            label="Updating results…"
+          />
+          <UiCallout
+            v-if="results?.error || error"
+            tone="warning"
+          >
+            {{ results?.error || error }}
+            <UiButton
+              size="sm"
+              :loading="results?.loading || loading"
+              @click="results?.error ? $emit('retryResults') : $emit('retry')"
+            >
+              Retry
+            </UiButton>
+          </UiCallout>
           <ArtifactRenderer
             v-if="selectedResult.source_kind === 'artifact'"
             :artifact="selectedResult.payload"

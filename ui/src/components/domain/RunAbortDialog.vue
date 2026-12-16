@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount } from 'vue'
 import { UiCallout, UiConfirmDialog } from '@/components/ui'
 import { useRunAbort } from '@/composables/useRunAbort'
 
-const { selected, open, pending, error, outcome, abort, close } = useRunAbort()
+const { selected, open, pending, error, outcome, abort, close, retire } = useRunAbort()
 const description = computed(() => `${selected.value?.title ?? ''}. ${selected.value?.automated
   ? 'Stops only StackOS-owned automated invocations. External agent sessions stay open.'
   : 'Changes run status only. Your external agent session stays open.'} Completed work is kept. Future schedules stay enabled.`)
-onBeforeUnmount(close)
+onBeforeUnmount(() => retire())
 </script>
 
 <template>

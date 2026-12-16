@@ -101,8 +101,9 @@ function countLabel(count: number, label: string) {
 
 <template>
   <UiLoadingState
-    v-if="loading && !ticket"
-    label="Loading ticket details…"
+    v-if="loading"
+    :inline="Boolean(ticket)"
+    :label="ticket ? 'Updating ticket details…' : 'Loading ticket details…'"
   />
   <UiCallout
     v-if="error"

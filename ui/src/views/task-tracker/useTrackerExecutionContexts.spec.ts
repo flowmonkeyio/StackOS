@@ -40,6 +40,34 @@ describe('task context read disposal', () => {
     scope.stop()
   })
 
+  it('retains only the same context’s files through a temporary error and clears them on denial or removal', async () => {
+    const task = { key: 'alpha', project_id: 1 } as TrackerTask
+    const context = { context_ref: 'current', artifact_count: 1 }
+    const page = { items: [context], next_cursor: null, total_estimate: 1 }
+    const file = { id: 1, context_ref: 'current' }
+    const files = { items: [file], next_cursor: 'more', total_estimate: 2 }
+    const scope = effectScope(), reader = scope.run(() => useTrackerExecutionContexts({ projectId: ref(1) }))!
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce(files)
+      .mockResolvedValueOnce(page).mockRejectedValueOnce(new ApiError('Try again', 503, {}))
+      .mockResolvedValueOnce(page).mockRejectedValueOnce(new ApiError('No access', 403, {}))
+      .mockResolvedValueOnce(page).mockResolvedValueOnce(files)
+      .mockResolvedValueOnce({ ...page, items: [{ ...context, artifact_count: 0 }] })
+    await reader.load(task)
+    await reader.load(task)
+    expect(reader.artifacts.value.current).toEqual([file])
+    expect(reader.error.value).toContain('Try again')
+    expect(reader.error.value).toContain('last read')
+    await reader.load(task)
+    expect(reader.artifacts.value).toEqual({})
+    expect(reader.error.value).toContain('No access')
+    await reader.load(task)
+    expect(reader.error.value).toBeNull()
+    expect(reader.artifacts.value.current).toEqual([file])
+    await reader.load(task)
+    expect(reader.artifacts.value).toEqual({})
+    scope.stop()
+  })
+
   it('keeps context facts readable while bounded secondary artifacts settle or fail', async () => {
     let finish!: (value: unknown) => void
     const secondary = new Promise(done => { finish = done })
