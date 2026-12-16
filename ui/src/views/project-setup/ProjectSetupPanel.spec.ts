@@ -42,8 +42,8 @@ beforeEach(() => {
       return { data: state.current_attempt, project_id: 1 }
     }
     if (name === 'runPlan.abort') {
-      state = { ...state, work: workFixture({ run_status: SetupWorkOutRun_status.aborted, delivery_status: SetupWorkOutDelivery_status.stopped, busy: false, can_cancel: false, can_continue: true }) }
-      return { data: { cancellation: { status: 'managed_stopped' } } }
+      setAbortedProjection(false)
+      return stopped
     }
     return {}
   })
@@ -61,6 +61,123 @@ async function panel() {
 }
 function button(label: string) { return wrapper!.findAll('button').find(item => item.text() === label)! }
 const writes = () => vi.mocked(callOperation).mock.calls.filter(([name]) => ['projectSetup.start', 'projectSetup.answer', 'projectSetup.continue', 'projectSetup.cancel', 'runPlan.abort'].includes(name))
+
+const stopped = { data: { id: 42, project_id: 1, status: 'aborted', cancellation: { status: 'managed_stopped' } } }
+function setAbortedProjection(busy: boolean) {
+  state = {
+    ...state,
+    current_attempt: { ...state.current_attempt!, status: SetupAttemptStatus.cancelled, question: null },
+    work: workFixture({ run_status: SetupWorkOutRun_status.aborted, delivery_status: SetupWorkOutDelivery_status.stopped,
+      busy, can_cancel: false, can_continue: !busy }),
+  }
+}
+
+describe('setup abort projection', () => {
+  const trigger = 'button[aria-label="Run actions for Project setup"]'
+  const dialog = () => wrapper!.find('[role="dialog"]')
+  async function openAbortConfirmation() {
+    await panel()
+    await wrapper!.get(trigger).trigger('click')
+    await button('Abort run').trigger('click')
+    await flushPromises()
+    expect(dialog().text()).toContain('Abort run?')
+    expect(writes()).toHaveLength(0)
+  }
+  async function submitAbort() {
+    await openAbortConfirmation()
+    let finish!: (result: ApiError | typeof stopped) => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise((resolve, reject) => {
+      finish = result => result instanceof ApiError ? reject(result) : resolve(result)
+    }))
+    const action = button('Abort run')
+    action.element.focus()
+    await action.trigger('click')
+    await flushPromises()
+    expect(dialog().text()).toContain('Aborting…')
+    expect(writes()).toHaveLength(1)
+    return finish
+  }
+
+  it.each(['response', 'refresh'])('retains a submitted stop and retries the same run when %s arrives first', async first => {
+    const finish = await submitAbort()
+    setAbortedProjection(true)
+    if (first === 'refresh') {
+      await button('Refresh').trigger('click')
+      await flushPromises()
+      expect.soft(dialog().exists() && dialog().text().includes('Aborting…')).toBe(true)
+      expect.soft(dialog().exists() && dialog().element.contains(document.activeElement)).toBe(true)
+    }
+    finish(new ApiError('Stop not confirmed', 409, {
+      detail: 'Managed process termination could not be confirmed.',
+      data: { run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+    }))
+    await flushPromises()
+    expect(wrapper!.find(trigger).exists()).toBe(false)
+    expect(button('Resume setup').attributes('disabled')).toBeDefined()
+    expect(dialog().text()).toContain('Stop not confirmed')
+    expect(dialog().element.contains(document.activeElement)).toBe(true)
+    expect(writes()).toHaveLength(1)
+    await button('Retry abort').trigger('click')
+    await flushPromises()
+    const expected = ['runPlan.abort', expect.objectContaining({ project_id: 1, run_plan_id: 42 })]
+    expect(writes()).toEqual([expected, expected])
+    expect(dialog().text()).toContain('StackOS-owned automated work stopped.')
+    expect(dialog().element.contains(document.activeElement)).toBe(true)
+    await button('Done').trigger('click')
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.find(trigger).exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper!.get('#setup-state-heading').element)
+  })
+
+  it('does not retain a retry for an unconfirmed stop in another project', async () => {
+    const finish = await submitAbort()
+    setAbortedProjection(true)
+    finish(new ApiError('Conflict', 409, {
+      detail: 'Managed process termination could not be confirmed.',
+      data: { project_id: 2, run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } },
+    }))
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.find(trigger).exists()).toBe(false)
+    expect(writes()).toHaveLength(1)
+  })
+
+  it('retires an unsubmitted confirmation on an aborted projection without offering a new one', async () => {
+    await openAbortConfirmation()
+    setAbortedProjection(false)
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(dialog().exists()).toBe(false)
+    expect(wrapper!.find(trigger).exists()).toBe(false)
+    expect(writes()).toHaveLength(0)
+  })
+
+  it.each(['denied', 'missing work', 'lost capability', 'completed', 'run', 'attempt', 'project', 'task'])(
+    'ignores a late success after setup changes (%s)', async change => {
+      const finish = await submitAbort()
+      state = { ...state }
+      if (change === 'denied') vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Access revoked', 403, null))
+      if (change === 'missing work') state.work = null
+      if (change === 'lost capability') state.work = workFixture({ can_cancel: false })
+      if (change === 'completed') state.work = workFixture({ run_status: SetupWorkOutRun_status.completed, can_cancel: false })
+      if (change === 'run') state.work = workFixture({ run_plan_id: 43, task_key: 'workflow-43' })
+      if (change === 'attempt') state.current_attempt = attemptFixture({ request_id: 11, attempt_ref: 'setup-attempt:1:11' })
+      if (change === 'project') state.current_attempt = attemptFixture({ project_id: 2 })
+      if (change === 'task') state.work = workFixture({ task_key: 'workflow-43' })
+      await button('Refresh').trigger('click')
+      await flushPromises()
+      const retired = !dialog().exists()
+      const calls = vi.mocked(callOperation).mock.calls.length
+      finish(stopped)
+      await flushPromises()
+      expect(retired).toBe(true)
+      expect(dialog().exists()).toBe(false)
+      expect(callOperation).toHaveBeenCalledTimes(calls)
+      expect(writes()).toHaveLength(1)
+    },
+  )
+})
 
 describe('setup detail questions and recovery', () => {
   it.each(['partial', 'failed', 'interrupted', 'cancelled'] as const)('offers a separate fresh update after a terminal external %s attempt', async status => {
@@ -300,6 +417,9 @@ describe('setup detail questions and recovery', () => {
     expect(writes()).toHaveLength(1)
     expect(callOperation).toHaveBeenCalledWith('runPlan.abort', { project_id: 1, run_plan_id: 42, reason: 'Aborted by operator from the local console.', actor: 'local-console' })
     expect(wrapper!.text()).toContain('Setup was cancelled')
+    expect(wrapper!.get('[role="dialog"]').text()).toContain('StackOS-owned automated work stopped.')
+    await button('Done').trigger('click')
+    expect(wrapper!.find('[role="dialog"]').exists()).toBe(false)
   })
   it('does not claim ready while activation/updates remain or a failed attempt exists', async () => {
     state.work = workFixture({ run_status: SetupWorkOutRun_status.completed, delivery_status: SetupWorkOutDelivery_status.complete, busy: false, can_cancel: false })
