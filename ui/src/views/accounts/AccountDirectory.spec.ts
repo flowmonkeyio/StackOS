@@ -535,6 +535,48 @@ it.each([
   expect(calls.filter(url => url.startsWith(target))).toEqual([target + '/test', target])
 })
 
+it.each(['mismatch', 'unavailable'])('keeps a Telegram authorization notice in Manage after a test (%s)', async failure => {
+  const method = {
+    key: 'tdlib-user-session', label: 'User account', auth_type: 'tdlib-user-session',
+    config: { native_authorization: true, account_kind: 'user' }, fields: [],
+  }
+  const telegram = authProvider('telegram', 'Telegram', 'tdlib', [method])
+  const row = { ...issue, provider_key: telegram.key, auth_method_key: method.key, auth_type: method.auth_type }
+  const target = globalUrl + '/' + row.credential_ref
+  const diagnostic = failure === 'mismatch' ? 'Refresh this Account to check authorization.' : 'Authorization unavailable.'
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers: [telegram], accounts: [row] })
+    if (url === target) return json({ account: row, secret_present: {}, values: {} })
+    if (url === target + '/authorization') return failure === 'mismatch'
+      ? json({ credential_ref: 'another', provider_key: 'telegram' }) : json({ detail: diagnostic }, 503)
+    if (url === target + '/test') return json({ detail: 'Test interrupted.' }, 503)
+  })
+  const manage = button('Manage Testing')
+  await manage.trigger('click')
+  await flushPromises()
+  await page().get('[data-edit-account]').trigger('click')
+  await flushPromises()
+  await button('Back').trigger('click')
+  await flushPromises()
+  await button('Close').trigger('click')
+  await flushPromises()
+  const notice = () => {
+    expect(page().find('.account-row .ui-callout').exists()).toBe(false)
+    expect(manage.attributes('aria-label')).toBe('Manage Testing')
+    expect(manage.find('.text-danger-fg').exists()).toBe(true)
+    expect(document.getElementById(manage.attributes('aria-describedby')!)?.textContent).toContain(diagnostic)
+  }
+  notice()
+  await button('Test Testing').trigger('click')
+  await flushPromises()
+  notice()
+  await manage.trigger('click')
+  await flushPromises()
+  expect(page().get('.ui-sidepanel .result').text()).toContain('Test interrupted.')
+  expect(page().get('.ui-sidepanel .ui-callout').text()).toContain(diagnostic)
+  expect(calls.filter(url => url.startsWith(target))).toEqual([target, target + '/authorization', target + '/test'])
+})
+
 it.each([true, false])('keeps the last confirmed rejection through an interrupted retry and catch-up read (missing test %s)', async missing => {
   let saved = missing ? null : priorPass
   let posts = 0
@@ -683,6 +725,11 @@ it('reveals the newly saved Account and releases it on the next explicit choice'
   await button('Close').trigger('click')
   await flushPromises()
   expect(card().get('.account-name').text()).toBe('New team')
+  expect(button('Manage New team').attributes('aria-describedby')).toBeTruthy()
+  await button('Test New team').trigger('click')
+  await flushPromises()
+  expect(card().get('.check-result button').text()).toBe('Passed')
+  expect(button('Manage New team').attributes('aria-describedby')).toBeUndefined()
   await switcher().trigger('click')
   await options().find(option => option.text().includes('Testing'))!.trigger('click')
   expect(card().get('.account-name').text()).toBe('Testing')

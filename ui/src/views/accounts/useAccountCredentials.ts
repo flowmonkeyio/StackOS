@@ -55,6 +55,7 @@ export interface CommunicationAccountUse {
 }
 
 type NativeAuthorizationMode = 'phone' | 'qr'
+type NoticeSource = 'verification' | 'authorization'
 
 export function useAccountCredentials(attachProjectId: ComputedRef<number | null>, inspectionRef?: string) {
   const catalogStore = useStackOsCatalogStore()
@@ -105,7 +106,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   const authorizationPending = ref(false)
   const busyAction = ref<string | null>(null)
   const providerMessages = ref<MessageMap>({})
-  const accountMessages = ref<MessageMap>({})
+  const accountMessages = ref<Record<string, MessageMap[string] & { source?: NoticeSource }>>({})
   const accountTests = ref<Record<string, AccountTest>>({})
   const oauthReturnMessage = ref<{ tone: MessageTone; text: string } | null>(null)
   const fieldErrors = ref<Record<string, string>>({})
@@ -542,10 +543,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
               tested.data.ok ? 'success' : 'danger',
               credentialVerificationMessage(tested.data) ||
                 (tested.data.ok ? 'Account verified.' : 'Replace the API key and test again.'),
+              'verification',
             )
           } catch (testError) {
             setAccountMessage(credentialRef, 'danger',
-              formatApiError(testError, 'Account updated. Test the current API key again.'))
+              formatApiError(testError, 'Account updated. Test the current API key again.'), 'verification')
           }
         } else {
           setAccountMessage(credentialRef, 'success', 'Account updated.')
@@ -612,12 +614,14 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
                 credentialVerificationMessage(tested.data) || 'Account verified.',
               )
             : `${credentialVerificationMessage(tested.data)} The Account was saved.`,
+          'verification',
         )
       } catch (testError) {
         setAccountMessage(
           credentialRef,
           'danger',
           `Account saved, but verification did not complete. ${formatApiError(testError, 'Retry from Accounts.')}`,
+          'verification',
         )
       }
       showSaved(credentialRef)
@@ -714,7 +718,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         !accounts.value.some(item => item.credential_ref === account.credential_ref &&
           !item.revoked_at && item.status !== 'revoked')) return
     const previous = latestAccountTest(account, accountTests.value[account.id])
-    clearAccountMessage(account.credential_ref)
+    if (accountMessages.value[account.id]?.source === 'verification') clearAccountMessage(account.id)
     busyAction.value = connectionActionKey(account.credential_ref, 'test')
     try {
       const response = await catalogStore.testCredential(account.credential_ref)
@@ -795,10 +799,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       if (state.credential_ref !== target) throw new Error('Refresh this Account to check authorization.')
       nativeAuthorization.value = state
       clearProviderMessage('telegram')
+      if (accountMessages.value[target]?.source === 'authorization') clearAccountMessage(target)
     } catch (err) {
       const message = formatApiError(err, 'failed to refresh Telegram authorization')
       setProviderMessage('telegram', 'danger', message)
-      setAccountMessage(target, 'danger', message)
+      setAccountMessage(target, 'danger', message, 'authorization')
     } finally {
       busyAction.value = previous
     }
@@ -1024,8 +1029,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     providerMessages.value = next
   }
 
-  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string): void {
-    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text } }
+  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string, source?: NoticeSource): void {
+    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text, source } }
   }
 
   function clearAccountMessage(credentialRef: string): void {

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
-import { UiButton, UiCallout, UiIcon } from '@/components/ui'
+import { UiButton, UiIcon } from '@/components/ui'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
 import { connectionStatusKey, serviceName, telegramAuthorizationSaved } from '../connections/formatters'
 import type { ServiceGroup } from '../connections/types'
@@ -27,6 +27,14 @@ const emit = defineEmits<{
 }>()
 const row = computed(() => props.active.row)
 const check = computed(() => props.active.check)
+const noticeId = useId()
+const noticeIcons = {
+  danger: { name: 'alert-octagon', color: 'text-danger-fg' },
+  warning: { name: 'alert-triangle', color: 'text-warning-fg' },
+  success: { name: 'check-circle', color: 'text-success-fg' },
+  info: { name: 'info', color: 'text-info-fg' },
+}
+const manageIcon = computed(() => check.value.notice && noticeIcons[check.value.notice.tone])
 const verdict = computed(() => {
   if (props.testing) return 'Checking…'
   if (check.value.ok === undefined) return 'Untested'
@@ -135,13 +143,6 @@ async function choose(value: string) {
             >Review connectivity</RouterLink>
           </template>
         </div>
-        <UiCallout
-          v-if="check.notice"
-          :tone="check.notice.tone"
-          density="compact"
-        >
-          {{ check.notice.text }}
-        </UiCallout>
         <div class="account-footer">
           <div class="check-result">
             <button
@@ -193,13 +194,27 @@ async function choose(value: string) {
             </UiButton>
             <UiButton
               size="sm"
-              icon-right="chevron-right"
               :aria-label="'Manage ' + active.label"
+              :aria-describedby="check.notice ? noticeId : undefined"
               :disabled="!available"
               @click="$emit('manage', row)"
             >
               Manage
+              <template #iconRight>
+                <UiIcon
+                  :name="manageIcon?.name ?? 'chevron-right'"
+                  class="size-[1.07em] shrink-0"
+                  :class="manageIcon?.color"
+                  aria-hidden="true"
+                />
+              </template>
             </UiButton>
+            <span
+              v-if="check.notice"
+              :id="noticeId"
+              class="sr-only"
+              :role="check.notice.tone === 'danger' ? 'alert' : 'status'"
+            >{{ check.notice.text }}</span>
           </div>
         </div>
       </li>
