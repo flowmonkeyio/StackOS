@@ -29,8 +29,27 @@ const initial = {
 }
 const draft = ref({ ...(props.recovered ?? initial) })
 const tagText = ref(draft.value.tags.join(', '))
-const tags = computed(() => tagText.value === draft.value.tags.join(', ')
-  ? draft.value.tags : tagText.value.split(',').map(tag => tag.trim()).filter(Boolean))
+// The service permits commas inside freeform tags. Honor an existing tag at
+// a field boundary before treating its commas as separators for new values.
+const compound = draft.value.tags.filter(tag => tag.includes(',')).sort((a, b) => b.length - a.length)
+const tags = computed(() => {
+  if (tagText.value === draft.value.tags.join(', ')) return draft.value.tags
+  const values: string[] = []
+  let rest = tagText.value.trim()
+  while (rest && values.length <= 50) {
+    const known = compound.find(tag => {
+      if (!rest.startsWith(tag)) return false
+      const next = rest.slice(tag.length).trimStart()
+      return !next || next.startsWith(',')
+    })
+    const end = rest.indexOf(',', known?.length ?? 0)
+    const value = (end < 0 ? rest : rest.slice(0, end)).trim()
+    if (value) values.push(value)
+    if (end < 0) break
+    rest = rest.slice(end + 1).trimStart()
+  }
+  return values
+})
 const dirty = computed(() => draft.value.title !== initial.title || draft.value.summary !== initial.summary
   || draft.value.body !== initial.body || tagText.value !== initial.tags.join(', '))
 const dialog = ref<InstanceType<typeof UiDialog>>()

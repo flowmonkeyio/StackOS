@@ -29,7 +29,7 @@ export interface PatternDraft {
   body: string
 }
 
-export function usePatterns() {
+export function usePatterns(onAccessLost: () => void) {
   const page = ref<SchemaPatternPage | null>(null)
   const loading = ref(false)
   const error = ref('')
@@ -61,6 +61,27 @@ export function usePatterns() {
     error.value = ''
   }
 
+  // The same data can be displayed in a filtered list, a reader and an
+  // open dialog. A denial from either a read or a write retires all copies.
+  function loseAccess(scope: 'detail' | 'list') {
+    if (disposed) return
+    invalidatePage()
+    ++detailRequest
+    detailAbort?.abort()
+    detail.value = null
+    detailChecked.value = ''
+    detailLoading.value = false
+    missing.value = false
+    tags.value = []
+    query.value = ''
+    source.value = PatternListInputSource.all
+    cursor.value = null
+    previous.value = []
+    if (scope === 'detail') detailError.value = 'You no longer have access to this pattern.'
+    else error.value = 'You no longer have access to Patterns.'
+    onAccessLost()
+  }
+
   async function load() {
     const request = ++listRequest
     listAbort?.abort()
@@ -86,10 +107,8 @@ export function usePatterns() {
       }
     } catch (err) {
       if (!disposed && request === listRequest) {
-        if (denied(err)) {
-          invalidatePage()
-          error.value = 'You no longer have access to Patterns.'
-        } else error.value = formatApiError(err)
+        if (denied(err)) loseAccess('list')
+        else error.value = formatApiError(err)
       }
     } finally {
       if (!disposed && request === listRequest) loading.value = false
@@ -147,17 +166,21 @@ export function usePatterns() {
       )
       if (!disposed && request === detailRequest) {
         if (result.id !== id) throw new Error('The service returned a different pattern. Try again.')
+        // A changed row may no longer match the originating query. Re-read
+        // that same filtered page on return instead of patching a single row.
+        const summary = page.value?.items.find(item => item.id === id)
+        if (summary && summary.etag !== result.etag) invalidatePage()
         detail.value = result
         detailChecked.value = formatAbsoluteDateTime(new Date().toISOString())
       }
     } catch (err) {
       if (!disposed && request === detailRequest) {
-        if (denied(err) || (err instanceof ApiError && err.status === 404)) {
+        if (denied(err)) loseAccess('detail')
+        else if (err instanceof ApiError && err.status === 404) {
           invalidatePage()
           detail.value = null
           detailChecked.value = ''
-          if (denied(err)) detailError.value = 'You no longer have access to this pattern.'
-          else missing.value = true
+          missing.value = true
         } else detailError.value = formatApiError(err)
       }
     } finally {
@@ -171,8 +194,13 @@ export function usePatterns() {
       ...draft,
       ...(etag ? { expected_etag: etag } : {}),
     }
-    const result = await callOperation<SchemaWriteEnvelopePatternSummary>('pattern.upsert', args)
-    return result.data
+    try {
+      const result = await callOperation<SchemaWriteEnvelopePatternSummary>('pattern.upsert', args)
+      return result.data
+    } catch (err) {
+      if (denied(err)) loseAccess(etag ? 'detail' : 'list')
+      throw err
+    }
   }
 
   async function remove(entry: Pick<SchemaPatternSummary, 'id' | 'etag'>) {
@@ -180,7 +208,12 @@ export function usePatterns() {
       pattern_id: entry.id,
       expected_etag: entry.etag,
     }
-    await callOperation<SchemaWriteEnvelopePatternSummary>('pattern.delete', args)
+    try {
+      await callOperation<SchemaWriteEnvelopePatternSummary>('pattern.delete', args)
+    } catch (err) {
+      if (denied(err)) loseAccess('detail')
+      throw err
+    }
   }
 
   onBeforeUnmount(() => {

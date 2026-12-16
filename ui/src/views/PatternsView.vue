@@ -3,8 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import type { SchemaPatternDetail, SchemaPatternSummary } from '@/api'
 import {
-  UiButton, UiCallout, UiConfirmDialog, UiEmptyState, UiIcon, UiIconButton,
-  UiLoadingState, UiPageHeader, UiPageShell,
+  UiButton, UiCallout, UiConfirmDialog, UiDialog, UiEmptyState, UiIcon, UiIconButton,
+  UiLoadingState, UiPageHeader, UiPageShell, UiTextarea,
 } from '@/components/ui'
 import { usePatterns, type PatternDraft } from '@/composables/usePatterns'
 import { ApiError, formatApiError } from '@/lib/client'
@@ -15,7 +15,7 @@ import PatternTags from './patterns/PatternTags.vue'
 
 const route = useRoute()
 const router = useRouter()
-const patterns = usePatterns()
+const patterns = usePatterns(loseAccess)
 const { page, loading, error, tags, detail, detailLoading, detailError, detailChecked, missing } = patterns
 const selectedId = computed(() => route.params.patternId ? Number(route.params.patternId) : null)
 const canAdd = computed(() => !!page.value && !loading.value && !error.value)
@@ -25,10 +25,21 @@ const editor = ref<InstanceType<typeof PatternEditor>>()
 const editButton = ref<InstanceType<typeof UiButton>>()
 const editing = ref(false)
 const recovered = ref<PatternDraft | null>(null)
+const viewingDraft = ref(false)
+const recoveredText = computed(() => {
+  const draft = recovered.value
+  return draft ? [draft.title, draft.summary, draft.tags.join(', '), draft.body].join('\n\n') : ''
+})
 const discardOpen = ref(false)
 const dirty = computed(() => editing.value ? editor.value?.dirty : !!recovered.value)
 let discardResolve: ((value: boolean) => void) | null = null
-const picker = ref<{ title?: string; options: string[] } | null>(null)
+const pickerId = ref<number | 'catalog' | null>(null)
+const picker = computed(() => {
+  if (pickerId.value === null) return null
+  if (pickerId.value === 'catalog') return page.value && { title: undefined, options: page.value.items.flatMap(item => item.tags) }
+  const row = selectedId.value === null ? page.value?.items.find(item => item.id === pickerId.value) : detail.value
+  return row && row.id === pickerId.value ? { title: row.title, options: row.tags } : null
+})
 const deleteTarget = ref<SchemaPatternDetail | null>(null)
 const deleting = ref(false)
 const deleteError = ref('')
@@ -37,6 +48,21 @@ let disposed = false
 let completed = false
 let requestedTags: string[] | null = null
 let origin: { id: number; x: number; y: number } | null = null
+
+function closeDialogs() {
+  editing.value = false
+  recovered.value = null
+  viewingDraft.value = false
+  deleteTarget.value = null
+  pickerId.value = null
+}
+
+function loseAccess() {
+  closeDialogs()
+  finishDiscard(false)
+  origin = null
+  requestedTags = null
+}
 
 function confirmDiscard(): Promise<boolean> {
   if (editor.value?.saving || deleting.value || discardResolve) return Promise.resolve(false)
@@ -111,8 +137,8 @@ async function remove() {
     deleting.value = false
     await router.push('/patterns')
   } catch (err) {
-    if (disposed) return
     deleting.value = false
+    if (disposed || !deleteTarget.value) return
     deleteConflict.value = err instanceof ApiError && [409, 412].includes(err.status)
     deleteError.value = deleteConflict.value
       ? 'This pattern changed elsewhere. Reload and check the latest version before deleting it.'
@@ -121,9 +147,8 @@ async function remove() {
   }
 }
 
-function showTags(row?: Pick<SchemaPatternSummary, 'title' | 'tags'>) {
-  picker.value = row ? { title: row.title, options: row.tags }
-    : { options: page.value?.items.flatMap(item => item.tags) ?? [] }
+function showTags(row?: Pick<SchemaPatternSummary, 'id'>) {
+  pickerId.value = row?.id ?? 'catalog'
 }
 
 async function applyTags(values: string[]) {
@@ -134,7 +159,7 @@ async function applyTags(values: string[]) {
     requestedTags = null
     if (failure || disposed) return
   } else {
-    picker.value = null
+    pickerId.value = null
     void patterns.filter({ tags: values })
   }
   await nextTick()
@@ -156,6 +181,7 @@ function backToPatterns() {
 
 async function refreshDetail() {
   await patterns.select(selectedId.value)
+  if (missing.value) pickerId.value = null
 }
 
 async function visit() {
@@ -193,10 +219,7 @@ onBeforeRouteLeave(confirmDiscard)
 onBeforeRouteUpdate(confirmDiscard)
 const stop = router.afterEach((to, from, failure) => {
   if (failure || to.matched.at(-1) !== from.matched.at(-1)) return
-  editing.value = false
-  recovered.value = null
-  deleteTarget.value = null
-  picker.value = null
+  closeDialogs()
   if (to.params.patternId !== from.params.patternId) void visit()
 })
 onMounted(() => {
@@ -312,11 +335,18 @@ onBeforeUnmount(() => {
         There are unsaved changes to this pattern.
         <template #actions>
           <UiButton
+            v-if="canEdit"
             size="sm"
-            :disabled="!canEdit"
             @click="editing = true"
           >
             Reopen draft
+          </UiButton>
+          <UiButton
+            v-else
+            size="sm"
+            @click="viewingDraft = true"
+          >
+            View draft
           </UiButton>
         </template>
       </UiCallout>
@@ -335,9 +365,34 @@ onBeforeUnmount(() => {
       :options="picker.options"
       :title="picker.title"
       :from-detail="selectedId !== null"
-      @close="picker = null"
+      @close="pickerId = null"
       @apply="applyTags"
     />
+    <UiDialog
+      v-if="viewingDraft && recovered"
+      :model-value="true"
+      title="Unsaved draft"
+      size="lg"
+      description="Copy your edits before leaving. This draft is only available on this page."
+      @update:model-value="viewingDraft = false"
+    >
+      <UiTextarea
+        :model-value="recoveredText"
+        aria-label="Unsaved pattern draft"
+        readonly
+        data-autofocus
+        :auto-resize="false"
+        :rows="12"
+      />
+      <template #footer>
+        <UiButton
+          variant="primary"
+          @click="viewingDraft = false"
+        >
+          Close
+        </UiButton>
+      </template>
+    </UiDialog>
     <PatternEditor
       v-if="editing"
       ref="editor"

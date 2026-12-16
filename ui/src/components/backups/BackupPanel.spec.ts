@@ -1,9 +1,11 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { configureBackups, createBackup, loadBackupStatus, type BackupStatus } from '@/lib/backups'
 import { ApiError } from '@/lib/client'
 import type { DesktopBackupResult } from '@/lib/desktop'
 import BackupPanel from './BackupPanel.vue'
+import LocalSetupView from '@/views/LocalSetupView.vue'
 
 vi.mock('@/lib/backups', () => ({
   configureBackups: vi.fn(),
@@ -104,6 +106,77 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('local backup console', () => {
+  it('retires a previous result and output path when the next native restore is cancelled', async () => {
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    native.restoreBackup
+      .mockResolvedValueOnce({ ok: true, status: 'completed', message: 'Restored.', outputPath: '/old/restore' })
+      .mockResolvedValueOnce({ ok: false, status: 'cancelled', message: 'Cancelled.' })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await button(wrapper, 'Restore backup').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('/old/restore')
+    await button(wrapper, 'Restore backup').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="backup-feedback"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('/old/restore')
+    expect(native.restoreBackup).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a manual create pending through a real setup route round trip before status reflects it', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/setup', component: LocalSetupView }, { path: '/', component: { template: '<h1>Home</h1>' } }],
+    })
+    vi.mocked(loadBackupStatus).mockResolvedValue(configured())
+    let finish!: () => void
+    vi.mocked(createBackup).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await router.push('/setup')
+    const wrapper = mount({ template: '<RouterView />' }, { global: { plugins: [router] } })
+    await flushPromises()
+    await button(wrapper, 'Back up now').trigger('click')
+    await router.push('/')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Home')
+    await router.push('/setup')
+    await flushPromises()
+    const trigger = button(wrapper, 'Back up now')
+    const blocked = trigger.attributes('disabled')
+    await trigger.trigger('click')
+    finish()
+    await flushPromises()
+    expect(createBackup).toHaveBeenCalledTimes(1)
+    expect(blocked).toBeDefined()
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeUndefined()
+    expect(loadBackupStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('guards a running attempt and offers explicit recovery only after a matching fresh read', async () => {
+    const running = configured({ last_attempt: { started_at: new Date().toISOString(), status: 'running' } })
+    vi.mocked(loadBackupStatus)
+      .mockResolvedValueOnce(configured({ last_attempt: { started_at: '2026-12-14T10:00:00Z', status: 'running' } }))
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValue(configured())
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.text()).toContain('In progress')
+    await button(wrapper, 'Back up now').trigger('click')
+    await flushPromises()
+    expect(createBackup).not.toHaveBeenCalled()
+    expect(wrapper.text()).not.toContain('Retry interrupted backup')
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Retry interrupted backup')
+    await button(wrapper, 'Refresh backups').trigger('click')
+    await flushPromises()
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeDefined()
+    await button(wrapper, 'Retry interrupted backup').trigger('click')
+    await flushPromises()
+    expect(createBackup).toHaveBeenCalledTimes(1)
+    expect(button(wrapper, 'Back up now').attributes('disabled')).toBeUndefined()
+  })
+
   it('marks a failed refresh as stale, retries in place and clears private facts after denial', async () => {
     const snapshot = configured({
       last_success: { path: '/custom/backups/receipt.sbak', created_at: '2026-10-13T10:00:00Z' },

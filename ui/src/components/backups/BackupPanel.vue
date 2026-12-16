@@ -1,3 +1,9 @@
+<script lang="ts">
+// Manual creation is installation-wide. Keep only the request lifetime
+// across route visits. A new panel reads its own status and private details.
+let pendingCreation: Promise<void> | null = null
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
@@ -24,10 +30,14 @@ const manageTrigger = ref<InstanceType<typeof UiButton>>()
 const refreshTrigger = ref<InstanceType<typeof UiIconButton>>()
 const disabled = computed(() => loading.value || busy.value !== null)
 const current = computed(() => !!status.value && !failed.value && !loading.value)
+const running = computed(() => status.value?.last_attempt?.status === 'running')
+const retryInterrupted = ref(false)
 const canRestore = computed(() => !disabled.value && desktop.hasBackupAction('restoreBackup'))
 let disposed = false
 
-function applyStatus(value: BackupStatus) {
+function applyStatus(value: BackupStatus, recheck = false) {
+  retryInterrupted.value = recheck && running.value && value.last_attempt?.status === 'running'
+    && !!value.last_attempt.started_at && value.last_attempt.started_at === status.value?.last_attempt?.started_at
   status.value = value
   checked.value = formatAbsoluteDateTime(new Date().toISOString())
   failed.value = false
@@ -35,6 +45,7 @@ function applyStatus(value: BackupStatus) {
 }
 
 function denied() {
+  retryInterrupted.value = false
   status.value = null
   checked.value = ''
   failed.value = true
@@ -43,13 +54,13 @@ function denied() {
   notice.value = null
 }
 
-async function refresh() {
+async function refresh(recheck = false) {
   if (disposed) return
   loading.value = true
   if (!busy.value) notice.value = null
   try {
     const value = await loadBackupStatus()
-    if (!disposed) applyStatus(value)
+    if (!disposed) applyStatus(value, recheck)
   } catch (err) {
     if (disposed) return
     if (err instanceof ApiError && [401, 403].includes(err.status)) denied()
@@ -62,14 +73,28 @@ async function refresh() {
   }
 }
 
-async function backupNow() {
-  if (disabled.value || !current.value || !status.value?.ready || !status.value.configured) return
+async function backupNow(recovery = false) {
+  if (pendingCreation || disabled.value || !current.value || !status.value?.ready || !status.value.configured) return
+  if (running.value && !(recovery && retryInterrupted.value)) return
   busy.value = 'backup'
   notice.value = null
+  retryInterrupted.value = false
+  pendingCreation = createAndRefresh()
+  try {
+    await pendingCreation
+  } finally {
+    pendingCreation = null
+    busy.value = null
+  }
+}
+
+async function createAndRefresh() {
   try {
     await createBackup()
+    if (disposed) return
     notice.value = { ok: true, status: 'completed', message: 'Encrypted backup created.' }
   } catch (err) {
+    if (disposed) return
     if (err instanceof ApiError && [401, 403].includes(err.status)) {
       denied()
       return
@@ -77,7 +102,6 @@ async function backupNow() {
     notice.value = { ok: false, status: 'failed', message: formatApiError(err, 'Backup failed.') }
   } finally {
     if (status.value) await refresh()
-    busy.value = null
   }
 }
 
@@ -89,6 +113,7 @@ async function runNative(action: DesktopBackupAction) {
     if (action === 'exportLatestBackup' && !status.value.last_success) return
   }
   busy.value = action
+  notice.value = null
   try {
     const result = await desktop[action]()
     if (disposed || result?.status === 'cancelled') return
@@ -105,7 +130,15 @@ async function runNative(action: DesktopBackupAction) {
   }
 }
 
-onMounted(refresh)
+onMounted(async () => {
+  const previous = pendingCreation
+  if (previous) busy.value = 'backup'
+  await refresh()
+  if (!previous || disposed) return
+  await previous
+  if (!disposed && status.value) await refresh()
+  busy.value = null
+})
 onBeforeUnmount(() => { disposed = true })
 defineExpose({ canLeave: () => settings.value?.requestClose() ?? true })
 
@@ -194,7 +227,7 @@ async function withActionFocus(event: Event | HTMLElement, action: () => Promise
             variant="secondary"
             :loading="loading"
             :disabled="disabled"
-            @click="withActionFocus($event, refresh)"
+            @click="withActionFocus($event, () => refresh(true))"
           >
             <UiIcon name="refresh" />
           </UiIconButton>
@@ -211,7 +244,7 @@ async function withActionFocus(event: Event | HTMLElement, action: () => Promise
             variant="primary"
             :icon-left="status.configured ? 'archive' : 'lock'"
             :loading="busy === 'backup' || busy === 'setupBackups'"
-            :disabled="disabled || !current || (status.configured ? !status.ready : !desktop.hasBackupAction('setupBackups'))"
+            :disabled="disabled || !current || (status.configured ? !status.ready || running : !desktop.hasBackupAction('setupBackups'))"
             @click="withActionFocus($event, status.configured ? backupNow : () => runNative('setupBackups'))"
           >
             {{ status.configured ? 'Back up now' : 'Enable backups' }}
@@ -272,6 +305,28 @@ async function withActionFocus(event: Event | HTMLElement, action: () => Promise
         <p v-if="notice.outputPath">
           {{ notice.outputPath }}
         </p>
+      </UiCallout>
+      <UiCallout
+        v-if="current && running && status?.configured && !busy"
+        tone="info"
+      >
+        <template v-if="retryInterrupted && status.ready">
+          StackOS still reports the same attempt. If it was interrupted, you can retry. The service checks that no backup is running.
+        </template>
+        <template v-else>
+          The last backup was reported in progress. Refresh backups to check its status.
+        </template>
+        <template
+          v-if="retryInterrupted && status.ready"
+          #actions
+        >
+          <UiButton
+            size="sm"
+            @click="withActionFocus($event, () => backupNow(true))"
+          >
+            Retry interrupted backup
+          </UiButton>
+        </template>
       </UiCallout>
       <UiCallout
         v-if="status?.last_error && !busy && !failed"
@@ -357,9 +412,9 @@ async function withActionFocus(event: Event | HTMLElement, action: () => Promise
               <span
                 class="inline-flex items-center gap-1.5 text-[13px]"
                 :role="busy || loading ? 'status' : undefined"
-                :class="{ 'text-success-fg': current && status.ready && !status.last_error && !busy }"
+                :class="{ 'text-success-fg': current && status.ready && !status.last_error && !busy && !running }"
               >
-                <UiIcon :name="disabled ? 'clock' : !current || !status.ready || status.last_error ? 'alert-triangle' : 'check-circle'" />
+                <UiIcon :name="disabled || running ? 'clock' : !current || !status.ready || status.last_error ? 'alert-triangle' : 'check-circle'" />
                 {{ health }}
               </span>
               <UiButton
