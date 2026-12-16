@@ -1,6 +1,6 @@
 import { onScopeDispose, ref, type Ref } from 'vue'
 
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { TrackerTask } from '@/lib/task-tracker/types'
 
@@ -27,6 +27,8 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
   const error = ref<string | null>(null)
   let requestSeq = 0
   let disposed = false
+  let scope = ''
+  let readAt = ''
 
   async function load(task: TrackerTask | null, includeArtifacts = true): Promise<void> {
     if (disposed) return
@@ -34,12 +36,16 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
     const requestProject = projectId.value
     const current = () => !disposed && currentRequest === requestSeq && projectId.value === requestProject
     error.value = null
-    if (!validProjectId(projectId.value) || !task) {
+    if (!validProjectId(projectId.value) || !task || (task.project_id != null && task.project_id !== requestProject)) {
       reset()
       return
     }
 
+    const identity = `${requestProject}:${task.key}`
+    if (scope !== identity) reset()
+    scope = identity
     loading.value = true
+    artifactsLoading.value = false
     try {
       const page = await callOperation<TaskExecutionContextPage>('executionContext.list', {
         project_id: requestProject,
@@ -49,6 +55,7 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
       if (!current()) return
 
       contexts.value = page.items
+      readAt = new Date().toLocaleTimeString()
       pageInfo.value = paginationInfo(page, 20)
       loading.value = false
       artifacts.value = {}
@@ -73,8 +80,9 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
       }))
     } catch (cause) {
       if (!current()) return
-      reset()
-      error.value = formatApiError(cause, 'failed to load task contexts')
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) reset()
+      const stale = readAt ? ` Showing the last read from ${readAt}.` : ''
+      error.value = formatApiError(cause, 'Could not load task contexts.') + stale
     } finally {
       if (currentRequest === requestSeq) {
         artifactsLoading.value = false
@@ -104,6 +112,8 @@ export function useTrackerExecutionContexts({ projectId }: UseTrackerExecutionCo
   }
 
   function reset(): void {
+    scope = ''
+    readAt = ''
     contexts.value = []
     artifacts.value = {}
     pageInfo.value = null

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, provide, reactive, ref } from 'vue'
+import { computed, nextTick, provide, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import DeliveryCapacityControl from './home/DeliveryCapacityControl.vue'
-import { UiButton, UiCallout, UiEmptyState, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
+import { UiButton, UiCallout, UiEmptyState, UiIcon, UiIconButton, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
+import { ApiError, formatApiError } from '@/lib/client'
 import { patchUsageSnapshot, patchUsageAfter, usageCheckpoint } from '@/lib/usageUpdates'
 import type { UsageProjection } from '@/lib/usageUpdates'
 import { resolveStatus } from '@/design/status'
@@ -46,6 +47,8 @@ const mapTaskStorageKey = `stackos:work-map-task:${projectId.value}`
 const mapTaskKey = ref(queryText(route.query.task) || rememberedMapTask())
 const viewMode = computed<ViewMode>(() => route.query.view === 'graph' ? 'graph' : 'board')
 const boardFilters = ref(readBoardFilters(viewProjectId))
+const boardPanel = ref<InstanceType<typeof TrackerBoardPanel>>()
+const boardNavigation = ref({ previous: false, next: false })
 const viewOptions = [{ key: 'board', label: 'Board' }, { key: 'graph', label: 'Graph' }]
 const detailTaskKey = computed(() => queryText(route.query.detail))
 const detailTicketKey = computed(() => queryText(route.query.ticket))
@@ -53,8 +56,11 @@ const detailSnapshot = ref<TrackerSnapshot | null>(null)
 let retainedDetail: TrackerSnapshot | null = null
 const detailLoading = ref(false)
 const detailError = ref<string | null>(null)
-const taskDialog = ref<{ confirmLeave: () => boolean; syncTask: (task: TrackerTask | null) => void; prepareInspection: (ticketKey: string) => void } | null>(null)
+let detailReadAt = ''
+const taskDialog = ref<InstanceType<typeof TrackerTaskDetailDialog> | null>(null)
 const detailTask = computed(() => detailSnapshot.value?.tasks.find((task) => task.key === detailTaskKey.value) ?? null)
+const detailPending = computed(() => detailLoading.value || (!snapshot.value && loading.value) ||
+  Boolean(detailTaskKey.value && !detailTask.value && !detailError.value && !error.value))
 const detailTickets = computed(() => detailSnapshot.value?.tickets.filter((ticket) => ticket.task_key === detailTaskKey.value) ?? [])
 const detailTicket = computed(() => detailTickets.value.find((ticket) => ticket.key === detailTicketKey.value) ?? null)
 const inspectionTaskKey = computed(() => detailTask.value?.project_id === projectId.value ? detailTask.value.key : '')
@@ -75,19 +81,19 @@ const activeTaskRow = computed(() => allTaskRows.value.find((row) => row.key ===
 const taskSelectOptions = computed(() => allTaskRows.value.map((row) => ({
   value: row.key, label: `#${row.id} ${row.task.title}`,
   rightLabel: resolveStatus('tracker', row.task.status).label,
-  rightMeta: `${row.completedCount}/${row.totalCount} complete`,
+  rightMeta: `${row.completedCount}/${row.totalCount}`,
   rightTone: resolveStatus('tracker', row.task.status).tone,
 })))
 const workflowOptions = computed(() => buildWorkflowOptions(tasks.value))
 const assigneeOptions = computed(() => buildAssigneeOptions(tasks.value, snapshot.value?.tickets ?? []))
 const liveTaskKey = computed(() => viewMode.value === 'graph' ? mapTaskKey.value : '')
 const graph = useTrackerGraphSession({
-  projectId, activeTaskKey: mapTaskKey, liveTaskKey, activeTaskRow, snapshot, routeError: error,
+  projectId, activeTaskKey: mapTaskKey, liveTaskKey, activeTaskRow, snapshot,
   reload: async (options) => { if (!await load(options)) throw new Error(error.value ?? 'Could not refresh work.') },
-  refreshUsage,
+  refreshUsage, onDenied: retireWork,
 })
 provide(usageFeedKey, computed(() => ({ ...graph.feedState.value,
-  status: graph.feedState.value.status === 'live' && (!snapshot.value || error.value || graph.liveError.value || graph.metricError.value)
+  status: graph.feedState.value.status === 'live' && (!snapshot.value || error.value || graph.liveError.value || (viewMode.value === 'graph' && graph.metricError.value))
     ? 'reconnecting' as const : graph.feedState.value.status,
 })))
 const {
@@ -110,6 +116,10 @@ function openGraphDetail(): void {
   const taskKey = currentDetailTaskKey()
   if (taskKey) void loadDetail(taskKey)
 }
+function toggleGraphDetail(open: boolean) {
+  graphDetailPanelOpen.value = open
+  if (!open && !detailTaskKey.value) clearInspection()
+}
 const graphPending = computed(() => graphLoading.value && !graphDataAvailable.value)
 const contexts = useTrackerExecutionContexts({ projectId })
 let contextExpanded = false
@@ -124,6 +134,10 @@ const {
 let loadSequence = 0
 let detailSequence = 0
 let alive = true
+let graphOrigin: HTMLElement | null = null
+let detailOrigin: HTMLElement | null = null
+let accessGeneration = 0
+const lastAccepted = ref('')
 type LoadOptions = { refocus?: boolean; restartStream?: boolean; quiet?: boolean; minRevision?: number; taskKeys?: string[]; metricsOnly?: boolean }
 interface LoadRequest { options: LoadOptions; obtainedRevision?: number; metricsInvalidated?: boolean; promise: Promise<boolean>; resolve: (result: boolean) => void }
 let activeLoad: LoadRequest | null = null
@@ -150,11 +164,11 @@ function setGraphMetricDemand(keys: string[]): void {
   if (viewMode.value === 'graph') scheduleMetricRefresh()
 }
 function scheduleMetricRefresh(): void {
-  if (metricRefresh !== null || !currentScope()) return
+  if (metricRefresh !== null || !currentScope() || !snapshot.value) return
   // Join reveal/resize/filter and stream bursts in one settling window.
   metricRefresh = window.setTimeout(() => {
     metricRefresh = null
-    if (!currentScope()) return
+    if (!currentScope() || !snapshot.value) return
     if (viewMode.value === 'board') void load({ quiet: true, restartStream: false, metricsOnly: true })
     else {
       void loadMap(false, undefined, true)
@@ -325,6 +339,7 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     if (options.minRevision !== undefined && next.tracker.rev < options.minRevision) return true
     patchUsageAfter(next, projectId.value, usageVersion)
     snapshot.value = next
+    lastAccepted.value = new Date().toLocaleTimeString()
     error.value = null
     patchDetailMetrics(next)
     boardEdits.reconcile()
@@ -339,7 +354,10 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
     if (!options.metricsOnly) void refreshInspection(sequence, detailKey, options.refocus, options.taskKeys, options.minRevision)
     return currentScope() && sequence === loadSequence
   } catch (cause) {
-    if (currentScope() && sequence === loadSequence) error.value = cause instanceof Error ? cause.message : 'Could not load work.'
+    if (currentScope() && sequence === loadSequence) {
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) retireWork(cause)
+      else error.value = formatApiError(cause, 'Could not load work.')
+    }
     return false
   } finally {
     clearTimeout(timeout)
@@ -349,9 +367,11 @@ async function loadOnce(request: LoadRequest): Promise<boolean> {
 }
 
 async function refreshInspection(sequence: number, detailKey: string, refocus?: boolean, taskKeys?: string[], minRevision?: number): Promise<void> {
+  const generation = accessGeneration
   try {
     if (viewMode.value === 'graph' && (!taskKeys?.length || taskKeys.includes(mapTaskKey.value))) await loadMap(refocus, minRevision)
-    if (!currentScope() || sequence !== loadSequence) return
+    // Metric-only index reads may finish while the graph is loading.
+    if (!currentScope() || generation !== accessGeneration || !snapshot.value) return
     if (detailKey && currentDetailTaskKey() === detailKey && (!taskKeys?.length || taskKeys.includes(detailKey))) await loadDetail(detailKey, minRevision)
   } catch (cause) {
     if (currentScope() && sequence === loadSequence) error.value = cause instanceof Error ? cause.message : 'Could not refresh task details.'
@@ -376,6 +396,47 @@ async function loadMap(refocus?: boolean, minRevision?: number, force = false): 
 }
 
 let detailRead: { taskKey: string; promise: Promise<void> } | null = null
+function clearInspection() {
+  detailSequence++
+  detailRead = null
+  detailReadAt = ''
+  detailSnapshot.value = null
+  contextExpanded = false
+  taskDialog.value?.syncTask?.(null)
+  detailError.value = null
+  detailLoading.value = false
+  results.reset()
+  activity.reset()
+  void contexts.load(null)
+}
+
+function retireWork(cause: ApiError) {
+  if (!currentScope()) return
+  accessGeneration++
+  loadSequence++
+  loadController?.abort()
+  trailingLoad?.resolve(false)
+  trailingLoad = null
+  loading.value = false
+  if (metricRefresh !== null) window.clearTimeout(metricRefresh)
+  metricRefresh = null
+  boardMetricKeys = []
+  receivedUsageBaseline = false
+  graph.retireData()
+  boardEdits.stop()
+  snapshot.value = null
+  retainedDetail = null
+  lastAccepted.value = ''
+  clearInspection()
+  error.value = formatApiError(cause, 'Access to work is unavailable.')
+  detailError.value = error.value
+}
+
+function retryDetail() {
+  if (!snapshot.value) void load()
+  else if (detailTaskKey.value) void loadDetail(detailTaskKey.value)
+}
+
 async function loadDetail(taskKey: string, minRevision?: number): Promise<void> {
   if (minRevision === undefined && detailRead?.taskKey === taskKey) return detailRead.promise
   const covered = () => detailSnapshot.value?.tasks[0]?.key === taskKey && detailSnapshot.value.tracker.rev >= minRevision!
@@ -399,6 +460,7 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
   detailError.value = null
   if (detailSnapshot.value?.tasks[0]?.key !== taskKey) {
     detailSnapshot.value = null
+    detailReadAt = ''
     taskDialog.value?.syncTask?.(null)
     results.reset()
     activity.reset()
@@ -420,6 +482,7 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
     if (!currentFocusedDetail(next, projectId.value, taskKey, 0)) throw new Error('The response did not contain full details for this task.')
     if (graphInspectorVisible.value && !next.tickets.some(ticket => ticket.key === graphSelectedTicket.value?.key && ticket.task_key === taskKey)) throw new Error('This ticket is no longer available in this task.')
     detailSnapshot.value = next
+    detailReadAt = new Date().toLocaleTimeString()
     retainedDetail = next
     if (snapshot.value) snapshot.value = mergeFocusedTrackerSnapshot(snapshot.value, next)
     if (detailTaskKey.value === taskKey) {
@@ -430,7 +493,16 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
     }
   } catch (cause) {
     if (currentScope() && sequence === detailSequence && currentDetailTaskKey() === taskKey) {
-      detailError.value = cause instanceof Error ? cause.message : 'Could not load task details.'
+      if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+        retireWork(cause)
+        return
+      }
+      if (cause instanceof ApiError && cause.status === 404) {
+        clearInspection()
+        retainedDetail = null
+      }
+      const stale = detailReadAt ? ` Showing the last read from ${detailReadAt}.` : ''
+      detailError.value = formatApiError(cause, 'Could not load task details.') + stale
     }
   } finally {
     if (currentScope() && sequence === detailSequence) detailLoading.value = false
@@ -439,19 +511,24 @@ async function readDetail(taskKey: string, minRevision?: number): Promise<void> 
 
 async function refreshTaskContent(taskKey: string): Promise<TrackerTask> {
   const usageVersion = usageCheckpoint()
+  const generation = accessGeneration
   const focused = await withCurrentDetailMetrics(taskKey, async () => {
     const [loaded, detail] = await Promise.all([
       load({ quiet: true, restartStream: false, metricsOnly: true }),
       callOperation<TrackerSnapshot>('tracker.get', {
         project_id: projectId.value, task_key: taskKey, include_graph: false,
+      }).catch(cause => {
+        if (generation === accessGeneration && detailTaskKey.value === taskKey &&
+          cause instanceof ApiError && [401, 403].includes(cause.status)) retireWork(cause)
+        throw cause
       }),
     ])
-    if (!loaded) throw new Error('Could not refresh the board.')
+    if (!loaded || generation !== accessGeneration) throw new Error('Could not refresh the board.')
     return detail
   })
   patchUsageAfter(focused, projectId.value, usageVersion)
   const task = focused.tasks.find((item) => item.key === taskKey)
-  if (!task) throw new Error('This task is no longer available in this project.')
+  if (!task || generation !== accessGeneration || !currentFocusedDetail(focused, projectId.value, taskKey, 0)) throw new Error('This task is no longer available in this project.')
   if (currentScope() && detailTaskKey.value === taskKey) {
     detailSequence += 1
     loading.value = false
@@ -460,6 +537,7 @@ async function refreshTaskContent(taskKey: string): Promise<TrackerTask> {
     detailError.value = null
     if (snapshot.value) snapshot.value = mergeFocusedTrackerSnapshot(snapshot.value, focused)
     detailSnapshot.value = focused
+    detailReadAt = new Date().toLocaleTimeString()
     retainedDetail = focused
     taskDialog.value?.syncTask?.(task)
   }
@@ -480,10 +558,11 @@ onBeforeRouteUpdate((to, from) => {
 })
 onBeforeRouteLeave(() => taskDialog.value?.confirmLeave?.() ?? true)
 
-function navigate(changes: LocationQueryRaw, replace = false): void {
+function navigate(changes: LocationQueryRaw, replace = false, parent?: 'task' | 'ticket'): void {
   const query: LocationQueryRaw = { ...route.query, ...changes }
   for (const [key, value] of Object.entries(query)) if (value === '' || value == null) delete query[key]
-  void router[replace ? 'replace' : 'push']({ query })
+  const state = parent ? { workParent: parent } : undefined
+  void router[replace ? 'replace' : 'push']({ query, state })
 }
 function setViewMode(mode: ViewMode): void {
   if (mode === viewMode.value) return
@@ -492,10 +571,40 @@ function setViewMode(mode: ViewMode): void {
 function selectMapTask(value: string | number | null): void {
   navigate({ task: String(value ?? ''), detail: undefined, ticket: undefined })
 }
-function openTaskDetail(taskKey: string): void { navigate({ detail: taskKey, ticket: undefined }) }
-function openTicket(ticket: TrackerTicket): void { navigate({ detail: ticket.task_key, ticket: ticket.key }) }
-function viewDependencies(taskKey: string): void {
-  navigate({ view: 'graph', task: taskKey, detail: undefined, ticket: undefined })
+function openTaskDetail(taskKey: string): void {
+  detailOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  navigate({ detail: taskKey, ticket: undefined }, false, 'task')
+}
+function openTicket(ticket: TrackerTicket): void {
+  const stepping = Boolean(detailTicketKey.value)
+  navigate({ detail: ticket.task_key, ticket: ticket.key }, stepping,
+    !stepping || router.options.history.state.workParent === 'ticket' ? 'ticket' : undefined)
+}
+function closeInspection(): void {
+  // A picker move replaces the ticket visit. A direct URL has no caller to pop.
+  const ticket = Boolean(detailTicketKey.value && detailTaskKey.value)
+  const { workParent, back } = router.options.history.state
+  const fromHome = !ticket && typeof back === 'string' && ['/', `/projects/${projectId.value}`].includes(router.resolve(back).path)
+  if (workParent === (ticket ? 'ticket' : 'task') || fromHome) router.back()
+  else navigate({ ticket: undefined, detail: ticket ? detailTaskKey.value : undefined }, true)
+}
+let graphAfterTicket = ''
+async function viewDependencies(taskKey: string): Promise<void> {
+  const inspecting = Boolean(detailTaskKey.value)
+  if (inspecting && detailTicketKey.value && router.options.history.state.workParent === 'ticket') {
+    // Pop the nested ticket before replacing its parent task. Back from the
+    // graph then returns to the original board instead of a dismissed dialog.
+    if (!await (taskDialog.value?.confirmLeave?.() ?? true) || detailTaskKey.value !== taskKey) return
+    graphAfterTicket = taskKey
+    router.back()
+    return
+  }
+  if (viewMode.value === 'board') {
+    graphOrigin = inspecting ? detailOrigin
+      : document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }
+  if (inspecting && !detailTicketKey.value && viewMode.value === 'graph' && mapTaskKey.value === taskKey) closeInspection()
+  else navigate({ view: 'graph', task: taskKey, detail: undefined, ticket: undefined }, inspecting)
 }
 function clearFilters(): void {
   setBoardFilters(clearBoardFilters(boardFilters.value))
@@ -542,8 +651,22 @@ function isCurrentNavigation(query: LocationQuery): boolean {
   return currentScope() && ['view', 'task', 'detail', 'ticket'].every(key => queryText(route.query[key]) === queryText(query[key]))
 }
 const removeRouteListener = router.afterEach(async (to, from, failure) => {
+  const requestedGraph = graphAfterTicket
+  graphAfterTicket = ''
   if (failure || to.path !== from.path || !currentScope()) return
+  if (requestedGraph && from.query.ticket && !to.query.ticket && to.query.detail === requestedGraph) {
+    await viewDependencies(requestedGraph)
+    return
+  }
   consumeBoardEntry()
+  if (!to.query.detail && from.query.detail) {
+    clearInspection()
+    if (to.query.view === from.query.view && to.query.task === from.query.task) {
+      const origin = detailOrigin
+      void nextTick(() => { if (!detailTaskKey.value && origin?.isConnected) origin.focus({ preventScroll: true }) })
+    }
+    detailOrigin = null
+  }
   if (!snapshot.value) return
   const mapChanged = to.query.view !== from.query.view || to.query.task !== from.query.task
   const previousMapTaskKey = mapTaskKey.value
@@ -558,23 +681,17 @@ const removeRouteListener = router.afterEach(async (to, from, failure) => {
     if (!isCurrentNavigation(to.query)) return
   }
   if (viewMode.value === 'board' && from.query.view === 'graph') {
+    graphDetailPanelOpen.value = false
+    const origin = graphOrigin
+    graphOrigin = null
+    void nextTick(() => {
+      if (viewMode.value !== 'board' || detailTaskKey.value) return
+      if (origin?.isConnected) origin.focus({ preventScroll: true })
+    })
     await load({ restartStream: false, quiet: true, metricsOnly: true })
     if (!isCurrentNavigation(to.query)) return
   }
-  if (to.query.detail !== from.query.detail) {
-    if (detailTaskKey.value) await loadDetail(detailTaskKey.value)
-    else {
-      detailSequence += 1
-      detailSnapshot.value = null
-      contextExpanded = false
-      taskDialog.value?.syncTask?.(null)
-      detailError.value = null
-      detailLoading.value = false
-      results.reset()
-      activity.reset()
-      void contexts.load(null)
-    }
-  }
+  if (detailTaskKey.value && to.query.detail !== from.query.detail) await loadDetail(detailTaskKey.value)
 })
 consumeBoardEntry()
 useProjectScopedLoader({
@@ -610,7 +727,6 @@ useProjectScopedLoader({
     <ProjectPageHeader
       :project-id="projectId"
       title="Work"
-      description="What agents are building, what’s blocked, and how work gets verified."
       :breadcrumbs="[{ label: 'Work' }]"
     >
       <template #actions>
@@ -638,8 +754,19 @@ useProjectScopedLoader({
     <UiCallout
       v-if="error"
       tone="danger"
+      density="compact"
+      role="alert"
     >
       {{ error }}
+      <span v-if="snapshot">Showing the last read from {{ lastAccepted }}.</span>
+      <UiButton
+        variant="ghost"
+        size="sm"
+        :disabled="loading"
+        @click="load({ refocus: false })"
+      >
+        Retry
+      </UiButton>
     </UiCallout>
     <UiCallout
       v-if="liveError"
@@ -674,10 +801,31 @@ useProjectScopedLoader({
       @update:display="updateDisplay"
       @clear="clearFilters"
       @open-task-detail="openTaskDetail(mapTaskKey)"
-    />
+    >
+      <div
+        v-if="boardNavigation.previous || boardNavigation.next"
+        class="inline-flex gap-1"
+      >
+        <UiIconButton
+          aria-label="Previous column"
+          :disabled="!boardNavigation.previous"
+          @click="boardPanel?.moveBy(-1)"
+        >
+          <UiIcon name="chevron-left" />
+        </UiIconButton>
+        <UiIconButton
+          aria-label="Next column"
+          :disabled="!boardNavigation.next"
+          @click="boardPanel?.moveBy(1)"
+        >
+          <UiIcon name="chevron-right" />
+        </UiIconButton>
+      </div>
+    </TaskTrackerCommandPanel>
     <UiLoadingState
       v-if="loading && !snapshot"
       label="Loading work…"
+      :shape="viewMode === 'board' ? 'summary' : 'detail'"
     />
     <div
       v-show="viewMode === 'board' && Boolean(snapshot)"
@@ -696,6 +844,7 @@ useProjectScopedLoader({
         No tasks match these filters.
       </p>
       <TrackerBoardPanel
+        ref="boardPanel"
         metric-demand-enabled
         :metrics-active="viewMode === 'board'"
         :rows="boardEdits.rows.value"
@@ -705,6 +854,7 @@ useProjectScopedLoader({
         :interaction-key="`${route.path}:${JSON.stringify(boardFilters)}:${viewMode}`"
         :hide-empty-columns="boardFilters.hideEmptyColumns"
         :selected-task-key="detailTaskKey"
+        @navigation="boardNavigation = $event"
         @open-task="openTaskDetail"
         @open-graph="viewDependencies"
         @refresh="load()"
@@ -721,8 +871,26 @@ useProjectScopedLoader({
         :description="mapTaskKey ? 'The selected task is no longer available in this project. Choose another task.' : 'Select a task to see its tickets and dependencies.'"
       />
       <template v-else>
-        <TrackerWarningSummary :warnings="flow.warnings" />
+        <UiCallout
+          v-if="graph.metricError.value"
+          :tone="graphDataAvailable ? 'warning' : 'danger'"
+          role="alert"
+        >
+          {{ graph.metricError.value }}
+          <UiButton
+            size="sm"
+            :loading="graphLoading"
+            @click="loadMap(undefined, undefined, true)"
+          >
+            Retry graph
+          </UiButton>
+        </UiCallout>
+        <TrackerWarningSummary
+          v-if="graphDataAvailable"
+          :warnings="flow.warnings"
+        />
         <TrackerGraphPanel
+          v-if="!graph.metricError.value || graphDataAvailable"
           :flow="flow"
           :loading="graphPending"
           :flow-id="`tracker-flow-${projectId}`"
@@ -746,10 +914,9 @@ useProjectScopedLoader({
           :selected-ticket="graphSelectedTicket"
           :selected-edge-label="graphSelectedEdge?.label ?? null"
           :selection-stats="graphSelectionStats"
+          :current-node-id="graph.currentNodeId.value"
           @metric-demand="setGraphMetricDemand"
-          @toggle-status="graph.toggleStatus"
-          @toggle-block="graph.toggleBlock"
-          @clear-filters="graph.clearFilters"
+          @apply-filters="graph.applyFilters"
           @open-task-detail="openTaskDetail(mapTaskKey)"
           @node-click="graph.onNodeClick"
           @edge-click="graph.onEdgeClick"
@@ -767,12 +934,12 @@ useProjectScopedLoader({
       :model-value="Boolean(detailTaskKey || detailTicketKey)"
       :task="detailTask"
       :tickets="detailTickets"
-      :loading="detailLoading"
-      :error="detailError"
+      :loading="detailPending"
+      :error="snapshot ? detailError : error"
       :ticket-key="detailTicketKey"
       :ticket="detailTicket"
       :can-go-back="Boolean(detailTaskKey)"
-      :ticket-error="!detailLoading && !detailTicket ? detailError ?? 'This ticket is no longer available in the selected task.' : null"
+      :ticket-error="!snapshot ? error : detailError ?? (!detailPending && !detailTicket ? 'This ticket is no longer available in the selected task.' : null)"
       :refresh-content="refreshTaskContent"
       :contexts="taskContexts"
       :context-artifacts="taskContextArtifacts"
@@ -787,11 +954,11 @@ useProjectScopedLoader({
       :result-schema-loading="resultResources.schemaLoading"
       :result-schema-error="resultResources.schemaError"
       @context-demand="setContextDemand"
-      @update:model-value="!$event && navigate({ detail: undefined, ticket: undefined })"
+      @update:model-value="!$event && closeInspection()"
       @view-dependencies="viewDependencies"
       @open-ticket="openTicket"
-      @back-to-task="navigate({ ticket: undefined })"
-      @retry="loadDetail(detailTaskKey)"
+      @back-to-task="closeInspection"
+      @retry="retryDetail"
       @more-results="results.more"
       @retry-results="results.retry"
       @more-history="activity.more"
@@ -802,18 +969,34 @@ useProjectScopedLoader({
       :model-value="graphInspectorVisible"
       :ticket="graphDetailTicket"
       :parent-task="graphDetailTask"
+      :tickets="detailSnapshot?.tickets"
       :loading="detailLoading"
       :error="detailError"
       :title="graphSelectedTicket?.title ?? 'Ticket details'"
       :description="graphSelectedTicket?.key"
-      @update:model-value="graphDetailPanelOpen = $event"
+      @update:model-value="toggleGraphDetail"
       @retry="openGraphDetail"
     />
   </UiPageShell>
 </template>
 
 <style scoped>
-.tracker-page-shell { display: flex; height: calc(100dvh - 48px); min-height: 540px; flex-direction: column; }
-.tracker-board-workspace { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; }
-.tracker-page-shell > :deep(.tracker-flow-shell) { min-height: 360px; }
+.tracker-page-shell { display: flex; flex-direction: column; --space: 14px; }
+.tracker-page-shell :deep(.ui-page-header__layout) { align-items: center; }
+.tracker-page-shell :deep(.ui-page-header__layout > :first-child) { flex-basis: max-content; }
+.tracker-page-shell :deep(.ui-page-header) { padding-bottom: 0; }
+.tracker-page-shell :deep(.ui-page-header__actions) { align-items: center; }
+.tracker-board-workspace { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; container-type: inline-size; }
+@media (min-width: 941px) {
+  /* Share the remaining desktop height with the actual masthead and rail. */
+  :global(.console:has(.tracker-page-shell)) { display: flex; flex-direction: column; height: 100dvh; }
+  :global(.console:has(.tracker-page-shell) > .mast) { flex: none; }
+  :global(.workspace:has(.tracker-page-shell)) { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  :global(.workspace main:has(.tracker-page-shell)) { height: 100%; min-height: 0; }
+  .tracker-page-shell { height: 100%; min-height: 430px; }
+}
+@media (max-width: 940px) {
+  .tracker-page-shell { --space: 12px; }
+  .tracker-board-workspace { flex-basis: clamp(355px, calc(100dvh - 320px), 800px); }
+}
 </style>

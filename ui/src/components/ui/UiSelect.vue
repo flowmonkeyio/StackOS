@@ -51,6 +51,8 @@ export interface UiSelectProps {
   id?: string
   ariaDescribedby?: string
   searchable?: boolean
+  /** Preferred width for long, multi-column results. Always clamped to the viewport. */
+  menuMinWidth?: number
   searchPlaceholder?: string
   emptyLabel?: string
 }
@@ -74,6 +76,7 @@ const props = withDefaults(defineProps<UiSelectProps>(), {
   ariaDescribedby: undefined,
   searchable: false,
   searchPlaceholder: 'Search',
+  menuMinWidth: undefined,
   emptyLabel: 'No options found',
 })
 
@@ -253,7 +256,7 @@ function placeMenu(): void {
   const upwards = desired > below && above > below
   const maxHeight = Math.min(288, upwards ? above : below)
   const height = Math.min(desired, maxHeight)
-  const width = Math.min(Math.max(160, rect.width), window.innerWidth - margin * 2)
+  const width = Math.min(Math.max(160, rect.width, props.menuMinWidth ?? 0), window.innerWidth - margin * 2)
   const next = {
     left: `${Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))}px`,
     top: `${Math.max(margin, upwards ? rect.top - gap - height : rect.bottom + gap)}px`,
@@ -269,8 +272,10 @@ function scrollActiveIntoMenu(): void {
   if (!menu || !option) return
   const bounds = menu.getBoundingClientRect()
   const item = option.getBoundingClientRect()
-  const top = bounds.top + menu.clientTop
-  const bottom = top + menu.clientHeight
+  const style = getComputedStyle(menu)
+  const start = bounds.top + menu.clientTop
+  const top = start + (parseFloat(style.paddingTop) || 0)
+  const bottom = start + menu.clientHeight - (parseFloat(style.paddingBottom) || 0)
   if (item.top < top) menu.scrollTop -= top - item.top
   else if (item.bottom > bottom) menu.scrollTop += item.bottom - bottom
 }

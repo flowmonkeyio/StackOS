@@ -60,6 +60,13 @@ function button(wrapper: ReturnType<typeof render>, text: string) {
 }
 
 describe('Board filter controls', () => {
+  it('labels a single hidden chip in the singular', async () => {
+    available = 161
+    const wrapper = render(textFilters('server'))
+    await nextTick()
+    expect(button(wrapper, '+1 filter').exists()).toBe(true)
+    wrapper.unmount()
+  })
   it('requests shared start alignment for every filter choice without conflicting utilities', async () => {
     const wrapper = render()
     await button(wrapper, 'Filter').trigger('click')

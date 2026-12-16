@@ -27,6 +27,24 @@ function setup() {
 afterEach(() => vi.restoreAllMocks())
 
 describe('task content persistence', () => {
+  it('does not refresh or restore a retired draft from a late save receipt', async () => {
+    const { wrapper, content, refresh, current } = setup()
+    let finish!: () => void
+    callOperation.mockReturnValueOnce(new Promise<void>(done => { finish = done }))
+    content.additionalInput.value = 'Retired draft'
+    const saving = content.save()
+    current.value = null
+    content.syncTask(null)
+    current.value = task
+    content.syncTask(task)
+    finish()
+    await saving
+    expect(refresh).not.toHaveBeenCalled()
+    expect(content.notice.value).toBeNull()
+    expect(content.additionalInput.value).toBe('')
+    expect(content.locked.value).toBe(false)
+    wrapper.unmount()
+  })
   it('saves only changed description and input, supports clearing, and reads current state after the receipt', async () => {
     const { wrapper, content, refresh } = setup()
     content.beginEdit()
@@ -139,10 +157,15 @@ describe('task content persistence', () => {
     expect(content.additionalInput.value).toBe('Draft to keep')
     expect(content.locked.value).toBe(false)
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    expect(content.confirmLeave()).toBe(false)
+    const stay = content.confirmLeave()
+    expect(content.discard.value).toBe('task')
+    content.finishDiscard(false)
+    expect(await stay).toBe(false)
     expect(content.additionalInput.value).toBe('Draft to keep')
-    confirm.mockReturnValue(true)
-    expect(content.confirmLeave()).toBe(true)
+    const leaving = content.confirmLeave()
+    content.finishDiscard(true)
+    expect(await leaving).toBe(true)
+    expect(confirm).not.toHaveBeenCalled()
     expect(content.additionalInput.value).toBe('')
     wrapper.unmount()
     const unload = new Event('beforeunload', { cancelable: true })

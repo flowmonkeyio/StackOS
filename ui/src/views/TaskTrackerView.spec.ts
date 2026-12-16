@@ -7,6 +7,7 @@ import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tra
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import TaskTrackerView from './TaskTrackerView.vue'
 import { ApiError } from '@/lib/client'
+import { withDialogHistory } from '@/lib/dialogHistory'
 import { defaultBoardFilters, saveBoardFilters } from './task-tracker/boardFilters'
 import dagre from '@dagrejs/dagre'
 import { defineComponent, inject } from 'vue'
@@ -71,7 +72,7 @@ function scoped(snapshot: TrackerSnapshot, projectId: number): TrackerSnapshot {
 }
 
 async function render(url = '/projects/7/tasks', realDialogs = false, realControls = false, realBoard = false, realCapacity = false) {
-  const router = createRouter({ history: createMemoryHistory(), routes: [
+  const router = createRouter({ history: withDialogHistory(createMemoryHistory()), routes: [
     { path: '/projects/:id/tasks', component: TaskTrackerView },
     { path: '/other', component: { template: '<div>Other page</div>' } },
   ] })
@@ -95,8 +96,155 @@ async function render(url = '/projects/7/tasks', realDialogs = false, realContro
 }
 
 const popup = () => new DOMWrapper(document.body)
+async function decideDiscard(label: 'Discard changes' | 'Keep editing') {
+  await flushPromises()
+  const prompt = popup().findAll('[role="dialog"]').at(-1)!
+  expect(prompt.get('h2').text()).toContain('Discard')
+  await prompt.findAll('button').find(button => button.text() === label)!.trigger('click')
+  await flushPromises()
+}
 
 describe('Work board navigation', () => {
+  it.each(['', '?view=graph&task=task-a'])('exits a nested ticket to its graph without reviving a dismissed task from %s', async origin => {
+    dataMock([taskA], [ticketA])
+    const { wrapper, board, router, controls } = await render('/projects/7/tasks' + origin, true)
+    try {
+      if (origin) controls().vm.$emit('openTaskDetail')
+      else board().vm.$emit('openTask', taskA.key)
+      await flushPromises()
+      await popup().get('[aria-label="Task tickets"] button').trigger('click')
+      await flushPromises()
+      await popup().findAll('button').find(button => button.text() === 'View graph')!.trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ view: 'graph', task: taskA.key })
+      if (!origin) {
+        router.back()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({})
+      }
+      expect(popup().find('[role="dialog"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('distinguishes a failed first graph read from an empty task and retries the exact selection', async () => {
+    dataMock([taskA], [ticketA])
+    const original = mocks.callOperation.getMockImplementation()!
+    let unavailable = true
+    mocks.callOperation.mockImplementation((name, args) => args.include_graph && unavailable
+      ? Promise.reject(new Error('Graph unavailable')) : original(name, args))
+    const { wrapper } = await render('/projects/7/tasks?view=graph&task=task-a')
+    try {
+      expect(wrapper.text()).toContain('Graph unavailable')
+      expect(wrapper.find('[data-test="graph"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('last read')
+      unavailable = false
+      await wrapper.findAll('button').find(button => button.text().includes('Retry'))!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-test="graph"]').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('Graph unavailable')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the owner and dependent ticket names readable and returns to the original graph selection', async () => {
+    const second = trackerTicket({ id: 14, key: 'ticket-next', title: 'Next item', dependency_keys: [ticketA.key] })
+    dataMock([taskA], [ticketA, second])
+    const { wrapper } = await render('/projects/7/tasks?view=graph&task=task-a', true)
+    try {
+      const graph = wrapper.findComponent({ name: 'TrackerGraphPanel' })
+      graph.vm.$emit('nodeClick', { event: new MouseEvent('click'), node: { id: 'ticket:ticket-a', data: { itemKind: 'ticket', itemKey: ticketA.key } } })
+      graph.vm.$emit('openSelectedDetail')
+      await flushPromises()
+      const drawer = () => popup().get('[role="dialog"]')
+      expect(drawer().text()).toContain(taskA.title)
+      const linked = drawer().findAll('button').find(button => button.text() === second.title)!
+      await linked.trigger('click')
+      expect(drawer().text()).toContain('Ticket 2 of 2')
+      expect(drawer().text()).toContain('Dependency keys')
+      expect(drawer().findAll('button').some(button => button.text() === ticketA.title)).toBe(true)
+      expect(graph.props('selectedTicket')?.key).toBe(ticketA.key)
+      await drawer().get('[aria-label="Previous ticket"]').trigger('click')
+      expect(drawer().text()).toContain('Ticket 1 of 2')
+      await drawer().findAll('button').find(button => button.text() === 'Close')!.trigger('click')
+      await flushPromises()
+      expect(graph.props('selectedTicket')?.key).toBe(ticketA.key)
+    } finally { wrapper.unmount() }
+  })
+  it('returns to the Board after stepping through a task without trailing dismissed visits', async () => {
+    const second = trackerTicket({ id: 14, key: 'ticket-next', title: 'Next item' })
+    dataMock([taskA], [ticketA, second])
+    const { wrapper, router, board } = await render('/projects/7/tasks', true)
+    try {
+      board().vm.$emit('openTask', taskA.key)
+      await flushPromises()
+      const frame = popup().get('[role="dialog"]').element
+      await popup().get('[aria-label="Task tickets"] button').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.ticket).toBe(ticketA.key)
+      await popup().get('[aria-label="Next ticket"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.ticket).toBe(second.key)
+      expect(popup().get('[role="dialog"]').element).toBe(frame)
+      expect(popup().get('[aria-current="step"]').text()).toContain(second.title)
+      expect(popup().get('[aria-label="Next ticket"]').attributes('disabled')).toBeDefined()
+      await popup().get('[aria-label="Previous ticket"]').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.query.ticket).toBe(ticketA.key)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ detail: taskA.key })
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({})
+      router.back()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(popup().find('[role="dialog"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps one searchable status, title, ID, progress and selected check per task', async () => {
+    const { wrapper } = await render('/projects/7/tasks?view=graph&task=task-a', false, true)
+    try {
+      await wrapper.get('[aria-label="Selected task"]').trigger('click')
+      await flushPromises()
+      const selected = popup().get('[role="option"][aria-selected="true"]')
+      expect(selected.text().match(/In progress/gi)).toHaveLength(1)
+      expect(selected.text()).toContain('#1 Alpha task')
+      expect(selected.text()).toContain('0/1')
+      expect(selected.find('svg').exists()).toBe(true)
+      const search = popup().get('input[aria-label="Search options"]')
+      for (const term of ['in progress', '#1', 'alpha task']) {
+        await search.setValue(term)
+        expect(popup().findAll('[role="option"]')).toHaveLength(1)
+        expect(popup().get('[role="option"]').text()).toContain('Alpha task')
+      }
+    } finally { wrapper.unmount() }
+  })
+
+  it('retires the index and open inspection on denial and ignores an older full read', async () => {
+    const { wrapper, board, dialog } = await render()
+    try {
+      let finish!: (value: TrackerSnapshot) => void
+      mocks.callOperation.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      board().vm.$emit('openTask', taskA.key)
+      await flushPromises()
+      expect(dialog().props('loading')).toBe(true)
+      mocks.callOperation.mockRejectedValueOnce(new ApiError('No access', 403, {}))
+      await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
+      await flushPromises()
+      finish(trackerSnapshot([taskA], [ticketA]))
+      await flushPromises()
+      expect(board().props('rows')).toEqual([])
+      expect(dialog().props('task')).toBeNull()
+      expect(dialog().props('loading')).toBe(false)
+      expect(dialog().props('error')).toBeTruthy()
+      dialog().vm.$emit('retry')
+      await flushPromises()
+      expect(dialog().props('task')?.key).toBe(taskA.key)
+      expect(board().props('rows')).toHaveLength(2)
+    } finally { wrapper.unmount() }
+  })
+
   it.each(['board', 'graph'])('keeps a real %s read failure stale until its replacement succeeds', async view => {
     const { wrapper } = await render(`/projects/7/tasks${view === 'graph' ? '?view=graph&task=task-a' : ''}`)
     try {
@@ -922,7 +1070,7 @@ describe('Work board navigation', () => {
     graph().vm.$emit('openSelectedDetail')
     await flushPromises()
     expect(wrapper.findComponent({ name: 'TrackerTicketDetailPanel' }).props('parentTask')).toMatchObject(automaticTask)
-    graph().vm.$emit('toggle-status', 'complete')
+    graph().vm.$emit('apply-filters', ['complete'], [])
     await flushPromises()
     expect(graph().props('flow').nodes).toHaveLength(0)
     expect(controls().props('taskAgentStats')).toEqual(alpha)
@@ -1561,9 +1709,10 @@ describe('Work board navigation', () => {
     expect(list.scrollTop).toBe(40)
     expect(body.scrollTop).toBe(180)
     expect(document.activeElement).toBe(ticketButton.element)
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const native = vi.spyOn(window, 'confirm').mockReturnValue(false)
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await flushPromises()
+    await decideDiscard('Discard changes')
+    expect(native).not.toHaveBeenCalled()
     expect(popup().findAll('[role="dialog"]')).toHaveLength(0)
     wrapper.unmount()
   })
@@ -1801,30 +1950,31 @@ describe('Work board navigation', () => {
     const readsBeforeAbortedNavigation = mocks.callOperation.mock.calls.length
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     dialog().vm.$emit('update:modelValue', false)
-    await flushPromises()
+    await decideDiscard('Keep editing')
     expect(router.currentRoute.value.query.detail).toBe('task-b')
     router.back()
-    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
-    await flushPromises()
+    await decideDiscard('Keep editing')
     expect(router.currentRoute.value.query.detail).toBe('task-b')
     dialog().vm.$emit('openTicket', ticketB)
     await flushPromises()
     expect(router.currentRoute.value.query.ticket).toBe('ticket-b')
-    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
     await router.push({ query: { detail: 'task-b' } })
     await flushPromises()
     expect(popup().get('textarea').element.value).toBe('Keep my unsaved input')
     dialog().vm.$emit('viewDependencies', 'task-b')
-    await flushPromises()
+    await decideDiscard('Keep editing')
     expect(router.currentRoute.value.query.view).toBeUndefined()
-    await router.push('/other')
+    const leaving = router.push('/other')
+    await decideDiscard('Keep editing')
+    await leaving
     expect(router.currentRoute.value.query.detail).toBe('task-b')
     expect(popup().get('textarea').element.value).toBe('Keep my unsaved input')
     expect(mocks.callOperation).toHaveBeenCalledTimes(readsBeforeAbortedNavigation)
     expect(popup().findAll('[role="dialog"]')).toHaveLength(1)
-    confirm.mockReturnValue(true)
     dialog().vm.$emit('viewDependencies', 'task-b')
-    await flushPromises()
+    await decideDiscard('Discard changes')
+    expect(confirm).not.toHaveBeenCalled()
     expect(router.currentRoute.value.query).toMatchObject({ view: 'graph', task: 'task-b' })
     expect(router.currentRoute.value.query.detail).toBeUndefined()
     wrapper.unmount()

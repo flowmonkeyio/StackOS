@@ -159,7 +159,7 @@ onBeforeUnmount(() => observer?.disconnect())
             :disabled="disabled"
             @click="toggle"
           >
-            +{{ hidden.length }} filters
+            +{{ hidden.length }} {{ hidden.length === 1 ? 'filter' : 'filters' }}
           </UiButton>
         </template>
         <div class="grid gap-1 p-1">

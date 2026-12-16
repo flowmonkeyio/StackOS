@@ -1,6 +1,6 @@
 import { onScopeDispose, ref, shallowRef, type Ref } from 'vue'
 import { callOperation } from '@/lib/operations'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 
 export interface TaskInspectionScope {
   projectId: Readonly<Ref<number>>
@@ -34,6 +34,7 @@ export function useTaskInspectionPage<T extends SourceIdentity>(scope: TaskInspe
   let generation = 0
   let disposed = false
   let lastAppend = false
+  let readAt = ''
   let selectedProject: number | null = null
   let selectedTask = ''
 
@@ -49,6 +50,7 @@ export function useTaskInspectionPage<T extends SourceIdentity>(scope: TaskInspe
     selectedProject = null
     selectedTask = ''
     lastAppend = false
+    readAt = ''
   }
   async function read(append: boolean) {
     if (disposed) return
@@ -68,6 +70,7 @@ export function useTaskInspectionPage<T extends SourceIdentity>(scope: TaskInspe
     let cursor = append ? nextCursor.value : null
     let rows: T[] = append ? [...items.value] : []
     let notes: string[] = append ? [...warnings.value] : []
+    let description: string
     loading.value = true
     error.value = null
     try {
@@ -88,14 +91,19 @@ export function useTaskInspectionPage<T extends SourceIdentity>(scope: TaskInspe
         notes = [...new Set([...notes, ...(page.warnings ?? [])])]
         cursor = page.next_cursor
         if (cursor !== null && cursor === previousCursor) throw new Error('Task inspection returned a repeated page cursor. Retry the read.')
-        coverage.value = page.coverage
+        description = page.coverage
       } while (!append && cursor !== null && rows.length < target)
       items.value = rows
+      readAt = new Date().toLocaleTimeString()
+      coverage.value = description
       warnings.value = notes
       nextCursor.value = cursor
       loaded.value = true
     } catch (cause) {
-      if (current()) error.value = formatApiError(cause, 'Could not read task inspection')
+      if (!current()) return
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) reset()
+      const stale = readAt ? ` Showing the last read from ${readAt}.` : ''
+      error.value = formatApiError(cause, 'Could not read task inspection') + stale
     } finally {
       if (current()) loading.value = false
     }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUpdate, reactive, ref, toRef } from 'vue'
+import TrackerTicketRail from './TrackerTicketRail.vue'
 import TaskPriorityBadge from './TaskPriorityBadge.vue'
 
 import {
   UiBadge,
   UiButton,
   UiCallout,
+  UiConfirmDialog,
   UiDialog,
   UiDescriptionList,
   UiEmptyState,
@@ -14,6 +16,7 @@ import {
   UiLoadingState,
   UiFormField,
   UiSectionHeader,
+  UiSegmentedControl,
   UiTextarea,
 } from '@/components/ui'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -26,7 +29,7 @@ import { taskRunAbortTarget } from '@/composables/useRunAbort'
 import { formatDateTime, sanitizeForDisplay } from '@/lib/stackos/json'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
-import { isGraphBlockedTicket } from './viewModel'
+import { currentTaskTicket, isOpenTicket } from './viewModel'
 import { useTrackerTaskContent } from './useTrackerTaskContent'
 import TrackerTicketDetailContent from './TrackerTicketDetailContent.vue'
 import TrackerTaskResults from './TrackerTaskResults.vue'
@@ -93,7 +96,7 @@ const props = withDefaults(
   },
 )
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'contextDemand', open: boolean): void
   (e: 'update:modelValue', value: boolean): void
   (e: 'viewDependencies', taskKey: string): void
@@ -116,6 +119,14 @@ const content = reactive(useTrackerTaskContent({
 }))
 const frame = ref<{ body: HTMLElement | null; focusTitle: () => void } | null>(null)
 const taskPane = ref<HTMLElement | null>(null)
+const rail = ref<InstanceType<typeof TrackerTicketRail>>()
+const sections = ['Details', 'Results', 'History', 'Context'].map(label => ({ key: label, label }))
+const section = ref('Details')
+function showSection(value: string | number) {
+  section.value = String(value)
+  emit('contextDemand', value === 'Context')
+  if (frame.value?.body) frame.value.body.scrollTop = 0
+}
 const feedback = ref<HTMLElement | null>(null)
 const selectedResult = ref<LibrarySource | null>(null)
 const resultResource = computed(() => {
@@ -133,6 +144,7 @@ function syncTask(task: TrackerTask | null): void {
   const identity = task ? `${task.project_id}:${task.key}` : ''
   if (identity !== currentTaskKey) {
     currentTaskKey = identity
+    section.value = 'Details'
     selectedResult.value = null
     taskScroll = 0
     returnFocus = null
@@ -142,18 +154,27 @@ function syncTask(task: TrackerTask | null): void {
 }
 onBeforeUpdate(() => {
   if (props.task !== renderedTask) syncTask(props.task)
+  const result = selectedResult.value
+  if (result && !props.results?.items.some(item =>
+    item.source_kind === result.source_kind && item.source_id === result.source_id,
+  )) {
+    selectedResult.value = null
+    void nextTick(() => frame.value?.focusTitle())
+  }
 })
 
 function prepareInspection(nextTicketKey: string): void {
   if (!props.ticketKey && nextTicketKey) {
     taskScroll = frame.value?.body?.scrollTop ?? 0
-    returnFocus = taskPane.value?.contains(document.activeElement) ? document.activeElement as HTMLElement : null
+    rail.value?.remember()
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   }
 }
 
 async function openResult(source: LibrarySource): Promise<void> {
   taskScroll = frame.value?.body?.scrollTop ?? 0
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  rail.value?.remember()
   selectedResult.value = source
   await nextTick()
   if (frame.value?.body) frame.value.body.scrollTop = 0
@@ -170,6 +191,7 @@ async function enterTicket(): Promise<void> {
   await nextTick()
   await nextTick()
   if (!props.modelValue || !props.ticketKey) return
+  rail.value?.reveal()
   if (frame.value?.body) frame.value.body.scrollTop = 0
   frame.value?.focusTitle()
 }
@@ -178,7 +200,10 @@ async function returnToTask(): Promise<void> {
   await nextTick()
   if (!props.modelValue || props.ticketKey) return
   if (frame.value?.body) frame.value.body.scrollTop = taskScroll
-  if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
+  rail.value?.restore()
+  const opener = returnFocus?.isConnected ? returnFocus
+    : frame.value?.body?.closest('[role="dialog"]')?.querySelector<HTMLElement>('[data-current-ticket]')
+  if (opener) opener.focus({ preventScroll: true })
   else frame.value?.focusTitle()
 }
 
@@ -189,7 +214,7 @@ async function beginEdit(): Promise<void> {
 }
 
 async function cancelEdit(): Promise<void> {
-  content.cancelEdit()
+  await content.cancelEdit()
   await nextTick()
   if (!content.editing) taskPane.value?.querySelector<HTMLElement>('[data-edit-content]')?.focus({ preventScroll: true })
 }
@@ -220,7 +245,21 @@ async function runContentAction(action: () => Promise<void>): Promise<void> {
   focusFeedback()
 }
 
-defineExpose({ confirmLeave: content.confirmLeave, syncTask, prepareInspection })
+function dismiss() {
+  if (selectedResult.value) void closeResult()
+  else if (props.ticketKey && props.canGoBack) emit('backToTask')
+  else emit('update:modelValue', false)
+}
+
+function confirmLeave() {
+  if (selectedResult.value && !content.discard) {
+    void closeResult()
+    return false
+  }
+  return content.confirmLeave()
+}
+
+defineExpose({ confirmLeave, syncTask, prepareInspection })
 
 const operatorInputs = computed(() => {
   const items = props.task?.context_json?.operator_inputs
@@ -240,6 +279,31 @@ const followups = computed(() => {
   ).map((item) => ({ ...item, ticket: props.tickets.find((ticket) => ticket.key === item.source_ticket_key) }))
 })
 const completedCount = computed(() => props.tickets.filter((ticket) => ticket.status === 'complete').length)
+
+const busy = computed(() => content.saving || content.refreshing)
+const showSave = computed(() => props.refreshContent && (content.editing || content.dirty || content.pendingIntent || busy.value))
+const stoppedKey = computed(() => {
+  const delivery = taskDeliveryState(props.task)
+  return delivery?.status === 'stopped' ? delivery.ticketKey : null
+})
+const current = computed(() => currentTaskTicket(props.task, props.tickets))
+const currentLabel = computed(() => {
+  const row = current.value
+  if (!row) return ''
+  if (stoppedKey.value === row.key) return 'Stopped ticket'
+  if (row.status === 'in-progress') return 'Current ticket'
+  return isOpenTicket(row) ? 'Next ticket' : 'Last ticket'
+})
+const position = computed(() => props.tickets.findIndex(row => row.key === props.ticketKey))
+function stepTicket(delta: number) {
+  const row = props.tickets[position.value + delta]
+  if (row && position.value >= 0 && !busy.value) emit('openTicket', row)
+}
+const description = computed(() => {
+  const { task, ticket, ticketKey } = props
+  if (ticketKey) return ticket && task ? `Ticket #${ticket.id} · Task #${task.id} · ${ticketKey}` : ticketKey
+  return task ? `Task #${task.id} · ${task.key}` : undefined
+})
 
 const taskFacts = computed(() => {
   const task = props.task
@@ -334,419 +398,463 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
     route-dialog
     :model-value="modelValue"
     :title="ticketKey ? ticket?.title ?? 'Ticket details' : selectedResult?.title ?? task?.title ?? 'Task detail'"
-    :description="ticketKey ? ticketKey : task ? `Task #${task.id}` : undefined"
-    size="lg"
+    :description="description"
+    size="xl"
     layout="detail"
     scroll-body
-    @update:model-value="$emit('update:modelValue', $event)"
+    @update:model-value="!$event && dismiss()"
   >
     <div
-      :key="task?.key ?? 'loading'"
-      ref="taskPane"
-      :hidden="Boolean(ticketKey || selectedResult)"
-      :inert="ticketKey || selectedResult ? true : undefined"
-      class="tracker-task-detail min-w-0"
+      class="work-inspection"
+      :class="{ 'work-inspection--split': task && !selectedResult }"
     >
-      <UiLoadingState
-        v-if="loading && !task"
-        label="Loading task details…"
-      />
-      <UiCallout
-        v-if="error"
-        tone="danger"
-      >
-        {{ error }}
-        <UiButton
-          variant="ghost"
-          size="sm"
-          @click="$emit('retry')"
+      <div class="work-inspection__reading">
+        <div
+          :key="task?.key ?? 'loading'"
+          ref="taskPane"
+          :hidden="Boolean(ticketKey || selectedResult)"
+          :inert="ticketKey || selectedResult ? true : undefined"
+          class="tracker-task-detail min-w-0"
         >
-          Retry
-        </UiButton>
-      </UiCallout>
-      <div
-        v-if="task"
-        class="space-y-5"
-      >
-        <div class="flex flex-wrap items-center gap-3 text-sm text-fg-muted">
-          <StatusBadge
-            :domain="taskDeliveryState(task)?.status === 'stopped' ? 'delivery' : 'tracker'"
-            :status="taskDeliveryState(task)?.status === 'stopped' ? 'stopped' : task.status"
+          <UiLoadingState
+            v-if="loading && !task"
+            label="Loading task details…"
           />
-          <UiBadge
-            v-if="isAutomaticDeliveryTask(task)"
-            tone="info"
-          >
-            Automated
-          </UiBadge>
-          <!-- With no execution, ActiveExecutionLine already shows the owner as the assignment. -->
-          <span
-            v-if="task.active_execution || task.agent_stats?.last_execution || !task.owner"
-            aria-label="Task owner"
-          >Owner <span class="text-fg-default">{{ task.owner ?? 'Unassigned' }}</span></span>
-          <span>{{ completedCount }} of {{ tickets.length }} tickets complete</span>
-        </div>
-        <AgentUsageSummary
-          v-if="isAutomaticDeliveryTask(task)"
-          :metrics="task.agent_stats"
-          :active="!!task.active_execution"
-          compact
-          aria-label="Task total usage"
-          title="Task total usage"
-        />
-        <ActiveExecutionLine
-          :item="task"
-          :execution="task.active_execution"
-          :last-execution="task.agent_stats?.last_execution"
-          :owner="task.owner"
-          detailed
-          focusable
-        />
-        <UiCallout
-          v-if="taskDeliveryState(task)?.status === 'stopped'"
-          tone="warning"
-          density="compact"
-        >
-          <details class="text-sm">
-            <summary class="focus-ring flex cursor-pointer items-center gap-3 rounded-xs">
-              <span class="min-w-0 flex-1 line-clamp-2 break-words text-fg-default">{{ taskDeliveryState(task)?.reason || 'No reason was recorded.' }}</span>
-              <span class="shrink-0 text-fg-link">View details</span>
-            </summary>
-            <TaskDeliveryStop
-              class="mt-3"
-              :delivery="taskDeliveryState(task)"
-              :tickets="tickets"
-              detailed
-            />
-            <UiButton
-              v-if="tickets.find(row => row.key === taskDeliveryState(task)?.ticketKey)"
-              size="sm"
-              variant="ghost"
-              @click="$emit('openTicket', tickets.find(row => row.key === taskDeliveryState(task)?.ticketKey)!)"
-            >
-              View ticket
-            </UiButton>
-          </details>
-        </UiCallout>
-        <section class="space-y-2 border-t border-subtle pt-4">
-          <div class="flex items-center justify-between gap-3">
-            <h3 class="t-h3 text-fg-strong">
-              Description
-            </h3>
-            <UiButton
-              v-if="refreshContent && !content.editing"
-              variant="secondary"
-              size="sm"
-              icon-left="edit"
-              data-edit-content
-              :disabled="content.locked"
-              @click="beginEdit"
-            >
-              Edit description
-            </UiButton>
-            <UiButton
-              v-else-if="content.editing"
-              variant="ghost"
-              size="sm"
-              :disabled="content.locked"
-              @click="cancelEdit"
-            >
-              Cancel edit
-            </UiButton>
-          </div>
-          <UiFormField
-            v-if="content.editing"
-            label="Description"
-            hide-label
-            :dirty="content.description !== task.description"
-          >
-            <UiTextarea
-              v-model="content.description"
-              data-description-editor
-              resize="none"
-              :rows="4"
-              :maxlength="20000"
-              :readonly="content.locked"
-            />
-          </UiFormField>
-          <p
-            v-else
-            class="whitespace-pre-wrap break-words text-sm leading-5 text-fg-default"
-          >
-            {{ task.description || 'No description yet.' }}
-          </p>
           <UiCallout
-            v-if="content.latestDescription !== null"
-            tone="neutral"
-            density="compact"
+            v-if="error"
+            tone="danger"
           >
-            <p class="font-medium">
-              Latest saved description
-            </p>
-            <p class="mt-1 whitespace-pre-wrap break-words">
-              {{ content.latestDescription || 'No description.' }}
-            </p>
-          </UiCallout>
-        </section>
-        <section class="space-y-3 border-t border-subtle pt-4">
-          <div class="flex items-center justify-between gap-3">
-            <h3 class="t-h3 text-fg-strong">
-              Tickets <span class="ml-2 text-xs font-normal text-fg-muted">{{ completedCount }} of {{ tickets.length }} complete</span>
-            </h3>
+            {{ error }}
             <UiButton
-              variant="secondary"
+              variant="ghost"
               size="sm"
-              icon-left="git-branch"
-              @click="$emit('viewDependencies', task.key)"
+              @click="$emit('retry')"
             >
-              View graph
+              Retry
             </UiButton>
-          </div>
+          </UiCallout>
           <div
-            v-if="tickets.length"
-            class="overflow-hidden rounded-lg border border-subtle"
+            v-if="task"
+            class="space-y-5"
           >
-            <div
-              class="tracker-task-ticket-list focus-ring max-h-60 overflow-y-auto"
-              role="region"
-              aria-label="Task tickets"
-              tabindex="0"
-            >
-              <button
-                v-for="row in tickets"
-                :key="row.key"
-                type="button"
-                class="focus-ring flex h-10 w-full items-center gap-3 border-b border-subtle px-3 text-left text-sm last:border-b-0 hover:bg-bg-surface-alt"
-                @click="$emit('openTicket', row)"
-              >
-                <span class="shrink-0 font-mono text-xs text-fg-muted">#{{ row.id }}</span>
-                <span
-                  class="min-w-0 flex-1 truncate text-fg-default"
-                  :title="row.title"
-                >{{ row.title }}</span>
-                <UiBadge
-                  v-if="isGraphBlockedTicket(row)"
-                  tone="warning"
-                >
-                  Blocked
-                </UiBadge>
-                <StatusBadge
-                  class="shrink-0"
-                  domain="tracker"
-                  :status="row.status"
-                />
-              </button>
-            </div>
-          </div>
-          <p
-            v-else
-            class="text-sm text-fg-muted"
-          >
-            No tickets yet.
-          </p>
-        </section>
-        <section
-          v-if="refreshContent || operatorInputs.length"
-          class="space-y-3 border-t border-subtle pt-4"
-        >
-          <h3 class="t-h3 text-fg-strong">
-            Additional input
-          </h3>
-          <ol
-            v-if="operatorInputs.length"
-            class="space-y-3"
-            aria-label="Additional input history"
-          >
-            <li
-              v-for="input in operatorInputs"
-              :key="input.id"
-              class="rounded-lg border border-subtle bg-bg-surface-alt px-3 py-2"
-            >
-              <p class="text-xs text-fg-muted">
-                Operator · {{ formatDateTime(input.created_at) }}
-              </p>
-              <p class="mt-1 whitespace-pre-wrap break-words text-sm leading-5 text-fg-default">
-                {{ input.text }}
-              </p>
-            </li>
-          </ol>
-          <UiFormField
-            v-if="refreshContent"
-            label="Add context"
-          >
-            <UiTextarea
-              v-model="content.additionalInput"
-              resize="none"
-              :rows="3"
-              :maxlength="20000"
-              :readonly="content.locked"
-              placeholder="Write a clarification or add a link…"
+            <UiSegmentedControl
+              :model-value="section"
+              :options="sections"
+              label="Task sections"
+              @select="showSection"
             />
-          </UiFormField>
-        </section>
-        <section
-          v-if="followups.length"
-          class="space-y-3 border-t border-subtle pt-4"
-        >
-          <UiSectionHeader
-            as="h3"
-            title="Followups"
-            description="Notes outside current work. They do not block completion or start new work."
-          />
-          <ol
-            class="space-y-3"
-            aria-label="Task followups"
-          >
-            <li
-              v-for="(note, index) in followups"
-              :key="index"
-              class="min-w-0 rounded-lg border border-subtle bg-bg-surface-alt px-3 py-2"
-            >
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
-                <UiButton
-                  v-if="note.ticket"
-                  variant="ghost"
-                  size="sm"
-                  class="max-w-full font-mono"
-                  @click="$emit('openTicket', note.ticket)"
-                >
-                  <span class="truncate">{{ note.source_ticket_key }}</span>
-                </UiButton>
-                <span
-                  v-else
-                  class="min-w-0 break-words"
-                >
-                  <span class="font-mono">{{ note.source_ticket_key }}</span> · Source ticket unavailable
-                </span>
-                <span>Attempt {{ note.source_attempt }}</span>
-                <time :datetime="note.created_at">{{ formatDateTime(note.created_at) }}</time>
-              </div>
-              <MarkdownView
-                class="mt-1 break-words [overflow-wrap:anywhere]"
-                :source="note.text"
+            <div class="task-state flex flex-wrap items-center gap-2 text-sm text-fg-muted">
+              <StatusBadge
+                :domain="taskDeliveryState(task)?.status === 'stopped' ? 'delivery' : 'tracker'"
+                :status="taskDeliveryState(task)?.status === 'stopped' ? 'stopped' : task.status"
               />
-            </li>
-          </ol>
-        </section>
-        <details
-          class="border-t border-subtle pt-4"
-          @toggle="$emit('contextDemand', ($event.target as HTMLDetailsElement).open)"
-        >
-          <summary class="focus-ring cursor-pointer rounded-xs text-sm font-medium text-fg-muted">
-            More details
-          </summary>
-          <div class="mt-4 space-y-5">
-            <section class="space-y-3 rounded-lg border border-subtle bg-bg-surface-alt px-3 py-3">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="min-w-0">
+              <UiBadge
+                v-if="isAutomaticDeliveryTask(task)"
+                tone="info"
+              >
+                Automated
+              </UiBadge>
+              <span v-else>Manual</span>
+              <TaskPriorityBadge :priority="task.priority_key" />
+              <!-- With no execution, ActiveExecutionLine already shows the owner as the assignment. -->
+              <span
+                v-if="task.active_execution || task.agent_stats?.last_execution || !task.owner"
+                aria-label="Task owner"
+              >Owner <span class="text-fg-default">{{ task.owner ?? 'Unassigned' }}</span></span>
+            </div>
+            <div
+              v-show="section === 'Details'"
+              class="task-overview space-y-5"
+            >
+              <AgentUsageSummary
+                v-if="isAutomaticDeliveryTask(task)"
+                :metrics="task.agent_stats"
+                :active="!!task.active_execution"
+                compact
+                aria-label="Task total usage"
+                title="Task total usage"
+              />
+              <ActiveExecutionLine
+                v-if="task.active_execution || task.agent_stats?.last_execution || task.owner || task.work_duration?.total_seconds != null"
+                :item="task"
+                :execution="task.active_execution"
+                :last-execution="task.agent_stats?.last_execution"
+                :owner="task.owner"
+                detailed
+                focusable
+              />
+              <UiCallout
+                v-if="taskDeliveryState(task)?.status === 'stopped'"
+                tone="warning"
+                density="compact"
+              >
+                <details class="text-sm">
+                  <summary class="focus-ring flex cursor-pointer items-center gap-3 rounded-xs">
+                    <span class="min-w-0 flex-1 line-clamp-2 break-words text-fg-default">{{ taskDeliveryState(task)?.reason || 'No reason was recorded.' }}</span>
+                    <span class="shrink-0 text-fg-link">View details</span>
+                  </summary>
+                  <TaskDeliveryStop
+                    class="mt-3"
+                    :delivery="taskDeliveryState(task)"
+                    :tickets="tickets"
+                    detailed
+                  />
+                  <UiButton
+                    v-if="tickets.find(row => row.key === taskDeliveryState(task)?.ticketKey)"
+                    size="sm"
+                    variant="ghost"
+                    @click="$emit('openTicket', tickets.find(row => row.key === taskDeliveryState(task)?.ticketKey)!)"
+                  >
+                    View ticket
+                  </UiButton>
+                </details>
+              </UiCallout>
+              <section class="space-y-2 border-t border-subtle pt-4">
+                <div class="flex items-center justify-between gap-3">
                   <h3 class="t-h3 text-fg-strong">
-                    Overview
+                    Description
                   </h3>
-                  <div class="mt-1.5 flex flex-wrap items-center gap-2">
-                    <StatusBadge
-                      domain="tracker"
-                      :status="task.status"
-                    />
-                    <TaskPriorityBadge :priority="task.priority_key" />
-                    <UiBadge
-                      v-if="workflowManaged"
-                      tone="accent"
-                    >
-                      Run plan linked
-                    </UiBadge>
-                  </div>
+                  <UiButton
+                    v-if="refreshContent && !content.editing"
+                    variant="secondary"
+                    size="sm"
+                    icon-left="edit"
+                    data-edit-content
+                    :disabled="content.locked"
+                    @click="beginEdit"
+                  >
+                    Edit description
+                  </UiButton>
+                  <UiButton
+                    v-else-if="content.editing"
+                    variant="ghost"
+                    size="sm"
+                    :disabled="content.locked"
+                    @click="cancelEdit"
+                  >
+                    Cancel edit
+                  </UiButton>
                 </div>
-              </div>
-              <UiMetadataStrip
-                :items="taskFacts"
-                aria-label="Task core metadata"
-              />
-              <details class="rounded-sm border border-subtle bg-bg-surface px-2.5 py-1.5">
-                <summary class="focus-ring cursor-pointer rounded-xs text-xs font-medium text-fg-muted">
-                  Trace
-                </summary>
-                <UiMetadataStrip
-                  class="mt-2"
-                  :items="taskTraceFacts"
-                  aria-label="Task trace metadata"
-                />
-              </details>
-              <p class="text-xs text-fg-muted">
-                Status is managed by the originating agent or run-plan lifecycle.
-              </p>
-            </section>
-
-            <section
-              v-if="task.goal"
-              class="space-y-2"
-            >
-              <h3 class="t-h3 text-fg-strong">
-                Goal
-              </h3>
-              <p class="max-w-[76ch] text-sm leading-6 text-fg-default">
-                {{ task.goal }}
-              </p>
-            </section>
-
-            <section
-              v-if="task.definition_of_done_json.length"
-              class="space-y-2 border-t border-subtle pt-4"
-            >
-              <h3 class="t-h3 text-fg-strong">
-                Definition of done
-              </h3>
-              <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
-                <li
-                  v-for="item in task.definition_of_done_json"
-                  :key="item"
-                  class="rounded-sm bg-bg-surface-alt px-2 py-1"
+                <UiFormField
+                  v-if="content.editing"
+                  label="Description"
+                  hide-label
+                  :dirty="content.description !== task.description"
                 >
-                  {{ item }}
-                </li>
-              </ul>
-            </section>
+                  <UiTextarea
+                    v-model="content.description"
+                    data-description-editor
+                    resize="none"
+                    :rows="4"
+                    :maxlength="20000"
+                    :readonly="content.locked"
+                  />
+                </UiFormField>
+                <p
+                  v-else
+                  class="whitespace-pre-wrap break-words text-sm leading-5 text-fg-default"
+                >
+                  {{ task.description || 'No description yet.' }}
+                </p>
+                <UiCallout
+                  v-if="content.latestDescription !== null"
+                  tone="neutral"
+                  density="compact"
+                >
+                  <p class="font-medium">
+                    Latest saved description
+                  </p>
+                  <p class="mt-1 whitespace-pre-wrap break-words">
+                    {{ content.latestDescription || 'No description.' }}
+                  </p>
+                </UiCallout>
+              </section>
+              <section
+                v-if="refreshContent || operatorInputs.length"
+                class="space-y-3 border-t border-subtle pt-4"
+              >
+                <h3 class="t-h3 text-fg-strong">
+                  Additional input
+                </h3>
+                <ol
+                  v-if="operatorInputs.length"
+                  class="space-y-3"
+                  aria-label="Additional input history"
+                >
+                  <li
+                    v-for="input in operatorInputs"
+                    :key="input.id"
+                    class="rounded-lg border border-subtle bg-bg-surface-alt px-3 py-2"
+                  >
+                    <p class="text-xs text-fg-muted">
+                      Operator · {{ formatDateTime(input.created_at) }}
+                    </p>
+                    <p class="mt-1 whitespace-pre-wrap break-words text-sm leading-5 text-fg-default">
+                      {{ input.text }}
+                    </p>
+                  </li>
+                </ol>
+                <UiFormField
+                  v-if="refreshContent"
+                  label="Add context"
+                >
+                  <UiTextarea
+                    v-model="content.additionalInput"
+                    resize="none"
+                    :rows="3"
+                    :maxlength="20000"
+                    :readonly="content.locked"
+                    placeholder="Write a clarification or add a link…"
+                  />
+                </UiFormField>
+              </section>
+              <section
+                v-if="followups.length"
+                class="space-y-3 border-t border-subtle pt-4"
+              >
+                <UiSectionHeader
+                  as="h3"
+                  title="Followups"
+                  description="Notes outside current work. They do not block completion or start new work."
+                />
+                <ol
+                  class="space-y-3"
+                  aria-label="Task followups"
+                >
+                  <li
+                    v-for="(note, index) in followups"
+                    :key="index"
+                    class="min-w-0 rounded-lg border border-subtle bg-bg-surface-alt px-3 py-2"
+                  >
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted">
+                      <UiButton
+                        v-if="note.ticket"
+                        variant="ghost"
+                        size="sm"
+                        class="max-w-full font-mono"
+                        @click="$emit('openTicket', note.ticket)"
+                      >
+                        <span class="truncate">{{ note.source_ticket_key }}</span>
+                      </UiButton>
+                      <span
+                        v-else
+                        class="min-w-0 break-words"
+                      >
+                        <span class="font-mono">{{ note.source_ticket_key }}</span> · Source ticket unavailable
+                      </span>
+                      <span>Attempt {{ note.source_attempt }}</span>
+                      <time :datetime="note.created_at">{{ formatDateTime(note.created_at) }}</time>
+                    </div>
+                    <MarkdownView
+                      class="mt-1 break-words [overflow-wrap:anywhere]"
+                      :source="note.text"
+                    />
+                  </li>
+                </ol>
+              </section>
+              <details
+                class="border-t border-subtle pt-4"
+              >
+                <summary class="focus-ring cursor-pointer rounded-xs text-sm font-medium text-fg-muted">
+                  More details
+                </summary>
+                <div class="mt-4 space-y-5">
+                  <section class="space-y-3 rounded-lg border border-subtle bg-bg-surface-alt px-3 py-3">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                      <div class="min-w-0">
+                        <h3 class="t-h3 text-fg-strong">
+                          Overview
+                        </h3>
+                        <div class="mt-1.5 flex flex-wrap items-center gap-2">
+                          <StatusBadge
+                            domain="tracker"
+                            :status="task.status"
+                          />
+                          <UiBadge
+                            v-if="workflowManaged"
+                            tone="accent"
+                          >
+                            Run plan linked
+                          </UiBadge>
+                        </div>
+                      </div>
+                    </div>
+                    <UiMetadataStrip
+                      :items="taskFacts"
+                      aria-label="Task core metadata"
+                    />
+                    <details class="rounded-sm border border-subtle bg-bg-surface px-2.5 py-1.5">
+                      <summary class="focus-ring cursor-pointer rounded-xs text-xs font-medium text-fg-muted">
+                        Trace
+                      </summary>
+                      <UiMetadataStrip
+                        class="mt-2"
+                        :items="taskTraceFacts"
+                        aria-label="Task trace metadata"
+                      />
+                    </details>
+                    <p class="text-xs text-fg-muted">
+                      Status is managed by the originating agent or run-plan lifecycle.
+                    </p>
+                  </section>
 
+                  <section
+                    v-if="task.goal"
+                    class="space-y-2"
+                  >
+                    <h3 class="t-h3 text-fg-strong">
+                      Goal
+                    </h3>
+                    <p class="max-w-[76ch] text-sm leading-6 text-fg-default">
+                      {{ task.goal }}
+                    </p>
+                  </section>
+
+                  <section
+                    v-if="task.definition_of_done_json.length"
+                    class="space-y-2 border-t border-subtle pt-4"
+                  >
+                    <h3 class="t-h3 text-fg-strong">
+                      Definition of done
+                    </h3>
+                    <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
+                      <li
+                        v-for="item in task.definition_of_done_json"
+                        :key="item"
+                        class="rounded-sm bg-bg-surface-alt px-2 py-1"
+                      >
+                        {{ item }}
+                      </li>
+                    </ul>
+                  </section>
+
+                  <section
+                    v-if="task.expected_outcomes_json.length || task.constraints_json.length"
+                    class="grid gap-4 border-t border-subtle pt-4 md:grid-cols-2"
+                  >
+                    <div
+                      v-if="task.expected_outcomes_json.length"
+                      class="space-y-2"
+                    >
+                      <h3 class="t-h3 text-fg-strong">
+                        Expected outcomes
+                      </h3>
+                      <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
+                        <li
+                          v-for="item in task.expected_outcomes_json"
+                          :key="item"
+                          class="rounded-sm bg-bg-surface-alt px-2 py-1"
+                        >
+                          {{ item }}
+                        </li>
+                      </ul>
+                    </div>
+                    <div
+                      v-if="task.constraints_json.length"
+                      class="space-y-2"
+                    >
+                      <h3 class="t-h3 text-fg-strong">
+                        Constraints
+                      </h3>
+                      <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
+                        <li
+                          v-for="item in task.constraints_json"
+                          :key="item"
+                          class="rounded-sm bg-bg-surface-alt px-2 py-1"
+                        >
+                          {{ item }}
+                        </li>
+                      </ul>
+                    </div>
+                  </section>
+
+                  <details
+                    v-if="hasTaskJson"
+                    class="rounded-lg border border-subtle bg-bg-surface px-3 py-2"
+                  >
+                    <summary class="focus-ring cursor-pointer rounded-xs text-xs font-medium text-fg-muted">
+                      Raw metadata
+                    </summary>
+                    <div class="mt-3 space-y-4">
+                      <div
+                        v-if="hasJsonObject(task.completion_evidence_json)"
+                        class="space-y-2"
+                      >
+                        <p class="text-xs font-medium text-fg-muted">
+                          Completion evidence
+                        </p>
+                        <UiJsonBlock
+                          :data="sanitizeForDisplay(task.completion_evidence_json)"
+                          density="compact"
+                          max-height="16rem"
+                          wrap
+                        />
+                      </div>
+                      <div
+                        v-if="hasJsonObject(task.source_json)"
+                        class="space-y-2"
+                      >
+                        <p class="text-xs font-medium text-fg-muted">
+                          Source
+                        </p>
+                        <UiJsonBlock
+                          :data="sanitizeForDisplay(task.source_json)"
+                          density="compact"
+                          max-height="16rem"
+                          wrap
+                        />
+                      </div>
+                      <div
+                        v-if="hasJsonObject(task.context_json)"
+                        class="space-y-2"
+                      >
+                        <p class="text-xs font-medium text-fg-muted">
+                          Context
+                        </p>
+                        <UiJsonBlock
+                          :data="sanitizeForDisplay(task.context_json)"
+                          density="compact"
+                          max-height="16rem"
+                          wrap
+                        />
+                      </div>
+                      <div
+                        v-if="hasJsonObject(task.metadata_json)"
+                        class="space-y-2"
+                      >
+                        <p class="text-xs font-medium text-fg-muted">
+                          Metadata
+                        </p>
+                        <UiJsonBlock
+                          :data="sanitizeForDisplay(task.metadata_json)"
+                          density="compact"
+                          max-height="16rem"
+                          wrap
+                        />
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </details>
+            </div>
+            <TrackerTaskResults
+              v-show="section === 'Results'"
+              :state="results"
+              @open="openResult($event); $emit('inspectResult', $event)"
+              @more="$emit('moreResults')"
+              @retry="$emit('retryResults')"
+            />
+            <TrackerTaskHistory
+              v-show="section === 'History'"
+              :key="`${task.project_id}:${task.key}`"
+              :state="activity"
+              @more="$emit('moreHistory')"
+              @retry="$emit('retryHistory')"
+            />
             <section
-              v-if="task.expected_outcomes_json.length || task.constraints_json.length"
-              class="grid gap-4 border-t border-subtle pt-4 md:grid-cols-2"
+              v-show="section === 'Context'"
+              class="space-y-3 border-t border-subtle pt-4"
             >
-              <div
-                v-if="task.expected_outcomes_json.length"
-                class="space-y-2"
-              >
-                <h3 class="t-h3 text-fg-strong">
-                  Expected outcomes
-                </h3>
-                <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
-                  <li
-                    v-for="item in task.expected_outcomes_json"
-                    :key="item"
-                    class="rounded-sm bg-bg-surface-alt px-2 py-1"
-                  >
-                    {{ item }}
-                  </li>
-                </ul>
-              </div>
-              <div
-                v-if="task.constraints_json.length"
-                class="space-y-2"
-              >
-                <h3 class="t-h3 text-fg-strong">
-                  Constraints
-                </h3>
-                <ul class="grid gap-1.5 text-sm leading-5 text-fg-default">
-                  <li
-                    v-for="item in task.constraints_json"
-                    :key="item"
-                    class="rounded-sm bg-bg-surface-alt px-2 py-1"
-                  >
-                    {{ item }}
-                  </li>
-                </ul>
-              </div>
-            </section>
-
-            <section class="space-y-3 border-t border-subtle pt-4">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 class="t-h3 text-fg-strong">
@@ -756,7 +864,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                     Context refs and file-backed outputs linked directly to this task.
                   </p>
                 </div>
-                <UiBadge>
+                <UiBadge v-if="contextPageInfo || contexts.length || (!contextLoading && !contextError)">
                   {{ contextPageInfo?.totalEstimate ?? contexts.length }} contexts
                 </UiBadge>
               </div>
@@ -767,6 +875,13 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 density="compact"
               >
                 {{ contextError }}
+                <UiButton
+                  size="sm"
+                  :loading="contextLoading"
+                  @click="$emit('contextDemand', true)"
+                >
+                  Retry contexts
+                </UiButton>
               </UiCallout>
               <p
                 v-if="contextArtifactsLoading"
@@ -776,20 +891,19 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 Loading file previews…
               </p>
 
-              <p
+              <UiLoadingState
                 v-if="contextLoading"
-                class="rounded-lg border border-dashed border-subtle bg-bg-surface-alt px-4 py-5 text-sm text-fg-muted"
-              >
-                Loading task contexts...
-              </p>
+                label="Loading task contexts…"
+                :inline="Boolean(contexts.length)"
+              />
               <UiEmptyState
-                v-else-if="contexts.length === 0"
+                v-if="!contexts.length && !contextLoading && !contextError"
                 title="No task contexts linked"
                 description="Agents can link context_ref values to this task so credentials, provider scope, and files are easy to reuse."
                 size="sm"
               />
               <div
-                v-else
+                v-if="contexts.length"
                 class="grid gap-3"
               >
                 <UiCallout
@@ -884,131 +998,72 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 </article>
               </div>
             </section>
-
-            <details
-              v-if="hasTaskJson"
-              class="rounded-lg border border-subtle bg-bg-surface px-3 py-2"
-            >
-              <summary class="focus-ring cursor-pointer rounded-xs text-xs font-medium text-fg-muted">
-                Raw metadata
-              </summary>
-              <div class="mt-3 space-y-4">
-                <div
-                  v-if="hasJsonObject(task.completion_evidence_json)"
-                  class="space-y-2"
-                >
-                  <p class="text-xs font-medium text-fg-muted">
-                    Completion evidence
-                  </p>
-                  <UiJsonBlock
-                    :data="sanitizeForDisplay(task.completion_evidence_json)"
-                    density="compact"
-                    max-height="16rem"
-                    wrap
-                  />
-                </div>
-                <div
-                  v-if="hasJsonObject(task.source_json)"
-                  class="space-y-2"
-                >
-                  <p class="text-xs font-medium text-fg-muted">
-                    Source
-                  </p>
-                  <UiJsonBlock
-                    :data="sanitizeForDisplay(task.source_json)"
-                    density="compact"
-                    max-height="16rem"
-                    wrap
-                  />
-                </div>
-                <div
-                  v-if="hasJsonObject(task.context_json)"
-                  class="space-y-2"
-                >
-                  <p class="text-xs font-medium text-fg-muted">
-                    Context
-                  </p>
-                  <UiJsonBlock
-                    :data="sanitizeForDisplay(task.context_json)"
-                    density="compact"
-                    max-height="16rem"
-                    wrap
-                  />
-                </div>
-                <div
-                  v-if="hasJsonObject(task.metadata_json)"
-                  class="space-y-2"
-                >
-                  <p class="text-xs font-medium text-fg-muted">
-                    Metadata
-                  </p>
-                  <UiJsonBlock
-                    :data="sanitizeForDisplay(task.metadata_json)"
-                    density="compact"
-                    max-height="16rem"
-                    wrap
-                  />
-                </div>
-              </div>
-            </details>
           </div>
-        </details>
-        <TrackerTaskResults
-          :state="results"
-          @open="openResult($event); $emit('inspectResult', $event)"
-          @more="$emit('moreResults')"
-          @retry="$emit('retryResults')"
-        />
-        <TrackerTaskHistory
-          :key="`${task.project_id}:${task.key}`"
-          :state="activity"
-          @more="$emit('moreHistory')"
-          @retry="$emit('retryHistory')"
+        </div>
+        <div
+          v-if="selectedResult && !ticketKey"
+          class="min-w-0 space-y-3"
+          data-task-result-detail
+        >
+          <ArtifactRenderer
+            v-if="selectedResult.source_kind === 'artifact'"
+            :artifact="selectedResult.payload"
+            embedded
+          />
+          <template v-else>
+            <p
+              v-if="resultSchemaLoading"
+              role="status"
+              class="text-xs text-fg-muted"
+            >
+              Loading field descriptions…
+            </p>
+            <p
+              v-if="resultSchemaError"
+              role="alert"
+              class="text-xs text-warning-fg"
+            >
+              {{ resultSchemaError }}. The saved source remains available in Details.
+            </p>
+            <SourceDetailRenderer
+              :source="selectedResult"
+              :resource="resultResource"
+              reading
+            />
+          </template>
+        </div>
+        <TrackerTicketDetailContent
+          v-if="ticketKey"
+          :key="ticketKey"
+          :ticket="ticket"
+          :parent-task="task"
+          :tickets="tickets"
+          :back-to-task="canGoBack"
+          :busy="busy"
+          :loading="loading"
+          :error="ticketError"
+          @open="$emit('openTicket', $event)"
+          @back="$emit('backToTask')"
+          @retry="$emit('retry')"
+          @vue:mounted="enterTicket"
+          @vue:unmounted="returnToTask"
         />
       </div>
-    </div>
-    <div
-      v-if="selectedResult && !ticketKey"
-      class="min-w-0 space-y-3"
-      data-task-result-detail
-    >
-      <ArtifactRenderer
-        v-if="selectedResult.source_kind === 'artifact'"
-        :artifact="selectedResult.payload"
-        embedded
+      <TrackerTicketRail
+        v-if="task"
+        v-show="!selectedResult"
+        :key="task.key"
+        ref="rail"
+        :tickets="tickets"
+        :completed="completedCount"
+        :current="current"
+        :stopped="stoppedKey"
+        :selected="ticketKey"
+        :busy="busy"
+        @graph="$emit('viewDependencies', task.key)"
+        @open="$emit('openTicket', $event)"
       />
-      <template v-else>
-        <p
-          v-if="resultSchemaLoading"
-          role="status"
-          class="text-xs text-fg-muted"
-        >
-          Loading field descriptions…
-        </p>
-        <p
-          v-if="resultSchemaError"
-          role="alert"
-          class="text-xs text-warning-fg"
-        >
-          {{ resultSchemaError }}. The saved source remains available in Details.
-        </p>
-        <SourceDetailRenderer
-          :source="selectedResult"
-          :resource="resultResource"
-          reading
-        />
-      </template>
     </div>
-    <TrackerTicketDetailContent
-      v-if="ticketKey"
-      :key="ticketKey"
-      :ticket="ticket"
-      :parent-task="task"
-      :loading="loading"
-      :error="ticketError"
-      @vue:mounted="enterTicket"
-      @vue:unmounted="returnToTask"
-    />
     <template #footer>
       <div
         v-if="feedbackMessage"
@@ -1041,52 +1096,155 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
           {{ feedbackMessage }}
         </p>
       </div>
-      <UiButton
-        v-if="selectedResult && !ticketKey"
-        variant="ghost"
-        size="sm"
-        class="mr-auto"
-        @click="closeResult"
-      >
-        Back to task
-      </UiButton>
-      <UiButton
-        v-if="ticketKey && canGoBack"
-        variant="ghost"
-        size="sm"
-        class="mr-auto"
-        @click="$emit('backToTask')"
-      >
-        Back to task
-      </UiButton>
       <p
-        v-if="!ticketKey && !selectedResult"
+        v-if="(ticketKey || selectedResult) && content.dirty"
         class="mr-auto text-xs text-fg-muted"
       >
-        Status is managed by agents.
+        Task draft kept
       </p>
-      <RunAbortAction
-        v-if="!ticketKey && !selectedResult && !content.locked"
-        :target="taskRunAbortTarget(task)"
-        placement="top-end"
-        @refresh="$emit('retry')"
-      />
       <UiButton
+        v-if="selectedResult || (ticketKey && canGoBack)"
+        variant="ghost"
+        size="sm"
+        icon-left="chevron-left"
+        class="task-back"
+        @click="dismiss"
+      >
+        Back to task
+      </UiButton>
+      <template v-if="ticketKey && canGoBack && position >= 0">
+        <UiButton
+          variant="secondary"
+          size="sm"
+          aria-label="Previous ticket"
+          icon-left="chevron-left"
+          :disabled="position === 0 || busy"
+          @click="stepTicket(-1)"
+        >
+          <span class="previous-label">Previous</span>
+        </UiButton>
+        <UiButton
+          variant="primary"
+          size="sm"
+          aria-label="Next ticket"
+          icon-right="chevron-right"
+          :disabled="position >= tickets.length - 1 || busy"
+          @click="stepTicket(1)"
+        >
+          Next<span class="next-label"> ticket</span>
+        </UiButton>
+      </template>
+      <template v-else-if="!ticketKey && !selectedResult">
+        <p class="task-managed mr-auto text-xs text-fg-muted">
+          Status is managed by agents.
+        </p>
+        <RunAbortAction
+          v-if="!content.locked"
+          :target="taskRunAbortTarget(task)"
+          placement="top-end"
+          @refresh="$emit('retry')"
+        />
+        <UiButton
+          :variant="current || showSave ? 'secondary' : 'primary'"
+          size="sm"
+          :disabled="busy"
+          @click="$emit('update:modelValue', false)"
+        >
+          Close
+        </UiButton>
+        <UiButton
+          v-if="task && showSave"
+          variant="primary"
+          size="sm"
+          :disabled="!content.canSave"
+          :loading="content.saving"
+          @click="runContentAction(content.save)"
+        >
+          {{ saveLabel }}
+        </UiButton>
+        <UiButton
+          v-else-if="current"
+          variant="primary"
+          size="sm"
+          data-current-ticket
+          icon-right="arrow-right"
+          :disabled="busy"
+          @click="$emit('openTicket', current)"
+        >
+          {{ currentLabel }}
+        </UiButton>
+      </template>
+      <UiButton
+        v-else-if="!ticketKey || !canGoBack"
         variant="secondary"
         size="sm"
         @click="$emit('update:modelValue', false)"
       >
         Close
       </UiButton>
-      <UiButton
-        v-if="!ticketKey && !selectedResult && task && refreshContent"
-        size="sm"
-        :disabled="!content.canSave"
-        :loading="content.saving"
-        @click="runContentAction(content.save)"
-      >
-        {{ saveLabel }}
-      </UiButton>
     </template>
   </UiDialog>
+  <UiConfirmDialog
+    :model-value="Boolean(content.discard)"
+    :title="content.discard === 'description' ? 'Discard description changes?' : 'Discard unsaved task changes?'"
+    :description="content.discard === 'description'
+      ? 'The saved description will replace your edits. Any additional input will stay in this draft.'
+      : content.pendingIntent
+        ? 'The save result is unconfirmed. Changes may already have been saved. Leaving discards the local draft.'
+        : 'Leaving this task will discard the edits you haven’t saved.'"
+    :confirm-label="content.discard === 'description' ? 'Discard description' : 'Discard changes'"
+    cancel-label="Keep editing"
+    tone="danger"
+    @update:model-value="!$event && content.finishDiscard(false)"
+    @confirm="content.finishDiscard(true)"
+  />
 </template>
+
+<style scoped>
+.work-inspection { display: grid; gap: 30px; min-width: 0; align-items: start; }
+.work-inspection--split { grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr); }
+.work-inspection__reading { min-width: 0; }
+.tracker-task-detail :deep(.ui-segmented-control) { width: 100%; }
+.tracker-task-detail :deep(.ui-segmented-control button) { flex: 1; justify-content: center; min-height: 34px; }
+.tracker-task-detail :deep(.t-h3) { font-size: 16px; font-weight: 580; letter-spacing: -.016em; }
+.task-overview :deep(textarea) { border-radius: 14px; }
+.task-overview > section { padding-top: 17px; border-color: var(--line); }
+.task-overview > section > p { font-size: 14.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.task-state { gap: 8px 12px; }
+@media (max-width: 840px) {
+  .work-inspection { display: flex; flex-direction: column; gap: 16px; }
+  .work-inspection__reading { width: 100%; }
+}
+@media (max-width: 580px) {
+  .task-managed, .previous-label, .next-label { display: none; }
+  .tracker-task-detail :deep(.ui-segmented-control button) { padding-inline: 6px; font-size: 13px; }
+}
+</style>
+
+<style>
+.ui-dialog--detail:has(.work-inspection) {
+  max-width: 986px;
+  border-radius: 26px;
+  .ui-dialog__header { padding: 18px 24px; }
+  .ui-dialog__body { padding: 20px 24px; }
+  .ui-dialog__footer { flex-wrap: wrap; max-height: 42%; overflow-y: auto; padding: 15px 24px; }
+  .ui-dialog__footer .ui-button { min-height: 37px; }
+}
+@media (min-width: 1600px) {
+  .ui-dialog--detail:has(.work-inspection) { max-width: 1050px; }
+}
+@media (max-width: 580px) {
+  .ui-dialog__overlay:has(> .ui-dialog .work-inspection) { padding: 0; }
+  .ui-dialog--detail:has(.work-inspection) {
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    .ui-dialog__header { padding: 12px 14px; }
+    .ui-dialog__title { font-size: 19px; }
+    .ui-dialog__body { padding: 16px; }
+    .ui-dialog__footer { padding: 12px; gap: 6px; }
+    .ui-dialog__footer .ui-button { min-height: 40px; }
+    .ui-dialog__footer .task-back { margin-right: auto; }
+  }
+}
+</style>

@@ -225,6 +225,7 @@ function applyCompleted(value: unknown, close: () => void): void {
           /></label>
         </div>
       </UiPopover>
+      <slot />
     </template>
   </UiFilterBar>
 </template>
@@ -234,10 +235,11 @@ function applyCompleted(value: unknown, close: () => void): void {
   position: relative;
   width: 100%;
   min-width: 0;
-  padding: 8px;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-surface);
+}
+.board-filter-bar :deep(.ui-filter-bar__inline > :last-child) { flex-wrap: wrap; }
+@container (max-width: 600px) {
+  .board-filter-bar :deep(.ui-filter-bar__inline) { flex-wrap: wrap; }
+  .board-filter-bar :deep(.ui-filter-bar__inline > :last-child) { margin-left: 0; gap: 4px; }
 }
 .board-filter-bar__count {
   display: inline-block;

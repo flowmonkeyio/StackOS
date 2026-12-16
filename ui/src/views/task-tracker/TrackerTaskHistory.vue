@@ -18,6 +18,13 @@ const expanded = ref(false)
     <h3 class="t-h3 text-fg-strong">
       History
     </h3>
+    <p
+      v-if="state?.loading && state.items.length"
+      role="status"
+      class="text-sm text-fg-muted"
+    >
+      Updating history…
+    </p>
     <UiCallout
       v-if="state?.error"
       tone="warning"

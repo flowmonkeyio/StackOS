@@ -14,7 +14,7 @@ export function currentFocusedDetail(
 ): TrackerSnapshot | null {
   if (!focused || focused.projection === 'ui' || focused.tracker.project_id !== projectId
     || focused.tracker.rev < revision || focused.tasks.length !== 1
-    || focused.tasks[0]?.key !== taskKey || !('context_json' in focused.tasks[0])
-    || focused.tickets.some(ticket => !('context_json' in ticket))) return null
+    || focused.tasks[0]?.key !== taskKey || focused.tasks[0].project_id !== projectId || !('context_json' in focused.tasks[0])
+    || focused.tickets.some(ticket => ticket.project_id !== projectId || ticket.task_key !== taskKey || !('context_json' in ticket))) return null
   return { ...focused, graph: null }
 }

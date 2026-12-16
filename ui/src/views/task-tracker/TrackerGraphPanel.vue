@@ -4,8 +4,8 @@ import { Background, Controls, MiniMap, VueFlow } from '@xyflow/vue'
 import type { EdgeMouseEvent, NodeMouseEvent, Viewport, VueFlowInstance } from '@xyflow/vue'
 
 import StatusBadge from '@/components/StatusBadge.vue'
-import { UiBadge, UiButton, UiEmptyState, UiLoadingState } from '@/components/ui'
-import { resolveStatus, type Tone } from '@/design/status'
+import { UiButton, UiEmptyState, UiLoadingState } from '@/components/ui'
+import TrackerGraphFilters from './TrackerGraphFilters.vue'
 import {
   TRACKER_TICKET_NODE_HEIGHT,
   TRACKER_TICKET_NODE_WIDTH,
@@ -31,6 +31,7 @@ const props = defineProps<{
   graphFitOnInit: boolean
   focusNodeIds: string[]
   primaryFocusNodeId: string | null
+  currentNodeId?: string | null
   refocusKey: string
   initialViewport: Viewport | null
   activeTaskTitle: string
@@ -50,9 +51,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'toggleStatus', value: TrackerStatus): void
-  (e: 'toggleBlock', value: GraphBlockFilter): void
-  (e: 'clearFilters'): void
+  (e: 'applyFilters', statuses: TrackerStatus[], blocks: GraphBlockFilter[]): void
   (e: 'openTaskDetail'): void
   (e: 'nodeClick', value: NodeMouseEvent): void
   (e: 'edgeClick', value: EdgeMouseEvent): void
@@ -76,6 +75,8 @@ function viewportChanged(value: Viewport): void {
 }
 
 const DEFAULT_VIEWPORT: Viewport = { x: 48, y: 72, zoom: 0.68 }
+// Share the same floor for initial and explicit Fit, including wide graphs on a phone.
+const MIN_GRAPH_ZOOM = 0.01
 const initialViewportValue = computed(() => props.initialViewport ?? DEFAULT_VIEWPORT)
 const flowCssVariables = {
   '--tracker-ticket-node-width': `${TICKET_NODE_WIDTH}px`,
@@ -91,13 +92,13 @@ const viewportSettled = computed(
 let lastViewportIntentSignature = ''
 let initialViewportRenderKey = ''
 
-const BLOCK_TONES: Record<GraphBlockFilter, Tone> = {
-  blocked: 'danger',
-  open: 'success',
-}
-
-function statusTone(status: TrackerStatus): Tone {
-  return resolveStatus('tracker', status).tone
+function showCurrent() {
+  const node = props.flow.nodes.find(item => item.id === props.currentNodeId)
+  if (!canvas.value || !node || !nodesReady.value) return
+  const center = nodeCenter(node)
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  emit('clearGraphFocus')
+  void canvas.value.setCenter(center.x, center.y, { zoom: READABLE_FOCUS_ZOOM, duration: reduced ? 0 : 200 })
 }
 
 async function applyViewportIntent(): Promise<void> {
@@ -123,7 +124,7 @@ async function applyViewportIntent(): Promise<void> {
   if (props.graphFitOnInit && (shouldRefocus || (!props.initialViewport && !viewportReady.value))) {
     // Vue Flow 2 treats numeric padding as pixels. Preserve the former
     // per-side margins of (1 - 1 / (1 + padding)) / 2.
-    await instance.fitView({ padding: props.flow.nodes.length <= 12 ? '3.7%' : '6.9%', minZoom: 0.16, maxZoom: 0.9, duration: 0 })
+    await instance.fitView({ padding: props.flow.nodes.length <= 12 ? '3.7%' : '6.9%', minZoom: MIN_GRAPH_ZOOM, maxZoom: 0.9, duration: 0 })
     if (instance === canvas.value) markViewportReady(pendingRefocusKey)
     return
   }
@@ -223,63 +224,53 @@ onMounted(() => {
 <template>
   <section
     ref="root"
-    class="tracker-flow-shell rounded-lg border border-default bg-bg-surface shadow-xs"
+    class="tracker-flow-shell"
     aria-label="Task dependency graph"
   >
-    <div
-      class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-subtle bg-bg-surface px-4 py-2"
-    >
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="t-overline text-fg-subtle">Status</span>
-        <UiBadge
-          v-for="item in statusRows"
-          :key="item.key"
-          interactive
-          :tone="statusTone(item.key)"
-          :variant="statusFilters.includes(item.key) ? 'solid' : 'subtle'"
-          :aria-pressed="statusFilters.includes(item.key)"
-          @click="$emit('toggleStatus', item.key)"
-        >
-          {{ item.label }}
-          <template #iconRight>
-            <span class="tabular-nums">{{ item.count }}</span>
-          </template>
-        </UiBadge>
+    <div class="tracker-flow-shell__controls">
+      <TrackerGraphFilters
+        :key="activeTaskTitle"
+        :status-rows="statusRows"
+        :status-filters="statusFilters"
+        :block-rows="blockRows"
+        :block-filters="blockFilters"
+        @apply="(statuses, blocks) => emit('applyFilters', statuses, blocks)"
+      />
+      <UiButton
+        v-if="filtersActive"
+        variant="link"
+        size="sm"
+        aria-label="Clear graph filters"
+        @click="emit('applyFilters', [], [])"
+      >
+        Clear
+      </UiButton>
+      <div class="tracker-flow-shell__stats">
+        <span>{{ ticketStatLabel }}</span>
+        <span>{{ edgeStatLabel }}</span>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="t-overline text-fg-subtle">Block</span>
-        <UiBadge
-          v-for="item in blockRows"
-          :key="item.key"
-          interactive
-          :tone="BLOCK_TONES[item.key]"
-          :variant="blockFilters.includes(item.key) ? 'solid' : 'subtle'"
-          :aria-pressed="blockFilters.includes(item.key)"
-          @click="$emit('toggleBlock', item.key)"
-        >
-          {{ item.label }}
-          <template #iconRight>
-            <span class="tabular-nums">{{ item.count }}</span>
-          </template>
-        </UiBadge>
-      </div>
-      <div class="ml-auto flex items-center">
-        <UiButton
-          v-if="filtersActive"
-          variant="ghost"
-          size="sm"
-          @click="$emit('clearFilters')"
-        >
-          Clear graph filters
-        </UiButton>
-      </div>
+      <UiButton
+        v-if="currentNodeId"
+        class="ml-auto"
+        variant="ghost"
+        title="Focus current ticket"
+        size="sm"
+        :disabled="loading"
+        @click="showCurrent"
+      >
+        Current
+      </UiButton>
     </div>
 
     <div
       v-if="loading"
       class="tracker-flow-loading"
     >
-      <UiLoadingState label="Loading selected graph…" />
+      <UiLoadingState
+        label="Loading selected graph…"
+        class="w-full"
+        shape="summary"
+      />
     </div>
 
     <div
@@ -300,7 +291,7 @@ onMounted(() => {
         :edges="flow.edges"
         :default-viewport="initialViewportValue"
         :fit-view="false"
-        :min-zoom="0.12"
+        :min-zoom="MIN_GRAPH_ZOOM"
         :max-zoom="1.5"
         :nodes-draggable="false"
         :nodes-connectable="false"
@@ -371,7 +362,7 @@ onMounted(() => {
           <div class="tracker-graph-selection__actions flex flex-none items-center gap-1.5">
             <UiButton
               v-if="selectedTicket"
-              variant="secondary"
+              variant="primary"
               size="sm"
               @click.stop="$emit('openSelectedDetail')"
             >
@@ -396,8 +387,27 @@ onMounted(() => {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  min-height: 560px;
+  min-height: 245px;
   overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--panel);
+  isolation: isolate;
+}
+.tracker-flow-shell__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.tracker-flow-shell__controls :deep(.ui-button) {
+  font-size: 13px;
+  min-height: 34px;
+  padding-inline: 13px;
 }
 
 .tracker-flow-shell__stats {
@@ -426,10 +436,13 @@ onMounted(() => {
   max-width: min(520px, calc(100% - 24px));
   gap: 12px;
   border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-surface);
+  border-radius: 16px;
+  background: var(--panel);
   box-shadow: var(--shadow-md);
-  padding: 8px 10px;
+  padding: 12px 14px;
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   pointer-events: auto;
 }
 
@@ -454,7 +467,7 @@ onMounted(() => {
 .tracker-flow-loading {
   display: flex;
   flex: 1 1 auto;
-  min-height: 520px;
+  min-height: 0;
   align-items: center;
   background: var(--color-bg-surface-alt);
 }
@@ -509,20 +522,22 @@ onMounted(() => {
 .tracker-flow :deep(.vue-flow__controls) {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  box-shadow: none;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 99px;
+  background: var(--panel);
+  box-shadow: var(--shadow-xs);
 }
 
 .tracker-flow :deep(.vue-flow__controls-button) {
   box-sizing: border-box;
-  width: 26px;
-  height: 26px;
-  padding: 5px;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-surface);
-  box-shadow: var(--shadow-xs);
-  color: var(--color-fg-muted);
+  width: 36px;
+  height: 36px;
+  padding: 10px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--text);
 }
 
 .tracker-flow :deep(.vue-flow__controls-button svg) {
@@ -581,7 +596,14 @@ onMounted(() => {
 }
 
 :deep(.tracker-node-muted) {
-  opacity: 0.46;
+  opacity: 1;
+}
+:deep(.tracker-node-muted .ticket-graph-node) {
+  background: color-mix(in srgb, var(--panel) 55%, var(--bg));
+  box-shadow: none;
+}
+:deep(.tracker-node-muted .ticket-graph-node__title) {
+  color: var(--muted);
 }
 
 :deep(.tracker-edge-dependency .vue-flow__edge-path) {
@@ -614,21 +636,25 @@ onMounted(() => {
   stroke-width: 1.2;
 }
 
-@media (max-width: 720px) {
-  .tracker-graph-selection {
-    top: 10px;
-    right: 10px;
-    left: 10px;
-    max-width: none;
-  }
-
-  .tracker-graph-selection__actions {
-    justify-content: flex-end;
-  }
+.tracker-graph-selection .t-overline, .tracker-graph-selection__meta { font-size: 12px; text-transform: none; letter-spacing: normal; }
+.tracker-graph-selection .truncate { font-size: 15px; font-weight: 595; }
+@media (max-width: 940px) {
+  .tracker-flow-shell { flex-basis: clamp(420px, 100dvh - 360px, 850px); }
+}
+@media (max-width: 720px), (max-height: 685px) {
+  .tracker-flow :deep(.vue-flow__controls) { flex-direction: row; margin: 10px; }
+}
+@media (max-width: 600px) {
+  .tracker-flow-shell { flex-basis: clamp(420px, 100dvh - 335px, 720px); }
+  .tracker-flow-shell__controls { gap: 6px; padding: 10px 12px; }
+  .tracker-flow-shell__stats { order: 3; width: 100%; justify-content: flex-start; font-size: 12px; }
+  .tracker-graph-selection { top: 8px; right: 8px; left: 8px; max-width: none; gap: 6px; display: grid; grid-template-columns: minmax(0,1fr) auto; padding: 10px; }
+  .tracker-graph-selection > .grid { display: contents; }
+  .tracker-graph-selection .truncate { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 14px; }
+  .tracker-graph-selection__meta { grid-column: 1/-1; }
+  .tracker-graph-selection__actions { grid-area: 1/2/3/3; display: grid; gap: 4px; }
 }
 @media (max-width: 1399px) {
-  .tracker-flow :deep(.vue-flow__minimap) {
-    display: none;
-  }
+  .tracker-flow :deep(.vue-flow__minimap) { display: none; }
 }
 </style>

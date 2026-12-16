@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 
 import UiFormField from './UiFormField.vue'
@@ -6,6 +6,27 @@ import UiSelect from './UiSelect.vue'
 import UiDialog from './UiDialog.vue'
 
 describe('UiSelect', () => {
+  it.each([
+    [undefined, 975, '214px', '510px'],
+    [754, 975, '754px', '213px'],
+    [754, 320, '304px', '8px'],
+  ] as const)('clamps optional menu width %s within a %spx viewport', async (menuMinWidth, viewport, width, left) => {
+    vi.stubGlobal('innerWidth', viewport)
+    const wrapper = mount(UiSelect, { props: { options: ['Alpha'], menuMinWidth } })
+    try {
+      const trigger = wrapper.get('button')
+      vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(viewport === 320 ? 40 : 510, 100, 214, 38))
+      await trigger.trigger('click')
+      await flushPromises()
+      const menu = document.querySelector<HTMLElement>('.ui-select__menu')!
+      expect(menu.style.width).toBe(width)
+      expect(menu.style.left).toBe(left)
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('portals its menu and gives Escape and logical Tab ownership back to its dialog', async () => {
     const wrapper = mount({
       components: { UiDialog, UiSelect },

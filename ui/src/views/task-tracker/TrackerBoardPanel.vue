@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUpdated, ref } from 'vue'
 import { useVisibleMetricDemand } from './useVisibleMetricDemand'
 import { UiBadge, UiDropdownMenu, UiIcon, UiReorderList, UiReorderHandle } from '@/components/ui'
 import type { DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
@@ -31,6 +31,7 @@ const emit = defineEmits<{
   (e: 'priority', edit: { taskKey: string; priority: TaskPriority }): void
   (e: 'place', edit: { taskKey: string; boardColumn: BoardPlacement }): void
   (e: 'metricDemand', keys: string[]): void
+  (e: 'navigation', state: { previous: boolean; next: boolean }): void
 }>()
 const root = ref<HTMLElement | null>(null)
 const demand = useVisibleMetricDemand(root, '[data-task-key]', node => node.dataset.taskKey,
@@ -40,6 +41,43 @@ const columns = computed(() => (Object.keys(boardColumnStatus) as BoardColumn[])
   status,
   rows: props.rows.filter((row) => row.task.board_column === status),
 })).filter(column => !props.hideEmptyColumns || column.rows.length))
+
+let resize: ResizeObserver | undefined
+let step = 0
+let previous = false, next = false
+function measure() {
+  const board = root.value
+  if (!board?.clientWidth || !props.metricsActive) return
+  const lanes = board.querySelectorAll<HTMLElement>('.tracker-board__column')
+  const width = lanes[0] && lanes[1] ? lanes[1].offsetLeft - lanes[0].offsetLeft : 0
+  if (width && step && step !== width) board.scrollLeft = Math.round(board.scrollLeft / step) * width
+  step = width
+  const canBack = board.scrollLeft > 2
+  const canNext = board.scrollLeft + board.clientWidth + 2 < board.scrollWidth
+  if (canBack === previous && canNext === next) return
+  previous = canBack
+  next = canNext
+  emit('navigation', { previous, next })
+}
+function moveBy(direction: number) {
+  const board = root.value
+  if (!board || !step) return
+  board.scrollLeft = (Math.round(board.scrollLeft / step) + direction) * step
+  measure()
+}
+function focusInPlace(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+}
+onMounted(() => {
+  if (root.value && typeof ResizeObserver !== 'undefined') {
+    resize = new ResizeObserver(measure)
+    resize.observe(root.value)
+  }
+  measure()
+})
+onUpdated(measure)
+onBeforeUnmount(() => resize?.disconnect())
+defineExpose({ moveBy })
 
 function state(row: TaskProgressRow) {
   return executionStatus(row.task.status, isTerminalTrackerStatus(row.task.status) ? null : row.task.active_execution,
@@ -75,23 +113,38 @@ function priorityItems(row: TaskProgressRow) {
   }
   return [...items, { key: 'details', label: 'Task details', disabled: false, onSelect: () => emit('openTask', row.key) }]
 }
+function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[] {
+  return [
+    { key: 'task', label: 'Task details', icon: 'file-text', onSelect: () => emit('openTask', row.key) },
+    { key: 'graph', label: 'View graph', icon: 'git-branch', onSelect: () => emit('openGraph', row.key) },
+    {
+      key: 'priority', label: 'Change priority', disabled: columnPending(row.task.board_column!),
+      onSelect: () => {
+        const card = [...root.value?.querySelectorAll<HTMLElement>('[data-task-key]') ?? []].find(el => el.dataset.taskKey === row.key)
+        card?.querySelector<HTMLButtonElement>('.tracker-board__priority')?.click()
+      },
+    },
+    ...priorityItems(row).filter(item => item.key === 'place'),
+    ...moves,
+  ]
+}
 </script>
 
 <template>
+  <p
+    v-if="editError"
+    class="tracker-board__message text-danger-fg"
+    role="alert"
+  >
+    {{ editError }}
+  </p>
   <section
     ref="root"
     class="tracker-board focus-ring"
-    :style="{ gridTemplateColumns: `repeat(${Math.max(columns.length, 1)}, minmax(336px, 1fr))` }"
     aria-label="Task board"
     tabindex="0"
+    @scroll.passive="measure"
   >
-    <p
-      v-if="editError"
-      class="tracker-board__message text-danger-fg"
-      role="alert"
-    >
-      {{ editError }}
-    </p>
     <span
       class="sr-only"
       role="status"
@@ -136,6 +189,7 @@ function priorityItems(row: TaskProgressRow) {
             >
               <span class="tracker-board__identity tracker-board__identity--header">
                 <UiReorderHandle v-bind="handle" />
+                <span class="tabular-nums">#{{ row.id }}</span>
                 <UiDropdownMenu
                   :items="priorityItems(row)"
                   :aria-label="`Priority for task #${row.id}`"
@@ -164,17 +218,6 @@ function priorityItems(row: TaskProgressRow) {
                 >
                   Auto
                 </UiBadge>
-                <span
-                  v-if="row.totalCount > 0"
-                  class="tracker-board__progress"
-                  :title="`${row.completedCount} of ${row.totalCount} tickets complete`"
-                >
-                  <UiIcon
-                    name="tasks"
-                    class="h-3.5 w-3.5 shrink-0"
-                  />
-                  {{ row.completedCount }}/{{ row.totalCount }}
-                </span>
                 <UiBadge
                   class="tracker-board__state"
                   :tone="state(row).tone"
@@ -186,31 +229,66 @@ function priorityItems(row: TaskProgressRow) {
                 <RunAbortAction
                   class="tracker-board__actions"
                   :target="taskRunAbortTarget(row.task)"
+                  :label="`Task actions for ${row.task.title}`"
+                  :items="taskActions(row, handle.items)"
                   @refresh="$emit('refresh')"
                 />
               </span>
-              <button
-                type="button"
-                class="tracker-board__open focus-ring"
-                :aria-label="`Open graph for task #${row.id}: ${row.task.title}${row.task.active_execution ? `; Active now: ${activeExecutionTitle(row.task.active_execution)}` : ''}`"
-                @click="$emit('openGraph', row.key)"
-              >
-                <span
-                  class="tracker-board__title"
-                  :title="row.task.title"
-                >{{ row.task.title }}</span>
+              <div class="tracker-board__body">
+                <button
+                  type="button"
+                  class="tracker-board__open focus-ring"
+                  :aria-label="`Open graph for task #${row.id}: ${row.task.title}`"
+                  :aria-description="row.task.active_execution ? activeExecutionTitle(row.task.active_execution) : undefined"
+                  @mousedown.left.prevent="focusInPlace"
+                  @click="$emit('openGraph', row.key)"
+                >
+                  <span
+                    class="tracker-board__title"
+                    :title="row.task.title"
+                  >{{ row.task.title }}</span>
+                </button>
                 <span
                   class="tracker-board__subtitle"
                   :title="subtitle(row)"
                 >{{ subtitle(row) }}</span>
-                <AgentUsageSummary
-                  v-if="metricsActive !== false && isAutomaticDeliveryTask(row.task) && (!metricDemandEnabled || demanded.has(row.key))"
-                  :metrics="row.task.agent_stats"
-                  :active="!!row.task.active_execution"
-                  compact
-                  title="Lifetime task usage"
-                />
-                <span class="tracker-board__meta">
+                <span
+                  v-if="row.totalCount > 0"
+                  class="tracker-board__progress"
+                  :title="`${row.completedCount} of ${row.totalCount} tickets complete`"
+                >
+                  <span
+                    class="tracker-board__track"
+                    aria-hidden="true"
+                  >
+                    <i
+                      v-for="n in Math.min(row.totalCount, 18)"
+                      :key="n"
+                      :style="{ '--part': Math.min(1, Math.max(0, row.completedCount * Math.min(row.totalCount, 18) / row.totalCount - n + 1)) * 100 + '%' }"
+                    />
+                  </span>
+                  <span>{{ row.completedCount }}/{{ row.totalCount }}</span>
+                </span>
+                <div
+                  v-if="isAutomaticDeliveryTask(row.task)"
+                  class="tracker-board__usage"
+                >
+                  <AgentUsageSummary
+                    v-if="metricsActive !== false && (!metricDemandEnabled || demanded.has(row.key))"
+                    :metrics="row.task.agent_stats"
+                    :active="!!row.task.active_execution"
+                    compact
+                    title="Lifetime task usage"
+                  />
+                </div>
+                <span
+                  v-if="row.task.owner || row.task.active_execution || row.task.work_duration?.total_seconds != null || isAutomaticDeliveryTask(row.task)"
+                  class="tracker-board__meta"
+                >
+                  <span
+                    v-if="!row.task.owner && !row.task.active_execution && !row.task.agent_stats?.last_execution"
+                    class="text-xs text-fg-muted"
+                  >Work time</span>
                   <ActiveExecutionLine
                     :metrics-active="metricsActive && (!metricDemandEnabled || demanded.has(row.key))"
                     :item="row.task"
@@ -225,7 +303,7 @@ function priorityItems(row: TaskProgressRow) {
                   class="tracker-board__blocked"
                   :title="blocker(row)!"
                 >{{ blocker(row) }}</span>
-              </button>
+              </div>
             </div>
           </div>
         </template>
@@ -243,33 +321,75 @@ function priorityItems(row: TaskProgressRow) {
 </template>
 
 <style scoped>
-.tracker-board__card-wrap { position: relative; min-width: 0; }
-.tracker-board__open { display: flex; flex: 1 0 auto; min-width: 0; flex-direction: column; align-items: stretch; text-align: left; border-radius: var(--radius-sm); }
-.tracker-board__priority { display: inline-flex; align-items: center; justify-content: center; height: 20px; flex: none; border-radius: var(--radius-xs); }
-.tracker-board__priority:disabled { cursor: wait; }
-.tracker-board__message { position: sticky; left: 0; grid-column: 1 / -1; font-size: 12px; }
-.tracker-board__identity--header :deep(.ui-dropdown) { display: inline-flex; align-items: center; flex: none; vertical-align: middle; }
-.tracker-board__actions { margin-right: -4px; }
-.tracker-board { display: grid; column-gap: 12px; flex: 1 1 auto; min-width: 0; min-height: 360px; overflow: auto; overscroll-behavior: contain; }
+.tracker-board {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 32px) / 3);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overflow-anchor: none;
+  overscroll-behavior-x: contain;
+}
+@container (min-width: 1450px) {
+  .tracker-board { grid-auto-columns: calc((100% - 48px) / 4); }
+}
+@container (max-width: 955px) {
+  .tracker-board { grid-auto-columns: calc((100% - 16px) / 2); }
+}
+@container (max-width: 646px) {
+  .tracker-board { grid-auto-columns: 100%; }
+}
+.tracker-board__message { font-size: 13px; }
 .tracker-board__column { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.tracker-board__heading { display: flex; flex: none; align-items: center; gap: 8px; padding: 12px 8px; }
-.tracker-board__cards { --reorder-gap: 24px; flex: 1 1 auto; padding: 4px 4px 16px; scrollbar-width: thin; scrollbar-gutter: stable; }
-.tracker-board__card { position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; box-sizing: border-box; min-height: 224px; width: 100%; padding: 12px 12px 0; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); text-align: left; scroll-margin: 4px; }
-.tracker-board__card:hover { border-color: var(--color-border-default); background: var(--color-bg-surface-alt); }
-.tracker-board__card--selected { border-color: var(--color-border-focus); }
-.tracker-board__title { flex: none; height: 40px; margin-top: 6px; min-width: 0; color: var(--color-fg-strong); font-size: 14px; font-weight: var(--fw-semibold); line-height: 20px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tracker-board__subtitle { display: block; flex: none; height: 16px; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 11px; line-height: 16px; }
-.tracker-board__card :deep(.agent-usage-summary) { flex: none; margin-bottom: 8px; }
-.tracker-board__meta { flex: none; height: 56px; display: flex; min-width: 0; align-items: center; margin: auto -12px 0; padding: 0 12px; border-top: 1px solid var(--color-border-default); }
-.tracker-board__execution { flex: 1 1 auto; }
-.tracker-board__identity { display: flex; flex: none; flex-wrap: wrap; min-height: 20px; min-width: 0; align-items: center; gap: 5px; color: var(--color-fg-muted); font-size: 10px; }
-.tracker-board__identity time { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tracker-board__identity--header { margin-right: 0; }
+.tracker-board__heading { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 8px 13px; }
+.tracker-board__heading h2 { font-size: 15px; font-weight: 565; }
+.tracker-board__heading span { color: var(--muted); font-size: 13px; }
+.tracker-board__cards { --reorder-gap: 14px; flex: 1 1 0; padding: 3px 3px 16px; scrollbar-width: thin; scrollbar-gutter: stable; overflow-anchor: none; }
+.tracker-board__card-wrap { position: relative; min-width: 0; }
+.tracker-board__card {
+  display: flex;
+  flex-direction: column;
+  min-height: 110px;
+  gap: 8px;
+  padding: 12px 15px 0;
+  background: var(--panel);
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px transparent;
+}
+.tracker-board__card:has(.tracker-board__open:hover) { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
+.tracker-board__card--selected { box-shadow: inset 0 0 0 1px var(--color-border-focus); }
+.tracker-board__card:not(:has(.tracker-board__meta, .tracker-board__blocked)) { padding-bottom: 15px; }
+.tracker-board__identity { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.tracker-board__identity :deep(.ui-dropdown) { display: inline-flex; align-items: center; flex: none; }
+.tracker-board__identity :deep(.ui-reorder-handle) { height: 28px; margin-left: -5px; }
+.tracker-board__identity :deep(.ui-reorder-handle__button) { height: 28px; width: 24px; }
+.tracker-board__identity :deep(.ui-reorder-handle__dots) { top: 6px; left: 1px; }
+.tracker-board__identity :deep(.ui-reorder-handle__dots:last-child) { left: 7px; }
+.tracker-board__priority { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; flex: none; border-radius: var(--radius-xs); }
+.tracker-board__priority:disabled { cursor: wait; }
+.tracker-board__actions { margin-right: -5px; }
 .tracker-board__state { margin-left: auto; flex: none; }
-.tracker-board__automated { flex: none; }
-.tracker-board__identity :deep(.ui-badge) { font-size: 10px; padding-left: 5px; padding-right: 5px; }
-.tracker-board__progress { display: inline-flex; flex: none; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
-.tracker-board__card--blocked { box-shadow: inset 3px 0 var(--color-warning-default); }
-.tracker-board__blocked { position: absolute; bottom: -10px; left: 20px; right: 20px; margin: 0 auto; width: fit-content; max-width: calc(100% - 40px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 8px; border: 1px solid var(--color-warning-default); border-radius: var(--radius-full); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 10px; line-height: 14px; }
-.tracker-board__empty { padding: 16px 4px; color: var(--color-fg-subtle); font-size: 12px; text-align: center; }
+.tracker-board__identity :deep(.ui-badge) { font-size: 11px; padding-inline: 6px; }
+.tracker-board__body { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 9px; }
+.tracker-board__open { min-height: 24px; text-align: left; border-radius: var(--radius-sm); }
+/* The whole body is clickable without nesting usage or execution controls in a button. */
+.tracker-board__open::after { content: ''; position: absolute; inset: 0 -14px; cursor: pointer; }
+.tracker-board__title { display: block; color: var(--color-fg-strong); font-size: 16px; font-weight: 595; line-height: 1.35; letter-spacing: -.018em; overflow-wrap: anywhere; }
+.tracker-board__subtitle { color: var(--muted); font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.tracker-board__usage { min-height: 54px; }
+.tracker-board__subtitle:empty { display: none; }
+.tracker-board__progress { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tracker-board__track { display: flex; gap: 3px; flex: 1 1 105px; }
+.tracker-board__track i { flex: 1; height: 9px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.tracker-board__track i::before { content: ''; display: block; height: 100%; width: var(--part); background: var(--orange); }
+.tracker-board__meta { min-height: 56px; display: flex; min-width: 0; align-items: center; margin-top: auto; padding-block: 8px; border-top: 1px solid var(--line); }
+.tracker-board__execution { flex: 1 1 auto; }
+.tracker-board__blocked { overflow-wrap: anywhere; padding: 7px 10px; margin-bottom: 12px; border-radius: var(--radius-sm); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 12px; line-height: 1.45; }
+.tracker-board__empty { padding: 16px 4px; color: var(--muted); font-size: 13px; text-align: center; }
 </style>

@@ -26,9 +26,12 @@ export function useTrackerTaskContent(options: {
   const conflict = ref(false)
   const latestDescription = ref<string | null>(null)
   const pendingIntent = ref<ContentIntent | null>(null)
+  const discard = ref<'description' | 'task' | null>(null)
+  let resolveDiscard: ((decision: boolean) => void) | undefined
   const baseDescription = ref('')
   const expectedUpdatedAt = ref('')
   let acceptedIdentity = ''
+  let generation = 0
   const descriptionChanged = computed(() => editing.value && description.value !== baseDescription.value)
   const dirty = computed(() => descriptionChanged.value || additionalInput.value.length > 0)
   const busy = computed(() => saving.value || refreshing.value)
@@ -38,6 +41,7 @@ export function useTrackerTaskContent(options: {
   ))
 
   function reset(task = options.task.value): void {
+    finishDiscard(false)
     acceptedIdentity = task ? `${task.project_id}:${task.key}` : ''
     editing.value = false
     description.value = task?.description ?? ''
@@ -53,8 +57,12 @@ export function useTrackerTaskContent(options: {
 
   function syncTask(task: TrackerTask | null): void {
     const identity = task ? `${task.project_id}:${task.key}` : ''
-    if (identity !== acceptedIdentity) reset(task)
-    else if (!dirty.value && !editing.value && !locked.value && !conflict.value) reset(task)
+    if (identity !== acceptedIdentity) {
+      generation++
+      saving.value = false
+      refreshing.value = false
+      reset(task)
+    } else if (!dirty.value && !editing.value && !locked.value && !conflict.value) reset(task)
   }
   reset()
 
@@ -68,9 +76,21 @@ export function useTrackerTaskContent(options: {
     notice.value = null
   }
 
-  function cancelEdit(): void {
+  function askDiscard(target: 'description' | 'task'): Promise<boolean> {
+    if (resolveDiscard) return Promise.resolve(false)
+    discard.value = target
+    return new Promise(resolve => { resolveDiscard = resolve })
+  }
+
+  function finishDiscard(decision: boolean): void {
+    discard.value = null
+    resolveDiscard?.(decision && !busy.value)
+    resolveDiscard = undefined
+  }
+
+  async function cancelEdit(): Promise<void> {
     if (locked.value) return
-    if (descriptionChanged.value && !window.confirm('Discard your description changes?')) return
+    if (descriptionChanged.value && !await askDiscard('description')) return
     editing.value = false
     description.value = baseDescription.value
     if (!dirty.value) reset()
@@ -78,7 +98,7 @@ export function useTrackerTaskContent(options: {
 
   async function save(): Promise<void> {
     const task = options.task.value
-    if (!task || !canSave.value) return
+    if (!task || !canSave.value || discard.value) return
     if ((descriptionChanged.value && description.value.length > 20_000) || additionalInput.value.length > 20_000) {
       error.value = 'Keep the description and additional input under 20,000 characters each.'
       return
@@ -92,18 +112,22 @@ export function useTrackerTaskContent(options: {
       ...(additionalInput.value.trim() ? { additional_input: additionalInput.value } : {}),
     }
     const intent = { ...pendingIntent.value }
+    const request = generation
     saving.value = true
     error.value = null
     notice.value = null
     let saved = false
     try {
       await callOperation('tracker.updateTaskContent', { ...intent, response_mode: 'raw' })
+      if (request !== generation) return
       saved = true
       // Mutation receipts (including replays) are snapshots, not the current task index.
       const current = await options.refresh(intent.task_key)
+      if (request !== generation) return
       reset(current)
       notice.value = 'Changes saved.'
     } catch (cause) {
+      if (request !== generation) return
       if (!saved && cause instanceof ApiError && cause.status === 409) {
         pendingIntent.value = null
         conflict.value = true
@@ -121,16 +145,18 @@ export function useTrackerTaskContent(options: {
           : 'The save could not be confirmed. Retry the same submission; it will not be added twice.'
       }
     } finally {
-      saving.value = false
+      if (request === generation) saving.value = false
     }
   }
 
   async function refreshLatest(): Promise<void> {
     const task = options.task.value
     if (!task || busy.value || pendingIntent.value) return
+    const request = generation
     refreshing.value = true
     try {
       const latest = await options.refresh(task.key)
+      if (request !== generation) return
       expectedUpdatedAt.value = latest.updated_at
       baseDescription.value = latest.description ?? ''
       latestDescription.value = editing.value ? baseDescription.value : null
@@ -138,24 +164,27 @@ export function useTrackerTaskContent(options: {
       error.value = null
       notice.value = 'Latest content loaded. Your draft is unchanged. Review it before saving.'
     } catch {
+      if (request !== generation) return
       error.value = 'The latest task could not be loaded. Try again; your draft is still here.'
     } finally {
-      refreshing.value = false
+      if (request === generation) refreshing.value = false
     }
   }
 
-  function confirmLeave(): boolean {
+  function confirmLeave(): boolean | Promise<boolean> {
+    if (discard.value) {
+      finishDiscard(false)
+      return false
+    }
     if (busy.value) {
       error.value = 'Please wait for the current request before leaving this task.'
       return false
     }
     if (!dirty.value && !pendingIntent.value) return true
-    const message = pendingIntent.value
-      ? 'The save result is unconfirmed. Leave this task and discard the local draft? Changes may already have been saved.'
-      : 'Discard unsaved task changes?'
-    if (!window.confirm(message)) return false
-    reset()
-    return true
+    return askDiscard('task').then(accepted => {
+      if (accepted) reset()
+      return accepted
+    })
   }
 
   function beforeUnload(event: BeforeUnloadEvent): void {
@@ -164,11 +193,15 @@ export function useTrackerTaskContent(options: {
     event.returnValue = ''
   }
   window.addEventListener('beforeunload', beforeUnload)
-  onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
+  onBeforeUnmount(() => {
+    generation++
+    finishDiscard(false)
+    window.removeEventListener('beforeunload', beforeUnload)
+  })
 
   return {
     editing, description, additionalInput, saving, refreshing, error, notice, conflict,
     latestDescription, pendingIntent, descriptionChanged, dirty, locked, canSave, beginEdit, cancelEdit,
-    save, refreshLatest, confirmLeave, syncTask,
+    save, refreshLatest, confirmLeave, syncTask, discard, finishDiscard,
   }
 }

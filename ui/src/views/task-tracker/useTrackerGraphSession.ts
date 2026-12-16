@@ -3,6 +3,7 @@ import type { Edge, EdgeMouseEvent, NodeMouseEvent } from '@xyflow/vue'
 
 import { trackerStatus } from '@/design/status'
 import { callOperation } from '@/lib/operations'
+import { ApiError } from '@/lib/client'
 import { graphFocusFor, graphItemFromNodeId } from '@/lib/task-tracker/graphFocus'
 import { createTrackerFlowProjector, type TrackerVueNodeData } from '@/lib/task-tracker/graphModel'
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
@@ -21,6 +22,7 @@ import {
   buildFilteredTrackerSnapshot,
   countStatuses,
   isGraphBlockedTicket,
+  currentTaskTicket,
   selectGraphVisibleTickets,
 } from './viewModel'
 
@@ -38,13 +40,13 @@ interface UseTrackerGraphSessionOptions {
   liveTaskKey?: Readonly<Ref<string>>
   activeTaskRow: ComputedRef<TaskProgressRow | null>
   snapshot: Readonly<Ref<TrackerSnapshot | null>>
-  routeError: Ref<string | null>
   reload: (options?: TrackerReloadOptions) => Promise<void>
   refreshUsage?: (updates?: UsageProjection) => void
+  onDenied: (cause: ApiError) => void
 }
 
 export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
-  const { projectId, activeTaskKey, activeTaskRow, snapshot, routeError, reload } = options
+  const { projectId, activeTaskKey, activeTaskRow, snapshot, reload } = options
   const graphSnapshot = ref<TrackerSnapshot | null>(null)
   const loading = ref(false)
   const statusFilters = ref<TrackerStatus[]>([])
@@ -61,7 +63,21 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
   let acceptedEpoch = -1
   let lastReadInvalidated = false
   let retired = false
-  const graphFailure = ref<string | null>(null)
+  const graphFailure = ref<{ key: string; message: string } | null>(null)
+  const metricError = computed(() => graphFailure.value?.key === activeTaskKey.value ? graphFailure.value.message : null)
+  let readAt = ''
+  function retireData() {
+    requestSeq++
+    graphRead = null
+    graphSnapshot.value = null
+    graphFailure.value = null
+    readAt = ''
+    loading.value = false
+    metricKeys = []
+    invalidateMetrics()
+    clearFocus()
+    stopStatusStream()
+  }
   onBeforeUnmount(() => { retired = true; requestSeq++ })
   function invalidateMetrics(): void { metricEpoch++ }
   function metricsAreCurrent(): boolean { return acceptedEpoch === metricEpoch && acceptedDemand === JSON.stringify(metricKeys) }
@@ -149,6 +165,10 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
       visibleTickets.value,
       focusedGraph.value,
     )
+  })
+  const currentNodeId = computed(() => {
+    const current = currentTaskTicket(activeTaskRow.value?.task, visibleTickets.value)
+    return current ? `ticket:${current.key}` : null
   })
   const selectedTicket = computed<TrackerGraphTicketSelection | null>(() =>
     selected.value?.kind === 'ticket'
@@ -290,7 +310,7 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
       if (acceptedDemand !== JSON.stringify(metricKeys) || next.tracker.rev < (loadOptions.minRevision ?? 0)) return loadFocusedGraph(taskKey, { ...loadOptions, force: false })
       return next
     }
-    if (!loadOptions.force && loadOptions.minRevision === undefined && graphSnapshot.value?.tasks[0]?.key === taskKey
+    if (!loadOptions.force && !metricError.value && loadOptions.minRevision === undefined && graphSnapshot.value?.tasks[0]?.key === taskKey
       && graphSnapshot.value.tracker.rev >= (snapshot.value?.tracker.rev ?? 0)
       && metricsAreCurrent()) return graphSnapshot.value
     const covered = () => graphSnapshot.value?.tasks[0]?.key === taskKey && graphSnapshot.value.tracker.rev >= loadOptions.minRevision!
@@ -335,7 +355,11 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
         lastReadInvalidated = true
         return null
       }
-      if (nextGraph.tracker.project_id !== requestedProject || nextGraph.tasks.some(task => task.project_id !== requestedProject)) throw new Error('The task graph response scope did not match the requested project.')
+      if (nextGraph.tracker.project_id !== requestedProject || nextGraph.tasks.length !== 1
+        || nextGraph.tasks.some(task => task.project_id !== requestedProject || task.key !== taskKey)
+        || nextGraph.tickets.some(ticket => ticket.project_id !== requestedProject || ticket.task_key !== taskKey)) {
+        throw new Error('The task graph response scope did not match the requested task.')
+      }
       if (loadOptions.minRevision !== undefined && nextGraph.tracker.rev < loadOptions.minRevision) throw new Error('The task graph is older than the change. Use Refresh to retry.')
       if (nextGraph.tracker.rev < (snapshot.value?.tracker.rev ?? 0)) {
         lastReadInvalidated = true
@@ -343,16 +367,25 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
       }
       patchUsageAfter(nextGraph, projectId.value, usageVersion)
       graphSnapshot.value = nextGraph
-      if (graphFailure.value !== null && routeError.value === graphFailure.value) routeError.value = null
+      readAt = new Date().toLocaleTimeString()
       graphFailure.value = null
       acceptedDemand = JSON.stringify(requestedDemand)
       acceptedEpoch = requestedEpoch
       if (loadOptions.refocus) requestRefocus()
       return nextGraph
     } catch (cause) {
-      if (currentRequest === requestSeq) {
-        graphFailure.value = cause instanceof Error ? cause.message : 'failed to load task graph'
-        routeError.value = graphFailure.value
+      if (currentRequest === requestSeq && requestedProject === projectId.value && activeTaskKey.value === taskKey) {
+        if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+          options.onDenied(cause)
+          return null
+        }
+        if (cause instanceof ApiError && cause.status === 404) {
+          graphSnapshot.value = null
+          clearFocus()
+        }
+        const stale = focusedGraph.value && readAt ? ` Showing the last read from ${readAt}.` : ''
+        const message = cause instanceof Error ? cause.message : 'Could not load the task graph.'
+        graphFailure.value = { key: taskKey, message: message + stale }
       }
       return null
     } finally {
@@ -360,27 +393,11 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
     }
   }
 
-  function toggleStatus(status: TrackerStatus): void {
-    statusFilters.value = statusFilters.value.includes(status)
-      ? statusFilters.value.filter((item) => item !== status)
-      : [...statusFilters.value, status]
-    refocusAfterFilterChange()
-  }
-
-  function toggleBlock(block: GraphBlockFilter): void {
-    blockFilters.value = blockFilters.value.includes(block)
-      ? blockFilters.value.filter((item) => item !== block)
-      : [...blockFilters.value, block]
-    refocusAfterFilterChange()
-  }
-
-  function clearFilters(): void {
-    statusFilters.value = []
-    blockFilters.value = []
-    refocusAfterFilterChange()
-  }
-
-  function refocusAfterFilterChange(): void {
+  function applyFilters(statuses: TrackerStatus[], blocks: GraphBlockFilter[]): void {
+    const previous = flowRenderKey.value
+    statusFilters.value = statuses
+    blockFilters.value = blocks
+    if (previous === flowRenderKey.value) return
     if (!restoreViewport()) requestRefocus()
     clearFocus()
   }
@@ -435,6 +452,7 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
   }
 
   return {
+    retireData,
     patchUsage: (next: UsageProjection) => patchUsageSnapshot(graphSnapshot.value, next),
     graphSnapshot,
     loading,
@@ -448,7 +466,7 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
     selectedNodeFocusId,
     detailPanelOpen,
     liveError,
-    metricError: graphFailure,
+    metricError,
     feedState,
     tickets,
     statusRows,
@@ -469,9 +487,8 @@ export function useTrackerGraphSession(options: UseTrackerGraphSessionOptions) {
     loadFocusedGraph,
     setMetricDemand,
     invalidateMetrics, metricsAreCurrent,
-    toggleStatus,
-    toggleBlock,
-    clearFilters,
+    currentNodeId,
+    applyFilters,
     restoreViewport,
     onViewportReady,
     onViewportChange,

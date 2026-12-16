@@ -26,6 +26,7 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
   >
     <Handle
       id="in"
+      aria-hidden="true"
       type="target"
       :position="Position.Left"
       :is-connectable="false"
@@ -33,6 +34,7 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
     />
     <Handle
       id="out"
+      aria-hidden="true"
       type="source"
       :position="Position.Right"
       :is-connectable="false"
@@ -45,7 +47,7 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
       >{{ typeof data.raw.id === 'number' ? `#${data.raw.id}` : data.itemKey }}</span>
       <UiBadge
         tone="info"
-        variant="outline"
+        variant="subtle"
       >
         {{ data.priorityKey.toUpperCase() }}
       </UiBadge>
@@ -53,7 +55,7 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
         class="ticket-graph-node__floating-state"
         :tone="state.tone"
         :dot="true"
-        variant="outline"
+        variant="subtle"
         :title="data.deliveryStopped ? data.deliveryStopReason ?? undefined : data.recentlyUpdated ? 'Updated' : undefined"
       >
         {{ state.label }}
@@ -102,22 +104,22 @@ const blocker = computed(() => `Blocked by: ${props.data.blockedBy?.join(', ')}`
 </template>
 
 <style scoped>
-.ticket-graph-node { position: relative; box-sizing: border-box; width: var(--tracker-ticket-node-width, 328px); height: var(--tracker-ticket-node-height, 224px); padding: 12px 14px 54px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); box-shadow: var(--shadow-xs); }
-.ticket-graph-node::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; border-radius: var(--radius-lg) 0 0 var(--radius-lg); background: var(--ticket-status-color); pointer-events: none; }
+.ticket-graph-node { position: relative; box-sizing: border-box; width: var(--tracker-ticket-node-width, 328px); height: var(--tracker-ticket-node-height, 224px); padding: 15px 16px 56px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); box-shadow: var(--shadow-xs); }
+.ticket-graph-node::before { content: ''; position: absolute; inset: 16px auto 16px 0; width: 4px; border-radius: 99px; background: var(--ticket-status-color); pointer-events: none; }
 .ticket-graph-node::after { content: ''; position: absolute; inset: -1px; z-index: 1; border: 1px solid var(--color-border-default); border-radius: inherit; pointer-events: none; }
 .ticket-graph-node--active::after { border-color: var(--color-border-focus); }
 .ticket-graph-node:hover { box-shadow: var(--shadow-sm); }
 .ticket-graph-node--active { border-color: var(--color-border-focus); }
 .ticket-graph-node__top { display: flex; height: 20px; min-width: 0; align-items: center; gap: 6px; }
-.ticket-graph-node__key { min-width: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 10px; }
+.ticket-graph-node__key { min-width: 0; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 13px; }
 .ticket-graph-node__floating-state { flex: none; margin-left: auto; }
 .ticket-graph-node__handle { z-index: 2; width: 9px; height: 9px; border: 1px solid var(--color-border-strong); background: var(--color-bg-surface); }
-.ticket-graph-node__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; height: 40px; margin-top: 6px; color: var(--color-fg-strong); font-size: 14px; font-weight: var(--fw-semibold); line-height: 20px; }
-.ticket-graph-node__subtitle { height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 11px; line-height: 16px; }
+.ticket-graph-node__title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; height: 40px; margin-top: 9px; color: var(--color-fg-strong); font-size: 16px; letter-spacing: -.022em; font-weight: var(--fw-semibold); line-height: 20px; }
+.ticket-graph-node__subtitle { height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg-muted); font-size: 13px; line-height: 19px; }
 .ticket-graph-node__usage { margin-top: 8px; }
-.ticket-graph-node__footer { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; border-top: 1px solid var(--color-border-default); padding: 0 14px; }
+.ticket-graph-node__footer { position: absolute; inset: auto 0 0; height: 56px; display: flex; align-items: center; border-top: 1px solid var(--color-border-default); padding: 0 16px; }
 .ticket-graph-node__execution { width: 100%; }
-.ticket-graph-node__blocked { position: absolute; bottom: -10px; left: 20px; right: 20px; z-index: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: fit-content; max-width: calc(100% - 40px); margin: 0 auto; padding: 3px 8px; border: 1px solid var(--color-warning-default); border-radius: var(--radius-full); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 10px; line-height: 14px; }
+.ticket-graph-node__blocked { position: absolute; bottom: -10px; left: 20px; right: 20px; z-index: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: fit-content; max-width: calc(100% - 40px); margin: 0 auto; padding: 3px 8px; border: 1px solid var(--color-warning-default); border-radius: var(--radius-full); background: var(--color-warning-subtle); color: var(--color-warning-fg); font-size: 12px; line-height: 14px; }
 .ticket-graph-node__blocked:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
 :global(.tracker-node-active) .ticket-graph-node { box-shadow: 0 0 0 2px var(--color-accent-subtle); }
 </style>

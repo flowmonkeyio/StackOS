@@ -20,6 +20,13 @@ function source(item: SchemaTaskResultItem): LibrarySource {
     <h3 class="t-h3 text-fg-strong">
       Results
     </h3>
+    <p
+      v-if="state?.loading && state.items.length"
+      role="status"
+      class="text-sm text-fg-muted"
+    >
+      Updating results…
+    </p>
     <UiCallout
       v-if="state?.error"
       tone="warning"

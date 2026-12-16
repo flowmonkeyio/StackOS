@@ -1,4 +1,5 @@
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
+import { taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { parseStackOsDate } from '@/lib/stackos/time'
 import type {
   TrackerSnapshot,
@@ -307,6 +308,17 @@ export function isOpenTicket(ticket: TrackerTicket): boolean {
 
 export function isGraphBlockedTicket(ticket: TrackerTicket): boolean {
   return isOpenTicket(ticket) && (ticket.blocked_by.length > 0 || Boolean(ticket.blocker_reason))
+}
+
+/** Navigation only. Follow the task's recorded activity, respecting the visible ticket set. */
+export function currentTaskTicket(task: TrackerTask | null | undefined, tickets: TrackerTicket[]) {
+  const delivery = taskDeliveryState(task)
+  const active = delivery?.status === 'stopped' ? delivery.ticketKey : task?.active_execution?.ticket_key
+  return tickets.find(row => row.key === active)
+    ?? tickets.find(row => row.status === 'in-progress')
+    ?? tickets.find(row => row.status === 'not-started' && !isGraphBlockedTicket(row))
+    ?? tickets.find(isOpenTicket)
+    ?? tickets.at(-1)
 }
 
 export function countStatuses(statuses: TrackerStatus[]): Record<TrackerStatus, number> {

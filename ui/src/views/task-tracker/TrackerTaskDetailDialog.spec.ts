@@ -28,26 +28,65 @@ vi.mock('@/lib/operations', () => ({ callOperation }))
 const popup = () => new DOMWrapper(document.body)
 
 describe('TrackerTaskDetailDialog', () => {
-  it('keeps Description, Tickets and Additional input visible in the familiar order before secondary results and history', async () => {
+  it('uses an in-app cancel-edit prompt and leaves separate input guarded by beforeunload', async () => {
+    const native = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const wrapper = mount(TrackerTaskDetailDialog, {
+      props: { modelValue: true, task: task(), refreshContent: vi.fn() }, attachTo: document.body,
+    })
+    try {
+      const action = (label: string) => popup().findAll('button').find(button => button.text() === label)!
+      await action('Edit description').trigger('click')
+      await popup().get('[data-description-editor]').setValue('A new description')
+      await popup().findAll('textarea')[1]!.setValue('Additional question')
+      await action('Cancel edit').trigger('click')
+      expect(popup().findAll('[role="dialog"]')).toHaveLength(2)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushPromises()
+      expect(popup().get<HTMLTextAreaElement>('[data-description-editor]').element.value).toBe('A new description')
+      await action('Cancel edit').trigger('click')
+      await action('Discard description').trigger('click')
+      await flushPromises()
+      expect(popup().find('[data-description-editor]').exists()).toBe(false)
+      expect(popup().get('textarea').element.value).toBe('Additional question')
+      const event = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(native).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps description and additional input beside tickets and secondary sections in the same frame', async () => {
     const wrapper = mount(TrackerTaskDetailDialog, {
       props: { modelValue: true, task: taskWithFollowups(), tickets: [sourceTicket()], refreshContent: vi.fn() },
       attachTo: document.body,
     })
     const pane = popup().get('.tracker-task-detail')
-    const sections = pane.findAll('section').filter(section => section.element.parentElement?.parentElement === pane.element)
+    const sections = pane.findAll('.task-overview > section')
     expect(sections.map(section => section.get('h3').text())).toEqual([
-      'Description', 'Tickets 1 of 1 complete', 'Additional input', 'Followups', 'Results', 'History',
+      'Description', 'Additional input', 'Followups',
     ])
+    const tabs = pane.findAll('[role="tab"]')
+    expect(tabs.map(tab => tab.text())).toEqual(['Details', 'Results', 'History', 'Context'])
     for (const section of sections.slice(0, 3)) {
       expect(section.element.closest('details')).toBeNull()
       expect(section.isVisible()).toBe(true)
     }
-    expect(pane.get('[aria-label="Task tickets"] button').isVisible()).toBe(true)
+    expect(popup().get('[aria-label="Task tickets"] button').isVisible()).toBe(true)
+    expect(popup().get('[data-current-ticket]').text()).toBe('Last ticket')
     expect(pane.get('[aria-label="Additional input history"]').isVisible()).toBe(true)
     expect(pane.get('textarea').isVisible()).toBe(true)
     await pane.get('[data-edit-content]').trigger('click')
     expect(pane.get('[data-description-editor]').isVisible()).toBe(true)
     expect(document.activeElement).toBe(pane.get('[data-description-editor]').element)
+    await tabs[1]!.trigger('click')
+    expect(pane.get('[aria-label="Task results"]').isVisible()).toBe(true)
+    expect(pane.get('[data-description-editor]').isVisible()).toBe(false)
+    await tabs[2]!.trigger('click')
+    expect(pane.get('[aria-label="Task history"]').isVisible()).toBe(true)
+    await tabs[3]!.trigger('click')
+    expect(wrapper.emitted('contextDemand')?.at(-1)).toEqual([true])
+    await tabs[0]!.trigger('click')
+    expect(pane.get('[data-description-editor]').isVisible()).toBe(true)
     wrapper.unmount()
   })
 
@@ -126,6 +165,8 @@ describe('TrackerTaskDetailDialog', () => {
     expect(body.scrollTop).toBe(180)
     expect(list.scrollTop).toBe(80)
     expect(document.activeElement).toBe(row.element)
+    await popup().get('[aria-label="Task sections"]').findAll('button')[1]!.trigger('click')
+    body.scrollTop = 180
     const result = popup().get('[data-result-source="artifact:32"]')
     ;(result.element as HTMLElement).focus()
     await result.trigger('click')
@@ -141,6 +182,7 @@ describe('TrackerTaskDetailDialog', () => {
     expect(popup().findAll('[role="dialog"]')).toHaveLength(1)
     expect(popup().get('.ui-dialog__overlay').element).toBe(overlay)
     expect(popup().findAll('.ui-dialog__overlay')).toHaveLength(1)
+    await popup().get('[aria-label="Task sections"]').findAll('button')[0]!.trigger('click')
     expect(popup().get<HTMLTextAreaElement>('[data-description-editor]').element.value).toBe('Conflicted description')
     expect(popup().findAll('textarea')[1]!.element.value).toBe('Retained input')
     expect(popup().get('.ui-dialog__footer').text()).toContain('Load latest content')
@@ -208,6 +250,7 @@ describe('TrackerTaskDetailDialog', () => {
     const shell = popup().get('[role="dialog"]').element
     await popup().get('[data-edit-content]').trigger('click')
     await popup().get('[data-description-editor]').setValue('Retained draft')
+    await popup().get('[aria-label="Task sections"]').findAll('button')[1]!.trigger('click')
     const body = popup().get<HTMLElement>('.ui-dialog__body').element
     body.scrollTop = 200
     const opener = popup().get('[data-result-source="resource_record:31"]')
@@ -230,6 +273,11 @@ describe('TrackerTaskDetailDialog', () => {
     const details = popup().get('[data-task-result-detail]')
     expect(details.find('a').exists()).toBe(false)
     expect(details.text()).not.toContain('private-result')
+    await wrapper.setProps({ results: { ...results, items: [], loaded: false, error: 'No access' } })
+    expect(popup().find('[data-task-result-detail]').exists()).toBe(false)
+    expect(popup().get('[aria-label="Task results"]').text()).toContain('No access')
+    await wrapper.setProps({ results })
+    await popup().get('[data-result-source="artifact:32"]').trigger('click')
     await wrapper.setProps({ task: { ...task(), key: 'other' } })
     expect(popup().find('[data-task-result-detail]').exists()).toBe(false)
     wrapper.unmount()
@@ -422,7 +470,7 @@ describe('TrackerTaskDetailDialog', () => {
     wrapper.unmount()
   })
 
-  it.each([0, 1, 6, 7, 30])('keeps all %i ticket records reachable in a six-row scrolling region', async (count) => {
+  it.each([0, 1, 6, 7, 30])('keeps all %i ticket records reachable in a bounded scrolling region', async (count) => {
     const tickets = Array.from({ length: count }, (_, index) => ({
       id: index + 1, key: `ticket-${index + 1}`, title: `Ticket ${index + 1}`,
       task_key: task().key, status: 'pending', blocked_by: [], blocker_reason: null,
@@ -435,11 +483,12 @@ describe('TrackerTaskDetailDialog', () => {
       expect(list.exists()).toBe(false)
       expect(popup().text()).toContain('No tickets yet.')
     } else {
-      expect(list.classes()).toEqual(expect.arrayContaining(['max-h-60', 'overflow-y-auto']))
+      expect(list.classes()).toEqual(expect.arrayContaining(['tracker-task-ticket-list', 'overflow-y-auto']))
       expect(list.attributes('tabindex')).toBe('0')
       const rows = list.findAll('button')
       expect(rows).toHaveLength(count)
-      expect(rows.every(row => row.classes().includes('h-10'))).toBe(true)
+      expect(rows.every(row => row.classes().includes('stage-row'))).toBe(true)
+      expect(rows.every((row, index) => row.text().includes(tickets[index]!.title))).toBe(true)
       await rows.at(-1)!.trigger('click')
       expect(wrapper.emitted('openTicket')?.[0]).toEqual([tickets.at(-1)])
     }

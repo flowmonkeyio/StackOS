@@ -65,65 +65,56 @@ const state = computed(() => executionStatus(props.taskStatus ?? 'not-started', 
       @remove-filter="$emit('removeFilter', $event)"
       @update:display="$emit('update:display', $event)"
       @clear="$emit('clear')"
-    />
+    >
+      <slot />
+    </TrackerBoardFilterBar>
     <div
       v-else
       class="tracker-command-panel__context"
     >
       <div class="tracker-command-panel__task">
-        <div class="tracker-command-panel__identity">
-          <span v-if="taskId">#{{ taskId }}</span>
-          <UiBadge
-            v-if="taskAvailable && taskAutomated"
-            tone="info"
-          >
-            Automated
-          </UiBadge>
-        </div>
         <UiSelect
           :model-value="activeTaskKey"
           :options="taskOptions"
+          :menu-min-width="754"
+          :disabled="!indexAvailable || !tasksCount"
           searchable
-          search-placeholder="Find a task"
+          search-placeholder="Search by title, number or status"
           placeholder="Select a task"
           aria-label="Selected task"
           @change="$emit('taskSelect', $event)"
         >
           <template #selected="{ label }">
-            <span :title="label">{{ label.replace(/^#\d+\s/, '') }}</span>
+            <span
+              v-if="taskId"
+              class="muted-number"
+            >#{{ taskId }}</span>
+            <strong :title="label">{{ label.replace(/^#\d+\s/, '') }}</strong>
           </template>
           <template #option="{ option }">
-            <span
-              class="tracker-command-panel__option"
-              :title="`${option.rightLabel}: ${option.label}`"
-            >
-              <UiBadge
-                class="tracker-command-panel__option-status"
-                :tone="option.rightTone ?? 'neutral'"
-                :dot="true"
-                variant="outline"
-              >{{ option.rightLabel }}</UiBadge>
-              <span class="tracker-command-panel__option-label">{{ option.label }}</span>
-            </span>
+            <span class="tracker-command-panel__option">{{ option.label }}</span>
           </template>
         </UiSelect>
-      </div>
-      <div
-        v-if="taskAvailable"
-        class="tracker-command-panel__progress"
-        :title="taskDelivery?.reason ?? undefined"
-      >
-        <span class="tracker-command-panel__state">
+        <div
+          v-if="taskAvailable"
+          class="tracker-command-panel__progress"
+          :title="taskDelivery?.reason ?? undefined"
+        >
+          <UiBadge
+            v-if="taskAutomated"
+            tone="info"
+          >
+            Automated
+          </UiBadge>
           <UiBadge
             :tone="state.tone"
-            :dot="true"
-            variant="outline"
+            dot
           >
             {{ state.label }}
           </UiBadge>
           <UsageLiveIndicator :active="!!activeExecution" />
-        </span>
-        <span>{{ completedCount ?? 0 }}/{{ totalCount ?? 0 }} complete</span>
+          <span>{{ completedCount ?? 0 }}/{{ totalCount ?? 0 }} complete</span>
+        </div>
       </div>
       <AgentUsageSummary
         v-if="taskAvailable && taskAutomated"
@@ -134,10 +125,9 @@ const state = computed(() => executionStatus(props.taskStatus ?? 'not-started', 
         aria-label="Lifetime task usage"
         title="Lifetime task usage"
       />
-      <div class="flex items-center gap-1">
+      <div class="task-buttons flex items-center gap-1">
         <UiButton
           variant="secondary"
-          size="sm"
           icon-left="file-text"
           :disabled="!taskAvailable"
           @click="$emit('openTaskDetail')"
@@ -154,26 +144,72 @@ const state = computed(() => executionStatus(props.taskStatus ?? 'not-started', 
 </template>
 
 <style scoped>
-.tracker-command-panel { flex: none; flex-wrap: nowrap; min-width: 0; gap: 8px; container-type: inline-size; }
-.tracker-command-panel--graph { flex-wrap: wrap; }
-.tracker-command-panel__context { display: grid; grid-template-columns: minmax(140px, 1fr) 160px 354px max-content; align-items: center; gap: 16px; width: 100%; min-width: 0; padding: 10px 14px; border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-bg-surface); }
-.tracker-command-panel__task { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex: 1 1 240px; min-width: 140px; }
-.tracker-command-panel__identity { display: flex; align-items: center; gap: 8px; height: 20px; color: var(--color-fg-muted); font-size: 11px; }
-.tracker-command-panel__task :deep(.ui-select__button) { font-weight: var(--fw-semibold); }
-.tracker-command-panel__task :deep(.ui-select__right-chip), .tracker-command-panel__task :deep(.ui-select__right-meta) { display: none; }
-.tracker-command-panel__option { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tracker-command-panel__option-status { flex: 0 0 82px; justify-content: flex-start; border: 0; padding: 0; font-size: 10px; }
-.tracker-command-panel__option-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.tracker-command-panel__progress { display: grid; flex: 0 0 120px; gap: 4px; padding-left: 16px; border-left: 1px solid var(--color-border-default); color: var(--color-fg-muted); font-size: 11px; white-space: nowrap; }
-.tracker-command-panel__progress :deep(.ui-badge) { border: 0; padding: 0; justify-self: start; background: transparent; }
-.tracker-command-panel__state { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.tracker-command-panel__usage { flex: 0 0 354px; min-width: 0; padding-left: 16px; border-left: 1px solid var(--color-border-default); }
-.tracker-command-panel__context > :last-child { grid-column: 4; margin-left: auto; }
-@container (max-width: 850px) {
-  .tracker-command-panel__context { display: grid; grid-template-columns: minmax(0, 1fr) 160px; grid-template-rows: 56px minmax(36px, auto); gap: 12px; }
-  .tracker-command-panel__task { grid-column: 1; grid-row: 1; }
-  .tracker-command-panel__progress { grid-column: 2; grid-row: 1; padding-left: 12px; }
-  .tracker-command-panel__usage { grid-column: 1; grid-row: 2; width: min(354px, 100%); padding-left: 0; border-left: 0; }
-  .tracker-command-panel__context > :last-child { grid-column: 2; grid-row: 2; }
+.tracker-command-panel { flex: none; flex-wrap: nowrap; min-width: 0; container-type: inline-size; }
+.tracker-command-panel__context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 18px;
+  width: 100%;
+  padding: 14px 20px;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.tracker-command-panel__task { display: grid; flex: 1 1 285px; min-width: 0; gap: 6px; }
+.tracker-command-panel__task :deep(.ui-select__button) {
+  min-height: 34px;
+  margin-inline-start: -8px;
+  width: calc(100% + 8px);
+  border-color: transparent;
+  padding: 2px 30px 2px 8px;
+  background-color: transparent;
+}
+.tracker-command-panel__task :deep(.ui-select__button:hover) { color: var(--accent); }
+.tracker-command-panel__task :deep(.ui-select__button > .truncate) { display: flex; align-items: baseline; gap: 8px; }
+.tracker-command-panel__task strong {
+  min-width: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: 620;
+  letter-spacing: -.025em;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.tracker-command-panel__task :deep(.ui-select__button > :has(.ui-select__right-chip)) { display: none; }
+.muted-number, .tracker-command-panel__progress {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.tracker-command-panel__progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+.tracker-command-panel__option { font-size: 14px; }
+.tracker-command-panel__usage { flex: 0 1 285px; min-width: 0; }
+.task-buttons { margin-left: auto; }
+@container (max-width: 805px) {
+  .tracker-command-panel__context { gap: 12px; padding: 12px 16px; }
+  .tracker-command-panel__task:has(+ .tracker-command-panel__usage) { flex-basis: 100%; }
+}
+@container (max-width: 545px) {
+  .tracker-command-panel__task { flex-basis: 100%; }
+  .tracker-command-panel__task strong { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .task-buttons { width: 100%; }
+  .task-buttons > :first-child { flex: 1; }
+}
+</style>
+
+<style>
+.ui-select__menu:has(.tracker-command-panel__option) {
+  container-type: inline-size;
+  [role="listbox"] { grid-auto-rows: max-content; padding-block: 4px; }
+  [role="option"] { min-height: 48px; gap: 12px; padding: 10px; }
+  .ui-select__right-chip { font-size: 12px; padding: 5px 9px; border-radius: 99px; }
+  .ui-select__right-meta { font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; }
+  [role="option"] > :last-child { gap: 12px; }
+  @container (max-width: 565px) {
+    [role="option"] { min-height: 68px; flex-direction: column; gap: 6px; align-items: stretch; }
+    [role="option"] > :first-child { flex: none; }
+    [role="option"] > :last-child { max-width: 100%; margin: 0; }
+    .ui-select__right-meta { margin-left: auto; }
+  }
 }
 </style>

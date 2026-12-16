@@ -19,6 +19,7 @@ vi.mock('@xyflow/vue', () => ({
     inheritAttrs: false,
     props: {
       nodes: { type: Array, default: () => [] },
+      minZoom: { type: Number, required: true },
       panOnScroll: Boolean,
       zoomOnScroll: { type: Boolean, default: true },
       zoomOnPinch: { type: Boolean, default: true },
@@ -76,6 +77,8 @@ describe('TrackerGraphPanel interaction and sizing', () => {
 
     const flow = wrapper.getComponent({ name: 'VueFlow' })
     expect(flow.props('panOnScroll')).toBe(true)
+    // A 44-ticket graph can require < 0.08 even before adding Fit padding.
+    expect(flow.props('minZoom')).toBeLessThan(0.07)
     expect(flow.props('zoomOnScroll')).toBe(true)
     expect(flow.props('zoomOnPinch')).toBe(true)
     expect(flow.props('preventScrolling')).toBe(true)
@@ -92,8 +95,14 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     expect(flowMocks.fitView).not.toHaveBeenCalled()
     flow.vm.$emit('nodes-initialized')
     await flushPromises()
-    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: '3.7%' }))
+    expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: '3.7%', minZoom: flow.props('minZoom') }))
     expect(flowMocks.setCenter).not.toHaveBeenCalled()
+    await wrapper.setProps({ selectionVisible: true, selectionLabel: 'Selected ticket', currentNodeId: 'ticket:one' })
+    await flushPromises()
+    expect(flowMocks.setCenter).not.toHaveBeenCalled()
+    await wrapper.get('[title="Focus current ticket"]').trigger('click')
+    expect(flowMocks.setCenter).toHaveBeenCalledWith(164, 752, expect.objectContaining({ zoom: 0.82 }))
+    expect(flowMocks.fitView).toHaveBeenCalledTimes(1)
 
     flowMocks.fitView.mockClear()
     await wrapper.setProps({ refocusKey: '', initialViewport: { x: 12, y: 24, zoom: 1.2 } })

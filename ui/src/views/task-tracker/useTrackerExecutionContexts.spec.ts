@@ -4,12 +4,41 @@ import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TrackerTask } from '@/lib/task-tracker/types'
 import { useTrackerExecutionContexts } from './useTrackerExecutionContexts'
+import { ApiError } from '@/lib/client'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/operations', () => ({ callOperation: call }))
 
 describe('task context read disposal', () => {
   beforeEach(() => call.mockReset())
+
+  it('retains context facts only for the same accessible task and clears the prior task before a pending switch', async () => {
+    const entry = { context_ref: 'alpha-context', artifact_count: 0 }
+    const page = { items: [entry], next_cursor: null, total_estimate: 1 }
+    const task = { key: 'alpha', project_id: 1 } as TrackerTask
+    let finish!: (page: unknown) => void
+    call.mockResolvedValueOnce(page)
+      .mockRejectedValueOnce(new ApiError('Temporarily unavailable', 503, {}))
+      .mockRejectedValueOnce(new ApiError('No access', 403, {}))
+      .mockResolvedValueOnce(page)
+      .mockReturnValueOnce(new Promise(done => { finish = done }))
+    const scope = effectScope(), reader = scope.run(() => useTrackerExecutionContexts({ projectId: ref(1) }))!
+    await reader.load(task)
+    await reader.load(task)
+    expect(reader.contexts.value).toEqual([entry])
+    expect(reader.error.value).toBeTruthy()
+    await reader.load(task)
+    expect(reader.contexts.value).toEqual([])
+    expect(reader.error.value).toBeTruthy()
+    await reader.load(task)
+    const next = reader.load({ ...task, key: 'beta' })
+    expect(reader.contexts.value).toEqual([])
+    expect(reader.loading.value).toBe(true)
+    finish({ items: [], next_cursor: null, total_estimate: 0 })
+    await next
+    expect(reader.error.value).toBeNull()
+    scope.stop()
+  })
 
   it('keeps context facts readable while bounded secondary artifacts settle or fail', async () => {
     let finish!: (value: unknown) => void
