@@ -7,7 +7,7 @@ import { computed, ref, onMounted, onBeforeUnmount, useId, nextTick, onUpdated }
 
 import { hasIcon } from './icons'
 import UiIcon from './UiIcon.vue'
-import { closeOverlay, isTopOverlay, openOverlay, type OverlayEntry } from './overlayStack'
+import { closeOverlay, isTopOverlay, openOverlay, overlayTransition, type OverlayEntry } from './overlayStack'
 
 export interface DropdownItem {
   /** Stable key. */
@@ -200,6 +200,7 @@ function onPanelMounted() {
       :disabled="!portalTarget"
     >
       <transition
+        v-bind="overlayTransition"
         enter-active-class="transition-opacity duration-fast ease-enter"
         enter-from-class="opacity-0"
         leave-active-class="transition-opacity duration-fast ease-exit"

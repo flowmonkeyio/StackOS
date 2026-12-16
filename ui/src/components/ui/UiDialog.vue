@@ -12,6 +12,7 @@
 import { computed, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
+import { overlayTransition } from './overlayStack';
 import { useModalLayer } from './useModalLayer';
 
 export interface UiDialogProps {
@@ -82,7 +83,10 @@ defineExpose({ body: bodyRef, focusTitle });
 
 <template>
   <Teleport to="body">
-    <transition name="ui-dialog-slide">
+    <transition
+      name="ui-dialog-slide"
+      v-bind="overlayTransition"
+    >
       <div
         v-if="modelValue"
         ref="overlay"

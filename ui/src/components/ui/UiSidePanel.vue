@@ -7,6 +7,7 @@
 import { computed, useId } from 'vue';
 import UiIcon from './UiIcon.vue';
 import UiIconButton from './UiIconButton.vue';
+import { overlayTransition } from './overlayStack';
 import { useModalLayer } from './useModalLayer';
 
 export interface UiSidePanelProps {
@@ -60,7 +61,10 @@ const descriptionId = computed(() =>
 
 <template>
   <Teleport to="body">
-    <transition name="ui-sidepanel-slide">
+    <transition
+      name="ui-sidepanel-slide"
+      v-bind="overlayTransition"
+    >
       <div
         v-if="modelValue"
         ref="overlay"

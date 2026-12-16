@@ -57,3 +57,39 @@ export function closeOverlay(entry: OverlayEntry | null): void {
   if (entry.lockScroll && !stack.some(item => item.lockScroll)) document.body.style.overflow = previousBodyOverflow
   if (wasTop && entry.returnFocus?.isConnected) entry.returnFocus.focus({ preventScroll: true })
 }
+
+// A transition can keep the unmounted view in the document for several
+// frames. Retire its controls now, but keep the outer surface as a hit target
+// so a second click cannot activate a control underneath the fading layer.
+const restoreLayer = new WeakMap<Element, () => void>()
+const pointerEvents = ['pointerdown', 'mousedown', 'click'] as const
+
+function absorb(event: Event) {
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+
+function restore(element: Element) {
+  restoreLayer.get(element)?.()
+  restoreLayer.delete(element)
+}
+
+export const overlayTransition = {
+  onBeforeLeave(element: Element) {
+    const content = Array.from(element.children).filter(child => !child.hasAttribute('inert'))
+    const tabIndex = element.getAttribute('tabindex')
+    for (const child of content) child.setAttribute('inert', '')
+    element.removeAttribute('tabindex')
+    element.setAttribute('aria-hidden', 'true')
+    for (const event of pointerEvents) element.addEventListener(event, absorb, true)
+
+    restoreLayer.set(element, () => {
+      for (const child of content) child.removeAttribute('inert')
+      if (tabIndex !== null) element.setAttribute('tabindex', tabIndex)
+      element.removeAttribute('aria-hidden')
+      for (const event of pointerEvents) element.removeEventListener(event, absorb, true)
+    })
+  },
+  onBeforeEnter: restore,
+  onLeaveCancelled: restore,
+}

@@ -4,7 +4,7 @@
 -->
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount, onUpdated } from 'vue';
-import { closeOverlay, isTopOverlay, openOverlay, overlayContains, type OverlayEntry } from './overlayStack';
+import { closeOverlay, isTopOverlay, openOverlay, overlayTransition, overlayContains, type OverlayEntry } from './overlayStack';
 
 export interface UiPopoverProps {
   modelValue?: boolean;
@@ -135,6 +135,7 @@ onUpdated(() => {
       :set-open="setOpen"
     />
     <transition
+      v-bind="overlayTransition"
       enter-active-class="transition-opacity duration-fast ease-enter"
       enter-from-class="opacity-0"
       leave-active-class="transition-opacity duration-fast ease-exit"
