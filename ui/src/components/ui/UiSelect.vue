@@ -230,9 +230,8 @@ function setActiveFromSelection(): void {
   activeIndex.value = selectedVisible ? selected : firstEnabledIndex()
 }
 
-function focusSearchInput(): void {
-  const input = menuRef.value?.querySelector<HTMLInputElement>('input[aria-label="Search options"]')
-  input?.focus({ preventScroll: true })
+function searchInput() {
+  return menuRef.value?.querySelector<HTMLInputElement>('input[aria-label="Search options"]')
 }
 
 function setOpen(next: boolean): void {
@@ -249,7 +248,7 @@ function setOpen(next: boolean): void {
       await nextTick()
       if (props.fitOptions) await fitOpeningRows()
       scrollActiveIntoMenu()
-      if (props.searchable && open.value) focusSearchInput()
+      if (props.searchable && open.value) searchInput()?.focus({ preventScroll: true })
     })
   } else {
     closeOverlay(overlayEntry)
@@ -419,8 +418,9 @@ function onMenuKeydown(event: KeyboardEvent): void {
   }
 }
 
-function keepSearchFocus(event: MouseEvent): void {
-  if (!props.searchable || event.button !== 0 || document.activeElement?.id !== searchInputId.value) return
+function keepMenuFocus(event: MouseEvent): void {
+  const control = props.searchable ? searchInput() : buttonRef.value
+  if (!control || document.activeElement !== control || event.button !== 0) return
   const target = event.target
   if (!(target instanceof Element) || target.closest('input, button')) return
   const list = listRef.value
@@ -540,7 +540,7 @@ onBeforeUnmount(() => {
         ref="menuRef"
         class="ui-select__menu fixed flex flex-col overflow-x-hidden overflow-y-hidden rounded-[14px] border border-subtle bg-bg-surface p-[5px] text-left text-[13px] font-[440] text-fg-default shadow-md"
         :style="menuStyle"
-        @mousedown="keepSearchFocus"
+        @mousedown="keepMenuFocus"
       >
         <div
           v-if="searchable"

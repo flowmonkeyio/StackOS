@@ -220,6 +220,47 @@ describe('UiSelect', () => {
     }
   })
 
+  it('keeps the focused trigger ready for arrow keys across gaps in a plain list', async () => {
+    const wrapper = mount(UiSelect, { props: { options: ['A', 'B'] }, attachTo: document.body })
+    try {
+      const trigger = wrapper.get<HTMLButtonElement>('button')
+      trigger.element.focus()
+      await trigger.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      const menu = new DOMWrapper(document.body).get('.ui-select__menu')
+      for (const target of [menu.element, menu.get('[role="listbox"]').element]) {
+        const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+        target.dispatchEvent(down)
+        expect(down.defaultPrevented).toBe(true)
+      }
+      expect(document.activeElement).toBe(trigger.element)
+      await trigger.trigger('keydown', { key: 'ArrowDown' })
+      await trigger.trigger('keydown', { key: 'Enter' })
+      expect(wrapper.emitted('change')).toEqual([['B']])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([false, true])('leaves unrelated focus alone when searchable is %s', async searchable => {
+    const other = document.createElement('button')
+    document.body.append(other)
+    const wrapper = mount(UiSelect, { props: { options: ['A', 'B'], searchable }, attachTo: document.body })
+    try {
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      other.focus()
+      const list = document.querySelector('[role="listbox"]')!
+      const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      list.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(other)
+    } finally {
+      wrapper.unmount()
+      other.remove()
+    }
+  })
+
   it('closes on outside pointer without stealing its destination, and standalone menus do not lock the page', async () => {
     const wrapper = mount(UiSelect, { props: { options: ['A', 'B'] }, attachTo: document.body })
     await wrapper.get('button').trigger('click')
