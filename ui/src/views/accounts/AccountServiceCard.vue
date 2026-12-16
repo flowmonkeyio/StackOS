@@ -33,7 +33,6 @@ const verdict = computed(() => {
   if (check.value.ok === null) return 'Error'
   return check.value.ok ? 'Passed' : 'Failed'
 })
-const notice = computed(() => check.value.notice?.test ? undefined : check.value.notice)
 const name = ref<HTMLButtonElement>()
 async function choose(value: string) {
   emit('choose', value)
@@ -75,7 +74,8 @@ async function choose(value: string) {
               {{ active.label }}
             </button>
             <small class="method">
-              {{ active.method }}<template v-if="active.identity"> · {{ active.identity }}</template>
+              <span>{{ active.method }}</span>
+              <span v-if="active.identity">{{ active.identity }}</span>
             </small>
           </div>
           <div class="status">
@@ -136,11 +136,11 @@ async function choose(value: string) {
           </template>
         </div>
         <UiCallout
-          v-if="notice"
-          :tone="notice.tone"
+          v-if="check.notice"
+          :tone="check.notice.tone"
           density="compact"
         >
-          {{ notice.text }}
+          {{ check.notice.text }}
         </UiCallout>
         <div class="account-footer">
           <div class="check-result">
@@ -174,7 +174,7 @@ async function choose(value: string) {
               <template v-if="!testing">
                 <template v-if="check.ok === false">Verification failed.</template>
                 {{ check.detail }}
-                {{ check.notice?.test ? check.notice.text : '' }}
+                {{ check.identity }}
               </template>
             </span>
           </div>
@@ -215,6 +215,7 @@ ul, .account-row { display: flex; flex: 1; flex-direction: column; min-width: 0;
 .account-name { grid-column: 1/-1; justify-self: start; min-height: 24px; max-width: 100%; font-size: 14px; font-weight: 555; text-align: left; overflow-wrap: anywhere; }
 .account-name:hover, .check-result button:hover, a:hover { text-decoration: underline; text-underline-offset: 3px; }
 small { display: block; margin-top: 1px; color: var(--muted); font-size: 12.5px; }
+.method { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .status { max-width: 122px; text-align: right; }
 .status :deep(.ui-badge) { max-width: 100%; white-space: normal; }
 .projects, .profile { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; color: var(--muted); min-height: 24px; font-size: 13px; }
@@ -229,7 +230,10 @@ a { display: inline-flex; align-items: center; min-height: 24px; color: var(--te
 }
 @container service (max-width: 296px) {
   .actions > button { padding-inline: 9px; }
+  .connection-details { column-gap: 5px; }
+  .method { font-size: 12px; letter-spacing: -.01em; }
   .status { max-width: 102px; }
+  .status :deep(.ui-badge) { padding-inline: 7px; gap: 4px; }
 }
 @container service (max-width: 246px) {
   .connection-details { grid-template-columns: minmax(0, 1fr); }

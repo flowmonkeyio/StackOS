@@ -255,6 +255,7 @@ function plugins() {
         :busy="busy"
         :dirty="editor.draftDirty"
         :message="connections?.connectionMessages[account.id] ?? editor.accountMessages[account.id]"
+        :retained-test="editor.accountTests[account.id]"
         :uses="editor.communicationAccountUses.filter(use => use.credential_ref === account?.id)"
         @remove="connections ? connections.requestDetach(account) : editor.requestRevoke(account)"
       />

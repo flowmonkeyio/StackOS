@@ -117,6 +117,7 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     expect(options()).toHaveLength(0)
     expect(page().get('.account-name').text()).toBe(accounts[1]!.display_name)
     expect(page().get('.identity').text()).toContain('@northshore_bot')
+    expect(page().get('.method').findAll('span').map(part => part.text())).toEqual(['Bot', '@northshore_bot'])
     expect(page().get('.status').text()).toContain('Connected')
     expect(page().get('.check-result').text()).toContain('Untested')
     expect(page().get('button[aria-label^="Manage "]').attributes('aria-label')).toBe('Manage ' + accounts[1]!.display_name)
@@ -125,6 +126,25 @@ describe.each([false, true])('Service directory, project scope %s', project => {
     expect(options()).toHaveLength(0)
     expect(document.activeElement).toBe(trigger.element)
     expect(calls).toEqual(before)
+  })
+
+  it('keeps the displayed account when another account first needs attention on refresh', async () => {
+    const alpha = account(1, 'Alpha')
+    const beta = account(2, 'Beta')
+    let warning = false
+    await open(project, url => {
+      if (url === globalUrl || url === projectUrl)
+        return json({ providers, accounts: [alpha, warning ? { ...beta, last_test: issue.last_test } : beta] })
+    })
+    expect(card().get('.account-name').text()).toBe('Alpha')
+    warning = true
+    await button('Refresh').trigger('click')
+    await flushPromises()
+    expect(card().get('.account-name').text()).toBe('Alpha')
+    expect(switcher().attributes('aria-label')).toContain('1 other account needs attention')
+    await switcher().trigger('click')
+    expect(page().get('[role=option][aria-selected=true] .choice-name').text()).toBe('Alpha')
+    expect(options().find(option => option.text().includes('Beta'))!.text()).toContain('Needs attention')
   })
 
   it('offers search at six matches and direct choices at five in the same service', async () => {
@@ -479,6 +499,74 @@ it.each(['passed', 'failed', 'network error', 'failed refresh', 'older refresh']
     expect(statusButton('Needs attention').text()).toMatch(/0$/)
   }
   expect(calls.filter(url => url.endsWith('/test'))).toEqual([globalUrl + '/cred_private_2/test'])
+})
+
+const priorPass = { ...issue.last_test, ok: true, summary: 'Previously checked.', next_action: '' }
+const rejection = {
+  ...issue.last_test, checked_at: '2026-12-15T12:00:00Z',
+  credential_ref: issue.credential_ref, provider_key: issue.provider_key,
+}
+
+it.each([
+  ['Failed', 'back'], ['Failed', 'error'], ['Error', 'back'], ['Error', 'error'],
+])('keeps the %s result through settings %s without saving', async (verdict, action) => {
+  const row = { ...issue, last_test: priorPass }
+  const target = globalUrl + '/' + row.credential_ref
+  const { calls } = await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: [row] })
+    if (url === target + '/test') return verdict === 'Failed' ? json({ data: rejection }) : json({ detail: 'Offline.' }, 503)
+    if (url === target) return action === 'back'
+      ? json({ account: row, secret_present: { api_key: true }, values: {} })
+      : json({ detail: 'Settings unavailable.' }, 503)
+  })
+  await button('Test Testing').trigger('click')
+  await flushPromises()
+  await button('Manage Testing').trigger('click')
+  await flushPromises()
+  await page().get('[data-edit-account]').trigger('click')
+  await flushPromises()
+  if (action === 'back') {
+    expect(page().get<HTMLInputElement>('#account-display-name').element.value).toBe('Testing')
+    await page().get('[data-back]').trigger('click')
+    await flushPromises()
+  } else expect(page().get('.ui-sidepanel').text()).toContain('Settings unavailable.')
+  expect(card().get('.check-result button').text()).toBe(verdict)
+  expect(page().get('.ui-sidepanel .result').text()).toContain(verdict === 'Failed' ? rejection.summary : 'Offline.')
+  expect(calls.filter(url => url.startsWith(target))).toEqual([target + '/test', target])
+})
+
+it.each([true, false])('keeps the last confirmed rejection through an interrupted retry and catch-up read (missing test %s)', async missing => {
+  let saved = missing ? null : priorPass
+  let posts = 0
+  await open(false, url => {
+    if (url === globalUrl) return json({ providers, accounts: [{ ...issue, last_test: saved }, account(3, 'Workshop')] })
+    if (url.endsWith('/test')) return ++posts === 1 ? json({ data: rejection }) : json({ detail: 'Offline.' }, 503)
+  })
+  const click = async (label: string) => {
+    await button(label).trigger('click')
+    await flushPromises()
+  }
+  await click('Test Testing')
+  expect(card().get('.check-result button').text()).toBe('Failed')
+  await click('Test Testing')
+  for (const state of ['stale', 'caught up']) {
+    if (state === 'caught up') {
+      saved = rejection
+      await click('Refresh')
+    }
+    expect(card().get('.check-result button').text()).toBe('Error')
+    expect(statusButton('Needs attention').text()).toMatch(/1$/)
+    expect(statusButton('Untested').text()).toMatch(/1$/)
+  }
+  await click('Manage Testing')
+  expect(page().get('.ui-sidepanel .result').text()).toContain('Offline.')
+  expect(page().get('.ui-sidepanel .result').text()).toContain(rejection.next_action)
+  await click('Close')
+  saved = { ...priorPass, checked_at: '2026-12-16T12:00:00Z' }
+  await click('Refresh')
+  expect(card().get('.check-result button').text()).toBe('Passed')
+  expect(statusButton('Needs attention').text()).toMatch(/0$/)
+  expect(posts).toBe(2)
 })
 
 it.each(['same service', 'removed service', 'moved'])('retires the old Test control on readback with %s', async outcome => {

@@ -12,24 +12,32 @@ import {
   providerLabel,
   serviceName,
 } from '../connections/formatters'
-import type { ServiceGroup } from '../connections/types'
-import type { AccountMessage, AccountRow, CommunicationAccountUse } from './useAccountCredentials'
+import type { MessageMap, ServiceGroup } from '../connections/types'
+import type { AccountRow, CommunicationAccountUse } from './useAccountCredentials'
 
-// A test and the following inventory read are independent. The read can fail
-// or return an earlier snapshot. Present the latest evidence in both surfaces.
-export function accountCheck(row: AccountRow, message?: AccountMessage) {
-  const checked = row.last_tested_at ?? row.last_test?.checked_at
-  const attempt = message?.test
-  // Only compare server timestamps. On interruption the displayed attempt time is local.
-  const recorded = attempt?.ok === null ? attempt.previous : attempt?.checked
-  const newerRead = checked && (!recorded || parseStackOsDate(checked) > parseStackOsDate(recorded))
-  if (attempt && !newerRead) {
-    return { ...attempt, notice: message.text !== attempt.detail ? message : undefined }
-  }
-  const detail = row.last_test ? credentialVerificationMessage(row.last_test) : ''
+export type AccountTest = {
+  confirmed?: { ok: boolean; checked: string; detail: string; identity?: string }
+  interruption?: { checked: string; detail: string }
+}
+
+// An inventory read can lag the test response. Only a newer server verdict
+// supersedes an interruption. Its local display time is not evidence of order.
+export function latestAccountTest(row: AccountRow, retained: AccountTest = {}): AccountTest {
+  const result = row.last_test
+  if (!result) return retained
+  const checked = row.last_tested_at ?? result.checked_at
+  if (retained.confirmed && !(parseStackOsDate(checked) > parseStackOsDate(retained.confirmed.checked))) return retained
+  return { confirmed: { ok: result.ok, checked, detail: credentialVerificationMessage(result) } }
+}
+
+export function accountCheck(row: AccountRow, message?: MessageMap[string], retained?: AccountTest) {
+  const { confirmed, interruption } = latestAccountTest(row, retained)
+  const detail = interruption?.detail ?? confirmed?.detail ?? ''
   return {
-    ok: row.last_test?.ok, checked, detail,
-    notice: !attempt && message?.text !== detail ? message : undefined,
+    confirmed, detail, ok: interruption ? null : confirmed?.ok,
+    checked: interruption?.checked ?? confirmed?.checked ?? row.last_tested_at,
+    identity: interruption ? undefined : confirmed?.identity,
+    notice: message?.text !== detail ? message : undefined,
   }
 }
 
@@ -98,7 +106,8 @@ export function accountOptions(
   groups: ServiceGroup[],
   usages: CommunicationAccountUse[],
   projectName: (id: number) => string,
-  messages: Record<string, AccountMessage> = {},
+  messages: MessageMap = {},
+  tests: Record<string, AccountTest> = {},
 ): Map<string, AccountOption> {
   const profiles = new Map<string, CommunicationAccountUse[]>()
   for (const use of usages) {
@@ -119,7 +128,7 @@ export function accountOptions(
     for (const matches of names.values()) {
       matches.sort((a, b) => a.credential_id - b.credential_id || a.id.localeCompare(b.id))
       const differentStatuses = new Set(matches.map(connectionStatusKey)).size > 1
-      const checks = matches.map(row => accountCheck(row, messages[row.id]))
+      const checks = matches.map(row => accountCheck(row, messages[row.id], tests[row.id]))
       const differentResults = new Set(checks.map(check => check.ok)).size > 1
       matches.forEach((row, index) => {
         const check = checks[index]!
@@ -131,7 +140,7 @@ export function accountOptions(
         const projects = row.project_ids.map(id => ({ id, name: projectName(id) }))
         const uses = profiles.get(row.id) ?? []
         // A network error is not evidence that the credential is invalid.
-        const lastTest = check.ok == null ? row.last_test : { ok: check.ok }
+        const lastTest = check.confirmed
         const needsAttention = accountRowNeedsAttention({ ...row, last_test: lastTest }) ||
           uses.some(item => item.attention_required || item.profile_enabled && item.binding_state !== 'ready')
         const statusKey = connectionStatusKey(row)

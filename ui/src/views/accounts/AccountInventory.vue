@@ -37,8 +37,18 @@ function projectName(id: number) {
   return projects.items.find(item => item.id === id)?.name ?? 'Project ' + id
 }
 const options = computed(() => accountOptions(groups.value,
-  props.connections ? [] : props.editor.communicationAccountUses, projectName, messages.value))
+  props.connections ? [] : props.editor.communicationAccountUses, projectName, messages.value, props.editor.accountTests))
 const preferences = ref(new Map<string, string>())
+// Attention decides the first visible account once. A later warning belongs
+// on the switcher and must not silently retarget Test or Manage.
+const defaults = computed<Map<string, string>>(previous => {
+  const selected = new Map<string, string>()
+  for (const { providerKey, connections } of groups.value) {
+    const active = currentOption(connections.map(row => options.value.get(row.id)!), previous?.get(providerKey))
+    if (active) selected.set(providerKey, active.value)
+  }
+  return selected
+})
 const keepVisible = computed(() => props.editor.lastSavedRef ?? pinned.value)
 // Filter before choosing a card's visible account. Filter counts never include a
 // saved or tested exception unless the row also satisfies the requested filter.
@@ -51,7 +61,7 @@ const cards = computed(() => visible.value.map(group => {
   const matches = group.connections.map(row => options.value.get(row.id)!)
   const pin = keepVisible.value
   const current = pin && options.value.get(pin)?.row.provider_key === group.providerKey
-    ? pin : preferences.value.get(group.providerKey)
+    ? pin : preferences.value.get(group.providerKey) ?? defaults.value.get(group.providerKey)
   return { group, matches, active: currentOption(matches, current)! }
 }))
 const count = computed(() => visible.value.reduce((sum, group) => sum + group.connections.length, 0))

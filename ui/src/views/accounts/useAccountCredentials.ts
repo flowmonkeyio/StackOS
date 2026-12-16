@@ -30,15 +30,11 @@ import type {
   MessageTone,
   OAuthReturnStatus,
 } from '@/views/connections/types'
+import { latestAccountTest, type AccountTest } from './viewModel'
 
 export type AccountRow = Omit<SchemaAccountOut, 'project_ids'> & {
   id: string
   project_ids: number[]
-}
-
-export type AccountMessage = MessageMap[string] & {
-  // A request error has no provider verdict. Keep it distinct from a rejected credential.
-  test?: { ok: boolean | null; checked: string; detail: string; previous?: string | null }
 }
 
 export interface CommunicationAccountUse {
@@ -109,7 +105,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
   const authorizationPending = ref(false)
   const busyAction = ref<string | null>(null)
   const providerMessages = ref<MessageMap>({})
-  const accountMessages = ref<Record<string, AccountMessage>>({})
+  const accountMessages = ref<MessageMap>({})
+  const accountTests = ref<Record<string, AccountTest>>({})
   const oauthReturnMessage = ref<{ tone: MessageTone; text: string } | null>(null)
   const fieldErrors = ref<Record<string, string>>({})
   const pendingRevoke = ref<AccountRow | null>(null)
@@ -205,7 +202,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         }
       })(),
     ])
-    if (!retired && generation === loadGeneration && !loaded.value) {
+    if (retired || generation !== loadGeneration) return
+    if (Object.keys(accountTests.value).length) {
+      const retained: Record<string, AccountTest> = {}
+      for (const row of accounts.value) {
+        const test = accountTests.value[row.id]
+        if (test && !row.revoked_at && row.status !== 'revoked') retained[row.id] = latestAccountTest(row, test)
+      }
+      accountTests.value = retained
+    }
+    if (!loaded.value) {
       initialAttention.value = null
       // Keep only the Home request target for a local retry. Clear the entire
       // editor first, including authorization, provider forms and dirty drafts.
@@ -501,6 +507,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
           display_name: draft.displayName,
           fields: draft.fields,
         })
+        delete accountTests.value[credentialRef]
         if (!current()) return null
         lastSavedRef.value = credentialRef
         draftDirty.value = false
@@ -651,6 +658,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
             display_name: draft.displayName,
             fields: draft.fields,
           })
+          delete accountTests.value[credentialRef]
         }
       } else {
         const stored = await catalogStore.storeCredential(provider.key, {
@@ -705,6 +713,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     if (!current() || busyAction.value || scope !== null ||
         !accounts.value.some(item => item.credential_ref === account.credential_ref &&
           !item.revoked_at && item.status !== 'revoked')) return
+    const previous = latestAccountTest(account, accountTests.value[account.id])
     clearAccountMessage(account.credential_ref)
     busyAction.value = connectionActionKey(account.credential_ref, 'test')
     try {
@@ -713,18 +722,16 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
       if (response.data.credential_ref !== account.credential_ref || response.data.provider_key !== account.provider_key)
         throw new Error('The test returned a different Account. Refresh Accounts and try again.')
       const detail = credentialVerificationMessage(response.data)
-      setAccountMessage(
-        account.credential_ref,
-        response.data.ok ? 'success' : 'danger',
-        response.data.ok ? credentialTestMessage(response.data.provider_key, response.data.metadata, detail) : detail,
-        { ok: response.data.ok, checked: response.data.checked_at, detail },
-      )
+      const identity = response.data.ok ? credentialTestMessage(response.data.provider_key, response.data.metadata, detail) : detail
+      const confirmed = { ok: response.data.ok, checked: response.data.checked_at, detail, identity: identity !== detail ? identity : undefined }
+      const refreshed = accounts.value.find(row => row.id === account.id && row.provider_key === account.provider_key)
+      if (refreshed) accountTests.value[account.id] = latestAccountTest(refreshed, { confirmed })
     } catch (err) {
-      const detail = formatApiError(err, 'failed to test Account')
-      setAccountMessage(account.credential_ref, 'danger', detail, {
-        ok: null, checked: new Date().toISOString(), detail,
-        previous: account.last_tested_at ?? account.last_test?.checked_at,
-      })
+      if (!current()) return
+      accountTests.value[account.id] = {
+        confirmed: previous.confirmed,
+        interruption: { checked: new Date().toISOString(), detail: formatApiError(err, 'failed to test Account') },
+      }
     } finally {
       busyAction.value = null
     }
@@ -979,6 +986,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     busyAction.value = connectionActionKey(account.credential_ref, 'revoke')
     try {
       await catalogStore.revokeCredential(account.credential_ref)
+      delete accountTests.value[account.id]
       closeAccount()
     } catch (err) {
       setAccountMessage(
@@ -1016,8 +1024,8 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     providerMessages.value = next
   }
 
-  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string, test?: AccountMessage['test']): void {
-    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text, test } }
+  function setAccountMessage(credentialRef: string, tone: MessageTone, text: string): void {
+    accountMessages.value = { ...accountMessages.value, [credentialRef]: { tone, text } }
   }
 
   function clearAccountMessage(credentialRef: string): void {
@@ -1051,6 +1059,7 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     busyAction,
     providerMessages,
     accountMessages,
+    accountTests,
     oauthReturnMessage,
     fieldErrors,
     pendingRevoke,
