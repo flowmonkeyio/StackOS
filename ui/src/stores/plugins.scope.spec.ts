@@ -71,9 +71,9 @@ it('keeps accepted Home account summaries during refresh, coalesces reads, and c
 describe('shared catalog authorization lifetime', () => {
   function catalogResponse(input: RequestInfo | URL) {
     const url = String(input)
-    if (url.includes('/plugins?')) return json([{ slug: 'engineering', enabled_for_project: true }])
-    if (url.endsWith('action.list/call')) return json({ items: [{ key: 'build' }], count: 1 })
-    return json([{ key: 'catalog-row' }])
+    if (url.includes('/plugins?')) return json([{ id: 1, slug: 'engineering', enabled_for_project: true }])
+    if (url.endsWith('action.list/call')) return json({ items: [{ plugin_slug: 'engineering', key: 'build' }], count: 1 })
+    return json([{ plugin_id: 1, plugin_slug: 'engineering', key: 'catalog-row' }])
   }
 
   it.each([401, 403, 404])('invalidates accepted catalog on HTTP %s and permits an authorized empty retry', async status => {
@@ -151,6 +151,9 @@ describe('shared catalog authorization lifetime', () => {
 
   it.each(['/capabilities?', '/providers?', 'action.list/call'])('catalog denial at %s retires pending plugin reads without blocking a new read', async deniedPath => {
     const store = useStackOsCatalogStore()
+    // A parallel refresh is possible once the first plugin inventory has been accepted.
+    globalThis.fetch = vi.fn(async input => catalogResponse(input)) as typeof fetch
+    await store.refreshPlugins(1)
     const oldPlugins = deferred<Response>()
     globalThis.fetch = vi.fn(async input => String(input).includes('/plugins?') ? oldPlugins.promise
       : String(input).includes(deniedPath) ? json({ detail: 'Inventory denied' }, 403) : catalogResponse(input)) as typeof fetch

@@ -6,6 +6,18 @@ import type {
   SchemaIntegrationListItemOut,
 } from '@/api'
 
+import { resolveStatus } from '@/design/status'
+import { domainPage, isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
+import { domainLocation } from '../plugin-domain/viewModel'
+
+export function pluginEnablement(plugin: SchemaPluginOut) {
+  return resolveStatus('plugin', isProjectPluginEnabled(plugin) ? 'enabled' : plugin.enabled_for_project === false ? 'disabled' : 'setup_required')
+}
+export function pluginHref(projectId: number, plugin: SchemaPluginOut) {
+  if (plugin.slug === 'finance') return `/projects/${projectId}/finance`
+  return isProjectPluginEnabled(plugin) && domainPage(plugin).sections.length ? domainLocation(projectId, plugin.slug) : undefined
+}
+
 /** The fields this view consumes from the canonical integration.list operation. */
 export type IntegrationAvailability = Pick<SchemaIntegrationListItemOut,
   'plugin_slug' | 'provider_key' | 'state' | 'total_action_count'
@@ -31,6 +43,35 @@ export interface ProviderDirectoryItem {
 }
 
 export type CatalogSort = 'name' | 'actions'
+
+export type CatalogVisit = {
+  projectId: number
+  pluginId: number
+  scopeId: string
+  path: string
+  href: string
+  slug: string
+  search: string
+  sort: CatalogSort
+  only: boolean
+  trigger: string
+  scroll: number
+  top: number
+  drawer?: number
+}
+
+export function catalogVisit(value: unknown, projectId: number, slug?: string) {
+  const visit = value as CatalogVisit | undefined
+  if (!visit || visit.projectId !== projectId || typeof visit.slug !== 'string' || !visit.slug || (slug && visit.slug !== slug)
+    || typeof visit.scopeId !== 'string' || !visit.scopeId
+    || !Number.isSafeInteger(visit.pluginId) || visit.href !== domainLocation(projectId, visit.slug) || typeof visit.path !== 'string'
+    || visit.path.split(/[?#]/)[0] !== `/projects/${projectId}/plugins`
+    || !['open', 'identity', 'details'].includes(visit.trigger)
+    || typeof visit.search !== 'string' || !['name', 'actions'].includes(visit.sort) || typeof visit.only !== 'boolean'
+    || !Number.isFinite(visit.scroll) || !Number.isFinite(visit.top)
+    || (visit.trigger !== 'open' && !Number.isFinite(visit.drawer))) return
+  return visit
+}
 
 export function buildPluginDirectory(
   plugins: SchemaPluginOut[],
@@ -59,6 +100,7 @@ export function buildPluginDirectory(
           provider.name,
           provider.key,
           provider.description,
+          provider.auth_type,
         ]),
         ...pluginActions.flatMap((action) => [
           action.name,

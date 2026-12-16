@@ -1,5 +1,5 @@
 import type { LocationQuery } from 'vue-router'
-import type { LibrarySource } from '@/lib/librarySources'
+import type { LibrarySource, LibrarySourceKind } from '@/lib/librarySources'
 import type { SourcePageState } from '@/lib/sourcePager'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
 
@@ -34,24 +34,31 @@ export function filterSources(rows: LibrarySource[], filters: { search: string; 
   const search = filters.search.trim().toLocaleLowerCase()
   return rows.filter(row => (!filters.plugin || row.plugin_slug === filters.plugin)
     && (!filters.type || sourceType(row) === filters.type)
-    && (!search || [row.title, sourceType(row), row.plugin_slug ?? 'Project'].some(value => value.toLocaleLowerCase().includes(search))))
+    && (!search || [row.title, sourceType(row), row.plugin_slug ?? 'Project', row.identity, 'status' in row.payload ? row.payload.status ?? '' : ''].some(value => value.toLocaleLowerCase().includes(search))))
 }
 
 export interface LibraryReader {
-  key?: string
-  label?: string
+  kind: LibrarySourceKind
+  label: string
   page: SourcePageState
-  count: () => number
+  count: number
   refresh: () => Promise<void>
   more: () => Promise<void>
 }
 
-/** Restore reached depth through the canonical pager, without keeping a row cache. */
-export async function refreshLoadedPages(reader: LibraryReader, isCurrent: () => boolean, targetCount = reader.count()) {
-  await reader.refresh()
-  while (isCurrent() && !reader.page.error && reader.page.next_cursor !== null && reader.count() < targetCount) {
-    const cursor = reader.page.next_cursor
-    await reader.more()
-    if (reader.page.next_cursor === cursor) break
+export function pageStatus(page: SourcePageState) {
+  if (page.loading) return page.loaded ? 'Refreshing…' : 'Loading…'
+  if (page.error) {
+    if (page.denied) return 'Access changed'
+    if (page.failedNext) return 'Next page unavailable'
+    return page.loaded ? 'Showing last available results' : 'Source unavailable'
   }
+  if (!page.loaded) return 'Not loaded'
+  return page.next_cursor !== null ? 'More available' : 'All pages loaded'
+}
+
+export function formatSize(bytes?: number | null) {
+  if (bytes == null || bytes < 0 || !Number.isFinite(bytes)) return '—'
+  const unit = Math.min(3, Math.max(0, Math.floor(Math.log10(bytes || 1) / 3)))
+  return (bytes / 1000 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + ['B', 'KB', 'MB', 'GB'][unit]
 }

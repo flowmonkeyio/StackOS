@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, shallowReactive } from 'vue'
 import { defineStore } from 'pinia'
 
 import type {
@@ -78,6 +78,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   const actions = ref<SchemaActionListItemOut[]>([])
   const catalogLoading = ref(false)
   const catalogLoaded = ref(false)
+  const catalogReadAt = ref<Date | null>(null)
   const catalogError = ref<string | null>(null)
   const pluginError = ref<string | null>(null)
   const pluginErrorStatus = ref<number | null>(null)
@@ -94,16 +95,32 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     authError.value = null
   })
   let pendingPlugins: { projectId: number; promise: Promise<boolean> } | null = null
+  // A project can stay selected while a single plugin loses access. Its next
+  // authorization must not revive readers that belonged to the old one.
+  const pluginScopes = shallowReactive(new Map<string, { id: number; scopeId: string }>())
+  // Browser history clones values. Keep an identity for the same lifetime as
+  // the live owner so a remount cannot adopt a newly enabled plugin's scope.
+  function pluginScopeId(projectId: number, slug: string) {
+    if (projectRequests.captureScope(projectId)()) return pluginScopes.get(slug)?.scopeId
+  }
+  function capturePluginScope(projectId: number, slug?: string) {
+    const current = projectRequests.captureScope(projectId)
+    if (!slug) return current
+    const owner = pluginScopes.get(slug)
+    return () => current() && !!owner && pluginScopes.get(slug) === owner
+  }
   function clearCatalog(): void {
     // Incompatible project metadata must disappear immediately. Compatible
     // refreshes keep the same plugin rows and sidebar nodes mounted.
     pendingPlugins = null
+    pluginScopes.clear()
     plugins.value = []
     pluginProjectId.value = null
     capabilities.value = []
     providers.value = []
     actions.value = []
     catalogLoaded.value = false
+    catalogReadAt.value = null
     catalogLoading.value = false
     loading.value = false
     catalogError.value = null
@@ -173,6 +190,19 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
       const compactQuery = `${pluginQuery}&compact=true`
       const pluginRows = await apiFetch<SchemaPluginOut[]>(`/api/v1/plugins${compactQuery}`)
       if (!request.isCurrent()) return false
+      const enabled = new Map(pluginRows.filter(isProjectPluginEnabled).map(row => [row.slug, row.id]))
+      for (const [slug, owner] of pluginScopes) {
+        if (enabled.has(slug) && enabled.get(slug) === owner.id) continue
+        pluginScopes.delete(slug)
+        // Compact discovery can finish independently of a full refresh.
+        // Retire its denied rows now, even if another inventory later fails.
+        providers.value = providers.value.filter(row => row.plugin_slug !== slug)
+        capabilities.value = capabilities.value.filter(row => row.plugin_slug !== slug)
+        actions.value = actions.value.filter(row => row.plugin_slug !== slug)
+      }
+      for (const [slug, id] of enabled) {
+        if (!pluginScopes.has(slug)) pluginScopes.set(slug, { id, scopeId: crypto.randomUUID() })
+      }
       plugins.value = pluginRows
       pluginProjectId.value = projectId
       return true
@@ -207,25 +237,47 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     catalogError.value = null
     try {
       const pluginQuery = `?project_id=${projectId}`
-      const [pluginsReady, capabilityRows, providerRows, actionInventory] =
+      // The first plugin discovery also initializes the local catalogs used
+      // by the other reads. Later refreshes can safely run in parallel.
+      const cold = pluginProjectId.value !== projectId
+      const discovery = refreshPlugins(projectId, { silent: true })
+      if (cold) {
+        const ready = await discovery
+        if (!request.isCurrent()) return
+        if (!ready) throw new Error(pluginError.value ?? 'Failed to load StackOS plugins')
+      }
+      const started = new Map(pluginScopes)
+      const readActions = () => observeDenial(callOperation<SchemaActionListOut>('action.list', {
+        project_id: projectId,
+        include_unavailable_integrations: true,
+      }))
+      const [owners, capabilityRows, providerRows, firstActions] =
         await Promise.all([
-          refreshPlugins(projectId, { silent: true }),
+          discovery.then(ready => ready ? new Map(pluginScopes) : null),
           observeDenial(apiFetch<SchemaCapabilityOut[]>(`/api/v1/capabilities${pluginQuery}`)),
           observeDenial(apiFetch<SchemaProviderOut[]>(`/api/v1/providers${pluginQuery}`)),
-          observeDenial(callOperation<SchemaActionListOut>('action.list', {
-            project_id: projectId,
-            include_unavailable_integrations: true,
-          })),
+          readActions(),
         ])
       if (!request.isCurrent()) return
-      if (!pluginsReady) throw new Error(pluginError.value ?? 'failed to load StackOS plugins')
+      if (!owners) throw new Error(pluginError.value ?? 'failed to load StackOS plugins')
+      // action.list only carries the slug. If this discovery introduced a
+      // different owner, only a read begun after it can describe its actions.
+      const changed = [...owners].some(([slug, owner]) => pluginScopes.get(slug) === owner && started.get(slug) !== owner)
+      const actionInventory = changed ? await readActions() : firstActions
+      if (!request.isCurrent()) return
       if (!Array.isArray(actionInventory.items) || actionInventory.count !== actionInventory.items.length) {
         throw new Error('Incomplete StackOS action inventory')
       }
-      capabilities.value = capabilityRows
-      providers.value = providerRows
-      actions.value = actionInventory.items
+      const current = (row: { plugin_slug: string; plugin_id?: number }) => {
+        const owner = owners.get(row.plugin_slug)
+        return owner && pluginScopes.get(row.plugin_slug) === owner &&
+          (row.plugin_id == null || row.plugin_id === owner.id)
+      }
+      capabilities.value = capabilityRows.filter(current)
+      providers.value = providerRows.filter(current)
+      actions.value = actionInventory.items.filter(current)
       catalogLoaded.value = true
+      catalogReadAt.value = new Date()
     } catch (err) {
       if (request.isCurrent()) {
         catalogError.value = formatApiError(err, 'failed to load StackOS catalog')
@@ -589,6 +641,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     actions,
     catalogLoading,
     catalogLoaded,
+    catalogReadAt,
     catalogError,
     pluginError,
     pluginErrorStatus,
@@ -598,7 +651,8 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     connectionProjectId,
     enabledPlugins,
     refreshPlugins,
-    capturePluginScope: projectRequests.captureScope,
+    capturePluginScope,
+    pluginScopeId,
     retainPluginProject,
     refresh,
     refreshAuth,

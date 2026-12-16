@@ -1,7 +1,7 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { toLibrarySource } from '@/lib/librarySources'
-import { filterSources, libraryLocation, parseLibraryQuery, refreshLoadedPages, sourceType } from './viewModel'
+import { filterSources, libraryLocation, parseLibraryQuery, formatSize, sourceType } from './viewModel'
 
 const source = (kind: 'decision' | 'resource_record' | 'artifact', row: object) => toLibrarySource(kind, { id: 1, project_id: 1, title: 'Same', ...row } as never)
 
@@ -19,20 +19,11 @@ describe('Library view model', () => {
     expect(parseLibraryQuery({ tab: 'bad', item: 'context_snapshot:1', plugin: ['engineering'] })).toEqual({ tab: 'saved', item: '', plugin: 'engineering', type: '' })
   })
 
-  it('rehydrates previously loaded pages on refresh, stopping on error or changed project', async () => {
-    let count = 100
-    const page = { next_cursor: 50 as number | null, loading: false, loaded: true, error: null as string | null, total_estimate: 100 }
-    const refresh = vi.fn(async () => { count = 50 })
-    const more = vi.fn(async () => { count = 100; page.next_cursor = null })
-    await refreshLoadedPages({ page, count: () => count, refresh, more }, () => true)
-    expect(more).toHaveBeenCalledOnce()
-    count = 100
-    page.next_cursor = 50
-    refresh.mockImplementationOnce(async () => { count = 50; page.error = 'unavailable' })
-    await refreshLoadedPages({ page, count: () => count, refresh, more }, () => true)
-    expect(more).toHaveBeenCalledOnce()
-    page.error = null
-    await refreshLoadedPages({ page, count: () => count, refresh, more }, () => false)
-    expect(more).toHaveBeenCalledOnce()
+  it('keeps unknown file sizes distinct from a genuine zero and matches exact typed IDs', () => {
+    expect(formatSize(null)).toBe('—')
+    expect(formatSize(0)).toBe('0 B')
+    expect(formatSize(12300)).toBe('12.3 KB')
+    const rows = [source('decision', {}), source('resource_record', {})]
+    expect(filterSources(rows, { search: 'decision:1', type: '', plugin: '' })).toEqual([rows[0]])
   })
 })

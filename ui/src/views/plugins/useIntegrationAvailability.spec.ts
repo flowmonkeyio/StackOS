@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { useIntegrationAvailability } from './useIntegrationAvailability'
 
@@ -46,6 +47,24 @@ describe('feature-local integration availability', () => {
     expect(inventory.error.value).toBe(true)
     expect(inventory.items.value).toEqual([])
     expect(inventory.loading.value).toBe(false)
+  })
+
+  it.each([401, 403, 404])('retains results on a temporary outage but clears them on HTTP %s', async status => {
+    vi.mocked(callOperation)
+      .mockResolvedValueOnce({ project_id: 1, items: [item] })
+      .mockRejectedValueOnce(new ApiError('Timeout', 503, {}))
+      .mockRejectedValueOnce(new ApiError('Unavailable', status, {}))
+    const inventory = useIntegrationAvailability()
+    await inventory.refresh(1)
+    const lastRead = inventory.readAt.value
+    expect(lastRead).toBeInstanceOf(Date)
+    await inventory.refresh(1)
+    expect(inventory.error.value).toBe(true)
+    expect(inventory.items.value).toEqual([item])
+    expect(inventory.readAt.value).toBe(lastRead)
+    await inventory.refresh(1)
+    expect(inventory.items.value).toEqual([])
+    expect(inventory.readAt.value).toBeNull()
   })
 
   it.each([1, 2])('keeps the latest refresh when an older project %i request completes later', async (oldProject) => {
