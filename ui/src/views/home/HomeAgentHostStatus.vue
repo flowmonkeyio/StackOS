@@ -414,7 +414,7 @@ onBeforeUpdate(() => {
 @container allowances (width < 302px) {
   .host-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@container allowances (302px <= width < 349px) {
+@container allowances (302px <= width < 380px) {
   /* The model scope and elapsed reset caption each get a line above the clock. */
   .host-grid { --tool-window: 77px; }
 }

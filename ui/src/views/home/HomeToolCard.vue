@@ -394,18 +394,23 @@ img { border-radius: 5px; }
   .overview .account-picker button { padding-inline: 1px; }
   .overview.compact h3 { font-size: 12px; }
 }
+@container limit (width < 188px) {
+  .overview .meter-value strong { font-size: 18px; }
+  .overview .app-meter:only-child strong { font-size: 22px; }
+}
 @container limit (width < 172px) {
   .overview .segments { gap: 1px; }
-  .overview .meter-value strong { font-size: 18px; }
   .overview .reset { gap: 4px; }
   .overview .reset:has(.reset-label) .ui-icon { display: block; }
   .overview .reset-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 }
 @container limit (max-width: 150px) {
   .overview h3 { font-size: 12px; }
-  .overview .app-meter:only-child strong { font-size: 22px; }
   .overview .identity { flex: 0 1 auto; }
   .overview .host-actions { flex: none; max-width: 36px; }
+}
+/* Match the stacked window reservation in HomeAgentHostStatus. */
+@container allowances (302px <= width < 380px) {
   .overview .app-meter:not(.waiting) { grid-template-columns: minmax(0, 1fr); }
   .overview .meter-heading > span:first-child { grid-area: 2/1; text-align: left; }
 }
