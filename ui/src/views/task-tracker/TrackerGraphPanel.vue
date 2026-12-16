@@ -610,6 +610,12 @@ onMounted(() => {
 }
 
 /* Keep the two directional paths distinct without changing the layout or hit regions. */
+.tracker-flow :deep(.tracker-node-muted .ticket-graph-node) {
+  --ticket-outline: var(--line-strong);
+  background: var(--bg);
+  color: var(--muted);
+}
+.tracker-flow :deep(.tracker-node-muted .ticket-graph-node__title) { color: var(--muted); }
 .tracker-flow :deep(.tracker-node-upstream) { --ticket-relation: var(--amber); }
 .tracker-flow :deep(.tracker-node-downstream) { --ticket-relation: var(--green); }
 .tracker-flow :deep(.tracker-node-upstream .ticket-graph-node),

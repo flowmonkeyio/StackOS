@@ -221,6 +221,37 @@ const snapshot: TrackerSnapshot = {
 }
 
 describe('buildTrackerFlowModel', () => {
+  it('keeps fixed ticket measurements when selection and live data replace the Vue Flow nodes', () => {
+    const fixture = structuredClone(snapshot)
+    const graph = fixture.graph!
+    graph.nodes.push({ ...graph.nodes[1]!, id: 'ticket:other', parent_id: null })
+    const project = createTrackerFlowProjector()
+    const first = project(fixture)
+    const focus = {
+      spotlight: true,
+      selectedNodeId: 'ticket:deliver',
+      upstreamNodeIds: new Set(['ticket:prepare']),
+      upstreamEdgeIds: new Set(['dependency:prepare:deliver']),
+    }
+    const selected = project(fixture, focus)
+    fixture.tickets[0]!.agent_stats = agentStatsFixture().totals
+    const relation = project(fixture, { ...focus, activeEdgeId: 'dependency:prepare:deliver' })
+    for (const model of [first, selected, relation, project(fixture)]) {
+      for (const node of model.nodes) {
+        expect(node.measured).toEqual({ width: TRACKER_TICKET_NODE_WIDTH, height: TRACKER_TICKET_NODE_HEIGHT })
+      }
+    }
+    for (const model of [selected, relation]) {
+      expect(model.nodes.filter(node => String(node.class).includes('tracker-node-muted')).map(node => node.id))
+        .toEqual(['ticket:other'])
+    }
+    expect(relation.nodes.find(node => node.id === 'ticket:prepare')?.data.agentStats).toBe(fixture.tickets[0]!.agent_stats)
+    expect(project(fixture).nodes.some(node => String(node.class).includes('tracker-node-muted'))).toBe(false)
+    const contained = project(fixture, { showContainment: true })
+    expect(contained.nodes.find(node => node.type === 'task-group')?.measured).toBeUndefined()
+    expect(contained.nodes.find(node => node.id === 'ticket:prepare')?.measured?.width).toBe(TRACKER_TICKET_NODE_WIDTH)
+  })
+
   it('does zero layout work for repeated 300-node metric/selection updates', () => {
     const fixture = structuredClone(snapshot)
     const ticket = fixture.tickets[0]!, node = fixture.graph!.nodes.find(node => node.id === 'ticket:prepare')!
