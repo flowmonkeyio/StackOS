@@ -5,9 +5,10 @@ import type { SchemaLoadedWorkflowTemplate, SchemaWorkflowTemplateSummaryOut } f
 import { UiButton, UiCallout, UiIcon, UiInput, UiLoadingState } from '@/components/ui'
 import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { useStackOsCatalogStore } from '@/stores/plugins'
-import { matchesWorkflow, workflowEndpoint, workflowLocation, type WorkflowOrigin } from './viewModel'
+import type { PendingReturn } from '../plugins/usePendingReturn'
+import { matchesWorkflow, workflowEndpoint, workflowLocation, type DomainVisit } from './viewModel'
 
-const props = defineProps<{ projectId: number; slug: string }>()
+const props = defineProps<{ projectId: number; slug: string; returning: PendingReturn<DomainVisit> }>()
 const route = useRoute()
 const router = useRouter()
 const history = router.options.history
@@ -37,12 +38,6 @@ function destination(key: string, stage?: string) {
   return { path, query, state: { domainOrigin: { path: route.fullPath, href, key, projectId: props.projectId } } }
 }
 
-interface Visit extends WorkflowOrigin { scopeId: string; top: number; offset: number; search: string; target?: string }
-let returning = history.state.domainVisit as Visit | undefined
-if (returning && history.location === route.fullPath) history.replace(route.fullPath, { ...history.state, domainVisit: null })
-function cancelReturn() {
-  returning = undefined
-}
 function remember(event: MouseEvent, key: string, stage?: string) {
   if (event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
   if (!(event.currentTarget instanceof HTMLElement) || history.location !== route.fullPath) return
@@ -57,15 +52,15 @@ function remember(event: MouseEvent, key: string, stage?: string) {
   history.replace(route.fullPath, { ...history.state, domainVisit })
 }
 async function restore(id: number) {
-  const visit = returning
+  const visit = props.returning.visit
   if (!visit || visit.projectId !== props.projectId || visit.path !== route.fullPath || history.location !== route.fullPath ||
       !visit.scopeId || visit.scopeId !== catalog.pluginScopeId(props.projectId, props.slug) ||
       !Number.isFinite(visit.top) || !Number.isFinite(visit.offset) || typeof visit.search !== 'string' ||
       !workflows.value.some(item => item.key === visit.key)) return
   search.value = visit.search
   await nextTick()
-  if (returning !== visit || id !== generation || !current.value() || history.location !== visit.path) return
-  cancelReturn()
+  if (props.returning.visit !== visit || id !== generation || !current.value() || history.location !== visit.path) return
+  props.returning.cancel()
   const link = [...list.value?.querySelectorAll('a') ?? []].find(item =>
     item.dataset.key === visit.key && item.dataset.target === visit.target && item.getAttribute('href') === history.createHref(visit.href))
   if (!link || !list.value) return
@@ -129,14 +124,17 @@ async function refresh() {
       previewError.value = ''
     }
   } finally {
-    if (id === generation) pending.value = false
+    if (id === generation) {
+      props.returning.cancel()
+      pending.value = false
+    }
   }
 }
 
 const loading = computed(() => pending.value || previewLoading.value)
-defineExpose({ refresh, loading, error, cancelReturn })
+defineExpose({ refresh, loading, error })
 void refresh()
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => { generation++; props.returning.cancel() })
 </script>
 
 <template>

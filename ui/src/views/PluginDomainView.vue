@@ -11,14 +11,19 @@ import { useStackOsCatalogStore } from '@/stores/plugins'
 import LibraryBrowser from './library/LibraryBrowser.vue'
 import type { LibraryQuery } from './library/viewModel'
 import DomainWorkflows from './plugin-domain/DomainWorkflows.vue'
-import { domainLocation } from './plugin-domain/viewModel'
+import { domainLocation, type DomainVisit } from './plugin-domain/viewModel'
 import { catalogVisit } from './plugins/viewModel'
+import { usePendingReturn } from './plugins/usePendingReturn'
 
 const route = useRoute()
 const router = useRouter()
 const { projectId } = useProjectRouteScope(route)
 const slug = computed(() => String(route.params.pluginSlug ?? ''))
 const history = router.options.history
+// Take the return before compact discovery. The workflow list may not mount
+// until after the operator has chosen something else in the app.
+const returning = usePendingReturn(history.location === route.fullPath ? history.state.domainVisit as DomainVisit | undefined : undefined)
+if (returning.visit) history.replace(route.fullPath, { ...history.state, domainVisit: null })
 const visit = catalogVisit(history.state.catalogOrigin, projectId.value, slug.value)
 const origin = visit && visit.href === route.fullPath && history.location === visit.href &&
   (history.state.back === visit.path || (history.state.back === undefined && route.meta.catalogOrigin === visit)) ? visit : undefined
@@ -68,13 +73,14 @@ async function load(id = projectId.value) {
   const current = ++generation
   const mounted = [...readers.value]
   const list = workflows.value
-  if (!Number.isSafeInteger(id) || id <= 0) { checking.value = false; return }
+  if (!Number.isSafeInteger(id) || id <= 0) { checking.value = false; returning.cancel(); return }
   checking.value = true
   const ready = await catalog.refreshPlugins(id)
   if (current !== generation) return
   checking.value = false
   initialized.value = true
   if (!ready || !enabled.value) {
+    returning.cancel()
     if (!enabled.value) queries.value = {}
     return
   }
@@ -82,6 +88,7 @@ async function load(id = projectId.value) {
   acceptedScope.value = catalog.capturePluginScope(id, slug.value)
   await nextTick()
   if (current !== generation) return
+  if (!workflows.value) returning.cancel()
   // Mounted sections own the initial reads and their independent recovery.
   if (list && list === workflows.value) void list.refresh()
   for (const reader of readers.value) if (mounted.includes(reader)) void reader.refresh()
@@ -96,6 +103,7 @@ function enter(id: number) {
 const domainRoute = route.matched[route.matched.length - 1]
 const remove = router.afterEach((to, from, failure) => {
   if (failure) return
+  if (to.fullPath !== from.fullPath) returning.cancel()
   if (origin && catalog.pluginScopeId(projectId.value, origin.slug) === origin.scopeId &&
       from.fullPath === origin.href && to.fullPath === origin.path && history.location === origin.path) {
     to.meta.catalogReturn = origin
@@ -109,14 +117,7 @@ onBeforeUnmount(() => { generation++; remove() })
 </script>
 
 <template>
-  <UiPageShell
-    class="domain-page"
-    @click.capture="workflows?.cancelReturn()"
-    @input.capture="workflows?.cancelReturn()"
-    @focusin.capture="workflows?.cancelReturn()"
-    @keydown.capture="workflows?.cancelReturn()"
-    @wheel.capture.passive="workflows?.cancelReturn()"
-  >
+  <UiPageShell class="domain-page">
     <RouterLink
       v-slot="{ href, navigate }"
       :to="origin && origin.href === route.fullPath ? origin.path : `/projects/${projectId}/plugins`"
@@ -266,6 +267,7 @@ onBeforeUnmount(() => { generation++; remove() })
           :key="`${projectId}:${slug}`"
           :project-id="projectId"
           :slug="slug"
+          :returning="returning"
         />
       </div>
       <div

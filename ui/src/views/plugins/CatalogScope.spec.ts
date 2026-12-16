@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
+import App from '@/App.vue'
 import { withDialogHistory } from '@/lib/dialogHistory'
 import { useStackOsCatalogStore } from '@/stores/plugins'
+import { useProjectsStore } from '@/stores/projects'
 import PluginsView from '../PluginsView.vue'
 import PluginDomainView from '../PluginDomainView.vue'
 import WorkflowDetailView from '../WorkflowDetailView.vue'
@@ -15,7 +17,7 @@ const detail = domain + '/workflows/engineering.tracked-delivery'
 function json(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 }
-async function open(path = directory, web = false) {
+async function open(path = directory, { web = false, shell = false } = {}) {
   const data = { change: '', failServices: false, failStatus: false, hold: '' }
   let finish!: () => void
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo) => {
@@ -58,7 +60,18 @@ async function open(path = directory, web = false) {
   ] })
   await router.push(path)
   const pinia = createPinia()
-  const wrapper = mount({ template: '<RouterView />' }, { attachTo: document.body, global: { plugins: [router, pinia] } })
+  if (shell) {
+    const projects = useProjectsStore(pinia)
+    projects.items = [{
+      id: 1, order_index: 1, name: 'Primary', slug: 'primary', domain: 'primary.test',
+      niche: 'platform', locale: 'en-US', is_active: true, schedule_json: null,
+      created_at: '2026-06-01T00:00:00Z', updated_at: '2026-06-01T00:00:00Z',
+    }]
+    projects.catalogComplete = true
+  }
+  const wrapper = mount(shell ? App : { template: '<RouterView />' }, {
+    attachTo: document.body, global: { plugins: [router, pinia], stubs: { DesktopUpdatePrompt: true } },
+  })
   await flushPromises()
   const catalog = useStackOsCatalogStore(pinia)
   async function refresh() {
@@ -135,8 +148,83 @@ describe('Catalog scope and domain navigation', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it.each(['untouched', 'Help', 'Help closed', 'shortcut', 'rail', 'touchmove', 'pointerdown'])(
+    'respects %s in the app while returning from a plugin drawer', async choice => {
+      const { router, wrapper, data, fromDetails, resume } = await open(directory, { shell: true })
+      await fromDetails()
+      data.hold = '/providers?'
+      router.back()
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe(directory)
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      const rail = wrapper.get<HTMLButtonElement>('button[aria-controls="enabled-plugins"]')
+      if (choice === 'rail') rail.element.focus()
+      if (choice === 'touchmove' || choice === 'pointerdown') await rail.trigger(choice)
+      if (choice === 'shortcut') window.dispatchEvent(new KeyboardEvent('keydown', { key: '?' }))
+      if (choice.startsWith('Help')) await wrapper.get('[aria-label="Help"]').trigger('click')
+      await flushPromises()
+      if (choice.startsWith('Help') || choice === 'shortcut') {
+        expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Help and shortcuts')
+      }
+      if (choice === 'Help closed') {
+        router.back()
+        await flushPromises()
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+      }
+      const focused = document.activeElement
+      const dialogs = [...document.querySelectorAll('[role="dialog"]')]
+      await resume()
+      const untouched = choice === 'untouched'
+      expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe(untouched ? 'Engineering' : '')
+      if (untouched) expect(document.activeElement?.getAttribute('href')).toBe(domain)
+      else {
+        expect([...document.querySelectorAll('[role="dialog"]')]).toEqual(dialogs)
+        expect(document.activeElement).toBe(focused)
+      }
+    },
+  )
+
+  it.each(['untouched', 'local', 'shell', 'late list'])('respects %s focus through domain discovery and workflow reads', async choice => {
+    const { router, wrapper, data, resume } = await open(domain, { shell: true })
+    await wrapper.get('[aria-label="Search workflows"]').setValue('Tracked')
+    await wrapper.get(`a[href="${detail}"]`).trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(detail)
+    data.hold = choice === 'late list' ? '/workflow-templates?' : '/plugins?'
+    router.back()
+    await flushPromises()
+    expect(wrapper.find('[aria-label="Loading domain"]').exists()).toBe(choice !== 'late list')
+    const target = wrapper.get<HTMLElement>(choice === 'local' ? `main a[href="${directory}"]` : 'button[aria-label="Help"]')
+    if (choice !== 'untouched') target.element.focus()
+    await resume()
+    const untouched = choice === 'untouched'
+    expect(wrapper.get<HTMLInputElement>('[aria-label="Search workflows"]').element.value).toBe(untouched ? 'Tracked' : '')
+    expect(document.activeElement).toBe(untouched ? wrapper.get(`a[href="${detail}"]`).element : target.element)
+  })
+
+  it.each(['settles', 'is canceled', 'leaves the route'])('detaches temporary input listeners when a return %s', async action => {
+    const { router, data, fromDetails, resume } = await open()
+    await fromDetails()
+    data.hold = '/providers?'
+    const listeners = vi.spyOn(window, 'addEventListener')
+    router.back()
+    await flushPromises()
+    const options = listeners.mock.calls.find(([name]) => name === 'touchmove')?.[2]
+    const signal = typeof options === 'object' ? options.signal : undefined
+    expect(signal?.aborted).toBe(false)
+    if (action === 'settles') await resume()
+    else {
+      if (action === 'is canceled') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+      else await router.push('/projects/1/library')
+      expect(signal?.aborted).toBe(true)
+      await resume()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+    }
+    expect(signal?.aborted).toBe(true)
+  })
+
   it.each(['unchanged', 'other', 'disable', 'deny'])('validates the original domain and directory visits after %s in workflow', async change => {
-    const { router, wrapper, catalog, data, fromDetails } = await open(directory, true)
+    const { router, wrapper, catalog, data, fromDetails } = await open(directory, { web: true })
     async function back(path: string) {
       router.back()
       await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(path))
@@ -172,7 +260,7 @@ describe('Catalog scope and domain navigation', () => {
   })
 
   it('keeps the newer domain section and its focus when workflows arrive late', async () => {
-    const { router, wrapper, data, fromDetails, resume } = await open(directory, true)
+    const { router, wrapper, data, fromDetails, resume } = await open(directory, { web: true })
     try {
       await fromDetails()
       await wrapper.get('input[type="search"]').setValue('Tracked')

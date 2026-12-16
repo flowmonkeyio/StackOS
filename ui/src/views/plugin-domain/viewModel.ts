@@ -29,6 +29,14 @@ export interface WorkflowOrigin {
   projectId: number
 }
 
+export interface DomainVisit extends WorkflowOrigin {
+  scopeId: string
+  top: number
+  offset: number
+  search: string
+  target?: string
+}
+
 export function workflowOrigin(history: RouterHistory, projectId: number, key: string, slug: string, href: string) {
   if (history.location !== href) return null
   const matches = (origin: WorkflowOrigin | undefined, path: string) => origin &&
