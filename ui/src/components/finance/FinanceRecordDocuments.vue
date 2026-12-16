@@ -30,6 +30,8 @@ const base = () => ({
   workspace_ref: props.scope.access.workspace_ref,
   access_generation: props.scope.access.generation,
 })
+const evidenceSize = ref(0)
+const inlineImage = ref(false)
 const evidenceURL = ref(''),
   evidenceType = ref(''),
   evidenceName = ref(''),
@@ -49,6 +51,8 @@ function clearOriginal() {
   if (evidenceURL.value) URL.revokeObjectURL(evidenceURL.value)
   evidenceURL.value = ''
   evidenceType.value = ''
+  evidenceSize.value = 0
+  inlineImage.value = false
   evidenceName.value = ''
   evidenceState.value = ''
   selectedAttachment.value = ''
@@ -95,11 +99,11 @@ async function showOriginal(document: Record<string, unknown>) {
       return
     }
     evidenceName.value = value.filename || 'original'
-    evidenceType.value = value.inline_allowed ? value.content_type || '' : ''
-    evidenceURL.value = URL.createObjectURL(
-      contentBlob(value.content_base64, value.content_type || 'application/octet-stream'),
-    )
-    evidenceState.value = `Opened ${selectedOriginalName.value} · verified original`
+    evidenceType.value = value.content_type || 'application/octet-stream'
+    inlineImage.value = !!value.inline_allowed && evidenceType.value.startsWith('image/')
+    const blob = contentBlob(value.content_base64, evidenceType.value)
+    evidenceSize.value = blob.size
+    evidenceURL.value = URL.createObjectURL(blob)
   } catch (cause) {
     if (current()) {
       emit('access-denied', cause)
@@ -250,24 +254,29 @@ defineExpose({ clear: clearOriginal })
       @update:model-value="clearOriginal"
     >
       <img
-        v-if="evidenceType.startsWith('image/')"
+        v-if="inlineImage"
         :src="evidenceURL"
         :alt="`Verified original: ${selectedOriginalName}`"
         class="max-w-full"
       >
-      <iframe
-        v-else-if="evidenceType === 'application/pdf'"
-        :src="evidenceURL"
-        sandbox=""
-        :title="`Verified original: ${selectedOriginalName}`"
-        class="h-96 w-full border border-default"
-      />
-      <p
+      <section
         v-else
-        class="text-sm text-fg-muted"
+        aria-label="Verified file details"
+        class="space-y-4 [overflow-wrap:anywhere]"
       >
-        Preview unavailable. Download this verified file to open it.
-      </p>
+        <div class="space-y-1 rounded-xl bg-bg-surface-alt p-4">
+          <h3 class="font-medium">
+            {{ selectedOriginalName }}
+          </h3>
+          <p class="text-sm text-fg-muted">
+            {{ evidenceType === 'application/pdf' ? 'PDF' : evidenceType }} ·
+            {{ evidenceSize.toLocaleString() }} bytes
+          </p>
+        </div>
+        <p>
+          Download the verified original to view its contents. This file cannot be previewed here.
+        </p>
+      </section>
       <template #footer>
         <UiButton
           variant="ghost"

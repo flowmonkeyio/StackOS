@@ -346,7 +346,7 @@ onBeforeUnmount(() => {
     <p
       v-if="
         selected.coverage !== 'complete' ||
-          selected.totals.some(
+          selected.exactTotals.some(
             (row) =>
               row.currentState !== 'complete' || (selected.compared && row.priorState !== 'complete'),
           )
@@ -371,18 +371,21 @@ onBeforeUnmount(() => {
       {{ trendScale.belowScaleCount }} nonzero contribution(s) are below drawing precision. Inspect
       their exact values below.
     </p>
-    <details class="space-y-3">
+    <details
+      :open="selected.compared && !showTrend"
+      class="space-y-3"
+    >
       <summary class="focus-ring cursor-pointer py-1 text-sm font-medium">
         Exact values and included records
       </summary>
       <DataTable
-        :items="selected.totals"
+        :items="selected.exactTotals"
         :columns="totalColumns"
         aria-label="Exact income and expense totals"
       />
       <div class="flex flex-wrap gap-2">
         <template
-          v-for="row in selected.totals"
+          v-for="row in selected.exactTotals"
           :key="row.id"
         >
           <UiButton

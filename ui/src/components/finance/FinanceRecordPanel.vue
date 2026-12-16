@@ -46,6 +46,7 @@ let active = true,
   loadSequence = 0
 const {
   draft,
+  changes,
   changed,
   editing,
   previewing,
@@ -140,8 +141,10 @@ function dismiss(action: 'close' | 'cancel' | 'refresh', confirmed = false) {
   pendingDismissal.value = null
   cancelEdit()
   documents.value?.clear()
-  if (action === 'refresh') emit('refresh')
-  else if (action === 'close' || !detail.value) emit('update:modelValue', false)
+  if (action === 'refresh') {
+    detail.value = null
+    emit('refresh')
+  } else if (action === 'close' || !detail.value) emit('update:modelValue', false)
   else void focusStage()
 }
 let inspectedScope = ''
@@ -165,8 +168,10 @@ function synchronizeScope() {
     props.snapshot.sha256,
   ])
   if (scope === inspectedScope) {
-    if (regained && props.modelValue && props.recordRef && !detail.value && !editing.value)
-      void inspectRecord(props.recordRef)
+    if (regained && props.modelValue && !detail.value && !editing.value) {
+      if (props.recordRef === null) beginEdit()
+      else void inspectRecord(props.recordRef)
+    }
     return
   }
   pendingDismissal.value = null
@@ -295,6 +300,7 @@ onBeforeUnmount(() => {
         :saving="saving"
         :uncertain="uncertain"
         :preview="preview"
+        :changes="changes"
         @change="invalidateDraft"
         @preview="review"
       />

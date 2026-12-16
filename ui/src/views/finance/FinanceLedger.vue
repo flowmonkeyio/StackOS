@@ -66,13 +66,22 @@ const pageRange = computed(() => {
 })
 
 const ledger = ref<HTMLElement | null>(null)
-function focusRecord(recordRef: string | null) {
+function tableFrame() {
+  return ledger.value?.querySelector('table')?.parentElement
+}
+function scrollPosition() {
+  const frame = tableFrame()
+  return frame ? { scrollTop: frame.scrollTop, scrollLeft: frame.scrollLeft } : undefined
+}
+function focusRecord(recordRef: string | null, position?: ReturnType<typeof scrollPosition>) {
   // DataTable renders a responsive row and a compact card for the same identity.
   if (recordRef) {
     for (const cell of ledger.value?.querySelectorAll<HTMLElement>('[data-record]') ?? []) {
       if (cell.dataset.record !== recordRef) continue
       const opener = cell.closest<HTMLElement>('tr[tabindex], article[tabindex]')
       if (!opener) continue
+      const frame = tableFrame()
+      if (frame && position) Object.assign(frame, position)
       opener.focus({ preventScroll: true })
       if (document.activeElement === opener) {
         opener.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
@@ -82,7 +91,7 @@ function focusRecord(recordRef: string | null) {
   }
   ledger.value?.querySelector('h2')?.focus()
 }
-defineExpose({ focusRecord })
+defineExpose({ focusRecord, scrollPosition })
 </script>
 
 <template>

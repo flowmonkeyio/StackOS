@@ -1,14 +1,8 @@
 <script setup lang="ts">
 import type { SchemaFinancePreviewOut } from '@/api'
-import {
-  UiCallout,
-  UiDescriptionList,
-  UiFormField,
-  UiInput,
-  UiSelect,
-  UiTextarea,
-} from '@/components/ui'
-import { formatMoney, object, text } from '@/lib/finance'
+import { UiCallout, UiFormField, UiInput, UiSelect, UiTextarea } from '@/components/ui'
+import DataTable from '@/components/DataTable.vue'
+import type { FinanceRecordChange } from './financeRecordChanges'
 import type { FinanceRecordDraft } from './useFinanceRecordEditor'
 
 defineProps<{
@@ -19,6 +13,7 @@ defineProps<{
   saving: boolean
   uncertain: boolean
   preview: SchemaFinancePreviewOut | null
+  changes: FinanceRecordChange[]
 }>()
 const draft = defineModel<FinanceRecordDraft>({ required: true })
 const emit = defineEmits<{
@@ -256,32 +251,31 @@ const emit = defineEmits<{
       >
         Check each change against your sources before saving.
       </p>
-      <UiDescriptionList
-        :items="
-          Object.entries(object(preview.diff.fields)).map(([key, value]) => ({
-            label: key.replaceAll('_', ' '),
-            value:
-              key === 'amount'
-                ? formatMoney({
-                  ...object(value),
-                  exponent: /^\d$/.test(draft.precision) ? Number(draft.precision) : null,
-                })
-                : typeof value === 'string'
-                  ? value
-                  : key === 'reporting'
-                    ? text(object(value).treatment)
-                    : text(object(value).category_ref) || text(object(value).state),
-          }))
-        "
+      <DataTable
+        class="change-preview"
+        aria-label="Proposed changes"
+        :columns="[
+          { key: 'field', label: 'Field' },
+          ...(recordRef ? [{ key: 'current' as const, label: 'Current' }] : []),
+          { key: 'proposed', label: 'Proposed' },
+        ]"
+        :items="changes"
       />
-      <div class="rounded-xl bg-bg-subtle p-4 space-y-1">
-        <h3 class="text-sm font-medium">
-          Reason
-        </h3>
-        <p class="text-sm whitespace-pre-wrap">
-          {{ draft.reason }}
-        </p>
-      </div>
     </section>
   </form>
 </template>
+
+<style scoped>
+.change-preview :deep(table) {
+  table-layout: fixed;
+}
+.change-preview :deep(:is(td, dd)) {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-variant-numeric: tabular-nums;
+}
+.change-preview :deep(:is(td, th)) {
+  padding-inline: 10px;
+  vertical-align: top;
+}
+</style>

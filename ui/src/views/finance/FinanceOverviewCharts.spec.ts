@@ -49,6 +49,10 @@ describe('Overview graph lifecycle and exact alternatives', () => {
             included_record_refs: ['book:prior'],
           },
           spend: { state: 'unavailable', amount: null },
+          profit: {
+            state: 'partial',
+            amount: { minor: '9007199254740893', currency: 'USD', exponent: 2 },
+          },
         },
       ],
     }
@@ -84,6 +88,17 @@ describe('Overview graph lifecycle and exact alternatives', () => {
     expect(wrapper.get('table[aria-label="Exact income and expense totals"]').text()).toContain(
       'USD 30.00',
     )
+    const profit = wrapper
+      .get('table[aria-label="Exact income and expense totals"]')
+      .findAll('tbody tr')
+      .find((row) => row.text().includes('Operating profit'))!
+    for (const fact of [
+      'USD 10.00',
+      'USD 90,071,992,547,408.93',
+      'Partial total',
+      'USD −90,071,992,547,398.93',
+    ])
+      expect(profit.text()).toContain(fact)
     expect(wrapper.text()).toContain('Prior: 2026-08-02 through 2026-08-31')
     expect(wrapper.text()).not.toContain('%')
     expect(wrapper.get('canvas[role="img"]').attributes('aria-label')).toContain('Exact values')

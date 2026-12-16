@@ -86,7 +86,7 @@ describe('reviewed save and private originals', () => {
     expect(panel.get('[data-test="preview-edit"]').attributes('disabled')).toBeUndefined()
     panel.unmount()
   })
-  it.each(['success', 'stale', 'uncertain'])(
+  it.each(['success', 'stale', 'uncertain', '500', '502'])(
     'preserves exact preview and scope through %s save',
     async (outcome) => {
       let attempts = 0
@@ -109,6 +109,8 @@ describe('reviewed save and private originals', () => {
             detail: 'Source changed',
             data: { finance_code: 'stale_snapshot' },
           })
+        if (['500', '502'].includes(outcome) && attempts === 1)
+          throw new ApiError('Gateway error', Number(outcome), 'Gateway error')
         if (outcome === 'uncertain' && attempts === 1)
           throw new Error('Synthetic interrupted response')
         return {
@@ -342,9 +344,12 @@ describe('invoice and receipt originals', () => {
       ])
       expect(panel.get('a[download]').text()).toBe(`Download ${document.filename}`)
       expect(panel.get('a[download]').attributes('download')).toBe('stored-original.pdf')
-      expect(panel.get('iframe').attributes('title')).toBe(
-        `Verified original: ${document.filename}`,
-      )
+      expect(panel.find('iframe').exists()).toBe(false)
+      const file = panel.get('[aria-label="Verified file details"]')
+      expect(file.text()).toContain('PDF')
+      expect(file.text()).toContain(document.filename)
+      expect(file.text()).toContain('30 bytes')
+      expect(file.text()).toContain('Download')
     }
     expect(create).toHaveBeenCalledTimes(2)
     expect(revoke).toHaveBeenCalledTimes(1)
@@ -366,7 +371,7 @@ describe('invoice and receipt originals', () => {
       await flushPromises()
       await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
       await flushPromises()
-      expect(panel.find('iframe').exists()).toBe(true)
+      expect(panel.find('[aria-label="Verified file details"]').exists()).toBe(true)
       await panel.get('[data-document-ref="attachment:receipt"]').trigger('click')
       await flushPromises()
       expect(revoke).toHaveBeenCalledWith('blob:document')
@@ -482,6 +487,22 @@ describe('invoice and receipt originals', () => {
       panel.unmount()
     },
   )
+  it('keeps the verified image available inline only when the source permits it', async () => {
+    blobSpies()
+    vi.mocked(callOperation).mockImplementation(async (name) =>
+      name === 'finance.record.get'
+        ? { data: documentDetail }
+        : { ...content('image.png'), content_type: 'image/png' },
+    )
+    const panel = mountPanel()
+    await flushPromises()
+    await panel.get('[data-document-ref="attachment:invoice"]').trigger('click')
+    await flushPromises()
+    expect(panel.get('img').attributes('src')).toBe('blob:document')
+    await panel.setProps({ authorityCurrent: false })
+    expect(panel.find('img').exists()).toBe(false)
+    panel.unmount()
+  })
   it('presents a verified file separately and revokes the download before rechecking access', async () => {
     const { revoke } = blobSpies()
     vi.mocked(callOperation).mockImplementation(async (name) =>
@@ -955,6 +976,21 @@ describe('canonical precision and correction history', () => {
     await panel.get('form').trigger('submit')
     await flushPromises()
     const intent = vi.mocked(callOperation).mock.calls.at(-1)![1]
+    const compared = panel.get('[aria-label="Proposed changes"]').text()
+    for (const fact of [
+      'expense',
+      'event:approved',
+      'component:principal',
+      'accrual',
+      'posting',
+      'source:classification',
+      'source:replacement',
+      'policy:approved',
+      'event:related',
+      'vendor:approved',
+      'Approved vendor',
+    ])
+      expect(compared).toContain(fact)
     expect(intent.fields).toEqual({
       date: '2026-09-01',
       reporting: { ...canonicalReporting, source_refs: ['source:replacement'] },
@@ -1437,6 +1473,50 @@ describe('canonical precision and correction history', () => {
 })
 
 describe('Finance transaction drawer', () => {
+  it('makes source notes and exact old and proposed facts reviewable before commit', async () => {
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.record.get')
+        return {
+          data: { ...detail, amount: { minor: '9007199254740993', currency: 'USD', exponent: 2 } },
+        }
+      return {
+        data: {
+          state: 'valid',
+          source_snapshot: snapshot,
+          preview_digest: 'a'.repeat(64),
+          diff: { fields: args.fields },
+        },
+      }
+    })
+    const panel = mount(FinanceRecordPanel, { props, global: { stubs: { teleport: true } } })
+    await flushPromises()
+    await panel.get('[data-test="edit-record"]').trigger('click')
+    await panel.get('[data-test="amount"]').setValue('98.76')
+    await panel.get('[data-test="reason"]').setValue('Updated from the original')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    const comparison = panel.get('[aria-label="Change preview"]').text()
+    for (const label of [
+      'Current',
+      'Proposed',
+      'USD 90,071,992,547,409.93',
+      'USD 98.76',
+      'source:synthetic',
+      'Updated from the original',
+    ])
+      expect(comparison).toContain(label)
+    await panel.setProps({ recordRef: null })
+    await panel.get('[data-test="date"]').setValue('2026-10-12')
+    await panel.get('[data-test="amount"]').setValue('12')
+    await panel.findAll('textarea').at(-2)!.setValue('Receipt details from operator')
+    await panel.get('[data-test="reason"]').setValue('New transaction')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(panel.get('[aria-label="Change preview"]').text()).toContain(
+      'Receipt details from operator',
+    )
+    panel.unmount()
+  })
   it('offers to keep or discard a typed correction on dismissal and sends neither preview nor save', async () => {
     vi.mocked(callOperation).mockResolvedValue({ data: detail })
     const panel = mount(FinanceRecordPanel, {

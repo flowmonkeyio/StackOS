@@ -2332,6 +2332,118 @@ describe('Finance management', () => {
 })
 
 describe('Finance access and loading in the console', () => {
+  it.each([
+    'source_required',
+    'unknown_source',
+    'invalid_candidate',
+    'stale_snapshot',
+    'access_denied',
+  ])('handles %s at the actual preview boundary', async (code) => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const { wrapper } = await mounted()
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'finance.record.preview')
+        throw new ApiError(
+          'Preview failed',
+          code === 'access_denied' ? 403 : code === 'stale_snapshot' ? 409 : 422,
+          { detail: 'Check supplied facts', data: { finance_code: code } },
+        )
+      return original(name, args)
+    })
+    await wrapper.get('[role="tablist"]').findAll('button')[1]!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'New expense or income')!
+      .trigger('click')
+    await wrapper.get('[data-test="date"]').setValue('2026-01-08')
+    await wrapper.get('[data-test="amount"]').setValue('450.00')
+    await wrapper.get('[data-test="reason"]').setValue('Keep this source note')
+    await wrapper.get('[data-test="preview-edit"]').trigger('click')
+    await flushPromises()
+    if (code === 'access_denied') {
+      expect(wrapper.find('[data-test="reason"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('Synthetic vendor')
+    } else {
+      expect(wrapper.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+        'Keep this source note',
+      )
+      expect(wrapper.text()).toContain('Synthetic vendor')
+      if (code === 'stale_snapshot') {
+        expect(wrapper.get('[data-test="preview-edit"]').attributes('disabled')).toBeDefined()
+        await wrapper
+          .findAll('button')
+          .find((b) => b.text() === 'Refresh current source')!
+          .trigger('click')
+        expect(wrapper.text()).toContain('Discard unsaved changes?')
+        await wrapper
+          .findAll('button')
+          .find((b) => b.text() === 'Keep editing')!
+          .trigger('click')
+        expect(wrapper.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+          'Keep this source note',
+        )
+      } else {
+        expect(wrapper.get('[role="dialog"] [role="alert"]').text()).toMatch(/source|note|details/i)
+        expect(wrapper.get('[data-test="preview-edit"]').attributes('disabled')).toBeUndefined()
+      }
+    }
+    expect(
+      vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'finance.record.commit'),
+    ).toHaveLength(0)
+    wrapper.unmount()
+  })
+  it('re-reads scoped review history after filtering and isolates a missing contextual request', async () => {
+    const original = vi.mocked(callOperation).getMockImplementation()!
+    const request = {
+      id: 81,
+      project_id: 1,
+      status: 'new',
+      metadata_json: {
+        metadata_json: {
+          workspace_ref: access.workspace_ref,
+          query: { start: '2026-01-01', end: '2026-12-31' },
+        },
+      },
+    }
+    let missing = true
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'agentRequest.list') return { items: missing ? [] : [request] }
+      if (name === 'agentRequest.get') {
+        if (missing) throw new ApiError('Request unavailable', 404, 'Not found')
+        return request
+      }
+      if (name === 'finance.report.render') return { state: 'awaiting_agent', request_id: 81 }
+      return original(name, args)
+    })
+    const { wrapper } = await mounted('?analysis=81')
+    expect(wrapper.text()).toContain('USD 90,071,992,547,409.93')
+    await openReview(wrapper)
+    missing = false
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Refresh Finance requests')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Awaiting review')
+    await wrapper.get('[aria-label="Close panel"]').trigger('click')
+    const filters = wrapper.getComponent({ name: 'FinanceFilters' })
+    filters.vm.$emit('apply', { ...filters.props('query'), q: 'Vendor' })
+    await flushPromises()
+    await openReview(wrapper)
+    expect(wrapper.text()).toContain('Previous analysis requests')
+    expect(wrapper.text()).toContain('Request 81')
+    missing = true
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Refresh analysis status')!
+      .trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Awaiting review')
+    expect(wrapper.text()).toContain('Refresh Finance requests')
+    expect(wrapper.text()).toContain('USD 90,071,992,547,409.93')
+    wrapper.unmount()
+  })
+
   it.each(['still present', 'retired'])(
     'returns focus after a verified edit if the inspected record is %s',
     async (state) => {
@@ -2339,6 +2451,11 @@ describe('Finance access and loading in the console', () => {
       const { wrapper } = await mounted()
       await wrapper.get('[role="tablist"]').findAll('button')[1]!.trigger('click')
       const row = wrapper.get<HTMLTableRowElement>('table[aria-label="Finance records"] tbody tr')
+      const frame = wrapper.get<HTMLElement>('section[aria-label="Finance selected view"]')
+      Object.defineProperty(frame.element, 'offsetHeight', { value: 920 })
+      const tableFrame = row.element.closest('table')!.parentElement!
+      tableFrame.scrollTop = 205
+      tableFrame.scrollLeft = 32
       row.element.focus()
       await row.trigger('keydown', { key: 'Enter' })
       await flushPromises()
@@ -2353,7 +2470,17 @@ describe('Finance access and loading in the console', () => {
         return original(name, args)
       })
       panel.vm.$emit('saved')
+      await wrapper.vm.$nextTick()
+      expect(frame.element.style.minHeight).toBe('920px')
+      expect(wrapper.text()).not.toContain('Synthetic vendor')
       await flushPromises()
+      expect(frame.element.style.minHeight).toBe('')
+      if (state === 'still present') {
+        const currentTable = wrapper.get('table[aria-label="Finance records"]').element
+          .parentElement!
+        expect(currentTable.scrollTop).toBe(205)
+        expect(currentTable.scrollLeft).toBe(32)
+      }
       expect(document.activeElement).toBe(
         wrapper.get(
           state === 'retired' ? '.ledger h2' : 'table[aria-label="Finance records"] tbody tr',

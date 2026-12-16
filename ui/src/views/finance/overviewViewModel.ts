@@ -2,7 +2,7 @@ import type { SchemaFinanceProjectionOut } from '@/api'
 import { formatMoney, object, objects, refs, text } from '@/lib/finance'
 
 export type ChartMoney = { minor: string; currency: string; exponent: number }
-type MetricKey = 'revenue' | 'spend'
+type MetricKey = 'revenue' | 'spend' | 'profit'
 export type TotalRow = {
   id: MetricKey
   label: string
@@ -35,6 +35,7 @@ export type OverviewCurrency = {
   coverage: string
   priorCoverage: string
   totals: TotalRow[]
+  exactTotals: TotalRow[]
   trend: TrendRow[]
   trendPoints: (TrendRow | null)[]
 }
@@ -89,12 +90,12 @@ export function overviewCurrencies(projection: SchemaFinanceProjectionOut): Over
     .map((currency) => {
       const current = currentMetrics.find((row) => row.currency === currency) ?? {}
       const prior = priorMetrics.find((row) => row.currency === currency) ?? {}
-      const totals: TotalRow[] = (['revenue', 'spend'] as const).map((key) => {
+      const exactTotals: TotalRow[] = (['revenue', 'spend', 'profit'] as const).map((key) => {
         const a = metric(current[key], currency),
           b = metric(prior[key], currency)
         return {
           id: key,
-          label: key === 'revenue' ? 'Income' : 'Expenses',
+          label: { revenue: 'Income', spend: 'Expenses', profit: 'Operating profit' }[key],
           current: a.amount,
           prior: b.amount,
           currentText: formatMoney(a.amount),
@@ -106,6 +107,7 @@ export function overviewCurrencies(projection: SchemaFinanceProjectionOut): Over
           priorRefs: b.refs,
         }
       })
+      const totals = exactTotals.filter((row) => row.id !== 'profit')
       const trend: TrendRow[] = objects(projection.trend)
         .filter((row) => row.currency === currency)
         .map((row) => {
@@ -139,6 +141,7 @@ export function overviewCurrencies(projection: SchemaFinanceProjectionOut): Over
       return {
         currency,
         totals,
+        exactTotals,
         trend,
         trendPoints,
         compared: projection.comparison !== null,

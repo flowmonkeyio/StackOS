@@ -21,7 +21,7 @@ const props = defineProps<{
   requestId: number | null
   requests: Record<string, unknown>[]
 }>()
-const emit = defineEmits<{ close: []; refresh: []; denied: [cause: unknown] }>()
+const emit = defineEmits<{ close: []; refresh: []; denied: [cause: unknown, id: number] }>()
 const request = ref<Record<string, unknown> | null>(null)
 const selectedId = ref<number | null>(null)
 const loading = ref(false),
@@ -59,7 +59,10 @@ async function load(id: number | null) {
     }
     request.value = value
   } catch (cause) {
-    if (current === generation) emit('denied', cause)
+    if (current === generation) {
+      request.value = null
+      emit('denied', cause, id)
+    }
     if (current === generation)
       error.value =
         'This Finance request is unavailable. Retry its read or refresh Finance to reconcile the queue.'

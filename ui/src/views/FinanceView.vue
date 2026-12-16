@@ -56,6 +56,7 @@ const catalog = useStackOsCatalogStore()
 const toasts = useToastsStore()
 const ledger = ref<InstanceType<typeof FinanceLedger> | null>(null)
 const selection = ref<HTMLElement | null>(null)
+const pendingHeight = ref<number>()
 const pluginDisabled = ref(false),
   enabling = ref(false)
 const section = ref('overview'),
@@ -197,6 +198,7 @@ function clearScope() {
   analysisSequence++
   clearContent()
   access.value = null
+  pendingHeight.value = undefined
   authorityReady.value = false
   error.value = ''
   message.value = ''
@@ -264,7 +266,6 @@ async function loadStatus() {
     access.value = chosen as SchemaFinanceAccessOut
     authorityReady.value = true
     await loadQuery(query.value, !basisInitialized)
-    if (active && sequence === scopeSequence) await loadRequests()
   } catch (cause) {
     if (active && sequence === scopeSequence) {
       const code = cause instanceof ApiError ? text(object(cause.data).finance_code) : ''
@@ -275,7 +276,10 @@ async function loadStatus() {
       error.value = pluginDisabled.value ? '' : financeStatusMessage(code)
     }
   } finally {
-    if (active && sequence === scopeSequence) loading.value = false
+    if (active && sequence === scopeSequence) {
+      pendingHeight.value = undefined
+      loading.value = false
+    }
   }
 }
 async function enableFinance() {
@@ -368,8 +372,13 @@ async function loadQuery(value: FinanceQuery, applyApprovedDefault = false) {
           : 'Could not load this selection. Try again or adjust your filters.'
     }
   } finally {
-    if (active && sequence === querySequence) loading.value = false
+    if (active && sequence === querySequence) {
+      pendingHeight.value = undefined
+      loading.value = false
+    }
   }
+  if (active && sequence === querySequence && projection.value && !queryStale.value)
+    void loadRequests()
 }
 const { refresh } = useProjectScopedLoader({
   projectId,
@@ -394,6 +403,8 @@ function createEntry() {
 async function recordSaved() {
   const refValue = recordRef.value
   const identity = JSON.stringify(base())
+  const position = ledger.value?.scrollPosition()
+  pendingHeight.value = selection.value?.offsetHeight
   // A verified write retires the previous snapshot even if its refresh fails.
   clearContent()
   toasts.success('Changes saved and verified')
@@ -403,7 +414,7 @@ async function recordSaved() {
   if (!(await refreshed) || !active || identity !== JSON.stringify(base())) return
   await nextTick()
   if (document.activeElement !== document.body && document.activeElement !== selection.value) return
-  if (ledger.value) ledger.value.focusRecord(refValue)
+  if (ledger.value) ledger.value.focusRecord(refValue, position)
   else selection.value?.focus({ preventScroll: true })
 }
 function drill(dimension: string, group: Record<string, unknown>) {
@@ -445,9 +456,26 @@ function requestInScope(request: Record<string, unknown>, id: unknown) {
       access.value?.workspace_ref
   )
 }
+function rejectRequest(cause: unknown, id?: unknown) {
+  if (!(cause instanceof ApiError) || cause.status !== 404 || object(cause.data).finance_code)
+    return rejectAuthority(cause)
+  if (id == null || String(selectedRequest.value?.id) === String(id)) {
+    analysisSequence++
+    analysis.value = null
+    selectedRequest.value = null
+    reviewError.value = ''
+    analysisLoading.value = false
+    requestOpen.value = false
+  }
+  requests.value = requests.value.filter((row) => id != null && String(row.id) !== String(id))
+  queueError.value =
+    'This review request is unavailable. Refresh the request history or choose another review.'
+  return true
+}
 async function loadRequests() {
   if (!access.value || !currentAuthority.value || !reportAccess.value) return
   const queue = ++queueSequence
+  const requestedId = text(route.query.analysis)
   queueLoading.value = true
   queueError.value = ''
   const sequence = analysisSequence,
@@ -477,7 +505,6 @@ async function loadRequests() {
       message.value = `Original analysis request ${verified.id} verified in Finance. It retains its original project, window and source.`
     }
     requests.value = page.items.filter((row) => requestInScope(row, row.id))
-    const requestedId = text(route.query.analysis)
     // Contextual deep links may be older than this bounded queue page.
     // Read the actual request; never infer a tracker task from its identity.
     if (
@@ -507,7 +534,7 @@ async function loadRequests() {
       sequence === analysisSequence &&
       identity === JSON.stringify(base())
     ) {
-      if (rejectAuthority(cause)) return
+      if (rejectRequest(cause, requestedId || undefined)) return
       queueError.value =
         'Agent queue unavailable. Refresh Finance requests to inspect the original request.'
     }
@@ -638,6 +665,7 @@ async function refreshAnalysis() {
   analysisLoading.value = true
   reviewError.value = ''
   const id = selectedRequest.value.id
+  let readingRequest = true
   try {
     const request = await callOperation<Record<string, unknown>>('agentRequest.get', {
       project_id: projectId.value,
@@ -645,6 +673,7 @@ async function refreshAnalysis() {
       response_mode: 'raw',
     })
     if (!active || sequence !== analysisSequence || identity !== JSON.stringify(base())) return
+    readingRequest = false
     if (!requestInScope(request, id)) {
       analysis.value = null
       throw new Error('Mismatched Finance request')
@@ -670,7 +699,7 @@ async function refreshAnalysis() {
     analysis.value = value
   } catch (cause) {
     if (active && sequence === analysisSequence && identity === JSON.stringify(base())) {
-      if (rejectAuthority(cause)) return
+      if (readingRequest ? rejectRequest(cause, id) : rejectAuthority(cause)) return
       reviewError.value =
         'Analysis result unavailable, mismatched or unsupported. Inspect its original request and current project Finance data.'
     }
@@ -872,6 +901,7 @@ onBeforeUnmount(() => {
       </UiCallout>
       <section
         ref="selection"
+        :style="pendingHeight ? { minHeight: pendingHeight + 'px' } : undefined"
         tabindex="-1"
         class="min-h-[440px] min-w-0 space-y-4"
         aria-label="Finance selected view"
@@ -879,6 +909,7 @@ onBeforeUnmount(() => {
       >
         <FinanceSelectionLoading
           v-if="loading && !projection"
+          :class="{ 'sticky top-4': pendingHeight }"
           :section="section"
         />
         <UiEmptyState
@@ -1007,7 +1038,7 @@ onBeforeUnmount(() => {
           :queue-loading="queueLoading"
           @close="requestOpen = false"
           @refresh="loadRequests"
-          @denied="rejectAuthority"
+          @denied="rejectRequest"
         />
       </template>
       <FinanceRecordPanel
