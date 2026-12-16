@@ -279,6 +279,9 @@ function confirmRepair() {
 .home-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .home-project-header :deep(.ui-page-header__layout) { align-items: center; }
 .home-project-header :deep(.ui-page-header__layout > div:first-child) { flex-basis: max-content; }
+@media (min-width: 941px) {
+  .home-project-header { min-height: var(--project-chooser-height); margin-block-end: var(--rail-gap); padding-bottom: 0; }
+}
 .projects-jump { height: 36px; width: 36px; display: grid; place-content: center; border-radius: 50%; }
 .projects-jump:hover { background: var(--hover); }
 .review-summary { display: grid; gap: 6px; text-align: left; width: 100%; padding: 14px 16px; font-size: 12px; color: var(--muted); background: var(--soft); border-radius: var(--radius-md); font-variant-numeric: tabular-nums; }

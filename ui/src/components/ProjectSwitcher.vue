@@ -246,7 +246,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.project-choose { width: 100%; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 9px 15px 9px 10px; min-height: 58px; text-align: left; background: var(--panel); border-radius: 21px; }
+.project-choose { width: 100%; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 9px 15px 9px 10px; min-height: var(--project-chooser-height); text-align: left; background: var(--panel); border-radius: 21px; }
 .project-emblem { display: grid; place-items: center; width: 40px; height: 40px; flex: none; background: var(--soft); border-radius: 50%; }
 .project-choose .truncate { display: block; font-size: 15px; line-height: 1.3; letter-spacing: -.015em; font-weight: 575; }
 .project-choose small.truncate { font-size: 12px; color: var(--muted); font-weight: 445; margin-bottom: 2px; }

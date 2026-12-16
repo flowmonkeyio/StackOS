@@ -360,7 +360,7 @@ img { border-radius: 5px; }
 .overview .app-meter:only-child strong { font-size: 26px; }
 .overview .segments { grid-column: 1/-1; height: 6px; gap: 2px; }
 .host-card:first-child .overview:not(.compact) {
-  --warm: hsl(from var(--orange) h 86% 38%);
+  --warm: hsl(from var(--orange) h 86% 36%);
   --muted: var(--on-orange);
   --soft: var(--warm);
   --hover: color-mix(in srgb, var(--warm) 75%, var(--color-bg-provider-inverse));
@@ -370,7 +370,7 @@ img { border-radius: 5px; }
   --color-danger-fg: var(--on-orange);
   --color-border-focus: var(--on-orange);
   color: var(--on-orange);
-  background: radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--orange) 80%, var(--on-orange)), transparent 44%),
+  background: radial-gradient(ellipse at 100% 0%, hsl(from var(--orange) h 96% 42%), transparent 48%),
     linear-gradient(155deg, var(--warm) 10%, hsl(from var(--orange) h 93% 41%));
 }
 .host-card:first-child .overview .app-meter { --fill: var(--on-orange); }

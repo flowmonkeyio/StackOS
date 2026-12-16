@@ -13,7 +13,7 @@ const props = defineProps<{
   project?: boolean
   state: HostStatusState
   summary: string
-  subscriptions: HomeSubscriptions & { previousAt?: Record<string, string> }
+  subscriptions: HomeSubscriptions
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 function hostAvailable(key: string) {
@@ -162,11 +162,18 @@ onBeforeUpdate(() => {
       role="status"
     >
       <template v-if="checkedTime">
-        {{ pending ? 'Refreshing… Last check' : 'Checked' }}
+        <span v-if="pending">Refreshing…<span class="sr-only"> Last check</span></span>
+        <span v-else>Checked</span>
         <time :datetime="subscriptions.checked_at!">{{ checkedTime }}</time>
       </template>
       <span v-else>{{ pending ? 'Checking tools…' : 'Last check unavailable' }}</span>
-      <span class="zone">Resets in Pacific time</span>
+      <span class="zone">
+        Resets in <span class="zone-name">Pacific time</span>
+        <span
+          class="zone-short"
+          title="Pacific time"
+        >PT</span>
+      </span>
     </small>
     <p
       v-if="warning"
@@ -379,6 +386,7 @@ onBeforeUpdate(() => {
 .allow-controls { gap: 4px; }
 .checked { color: var(--muted); font-size: 12px; min-height: 18px; gap: 0 4px; margin: 0 4px 8px; }
 .zone { margin-left: auto; }
+.zone-short { display: none; }
 .warning { color: var(--amber); font-size: 13px; margin-bottom: 8px; }
 .host-grid {
   --tool-header: 26px;
@@ -399,16 +407,21 @@ onBeforeUpdate(() => {
 @container allowances (width < 400px) {
   .device { display: none; }
 }
+@container allowances (340px <= width < 400px) {
+  .zone-name { display: none; }
+  .zone-short { display: inline; }
+}
 @container allowances (width < 302px) {
   .host-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @container allowances (302px <= width < 349px) {
-  .host-grid { --tool-window: 72px; }
+  /* The model scope and elapsed reset caption each get a line above the clock. */
+  .host-grid { --tool-window: 77px; }
 }
 @container allowances (width < 340px) {
+  .allow-head { min-height: 2lh; }
   .allow-title { flex-direction: column; align-items: start; gap: 0; }
-  .zone { margin-left: 0; }
-  .zone::before { content: ' · '; }
+  .zone { margin-left: 0; flex-basis: 100%; }
   .checked { min-height: 36px; }
 }
 @media (max-width: 740px), (pointer: coarse) {

@@ -58,8 +58,10 @@ describe('native account picker', () => {
       expect(tool.text()).not.toContain('Connected')
       expect(wrapper.find('.connected-count').exists()).toBe(false)
       expect(wrapper.find('[aria-haspopup="menu"]').exists()).toBe(false)
-      expect(wrapper.get('time[datetime="' + checked_at + '"]').text()).toMatch(/Dec 15.*3:45 PM PST/)
-      expect(wrapper.text()).toContain('Refreshing')
+      const caption = wrapper.get('.checked[role="status"]')
+      expect(caption.get('time[datetime="' + checked_at + '"]').text()).toMatch(/Dec 15, 2026.*3:45 PM PST/)
+      expect(caption.text()).toContain('Refreshing')
+      expect(caption.text()).toContain('Resets in Pacific time')
       expect(fetch).not.toHaveBeenCalled()
       await tool.get('[aria-label="Manage Codex"]').trigger('click')
       const body = new DOMWrapper(document.body)
@@ -73,6 +75,9 @@ describe('native account picker', () => {
       expect(detail().text()).toContain('Connected')
       const partial = { ...subscriptions, checked_at: '2026-12-16T19:00:00Z', loading: false, previousAt: { codex: checked_at } }
       await wrapper.setProps({ subscriptions: partial })
+      expect(caption.text()).not.toContain('Refreshing')
+      expect(caption.get('time').text()).toBe('11:00 AM PST')
+      expect(caption.get('time').attributes('datetime')).toBe(partial.checked_at)
       for (const surface of [tool, detail()]) {
         expect(surface.text()).toMatch(/Previous.*Dec 15.*3:45 PM PST/)
         expect(surface.text()).toContain('45% left')

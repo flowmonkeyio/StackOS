@@ -1,5 +1,7 @@
 .console {
   --rail: clamp(202px, 14.7vw, 250px);
+  --project-chooser-height: 58px;
+  --rail-gap: 14px;
   min-height: 100dvh;
   max-width: 2060px;
   margin: auto;
@@ -74,7 +76,7 @@
 .signal { position: absolute; background: var(--orange); border: 2px solid var(--panel); width: 10px; height: 10px; right: 8px; top: 7px; border-radius: 50%; }
 .workspace { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); gap: clamp(18px, 1.75vw, 33px); align-items: start; }
 .workspace main { width: 100%; min-width: 0; position: relative; }
-.rail { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 14px; align-self: start; }
+.rail { position: sticky; top: 16px; display: flex; flex-direction: column; gap: var(--rail-gap); align-self: start; }
 .rail-tall { position: relative; top: auto; }
 .project-box { position: relative; flex: none; }
 .rail-content { min-height: 0; border-radius: 22px; background: var(--panel); padding: 10px; }
@@ -115,7 +117,7 @@
 }
 @media (min-width: 941px) and (max-height: 750px) {
   .mast { --shelf: 48px; margin-bottom: 14px; }
-  .rail { gap: 9px; }
+  .console { --rail-gap: 9px; }
   .rail-content { padding: 6px; }
   .rail-about { padding-block: 4px; }
 }
