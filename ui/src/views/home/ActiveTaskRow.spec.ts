@@ -11,6 +11,38 @@ import ActiveTaskRow from './ActiveTaskRow.vue'
 afterEach(() => { document.body.innerHTML = ''; vi.useRealTimers() })
 
 describe('continuous Home task rows', () => {
+  it('puts priority after the full title and keeps project, task number and automation in reading order', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+    await router.push('/')
+    const task = activeTaskFixture({
+      id: 1234, title: 'Review project milestones • align reporting periods and update the dashboard',
+      key: 'plan / Q3', delivery: null, priority_key: 'p1',
+    })
+    task.project.name = 'Atlas'
+    const wrapper = mount(ActiveTaskRow, { props: { task, global: true }, global: { plugins: [router] } })
+    try {
+      const identity = wrapper.get('.active-task-row__identity')
+      const labels = () => identity.findAll('.active-task-row__title, .ui-badge, .active-task-row__project, .active-task-row__id, .active-task-row__automated')
+        .map(label => label.text())
+      expect(labels()).toEqual([task.title, 'P1', 'Atlas', '#1234'])
+      expect(identity.get('[aria-label="Priority P1"]').text()).toBe('P1')
+      expect(identity.get('a').attributes('href')).toBe('/projects/1/tasks?view=graph&task=plan%20%2F%20Q3')
+
+      const title = 'UnbrokenTitle'.repeat(12)
+      const project = { ...task.project, name: 'RenamedProject'.repeat(12) }
+      const reason = 'Required verification blocked by ' + 'producer'.repeat(15)
+      const delivery = { status: TaskDeliveryStateOutStatus.stopped, ticketKey: 'child', reason, stop_context: null }
+      await wrapper.setProps({ task: { ...task, title, project, delivery } })
+      expect(labels()).toEqual([title, 'P1', project.name, '#1234', 'Automated'])
+      expect(identity.get('.active-task-row__goal.text-warning-fg').text()).toBe(reason)
+      expect(identity.get('.active-task-row__project').attributes('title')).toBe(project.name)
+      await wrapper.setProps({ global: false })
+      expect(labels()).toEqual([title, 'P1', '#1234', 'Automated'])
+      expect(identity.text()).not.toContain(project.name)
+      expect(wrapper.get('.ticket-progress__count').text()).toBe('2/7')
+    } finally { wrapper.unmount() }
+  })
+
   it('shows a single proportional fill for completed tickets, including small fractions and updates', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/')

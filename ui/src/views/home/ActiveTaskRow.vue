@@ -42,14 +42,19 @@ const preview = ref(false)
         <span class="sr-only">{{ global ? task.project.name + ' · ' : '' }}{{ subtitle }}</span>
       </RouterLink>
       <span class="active-task-row__facts">
-        <span
-          v-if="global"
-          class="active-task-row__project"
-          :title="task.project.name"
-        >{{ task.project.name }}</span>
-        <span>#{{ task.id }}</span>
         <TaskPriorityBadge :priority="task.priority_key" />
-        <span v-if="automated">Automated</span>
+        <span class="active-task-row__source">
+          <span
+            v-if="global"
+            class="active-task-row__project"
+            :title="task.project.name"
+          >{{ task.project.name }}</span>
+          <span class="active-task-row__id">#{{ task.id }}</span>
+        </span>
+        <span
+          v-if="automated"
+          class="active-task-row__automated"
+        >Automated</span>
       </span>
       <span
         class="active-task-row__goal"
@@ -207,17 +212,35 @@ const preview = ref(false)
 }
 .active-task-row:has(.active-task-row__link:hover) { background: var(--soft); }
 .active-task-row__identity, .active-task-row__link { display: grid; min-width: 0; }
+.active-task-row__identity { row-gap: 5px; }
 .active-task-row__link { color: var(--text); text-decoration: none; line-height: 1.4; }
 .active-task-row__link::after { content: ''; position: absolute; inset: 0; }
 .active-task-row__link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 10px; }
-.active-task-row__goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.active-task-row__title { overflow-wrap: anywhere; font-size: 13.5px; font-weight: 540; letter-spacing: -.012em; }
-.active-task-row__project, .active-task-row__goal, .active-task-row__facts { color: var(--muted); font-size: 11.5px; }
-.active-task-row__project { min-width: 0; overflow-wrap: anywhere; }
-.active-task-row__goal:not(.text-warning-fg) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-.active-task-row__facts { display: flex; flex-wrap: wrap; min-width: 0; gap: 2px 7px; align-items: center; }
-.active-task-row__facts > :not(.active-task-row__project) { flex: none; }
-.active-task-row__facts :deep(.ui-badge) { padding: 0; background: transparent; font-size: inherit; }
+.active-task-row__title { overflow-wrap: anywhere; text-wrap: balance; font-size: 13.5px; font-weight: 540; line-height: 1.38; letter-spacing: -.01em; }
+.active-task-row__goal { overflow-wrap: anywhere; font-size: 11.5px; }
+.active-task-row__goal:not(.text-warning-fg) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+.active-task-row__facts { display: flex; flex-wrap: wrap; min-width: 0; gap: 4px 9px; align-items: baseline; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.active-task-row__facts :deep(.ui-badge) {
+  padding: 1px 6px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  line-height: 1.42;
+  font-weight: 550;
+}
+.active-task-row__source { display: flex; gap: 9px; align-items: last baseline; min-width: 0; overflow-wrap: anywhere; }
+.active-task-row__project { min-width: 0; font-weight: 490; text-wrap: pretty; }
+.active-task-row__id { display: flex; align-items: center; gap: 9px; flex: none; }
+.active-task-row__project + .active-task-row__id { max-width: max(8ch, 75%); }
+.active-task-row__project + .active-task-row__id::before {
+  content: '';
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  opacity: .75;
+}
 .active-task-row__execution { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; font-size: 12px; gap: 3px 6px; }
 .active-task-row__execution :deep(.active-execution-line__logo) { width: 19px; height: 19px; }
 .active-task-row__execution :deep(.active-execution-line__activity) { grid-column: 2; margin: 0; min-width: 0; justify-items: start; }
@@ -233,7 +256,6 @@ const preview = ref(false)
   .active-task-row__title { font-size: 13px; }
 }
 @container active-tasks (max-width: 599px) {
-  .active-task-row__facts { flex-wrap: wrap; gap: 2px 6px; }
   .active-task-row__identity { grid-area: 1 / 1 / 2 / 3; }
   .active-task-row__execution { grid-area: 2 / 1 / 3 / 3; }
   .task-meta { grid-area: 3 / 1 / 4 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
@@ -243,5 +265,6 @@ const preview = ref(false)
 }
 @container active-tasks (max-width: 340px) {
   .active-task-row { padding-inline: 7px; }
+  .active-task-row__facts, .active-task-row__source, .active-task-row__id { column-gap: 6px; }
 }
 </style>
