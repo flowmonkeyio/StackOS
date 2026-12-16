@@ -113,7 +113,7 @@
   .brand { font-size: 16px; padding-right: 12px; }
   .app-nav a { padding-inline: 12px; }
 }
-@media (min-width: 941px) and (max-height: 685px) {
+@media (min-width: 941px) and (max-height: 750px) {
   .mast { --shelf: 48px; margin-bottom: 14px; }
   .rail { gap: 9px; }
   .rail-content { padding: 6px; }

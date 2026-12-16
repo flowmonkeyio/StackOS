@@ -92,6 +92,29 @@ const viewportSettled = computed(
 let lastViewportIntentSignature = ''
 let initialViewportRenderKey = ''
 
+// Vue Flow reads the options on Fit. Reserve the actual overlays at that point
+// without refitting an operator's viewport on selection, pan or resize.
+const fitViewOptions = {
+  minZoom: MIN_GRAPH_ZOOM,
+  get padding() {
+    const gap = 12
+    const space = { left: gap, top: gap, right: gap, bottom: gap }
+    const frame = root.value?.querySelector('.tracker-flow-frame')
+    if (!frame) return space
+    const canvas = frame.getBoundingClientRect()
+    const selection = frame.querySelector('.tracker-graph-selection')?.getBoundingClientRect()
+    const minimap = frame.querySelector('.vue-flow__minimap')?.getBoundingClientRect()
+    const controls = frame.querySelector('.vue-flow__controls')?.getBoundingClientRect()
+    if (selection?.height) space.top += selection.bottom - canvas.top
+    if (minimap?.width) space.right += canvas.right - minimap.left
+    if (controls?.width) {
+      if (controls.width > controls.height) space.bottom += canvas.bottom - controls.top
+      else space.left += controls.right - canvas.left
+    }
+    return space
+  },
+}
+
 function showCurrent() {
   const node = props.flow.nodes.find(item => item.id === props.currentNodeId)
   if (!canvas.value || !node || !nodesReady.value) return
@@ -318,7 +341,10 @@ onMounted(() => {
           pannable
           zoomable
         />
-        <Controls :show-interactive="false" />
+        <Controls
+          :show-interactive="false"
+          :fit-view-options="fitViewOptions"
+        />
         <UiEmptyState
           v-if="!flow.nodes.length"
           class="pointer-events-none absolute inset-0 flex items-center justify-center"

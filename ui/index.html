@@ -17,6 +17,32 @@
         document.documentElement.dataset.theme = theme
         document.documentElement.style.colorScheme = theme
       }
+      // Vite moves the entry into the head. A failed fetch can finish before
+      // the launch panel is parsed, or before Vue can mount its own recovery.
+      {
+        function showFailure() {
+          const panel = document.getElementById('startup-phase')?.closest('.console-launch__panel')
+          if (!panel) return
+          const retry = panel.querySelector('template').content
+          retry.querySelector('button').addEventListener('click', () => location.reload())
+          panel.querySelector('h1').textContent = 'Could not load StackOS'
+          panel.querySelector('.console-launch__progress').remove()
+          panel.querySelector('[role="status"]').replaceWith(retry)
+        }
+        function entrySettled(event) {
+          if (event.target !== document.querySelector('script[type="module"][src]:not([src="/@vite/client"])')) return
+          document.removeEventListener('load', entrySettled, true)
+          document.removeEventListener('error', entrySettled, true)
+          if (event.type !== 'error') return
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', showFailure, { once: true })
+          } else {
+            showFailure()
+          }
+        }
+        document.addEventListener('load', entrySettled, true)
+        document.addEventListener('error', entrySettled, true)
+      }
     </script>
     <link rel="stylesheet" href="/src/design/colors_and_type.css" />
     <link rel="stylesheet" href="/src/style.css" />
@@ -31,6 +57,10 @@
           <div role="status" aria-labelledby="startup-phase">
             <p id="startup-phase">Connecting to the local service…</p>
           </div>
+          <template>
+            <p role="alert">Check that the local service is running, then try again.</p>
+            <button type="button" class="focus-ring min-h-10 justify-self-start rounded-full px-5 font-medium [background:var(--active-ink)] text-[color:var(--on-button)] hover:[background:var(--color-accent-primary-hover)]">Retry</button>
+          </template>
         </div>
       </main>
     </div>

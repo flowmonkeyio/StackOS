@@ -1,33 +1,19 @@
-import { expect, test } from '@playwright/test'
-
-import {
-  attachAccount,
-  createProject,
-  resetAccounts,
-  resetProjects,
-  storeAccount,
-  trackConsoleErrors,
-} from '../helpers'
+import { manage } from '../accounts'
+import { expect, test, attachAccount, createProject, storeAccount } from '../helpers'
 
 test.describe('Telegram shared session controls', () => {
-  test.beforeEach(async () => {
-    await resetProjects()
-    await resetAccounts()
-  })
-
-  test('connects and disconnects a shared Account from its attached project', async ({ page }) => {
-    const errors = trackConsoleErrors(page)
-    const project = await createProject({
+  test('connects and disconnects a shared Account from its attached project', async ({ page, daemon }) => {
+    const project = await createProject(daemon, {
       name: 'Telegram session owner',
       slug: 'telegram-session-owner',
       domain: 'telegram-owner.example.test',
     })
-    const otherProject = await createProject({
+    const otherProject = await createProject(daemon, {
       name: 'Telegram session collaborator',
       slug: 'telegram-session-collaborator',
       domain: 'telegram-collaborator.example.test',
     })
-    const account = await storeAccount({
+    const account = await storeAccount(daemon, {
       providerKey: 'telegram',
       authMethodKey: 'tdlib-bot-token',
       displayName: 'Shared Telegram bot',
@@ -39,7 +25,7 @@ test.describe('Telegram shared session controls', () => {
         proxy_enabled: false,
       },
     })
-    await attachAccount(otherProject.id, account.credentialRef)
+    await attachAccount(daemon, otherProject.id, account.credentialRef)
 
     // The transport is simulated; present the saved bot authorization that a
     // successful TDLib setup would have persisted before session controls open.
@@ -109,10 +95,8 @@ test.describe('Telegram shared session controls', () => {
 
     await page.goto(`/projects/${project.id}/connections`)
     await expect(page.getByRole('heading', { level: 1, name: 'Connections' })).toBeVisible()
-    const connection = page.getByRole('listitem').filter({ hasText: 'Shared Telegram bot' })
-    await connection.getByRole('button', { name: 'Manage Account' }).click()
-
-    const panel = page.getByRole('dialog', { name: 'Edit Telegram Account' })
+    const panel = await manage(page, 'Shared Telegram bot')
+    await panel.locator('[data-edit-account]').click()
     await expect(panel.getByRole('heading', { name: 'Telegram session', level: 3 })).toBeVisible()
     await expect(panel).toContainText('This Account is attached to other projects')
     await expect(panel).toContainText('Connecting or disconnecting changes their shared session too')
@@ -120,18 +104,19 @@ test.describe('Telegram shared session controls', () => {
     await panel.getByRole('button', { name: 'Edit details' }).click()
     await panel.getByLabel('Account name').fill('Shared Telegram bot draft')
     await expect(panel).toContainText(
-      'Save or discard Account changes before connecting or continuing Telegram authorization',
+      'Save your changes before continuing Telegram authorization.',
     )
     await expect(panel.getByRole('button', { name: 'Connect session' })).toHaveCount(0)
     expect(connectRequests).toBe(0)
     await panel
-      .getByText('Save or discard Account changes before connecting or continuing Telegram authorization')
+      .getByText('Save your changes before continuing Telegram authorization.')
       .scrollIntoViewIfNeeded()
-    await page.screenshot({ path: '/private/tmp/stackos-telegram-dirty-session-guard.png' })
 
-    await panel.getByRole('button', { name: 'Cancel' }).click()
+    await panel.getByRole('button', { name: 'Close panel' }).click()
+    await page.getByRole('button', { name: 'Discard changes', exact: true }).click()
     await expect(panel).toBeHidden()
-    await connection.getByRole('button', { name: 'Manage Account' }).click()
+    await manage(page, 'Shared Telegram bot')
+    await panel.locator('[data-edit-account]').click()
     await expect(panel.getByRole('button', { name: 'Connect session' })).toBeEnabled()
 
     await panel.getByRole('button', { name: 'Connect session' }).click()
@@ -142,9 +127,7 @@ test.describe('Telegram shared session controls', () => {
     await panel.getByRole('button', { name: 'Disconnect session' }).click()
     await expect.poll(() => disconnectRequests).toBe(1)
     await expect(panel.getByText('Disconnected', { exact: true })).toBeVisible()
-    expect(await page.content()).not.toContain('e2e-private-application-hash')
-    expect(await page.content()).not.toContain('e2e-private-bot-token')
-    errors.assertNone()
-    await page.screenshot({ path: '/private/tmp/stackos-telegram-shared-session-controls.png' })
+    expect((await page.content()).includes('e2e-private-application-hash')).toBe(false)
+    expect((await page.content()).includes('e2e-private-bot-token')).toBe(false)
   })
 })

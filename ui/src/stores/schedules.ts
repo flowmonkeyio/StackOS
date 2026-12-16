@@ -27,6 +27,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
   const schedulesAt = ref<number | null>(null)
   const runsAt = ref<number | null>(null)
   const loadMoreFailed = ref(false)
+  let finishAbortRead: ((accepted: boolean) => void) | undefined
 
   function clearSchedules() {
     items.value = []
@@ -35,6 +36,8 @@ export const useSchedulesStore = defineStore('schedules', () => {
     error.value = null
   }
   function clearRuns(accessLost = false) {
+    finishAbortRead?.(false)
+    finishAbortRead = undefined
     runsAccessLost.value = accessLost
     runs.value = []
     runsAt.value = null
@@ -68,10 +71,21 @@ export const useSchedulesStore = defineStore('schedules', () => {
     }
   }
 
+  // A resume or live event may supersede the abort's own read. Only the
+  // current full history response can confirm the run, in either reply order.
+  function refreshRunsAfterAbort(projectId: number): Promise<boolean> {
+    if (finishAbortRead || currentProjectId.value !== projectId) return Promise.resolve(false)
+    return new Promise(resolve => {
+      finishAbortRead = resolve
+      void refreshRuns(projectId)
+    })
+  }
+
   async function refreshRuns(projectId: number, more = false, returnTail?: number): Promise<boolean> {
     const request = requests.begin(projectId, 'runs')
     const checkpoint = usageCheckpoint()
     const append = more && nextCursor.value != null
+    let accepted = false
     let cursor = append ? nextCursor.value : null
     // Requests are ordered by descending ID. New arrivals move the previous
     // tail to a later page without invalidating its identity. Rebuild the
@@ -113,6 +127,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
       runs.value = Array.from(rows.values())
       nextCursor.value = cursor
       applyUsage(usageAfter(projectId, checkpoint))
+      accepted = !append
       return true
     } catch (err) {
       if (!request.isCurrent()) return false
@@ -122,7 +137,11 @@ export const useSchedulesStore = defineStore('schedules', () => {
       return false
     } finally {
       request.finish()
-      if (request.isCurrent()) runsLoading.value = false
+      if (request.isCurrent()) {
+        runsLoading.value = false
+        finishAbortRead?.(accepted)
+        finishAbortRead = undefined
+      }
     }
   }
 
@@ -187,7 +206,7 @@ export const useSchedulesStore = defineStore('schedules', () => {
     refresh,
     runs, runsLoading, runsError, runsAccessLost, nextCursor, saving,
     schedulesAt, runsAt, loadMoreFailed,
-    refreshRuns, applyUsage, save, toggle, remove,
+    refreshRuns, refreshRunsAfterAbort, applyUsage, save, toggle, remove,
     reset,
   }
 })

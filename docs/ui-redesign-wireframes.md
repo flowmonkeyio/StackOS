@@ -1,10 +1,9 @@
 # StackOS Desktop Operational Reference Frames
 
-Historical reference frames. Use [the current route and wrapper
-map](./ui-page-layout-map.md) and the approved Library/domain/Agents concepts for
-implementation. Earlier category navigation in these frames is superseded.
-
-Status: implementation reference for the approved desktop product contract
+Historical reference frames. For current navigation, first-screen hierarchy
+and interaction rules use the [page layout map](./ui-page-layout-map.md)
+and [console design guide](../ui/src/design/DESIGN.md). The earlier category
+navigation, App footer and screen layouts below are superseded.
 
 These low-fidelity frames translate
 [`ui-redesign-direction.md`](./ui-redesign-direction.md) into screen-level

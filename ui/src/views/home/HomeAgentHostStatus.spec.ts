@@ -181,6 +181,36 @@ describe('native account picker', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('rounds each reset to its nearest Pacific minute and preserves source times in the card and inspector', async () => {
+    const resets = [
+      '2026-12-16T15:59:59.577Z', '2026-12-16T16:00:00.577Z', '2026-12-16T16:01:00.577Z',
+      '2026-03-08T09:59:59.577Z', 'invalid', null,
+    ]
+    const meters = resets.map((resets_at, index) => ({ scope: 'Model ' + index, remaining_percent: 60, resets_at }))
+    globalThis.fetch = vi.fn(async url => String(url).includes('subscriptions')
+      ? json({ checked_at: new Date().toISOString(), readings: { 'claude-code': { plan: null, meters } } })
+      : json(inventory())) as typeof fetch
+    const store = useHomeSubscriptions()
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      await store.load(true)
+      await wrapper.setProps({ subscriptions: store.subscriptions })
+      const card = wrapper.get('li[aria-label="Claude Code"]')
+      await card.get('[aria-label="Manage Claude Code"]').trigger('click')
+      const inspector = new DOMWrapper(document.body).get('[role="dialog"]')
+      for (const surface of [card, inspector]) {
+        expect(surface.findAll('.app-meter')).toHaveLength(meters.length)
+        const times = surface.findAll('.reset time')
+        expect(times.map(time => time.attributes('datetime'))).toEqual(resets.slice(0, 4))
+        expect(times.map(time => time.text().replace(/\s/g, ' '))).toEqual([
+          'Dec 16, 8:00 AM', 'Dec 16, 8:00 AM', 'Dec 16, 8:01 AM', 'Mar 8, 3:00 AM',
+        ])
+        expect(surface.findAll('.reset').slice(4).map(el => el.text())).toEqual(['Reset unavailable', 'Reset unavailable'])
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps each model and window concise after loading while announcing and inspecting the full scope', async () => {
     const meters = [
       { scope: 'Gemini Models · Weekly · Weekly Limit Remaining (gemini-weekly)', remaining_percent: 0.12, resets_at: '2099-01-01T00:00:00Z' },

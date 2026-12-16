@@ -2,12 +2,11 @@
 
 Status: canonical product contract for the desktop redesign
 
-Screen-level implementation reference:
-[`ui-redesign-wireframes.md`](./ui-redesign-wireframes.md) and
-[`ui-screen-redesign.md`](./ui-screen-redesign.md). The latter is the source of
-truth for first-viewport hierarchy, screen interactions, and cross-screen
-handoffs; visual alignment alone does not satisfy this redesign.
-Last reviewed: 2026-07-10
+Use the [page layout map](./ui-page-layout-map.md) for current navigation,
+route ownership and first-screen hierarchy. The [console design guide](../ui/src/design/DESIGN.md)
+and [component inventory](./ui-component-inventory.md) cover implementation.
+[Early frames](./ui-redesign-wireframes.md) and [screen studies](./ui-screen-redesign.md)
+remain historical records.
 
 This document defines what the StackOS desktop app is, what it is not, which
 actors own each action, the user flows the app must support, and the boundaries
@@ -447,15 +446,17 @@ questions:
 3. **Automations** — What recurring work is configured and what ran?
 4. **Library** — What saved information and files belong to this project?
 
-The project picker sits immediately above project navigation. A separate App
-footer holds Overview, Accounts, Backups, and Patterns outside the project navigation
-scroll. Overview opens active work across projects and the system/lifecycle surface;
-Backups retains `/setup`; Patterns uses `/patterns`. Both work without a project.
+The project picker sits immediately above project navigation. The masthead
+holds Overview, Accounts, Backups and Patterns in an App group, available
+without a project. Overview opens the workspace dashboard with AI tools,
+active tasks, delivery activity, Local service and Usage. Projects has its
+own directory at `/?view=projects`. Backups retains `/setup` and Patterns
+uses `/patterns`.
 
-**Setup** contains Connections, Spend, Agents and Plugins. A separate **Plugins**
+**Setup** contains Connections, Spend, Agents and Plugins. A separate **Enabled plugins**
 group links directly to enabled domain pages. Finance has a stable entry after
 Library, including before enablement; its landing page owns setup and retains
-its existing console sections. Plugin cards browse services without activation
+its existing console sections. The Plugins catalog exposes services for inspection without activation
 controls. Domain pages expose their workflows and canonical
 Library content and contextual workflow details.
 
@@ -489,24 +490,25 @@ Every page should answer one inspection question in its first viewport. Use
 master/detail for large inspectable collections. Keep metrics compact and do not
 push the list or selected object below promotional content.
 
-Overview preserves its entire Local service panel, then shows Active tasks,
-existing Usage and Connected tools. Project Home starts with Active tasks,
-followed by the same existing scoped Usage and Connected tools. Continuous rows
-have fixed identity, task-usage and execution zones, thin separators, one
-execution status and no task cards, task IDs or drag controls. Layout changes
-at container breakpoints for every row together; long text is elided with
-accessible full values. Selecting a row opens its project/task graph directly.
+Overview and project Home start with AI tool connections and clearly scoped
+allowances. Active tasks follow with queue controls, delivery activity and
+Local service alongside or below the list according to available width.
+Usage and Connected tools follow. Use the project header to surface applicable
+setup and update choices. Active rows keep the full task title readable,
+show the task number and preserve lifetime usage, current or last execution
+and work time. Group short facts together on narrow screens. Selecting a task
+opens its graph directly.
 
 Task lifetime figures and membership remain independent of aggregate Usage's
 date, grouping and global Active/Archived/All project controls. Global active
 reads remain local-admin-only. A blocker remains a separate work condition,
 not a new lifecycle status. Detailed action history stays on its audit surface.
 
-The full Local service section stays visible: runtime facts, all app connection
-cards, Refresh, Restart, Run doctor, and Install or repair. Browser host status
-uses the shared inspector through an authenticated read operation. Lifecycle
-buttons remain desktop-only, visibly disabled and explained in the browser;
-they do not silently disappear or invoke unavailable native handlers.
+Local service summarizes runtime health. Manage opens the service inspector
+with runtime facts, Refresh, Restart, Run doctor and Install or repair. In a
+browser, authenticated status remains available and the desktop-only lifecycle
+buttons are visibly disabled with an explanation. The browser never invokes
+unavailable native handlers.
 
 Project rows show tracked work and ticket counts. Connection status comes from
 attached Accounts, and configured workflows from project extensions, not the
@@ -514,34 +516,22 @@ available template catalog. Empty and failed reads stay distinguishable.
 
 ## 8. Visual and interaction direction
 
-The website and app share identity, not layout grammar.
+The website and app share the StackOS name and mark. The desktop console
+prioritizes scanning operational data, choosing the right scope and reading
+results. Follow the [console design guide](../ui/src/design/DESIGN.md) and
+[current semantic tokens](../ui/src/design/colors_and_type.css).
 
-The public website may be editorial and promotional. The product UI remains a
-desktop operations console:
+- Use Inter for interface copy, tabular figures for changing metrics and JetBrains Mono for technical identifiers.
+- Size controls for legibility, keyboard focus and pointer access. Standard medium text buttons start at 38px and fields at 39px.
+- Use quiet borders, soft neutral panels and the shared radius scale. Give menus and dialogs distinct elevation.
+- Use ink for selected navigation and primary actions. Keep coral for the application mark, focus and labeled data series. Reserve semantic status colors for real state.
+- Keep labels, statuses, timestamps, sources and selections visible in both themes. Support reduced motion, visible focus, zoom and WCAG AA contrast.
+- Use compact page headers and metric groups. Keep decorative backgrounds, marketing headlines and promotional workflow cards away from operational data.
 
-- calm, dense, predictable, and keyboard-readable;
-- current semantic tokens remain the implementation source of truth;
-- 13/18-style operational body density and approximately 32px controls/rows;
-- subtle borders before heavy shadows;
-- restrained radii, with 8px as the normal maximum for product surfaces;
-- blue as the primary interaction accent;
-- semantic green, amber, red, blue, and neutral only for real state;
-- compact headers and metric strips;
-- no decorative grid background behind operational data;
-- no oversized website hero sections inside project pages;
-- no lime decorative signal that could be confused with readiness or success;
-- no promotional workflow-card wall as a primary route;
-- visible labels, statuses, timestamps, sources, and selected states;
-- reduced motion, visible focus, zoom support, and WCAG AA contrast.
-
-Brand alignment should prioritize:
-
-- consistent StackOS name, icon, app bundle icon, favicon, and splash;
-- compatible typography and voice, tested at operational density before any
-  font migration;
-- shared core accent identity without importing website composition;
-- native startup, failure, update, notification, and repair surfaces that feel
-  like the same product.
+Carry the identity through native startup, recovery, updates and notifications.
+Preserve the black launch icon on the splash and local service recovery screens
+and the coral navigation mark inside the console. Keep the app bundle icon and
+favicon consistent with their existing uses.
 
 ### Splash contract
 

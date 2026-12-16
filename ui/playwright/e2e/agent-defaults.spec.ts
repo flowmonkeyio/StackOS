@@ -1,347 +1,182 @@
-import { expect, test, type Locator } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { DesktopHostStatusesResult } from '../../src/lib/desktop'
+import { isolatedEnv } from '../daemon'
+import { createProject, expect, expectHttpError, operation, test, type Daemon } from '../helpers'
 
-import {
-  createProject,
-  getBaseUrl,
-  getDaemonToken,
-  resetProjects,
-  trackConsoleErrors,
-} from '../helpers'
-
-async function operation(name: string, args: Record<string, unknown>) {
-  const response = await fetch(`${getBaseUrl()}/api/v1/operations/${name}/call`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${getDaemonToken()}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ arguments: { response_mode: 'raw', ...args } }),
+function roles(daemon: Daemon, data: object): Record<string, string | null> {
+  daemon.live()
+  const script = fileURLToPath(new URL('../roles.py', import.meta.url))
+  const result = spawnSync(daemon.python, ['-I', script, new URL(daemon.origin).port], {
+    cwd: daemon.home, env: isolatedEnv(daemon.home), input: JSON.stringify(data), encoding: 'utf8', timeout: 15_000,
   })
-  expect(response.ok, name).toBe(true)
-  return response.json()
-}
-
-async function choose(region: Locator, field: string, option: string) {
-  await region.getByRole('combobox', { name: field, exact: true }).click()
-  await region.getByRole('option', { name: option, exact: true }).click()
-}
-
-function selectionErrors(delivery: unknown): Record<string, string | null> {
-  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
-  const env = { ...process.env }
-  delete env.PYTHONHOME
-  delete env.PYTHONPATH
-  const result = spawnSync(
-    process.env.STACKOS_E2E_PYTHON ?? join(repoRoot, '.venv/bin/python'),
-    [
-      '-c',
-      `
-import json, sys
-from stackos.host_mcp.service import agent_review_sandbox, agent_selection_error
-from stackos.operations.tracker.schemas import TaskDeliveryAgent, TrackerConfigureDeliveryInput
-defaults = TrackerConfigureDeliveryInput.model_validate({"project_id": 1, "delivery": json.load(sys.stdin)}).delivery.model_dump(exclude_unset=True)
-errors = {}
-for role in ("delivery_agent", "review_agent"):
-    agent = TaskDeliveryAgent.model_validate(defaults[role]).model_dump(exclude_none=True)
-    host = agent["host_key"]
-    sandbox = agent_review_sandbox(host) if role == "review_agent" else "workspace-write"
-    errors[role] = agent_selection_error(host, sandbox=sandbox, model=agent.get("model"), provider=agent.get("provider"), profile=agent.get("profile"))
-print(json.dumps(errors))
-`,
-    ],
-    { cwd: repoRoot, env, input: JSON.stringify(delivery), encoding: 'utf8', timeout: 30_000 },
-  )
-  expect(result.error, 'canonical validator process').toBeUndefined()
-  expect(result.status, result.stderr).toBe(0)
+  const category = result.stderr?.match(/\b\w+(?:Error|Exception):/)?.[0]
+  expect(result.status, 'Isolated role fixture ' + (category ?? '')).toBe(0)
   return JSON.parse(result.stdout)
 }
 
-test('project defaults save/reload preserves roles and optional choices without starting delivery', async ({
-  page,
-}, testInfo) => {
-  // This suite owns a temporary daemon through global-setup. Fail closed on the live port.
-  expect(new URL(getBaseUrl()).port).not.toBe('5180')
-  await resetProjects()
-  const errors = trackConsoleErrors(page)
-  const project = await createProject({
-    name: 'Agent Defaults Proof',
-    slug: 'agent-defaults-proof',
-    domain: 'defaults.test',
-  })
-  const other = await createProject({
-    name: 'Empty Defaults Project',
-    slug: 'empty-defaults-project',
-    domain: 'empty.test',
-  })
-  const hosts = await operation('hostMcp.status', {})
-  const codex = hosts.items.find((host: { host_key: string }) => host.host_key === 'codex')
-  const profileHost = hosts.items.find(
-    (host: { agent_execution?: { profile_selection: boolean; custom_models: boolean } }) =>
-      host.agent_execution?.profile_selection && host.agent_execution.custom_models,
-  )
-  expect(codex.agent_execution.provider_selection).toBe(true)
-  expect(profileHost).toBeTruthy()
-  const [model] = codex.agent_execution.models
-  expect(model).toBeTruthy()
-  const before = await operation('tracker.status', { project_id: project.id })
+type Agent = { host_key: string; name?: string; model?: string; provider?: string; instructions?: string }
+type State = {
+  tracker: { rev: number; config_json: { delivery?: { agents?: Record<string, Agent>; main_agent?: Agent } } }
+  task_counts: object
+  ticket_counts: object
+}
+const status = (daemon: Daemon, project_id: number) => operation<State>(daemon, 'tracker.status', { project_id })
+const endpoint = '/api/v1/operations/tracker.configureDelivery/call'
 
-  await page.goto(`/projects/${project.id}`)
-  await page.getByRole('link', { name: 'Agent defaults', exact: true }).click()
-  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/agent-defaults$`))
-  await expect(page.getByRole('heading', { name: 'Agent defaults', exact: true })).toBeVisible()
-  await expect(page.getByText('No project agent defaults saved.', { exact: false })).toBeVisible()
-  const delivery = page.getByRole('region', { name: 'Delivery agent', exact: true })
-  const review = page.getByRole('region', { name: 'Review agent', exact: true })
-  const deliveryInstructions =
-    'Fixture delivery instructions.\nPreserve this entire packet.\nNo execution is requested by saving.'
-  const reviewInstructions = 'Fixture independent review.\nKeep this second line exactly.'
-  for (const [region, name, instructions] of [
-    [delivery, 'Fixture builder', deliveryInstructions],
-    [review, 'Fixture reviewer', reviewInstructions],
-  ] as const) {
-    await region.getByRole('textbox', { name: 'Name', exact: true }).fill(name)
-    await region.getByRole('textbox', { name: 'Instructions', exact: true }).fill(instructions)
+async function setup(page: Page, daemon: Daemon) {
+  const project = await createProject(daemon, { name: 'Defaults', slug: 'defaults', domain: 'defaults.test' })
+  const { directory } = roles(daemon, { project_id: project.id })
+  expect(directory).toBe(daemon.home + '/project-' + project.id)
+  const before = await status(daemon, project.id)
+  // Use the daemon's declared capabilities. Simulate the presence of these
+  // three apps in the browser only. No host process may run in the fixture.
+  const hosts = await operation<DesktopHostStatusesResult>(daemon, 'hostMcp.status', { include_models: true })
+  const selectable = ['claude-code', 'codex', 'grok']
+  const items = hosts.items.map(host => selectable.includes(host.host_key)
+    ? { ...host, available: true, agent_execution: { ...host.agent_execution, runnable: 'available' } } : host)
+  await page.route('**/api/v1/operations/hostMcp.status/call', route => route.fulfill({ json: { ...hosts, items } }))
+  const model = (key: string) => {
+    const first = hosts.items.find(item => item.host_key === key)?.agent_execution?.models[0]
+    if (!first) throw new Error('No packaged models for ' + key)
+    return first
   }
-  await choose(delivery, 'Harness', codex.display_name)
-  await choose(delivery, 'Model', model)
-  await choose(review, 'Harness', profileHost.display_name)
-  await choose(review, 'Model', 'Custom model…')
-  await review
-    .getByRole('textbox', { name: 'Custom model', exact: true })
-    .fill('fixture-custom-model')
-  await delivery.getByRole('textbox', { name: 'Provider', exact: true }).fill('fixture-provider')
-  await review
-    .getByRole('textbox', { name: 'Provider', exact: true })
-    .fill('fixture-review-provider')
-  await review.getByRole('textbox', { name: 'Profile', exact: true }).fill('fixture-profile')
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click()
-  await expect(
-    page.getByText('Saved and reloaded project defaults', { exact: false }),
-  ).toBeVisible()
-  await page.reload()
-  await expect(delivery.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
-    deliveryInstructions,
-  )
-  await expect(review.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
-    reviewInstructions,
-  )
-  await expect(review.getByRole('textbox', { name: 'Profile', exact: true })).toHaveValue(
-    'fixture-profile',
-  )
-  const first = await operation('tracker.status', { project_id: project.id })
-  const expected = {
-    delivery_agent: {
-      name: 'Fixture builder',
-      instructions: deliveryInstructions,
-      host_key: 'codex',
-      model,
-      provider: 'fixture-provider',
-    },
-    review_agent: {
-      name: 'Fixture reviewer',
-      instructions: reviewInstructions,
-      host_key: profileHost.host_key,
-      model: 'fixture-custom-model',
-      provider: 'fixture-review-provider',
-      profile: 'fixture-profile',
-    },
-  }
-  expect(first.tracker.config_json.delivery).toEqual(expected)
-  expect(first.tracker.config_json).toEqual({
-    ...(before.tracker.config_json ?? {}),
-    delivery: expected,
+  const writes: object[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname !== endpoint) return
+    const args = request.postDataJSON().arguments
+    if (!args.preview) writes.push(args)
   })
-  await page.screenshot({ path: testInfo.outputPath('agent-defaults-loaded.png'), fullPage: true })
+  await page.goto('/projects/' + project.id + '/agents')
+  await expect(page.getByRole('heading', { name: 'Agents', level: 1 })).toBeVisible()
+  const open = (name: string) => page.getByRole('button', { name: new RegExp('^' + name + ' agent') }).click()
+  // With no project agent file, a Codex role preview requires source adoption.
+  expectHttpError(page, endpoint, 422)
+  await open('Delivery')
+  const panel = page.getByRole('dialog', { name: 'Role defaults' })
+  await expect(panel.getByRole('alert')).toContainText('adoption_required')
+  const text = (name: string) => panel.getByRole('textbox', { name, exact: true })
+  return { project, directory, before, open, panel, model, writes, text }
+}
 
-  await delivery.getByRole('textbox', { name: 'Name', exact: true }).fill('Edited builder')
-  // A failed save response retains the rendered draft and never reports success.
-  await page.route('**/operations/tracker.configureDelivery/call', async (route) => {
-    await route.fulfill({
-      status: 503,
-      contentType: 'application/json',
-      body: JSON.stringify({ detail: 'Fixture save unavailable' }),
-    })
-  })
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click()
-  await expect(page.getByText('Fixture save unavailable', { exact: false })).toBeVisible()
-  await expect(delivery.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
-    'Edited builder',
-  )
-  await expect(page.getByText('Defaults saved', { exact: true })).toHaveCount(0)
-  await page.unroute('**/operations/tracker.configureDelivery/call')
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click()
-  await expect(
-    page.getByText('Saved and reloaded project defaults', { exact: false }),
-  ).toBeVisible()
+async function choose(panel: Locator, field: string, option: string | RegExp) {
+  await panel.getByRole('combobox', { name: field, exact: true }).click()
+  await panel.page().getByRole('option', { name: option, exact: typeof option === 'string' }).click()
+}
+
+async function save(panel: Locator) {
+  await panel.getByRole('button', { name: 'Save role' }).click()
+  await expect(panel.getByRole('status').filter({ hasText: 'Saved for fresh invocations' })).toBeVisible()
+}
+
+test('project role patches preserve other choices, reload, switch project and never start work', async ({ page, daemon }) => {
+  const { project, directory, before, open, panel, model, writes, text } = await setup(page, daemon)
+  const delivery = { host_key: 'claude-code', name: 'Fixture builder', model: model('claude-code'),
+    instructions: 'Fixture delivery instructions.\nPreserve this entire packet.\nSaving requests no execution.' }
+  const review = { host_key: 'grok', name: 'Fixture reviewer', model: 'fixture-custom-model',
+    instructions: 'Fixture independent review.\nKeep this second line exactly.' }
+  await choose(panel, 'Agent app', /^Claude Code/)
+  await choose(panel, 'Model fallback', delivery.model)
+  await text('Agent name').fill(delivery.name)
+  await text('Role instructions').fill(delivery.instructions)
+  await save(panel)
+  expect(writes[0]).toMatchObject({ project_id: project.id, project_dir: directory, expected_revision: before.tracker.rev,
+    role_patch: { role: 'delivery_agent', settings: delivery } })
+  expectHttpError(page, endpoint, 422)
+  await choose(panel, 'Role', 'Review')
+  await expect(panel.getByRole('alert')).toContainText('adoption_required')
+  await choose(panel, 'Agent app', /^Grok/)
+  await choose(panel, 'Model fallback', 'Custom model…')
+  await text('Custom role model').fill(review.model)
+  await text('Agent name').fill(review.name)
+  await text('Role instructions').fill(review.instructions)
+  await save(panel)
   await page.reload()
-  await expect(delivery.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
-    'Edited builder',
-  )
-  expected.delivery_agent.name = 'Edited builder'
-  const after = await operation('tracker.status', { project_id: project.id })
-  expect(after.tracker.config_json.delivery).toEqual(expected)
+  await open('Review')
+  await expect(text('Role instructions')).toHaveValue(review.instructions)
+  await expect(panel.getByRole('combobox', { name: 'Model fallback' })).toContainText(review.model)
+  await choose(panel, 'Role', 'Delivery')
+  await expect(text('Role instructions')).toHaveValue(delivery.instructions)
+  await text('Agent name').fill('Edited builder')
+  await save(panel)
+  expect(writes[2]).toMatchObject({ role_patch: { role: 'delivery_agent', settings: { name: 'Edited builder' } } })
+  const after = await status(daemon, project.id)
+  const agents = after.tracker.config_json.delivery?.agents
+  expect(agents).toEqual({ delivery_agent: { ...delivery, name: 'Edited builder' }, review_agent: review })
+  expect(roles(daemon, { agents })).toEqual({ delivery_agent: null, review_agent: null })
   expect(after.task_counts).toEqual(before.task_counts)
   expect(after.ticket_counts).toEqual(before.ticket_counts)
-  await testInfo.attach('defaults-api-readback', {
-    body: JSON.stringify({ project_id: project.id, before, first, after }, null, 2),
-    contentType: 'application/json',
-  })
-
-  // Exercise the app's project-keyed lifecycle without a document reload.
-  await choose(delivery, 'Model', 'Custom model…')
-  await delivery
-    .getByRole('textbox', { name: 'Custom model', exact: true })
-    .fill('unsaved-custom-model')
+  await text('Agent name').fill('Never save this')
+  await panel.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'Discard changes', exact: true }).click()
+  await expect(panel).toBeHidden()
+  const other = await createProject(daemon, { name: 'Other', slug: 'other', domain: 'other.test' })
+  roles(daemon, { project_id: other.id })
+  await page.reload()
   await page.getByRole('button', { name: /Switch project/ }).click()
-  await page.getByRole('option', { name: /Empty Defaults Project/ }).click()
-  await expect(page).toHaveURL(new RegExp(`/projects/${other.id}/agent-defaults$`))
-  await expect(page.getByText('No project agent defaults saved.', { exact: false })).toBeVisible()
-  await expect(delivery.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('')
-  await page.getByRole('button', { name: /Switch project/ }).click()
-  await page.getByRole('option', { name: /Agent Defaults Proof/ }).click()
-  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/agent-defaults$`))
-  await expect(delivery.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
-    'Edited builder',
-  )
-  await expect(delivery.getByRole('textbox', { name: 'Custom model', exact: true })).toHaveCount(0)
-  await expect(delivery.getByRole('combobox', { name: 'Model', exact: true })).toHaveText(model)
-  await page.screenshot({ path: testInfo.outputPath('agent-defaults-saved.png'), fullPage: true })
-  errors.assertNone()
+  await page.getByRole('button', { name: /^Other / }).click()
+  await expect(page).toHaveURL(daemon.origin + '/projects/' + other.id + '/agents')
+  expectHttpError(page, endpoint, 422)
+  await open('Delivery')
+  await expect(panel.getByRole('alert')).toContainText('adoption_required')
+  await expect(panel.getByRole('combobox', { name: 'Agent app' })).toContainText('Project / native default')
+  await expect(panel).not.toContainText('Never save this')
+  expect((await status(daemon, other.id)).tracker.config_json?.delivery).toBeUndefined()
+  expect((await status(daemon, project.id)).tracker).toEqual(after.tracker)
+  expect(writes).toHaveLength(3)
 })
 
-test('harness transitions preserve selectors until explicit clearing and pass canonical selection validation', async ({
-  page,
-}, testInfo) => {
-  expect(new URL(getBaseUrl()).port).not.toBe('5180')
-  await resetProjects()
-  const errors = trackConsoleErrors(page)
-  const project = await createProject({
-    name: 'Harness Transition Proof',
-    slug: 'harness-transition-proof',
-    domain: 'transition.test',
+test('app changes restore compatible drafts, retain failed edits and reject unsupported selectors', async ({ page, daemon }) => {
+  const { project, panel, before, model, writes, text } = await setup(page, daemon)
+  await choose(panel, 'Role', 'Main')
+  await choose(panel, 'Agent app', /Codex ·/)
+  const codexModel = model('codex')
+  await choose(panel, 'Model fallback', codexModel)
+  await text('Provider').fill('fixture-provider')
+  await choose(panel, 'Agent app', /^Claude Code/)
+  await expect(text('Provider')).toHaveCount(0)
+  await expect(text('Agent profile')).toHaveCount(0)
+  await expect(panel.getByRole('combobox', { name: 'Model fallback' })).toContainText('Native default')
+  await choose(panel, 'Agent app', /Codex ·/)
+  await expect(text('Provider')).toHaveValue('fixture-provider')
+  await expect(panel.getByRole('combobox', { name: 'Model fallback' })).toContainText(codexModel)
+  expect(writes).toEqual([])
+  expectHttpError(page, endpoint, 503)
+  let failed = false
+  await page.route(url => url.pathname === endpoint, async route => {
+    if (failed || route.request().postDataJSON().arguments.preview) return route.fallback()
+    failed = true
+    await route.fulfill({ status: 503, json: { detail: 'Temporary failure' } })
   })
-  const hosts = await operation('hostMcp.status', {})
-  const codex = hosts.items.find((host: { host_key: string }) => host.host_key === 'codex')
-  const claude = hosts.items.find((host: { host_key: string }) => host.host_key === 'claude-code')
-  const hermes = hosts.items.find((host: { host_key: string }) => host.host_key === 'hermes')
-  expect(hermes.agent_execution.profile_selection).toBe(true)
-  expect(hermes.agent_execution.provider_selection).toBe(true)
-  expect(codex.agent_execution.profile_selection).toBe(false)
-  expect(claude.agent_execution.provider_selection).toBe(false)
-  expect(claude.agent_execution.profile_selection).toBe(false)
-  const initial = {
-    host_key: 'hermes',
-    delivery_agent: {
-      name: 'Transition builder',
-      instructions: 'Preserve delivery instructions.\nSecond line.',
-      model: 'fixture-model',
-      provider: 'openai',
-      profile: 'work',
-    },
-    review_agent: {
-      name: 'Transition reviewer',
-      instructions: 'Preserve independent review instructions.',
-      model: 'fixture-model',
-      provider: 'openai',
-      profile: 'review-work',
-    },
-  }
-  await operation('tracker.configureDelivery', { project_id: project.id, delivery: initial })
-  const before = await operation('tracker.status', { project_id: project.id })
-  await page.goto(`/projects/${project.id}/agent-defaults`)
-  const delivery = page.getByRole('region', { name: 'Delivery agent', exact: true })
-  const review = page.getByRole('region', { name: 'Review agent', exact: true })
-  await expect(delivery.getByRole('textbox', { name: 'Profile', exact: true })).toHaveValue('work')
-  await choose(delivery, 'Harness', codex.display_name)
-  await choose(delivery, 'Model', codex.agent_execution.models[0])
-  await choose(review, 'Harness', claude.display_name)
-  await choose(review, 'Model', claude.agent_execution.models[0])
-  for (const [region, profile] of [
-    [delivery, 'work'],
-    [review, 'review-work'],
-  ] as const) {
-    await expect(region.getByRole('textbox', { name: 'Provider', exact: true })).toHaveValue(
-      'openai',
-    )
-    await expect(region.getByRole('textbox', { name: 'Profile', exact: true })).toHaveValue(profile)
-    await expect(region.getByRole('textbox', { name: 'Profile', exact: true })).toBeEnabled()
-  }
-  await expect(review.getByRole('textbox', { name: 'Provider', exact: true })).toBeEnabled()
-  await expect(review.getByText('Clear the saved provider', { exact: false })).toBeVisible()
-  const retained = {
-    ...initial,
-    delivery_agent: {
-      ...initial.delivery_agent,
-      host_key: 'codex',
-      model: codex.agent_execution.models[0],
-    },
-    review_agent: {
-      ...initial.review_agent,
-      host_key: 'claude-code',
-      model: claude.agent_execution.models[0],
-    },
-  }
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click()
-  await expect(
-    page.getByText('Saved and reloaded project defaults', { exact: false }),
-  ).toBeVisible()
-  const savedRetained = await operation('tracker.status', { project_id: project.id })
-  expect(savedRetained.tracker.config_json.delivery).toEqual(retained)
-  const incompatible = selectionErrors(savedRetained.tracker.config_json.delivery)
-  expect(incompatible.delivery_agent).toContain('profile selector')
-  expect(incompatible.review_agent).toContain('provider selector')
-  await page.screenshot({
-    path: testInfo.outputPath('harness-selectors-retained.png'),
-    fullPage: true,
+  await panel.getByRole('button', { name: 'Save role' }).click()
+  await expect(panel.getByRole('status').filter({ hasText: 'Temporary failure' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Save role' })).toBeDisabled()
+  await expect(text('Provider')).toHaveValue('fixture-provider')
+  expect((await status(daemon, project.id)).tracker).toMatchObject({
+    rev: before.tracker.rev, config_json: before.tracker.config_json,
   })
-
-  for (const [region, field] of [
-    [delivery, 'Profile'],
-    [review, 'Provider'],
-    [review, 'Profile'],
-  ] as const) {
-    const input = region.getByRole('textbox', { name: field, exact: true })
-    await input.locator('..').getByRole('button', { name: 'Clear input', exact: true }).click()
-    await expect(input).toHaveCount(0)
-  }
-  await page.getByRole('button', { name: 'Save defaults', exact: true }).click()
-  await expect(
-    page.getByText('Saved and reloaded project defaults', { exact: false }),
-  ).toBeVisible()
-  await page.reload()
-  await expect(delivery.getByRole('textbox', { name: 'Instructions', exact: true })).toHaveValue(
-    initial.delivery_agent.instructions,
-  )
-  await expect(delivery.getByRole('textbox', { name: 'Profile', exact: true })).toHaveCount(0)
-  await expect(review.getByRole('textbox', { name: 'Provider', exact: true })).toHaveCount(0)
-  await expect(review.getByRole('textbox', { name: 'Profile', exact: true })).toHaveCount(0)
-  const after = await operation('tracker.status', { project_id: project.id })
-  const cleared = {
-    ...retained,
-    delivery_agent: { ...retained.delivery_agent, profile: null },
-    review_agent: { ...retained.review_agent, provider: null, profile: null },
-  }
-  expect(after.tracker.config_json).toEqual({ ...before.tracker.config_json, delivery: cleared })
+  await panel.getByRole('button', { name: 'Reload and retain edits' }).click()
+  await expect(text('Provider')).toBeEnabled()
+  // A new main role also needs working host setup. The isolated fixture
+  // intentionally has no CLI. Never report a successful activation or save.
+  expectHttpError(page, endpoint, 422)
+  await panel.getByRole('button', { name: 'Save role' }).click()
+  await expect(panel.getByRole('status').filter({ hasText: 'Selected native host needs setup' })).toBeVisible()
+  const after = await status(daemon, project.id)
+  expect(after.tracker).toMatchObject({ rev: before.tracker.rev, config_json: before.tracker.config_json })
+  // The previously selected app stays unchanged. Save sends only edited fields.
+  const main = { model: codexModel, provider: 'fixture-provider' }
+  expect(writes[1]).toMatchObject({ role_patch: { role: 'main_agent', settings: main } })
+  expect(writes[1]).not.toHaveProperty('role_patch.settings.host_key')
+  expect(roles(daemon, { agents: { main_agent: { host_key: 'codex', ...main } } })).toEqual({ main_agent: null })
+  const rejected = roles(daemon, { agents: {
+    delivery_agent: { host_key: 'codex', profile: 'unsupported' },
+    review_agent: { host_key: 'claude-code', provider: 'unsupported' },
+  } })
+  expect(rejected.delivery_agent).toContain('profile selector')
+  expect(rejected.review_agent).toContain('provider selector')
+  expect(writes).toHaveLength(2)
   expect(after.task_counts).toEqual(before.task_counts)
   expect(after.ticket_counts).toEqual(before.ticket_counts)
-  const accepted = selectionErrors(after.tracker.config_json.delivery)
-  expect(accepted).toEqual({ delivery_agent: null, review_agent: null })
-  await testInfo.attach('canonical-transition-validation', {
-    body: JSON.stringify(
-      {
-        retained: savedRetained.tracker.config_json.delivery,
-        incompatible,
-        cleared: after.tracker.config_json.delivery,
-        accepted,
-      },
-      null,
-      2,
-    ),
-    contentType: 'application/json',
-  })
-  await page.screenshot({
-    path: testInfo.outputPath('harness-selectors-cleared.png'),
-    fullPage: true,
-  })
-  errors.assertNone()
 })

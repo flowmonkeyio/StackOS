@@ -159,7 +159,15 @@ defineExpose({ capture, restore, resetScroll })
                   :provider-key="row.key"
                   :plugin-slug="item.slug"
                   size="xs"
-                />
+                >
+                  <template #fallback>
+                    <UiIcon
+                      name="cube"
+                      class="size-4"
+                      aria-hidden="true"
+                    />
+                  </template>
+                </ProviderMark>
               </span>
               <span>{{ rows.length }} {{ rows.length === 1 ? 'service' : 'services' }}</span>
             </button>

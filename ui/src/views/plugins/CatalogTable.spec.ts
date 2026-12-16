@@ -42,7 +42,11 @@ describe('CatalogTable', () => {
 
   it('previews service marks and inspects every service in the same scoped drawer', async () => {
     const wrapper = open(directoryItem(5))
-    expect(wrapper.get('[data-trigger="services"]').text()).toContain('5 services')
+    const trigger = wrapper.get('[data-trigger="services"]')
+    expect(trigger.text()).toBe('5 services')
+    expect(trigger.attributes('aria-label')).toBe('View 5 services for SEO')
+    expect(wrapper.get('.logos').attributes('aria-hidden')).toBe('true')
+    expect(wrapper.findAll('.logos svg')).toHaveLength(3)
     expect(wrapper.get('.logos').element.children).toHaveLength(3)
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     await wrapper.get('[data-trigger="identity"]').trigger('click')

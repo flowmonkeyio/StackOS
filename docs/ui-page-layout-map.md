@@ -4,32 +4,40 @@ Status: layout contract for every routed desktop page.
 
 ## Shared contract
 
-`App.vue` owns the persistent navigation, project switcher, and scrollable main
-viewport. The project picker directly precedes the scrollable project links.
-Overview, Accounts, Backups, and Patterns sit in a separate App footer above the theme
-control and remain available without a project. `UiPageShell` owns page rhythm
-only: it is always `width: 100%` and
-`min-width: 0`, with no centered maximum-width container. Each route has
-exactly one page-shell owner. Inner cards, tables, maps, and readable text may
-set their own useful widths, but a page may not silently reintroduce a global
-content cap.
+`App.vue` owns the document shell, skip link, masthead, project chooser and
+navigation. Overview, Accounts, Backups and Patterns share the App group above
+the workspace and remain available without a project. The masthead also holds
+theme, search, Needs attention and Help. The chooser sits above the project
+links. Projects and Local service follow those links. At 940px and below, App
+pages occupy a second row and **Project pages** opens the navigation drawer.
 
-The same rule applies to empty, loading, error, and detail states. A page must
-not become narrower when its data or selected mode changes.
+The document scrolls. A rail that fits sticks 16px below the top. Longer lists
+and expanded navigation scroll with the document. Short desktop windows use
+the compact masthead and rail through 750px high. The console centers within
+2060px. Each `UiPageShell` fills its available column at `min-width: 0`.
+Keep that width through loading, empty, failure and detail states. Confine
+independent scrolling to the surfaces that need it, such as Board lanes, a
+bounded results list or an inspector body. See the [layout reference](../ui/src/design/DESIGN.md#layout).
+
+Before Vue mounts, `ui/index.html` shows the local launch phase. An entry
+load failure replaces the progress track with a local Retry that reloads
+the same URL. After entry load, authentication and project catalog errors
+use the existing Vue recovery route.
 
 ## Route and wrapper ownership
 
 | Route | Human surface | Page-shell owner | Inner layout |
 | --- | --- | --- | --- |
-| `/` | Overview | `HomeView` | entire local service and host status, continuous active-task list across accessible projects, existing Agent usage with date/group and Active/Archived/All controls, Connected tools |
-| `/auth-error` | Authentication recovery | `AuthErrorView` | centered recovery content within the full shell |
-| `/projects/:id` | Project Home | `HomeConsoleView` | scoped active-task list, existing scoped Agent usage and coverage, Connected tools; task rows open the selected graph directly |
+| `/` | Workspace overview | `HomeView` | AI tool connections, active tasks across projects, queues, delivery activity, Local service, Usage with project visibility and date controls, connected accounts |
+| `/?view=projects` | Projects | `HomeProjectsSection` via `App.vue` | Project state, search, ticket status and order, project management, scoped links to Work |
+| `/auth-error` | Local service recovery | `AuthErrorView` | centered recovery content within the full shell |
+| `/projects/:id` | Project Home | `HomeConsoleView` | Project header and applicable setup reminder, AI tools, scoped active tasks, queues, delivery activity, Local service, Usage and connections. A task opens its graph. |
 | `/projects/:id/setup` | Project setup | `ProjectSetupView` | contextual Home child for the retained setup attempt; no standalone sidebar destination or native host conversation link |
 | `/setup` | Backups | `LocalSetupView` | installation-wide backup settings and coverage |
-| `/projects/:id/schedules` | Automations | `ProjectDetailView` | shared project-detail header and schedules panel |
-| `/projects/:id/cost-budget` | Spend | `ProjectDetailView` | shared project-detail header and budget panel |
-| `/projects/:id/tasks` | Work | `TaskTrackerView` | inline Board / Graph command surface; default seven-column Board; map-only task picker and explicit side inspector; one persistent task/ticket detail dialog |
-| `/projects/:id/plugins` | Plugins | `PluginsView` | plugin catalog/cards |
+| `/projects/:id/schedules` | Automations | `ProjectDetailView` | `SchedulesTab` supplies its header, schedules and Runs with scoped inspection |
+| `/projects/:id/cost-budget` | Spend | `ProjectDetailView` | `CostBudgetTab` supplies its header and budget controls |
+| `/projects/:id/tasks` | Work | `TaskTrackerView` | Board and Graph switch above mode controls, scrollable Board lanes, graph task chooser, ticket or relation selection and explicit task or ticket inspection |
+| `/projects/:id/plugins` | Plugins | `PluginsView` | Searchable catalog table, services and plugin inspection |
 | `/projects/:id/plugins/:pluginSlug` | Domain | `PluginDomainView` | workflows and canonical saved information/files |
 | `/projects/:id/plugins/:pluginSlug/workflows/:templateKey` | Workflow details | `WorkflowDetailView` | effective workflow contract and the same scoped records/files |
 | `/projects/:id/workflows/:templateKey` | Configured workflow details | `WorkflowDetailView` | exact project/repository/user workflow contract selected from Home; return to that project's Home |
@@ -40,10 +48,10 @@ not become narrower when its data or selected mode changes.
 | `/patterns` and `/patterns/:patternId` | Patterns | `PatternsView` | installation-wide searchable guidance, selective Markdown reading and ordinary add/edit/delete |
 | `/projects/:id/connections` | Connections | `ConnectionsView` | Account attachment plus project-bound communication setup |
 
-`/projects` redirects to the portfolio and does not own a shell. Replaced human
+`/projects` redirects to Overview and does not own a shell. Replaced human
 routes have no forwarding shims. Their shared backend APIs and records remain.
 The configuration child components deliberately do not create a second
-shell; `ProjectDetailView` supplies it. Project Home is the exception inside
+shell. `ProjectDetailView` supplies it. Project Home is the exception inside
 that nested router because `HomeConsoleView` and its setup child own their complete page chrome.
 
 ## Mode continuity
@@ -57,13 +65,20 @@ Project page header
   -> mode content (only this region changes)
 ```
 
-Changing project preserves the current operating route. Board is the default
-and shows whole-task token totals on its cards. Graph retains its selected
-task independently of Board filters; the command panel shows that task's same
-API-projected total, while ticket nodes show their own usage. Graph filters
-change visible tickets without changing the task total. Token coverage stays
-visible at narrow widths, wrapping below the controls when needed. Both Home
-surfaces pair each activity bar with a wrapping group identity and exact count.
+Changing project preserves the current operating route. Board is the default.
+Automated cards show whole-task usage. Manual cards omit it. Graph retains
+the selected task independently of Board filters. The task chooser identifies
+the task by number and title, followed by status, completion, lifetime usage
+when applicable and Task details. Ticket nodes show their own usage.
+Graph filters change visible tickets without changing the task total. Usage
+wraps under the controls at narrow widths. Fit accounts for the selection
+strip, minimap and controls. Inspecting a ticket preserves the user's camera.
+Current explicitly recenters the active node.
+
+Overview and project Home share `HomeDashboard`. Usage pairs token metrics and
+a keyboard-accessible daily chart with a ranked Agent, Model or Agent + model
+breakdown. The full breakdown and daily table carry exact counts. Project
+visibility filters apply to global Usage. Active tasks retain their own filters.
 
 Library URLs preserve `tab=saved|files`, `plugin`, `type` and
 `item=<source-kind>:<id>`. Switching projects preserves reusable filters and

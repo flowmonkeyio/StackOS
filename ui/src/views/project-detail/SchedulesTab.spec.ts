@@ -84,6 +84,101 @@ describe('Automations and Runs', () => {
     expect(vi.mocked(globalThis.fetch).mock.calls.every(([path]) => !String(path).includes('runPlan.abort'))).toBe(true)
   })
 
+  it.each(['row', 'inspector'])('restores keyboard focus after abort from the %s without duplicating recovery reads', async source => {
+    const w = await mountTab(true)
+    const row = { project_id: 1, request_id: 24, schedule_id: 1, run_plan_id: 42, schedule_name: 'Review', status: 'started' }
+    const operations: string[] = []
+    globalThis.fetch = vi.fn(async input => {
+      if (String(input).includes('runPlan.abort')) {
+        operations.push('abort')
+        if (row.status === 'started') {
+          row.status = 'aborted'
+          return json({ detail: 'Stop not confirmed', data: { run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } } }, 409)
+        }
+        return json({ data: { id: 42, status: 'aborted', cancellation: { status: 'managed_stopped' } } })
+      }
+      operations.push('read')
+      return json({ items: [{ ...row, request_id: 25, run_plan_id: 43 }, row], next_cursor: null })
+    }) as typeof fetch
+    await useSchedulesStore().refreshRuns(1)
+    await w.get('#cs-tab-runs').trigger('click')
+    const view = w.get<HTMLButtonElement>('button[aria-label="View run 24"]')
+    if (source === 'inspector') {
+      view.element.focus()
+      await view.trigger('click')
+      await flushPromises()
+    }
+    const button = (name: string) => w.findAll('button').find(el => el.text() === name)!
+    const fallback = source === 'inspector' ? button('Close') : view
+    const focus = vi.spyOn(fallback.element as HTMLButtonElement, 'focus')
+    const actions = w.get<HTMLButtonElement>((source === 'inspector' ? 'footer' : '[data-run-request="24"]') + ' [data-dropdown-trigger]')
+    async function openPrompt() {
+      actions.element.focus()
+      await actions.trigger('click')
+      await w.get('[role="menu"]').trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+    }
+    await openPrompt()
+    await button('Cancel').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(actions.element)
+    await openPrompt()
+    await button('Abort run').trigger('click')
+    await flushPromises()
+    await button('Retry abort').trigger('click')
+    await flushPromises()
+    await button('Done').trigger('click')
+    await flushPromises()
+    expect(operations).toEqual(['read', 'abort', 'read', 'read', 'abort', 'read'])
+    expect(document.activeElement).toBe(fallback.element)
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+  })
+
+  it.each(['original first', 'newest first', 'resumed', 'denied', 'transient', 'foreign', 'replaced', 'appended'])(
+    'requires the latest full history read for recovery after overlapping refreshes (%s)', async outcome => {
+      const w = await mountTab(true)
+      const store = useSchedulesStore()
+      const row = { project_id: 1, request_id: 24, run_plan_id: 42, schedule_name: 'Review', status: 'started' }
+      const aborted = { ...row, status: 'aborted' }
+      const page = (item = aborted) => json({ items: [item], next_cursor: item.request_id })
+      let first!: (result: Response) => void
+      let newest!: (result: Response) => void
+      globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(page(row))
+        .mockResolvedValueOnce(json({ detail: 'Stop not confirmed', data: { run_plan_id: 42, status: 'aborted', cancellation: { status: 'stop_unconfirmed' } } }, 409))
+        .mockImplementationOnce(() => new Promise(resolve => { first = resolve }))
+        .mockImplementationOnce(() => new Promise(resolve => { newest = resolve }))
+      await store.refreshRuns(1)
+      await w.get('#cs-tab-runs').trigger('click')
+      await w.get('tbody [data-dropdown-trigger]').trigger('click')
+      await w.get('[role="menuitem"]').trigger('click')
+      await w.findAll('button').find(button => button.text() === 'Abort run')!.trigger('click')
+      await flushPromises()
+      const poll = store.refreshRuns(1, outcome === 'appended')
+      if (outcome === 'original first') {
+        first(page())
+        await flushPromises()
+      }
+      const pending = w.text().includes('Aborting')
+      if (outcome === 'denied' || outcome === 'transient') newest(json({ detail: 'Failed' }, outcome === 'denied' ? 403 : 503))
+      else if (outcome === 'resumed') newest(page(row))
+      else if (outcome === 'foreign') newest(page({ ...aborted, project_id: 2 }))
+      else if (outcome === 'replaced') newest(page({ ...aborted, run_plan_id: 43 }))
+      else if (outcome === 'appended') newest(page({ ...aborted, request_id: 23 }))
+      else newest(page())
+      await poll
+      await flushPromises()
+      const recover = outcome.endsWith('first')
+      const immediateRetry = w.text().includes('Retry abort')
+      if (outcome !== 'original first') first(page(row))
+      await flushPromises()
+      expect(pending).toBe(true)
+      expect(immediateRetry).toBe(recover)
+      expect(w.find('[role="dialog"]').exists()).toBe(recover)
+      expect(w.text().includes('Retry abort')).toBe(recover)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(4)
+    },
+  )
+
   it('keeps a schedule visible through a pending refresh and transient failure, then clears it and its editor on denied access', async () => {
     mockFetch([job])
     const w = await mountTab()

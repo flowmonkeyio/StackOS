@@ -26,6 +26,18 @@ const projects = useProjectsStore()
 const test = computed(() => props.account.last_test)
 const checked = computed(() => props.account.last_tested_at ?? test.value?.checked_at)
 const result = computed(() => test.value ? credentialVerificationMessage(test.value) : '')
+const testStatus = computed(() => {
+  if (props.testing) return 'Testing connection'
+  if (!test.value) return 'Connection unverified'
+  return test.value.ok ? 'Connection test passed' : 'Connection test failed'
+})
+const testDetail = computed(() => {
+  if (props.testing) {
+    if (!test.value) return 'No previous test recorded'
+    return test.value.ok ? 'Previous test passed' : 'Previous test failed'
+  }
+  return checked.value ? 'Last tested ' + formatAbsoluteDateTime(checked.value) : 'No test recorded'
+})
 const identity = computed(() => accountLabel(props.account))
 const notice = ref('')
 const target = computed(() => {
@@ -43,32 +55,32 @@ async function copyReference() {
 
 <template>
   <div class="overview grid min-w-0 gap-[23px]">
-    <section
-      class="result"
-      :aria-busy="testing"
-    >
+    <section class="result">
       <div
         class="flex items-center gap-3"
         role="status"
       >
         <span
           class="grid size-[42px] shrink-0 place-items-center rounded-full"
-          :class="test ? (test.ok ? 'bg-success-subtle text-success-fg' : 'bg-danger-subtle text-danger-fg') : 'bg-bg-surface text-fg-muted'"
+          :class="!testing && test ? (test.ok ? 'bg-success-subtle text-success-fg' : 'bg-danger-subtle text-danger-fg') : 'bg-bg-surface text-fg-muted'"
         >
           <UiIcon
-            :name="test ? (test.ok ? 'check-circle' : 'alert-octagon') : 'minus'"
+            :name="testing ? 'clock' : test ? (test.ok ? 'check-circle' : 'alert-octagon') : 'minus'"
             class="size-[23px]"
             aria-hidden="true"
           />
         </span>
         <div>
-          <h3>{{ test ? test.ok ? 'Connection test passed' : 'Connection test failed' : 'Connection unverified' }}</h3>
+          <h3>{{ testStatus }}</h3>
           <span class="text-[13px] text-fg-muted">
-            {{ testing ? 'Checking saved settings…' : checked ? 'Last tested ' + formatAbsoluteDateTime(checked) : 'No test recorded' }}
+            {{ testDetail }}
           </span>
         </div>
       </div>
-      <p v-if="result">
+      <p v-if="testing">
+        Checking the saved settings for this account.
+      </p>
+      <p v-else-if="result">
         {{ result }}
       </p>
       <p v-else-if="!test">

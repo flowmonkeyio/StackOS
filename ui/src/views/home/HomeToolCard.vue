@@ -84,7 +84,8 @@ const pacific = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
 })
 function reset(at: string | null) {
-  return at && Number.isFinite(Date.parse(at)) ? pacific.format(Date.parse(at)) : null
+  const timestamp = at ? Date.parse(at) : NaN
+  return Number.isFinite(timestamp) ? pacific.format(Math.round(timestamp / 60_000) * 60_000) : null
 }
 const percent = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 function share(value: number) {

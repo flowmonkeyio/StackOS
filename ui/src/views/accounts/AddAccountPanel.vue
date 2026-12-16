@@ -5,7 +5,7 @@ import { useRouter } from 'vue-router'
 import StatusBadge from '@/components/StatusBadge.vue'
 import ProviderMark from '@/components/domain/ProviderMark.vue'
 import {
-  UiButton, UiCallout, UiConfirmDialog, UiIcon, UiInput, UiLoadingState, UiSelect, UiSidePanel,
+  UiBadge, UiButton, UiCallout, UiConfirmDialog, UiIcon, UiInput, UiLoadingState, UiSelect, UiSidePanel,
 } from '@/components/ui'
 import { useProjectsStore } from '@/stores/projects'
 import AttachAccountPanel from '../connections/AttachAccountPanel.vue'
@@ -93,8 +93,15 @@ function plugins() {
           <h3 class="mr-auto font-medium">
             {{ savedHere ? 'Account saved' : 'Account overview' }}
           </h3>
+          <UiBadge
+            v-if="testing"
+            tone="info"
+            dot
+          >
+            Testing
+          </UiBadge>
           <StatusBadge
-            v-if="account"
+            v-else-if="account"
             domain="connection"
             :status="connectionStatusKey(account)"
           />
@@ -318,6 +325,7 @@ function plugins() {
       </template>
       <template v-else-if="connections && page === 'attach'">
         <UiButton
+          class="account-return"
           variant="ghost"
           :disabled="busy"
           @click="requestClose"
@@ -326,6 +334,7 @@ function plugins() {
         </UiButton>
         <UiButton
           v-if="!connections.availableAccounts.length"
+          class="connection-submit"
           variant="primary"
           :disabled="busy"
           @click="chooseExisting(false)"
@@ -334,6 +343,7 @@ function plugins() {
         </UiButton>
         <UiButton
           v-else
+          class="connection-submit"
           variant="primary"
           :disabled="!canAttach || busy"
           :loading="!!connections.busyAction"
@@ -362,6 +372,7 @@ function plugins() {
       <template v-else>
         <UiButton
           data-back
+          class="account-return"
           variant="ghost"
           :disabled="busy"
           @click="back"
@@ -369,6 +380,7 @@ function plugins() {
           {{ page === 'catalog' && !connections || editor.editing && !managed && !editor.nativeAuthorizationActive ? 'Cancel' : 'Back' }}
         </UiButton>
         <UiButton
+          :class="connections ? 'connection-submit' : 'account-submit'"
           variant="primary"
           type="submit"
           form="account-credential-form"
@@ -422,6 +434,10 @@ function plugins() {
 .account-tools { display: flex; min-height: 76px; gap: 12px; align-items: center; padding: 14px 22px; }
 .category { flex: 0 0 31%; min-width: 132px; }
 .edit-account { width: 164px; }
+/* Reserve the widest label through service selection, details and Back. */
+.account-return { min-inline-size: min(80px, 100%); }
+.account-submit { min-inline-size: min(164px, 100%); }
+.connection-submit { min-inline-size: min(196px, 100%); }
 .account-step { animation: account-step-in 190ms cubic-bezier(.18,.76,.22,1); }
 @keyframes account-step-in { from { opacity: .4; transform: translateX(10px); } }
 @media (prefers-reduced-motion: reduce) { .account-step { animation: none; } }

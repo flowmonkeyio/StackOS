@@ -1,16 +1,12 @@
+import { chooseService, settings } from '../accounts'
 import { generateKeyPairSync } from 'node:crypto'
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test } from '@playwright/test'
-
-import { getAccountEditState, resetAccounts, resetProjects, trackConsoleErrors } from '../helpers'
+import { expect, test, getAccountEditState } from '../helpers'
 
 // This fixture contains an ephemeral private key: do not capture request bodies in traces/video.
 test.use({ trace: 'off', video: 'off' })
 
-test('saves service-account JSON locally and edits delegation through the generic Account panel', async ({ page }, testInfo) => {
-  await resetProjects()
-  await resetAccounts()
-  const errors = trackConsoleErrors(page)
+test('saves service-account JSON locally and edits delegation through the generic Account panel', async ({ page, daemon }) => {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const keyJson = JSON.stringify({
     type: 'service_account', client_email: 'browser@example.iam.gserviceaccount.com',
@@ -40,9 +36,7 @@ test('saves service-account JSON locally and edits delegation through the generi
   await page.goto('/accounts')
   await page.getByRole('button', { name: 'Add Account' }).first().click()
   const panel = page.getByRole('dialog', { name: 'Add Account' })
-  await panel.getByRole('combobox', { name: 'Service' }).click()
-  await panel.getByRole('combobox', { name: 'Search options' }).fill('Google Workspace')
-  await panel.getByRole('option', { name: 'Google Workspace oauth' }).click()
+  await chooseService(panel, 'google-workspace', 'Google Workspace')
   await expect(panel.getByRole('button', { name: 'Save and verify' })).toBeDisabled()
   const serviceAccount = panel.getByRole('radio', { name: /Service account/ })
   await serviceAccount.focus()
@@ -51,36 +45,38 @@ test('saves service-account JSON locally and edits delegation through the generi
   await panel.getByLabel('Account name').fill('Synthetic Workspace service account')
   const keyInput = panel.getByRole('textbox', { name: 'Service-account JSON key', exact: true })
   await expect(keyInput).toHaveAttribute('type', 'password')
-  await keyInput.fill(keyJson)
+  // Keep the synthetic key out of Playwright's action titles and logs.
+  await keyInput.evaluate((input, value) => {
+    if (!(input instanceof HTMLInputElement) || input.type !== 'password') throw new Error('Unmasked field')
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }, keyJson)
   await panel.getByLabel('Delegated Workspace user', { exact: true }).fill('operator@example.com')
-  await panel.screenshot({ path: testInfo.outputPath('masked-create.png') })
   await panel.getByRole('button', { name: 'Save and verify' }).click()
-  await expect(page.getByText(summary, { exact: false })).toBeVisible()
-  await expect(page.getByText(nextAction, { exact: false })).toBeVisible()
+  const saved = page.getByRole('dialog', { name: 'Synthetic Workspace service account' })
+  await expect(saved.getByText(summary, { exact: false })).toBeVisible()
+  await expect(saved.getByText(nextAction, { exact: false })).toBeVisible()
   expect(testCalls).toBe(1)
   expect(oauthStarts).toBe(0)
-  expect(await page.content()).not.toContain('BEGIN PRIVATE KEY')
-  let edit = await getAccountEditState(credentialRef)
+  expect((await page.content()).includes('BEGIN PRIVATE KEY')).toBe(false)
+  let edit = await getAccountEditState(daemon, credentialRef)
   expect(edit.secret_present).toEqual({ service_account_json: true })
   expect(edit.values.delegated_subject).toBe('operator@example.com')
 
-  await page.getByRole('button', { name: 'Edit', exact: true }).click()
-  const saved = page.getByRole('dialog', { name: 'Edit Account' })
-  await expect(saved.getByRole('radio', { name: /Service account/ })).toBeDisabled()
-  await expect(saved.getByRole('radio', { name: /Connect with Google/ })).toBeDisabled()
+  await settings(saved)
+  await expect(saved.getByRole('radio')).toHaveCount(0)
+  await expect(saved).toContainText('Authentication method is locked to Service account')
   await expect(saved.getByRole('textbox', { name: 'Service-account JSON key', exact: true })).toHaveValue('')
   await expect(saved).toContainText('Saved — leave blank to keep it.')
   await saved.getByLabel('Delegated Workspace user', { exact: true }).fill('')
-  await saved.screenshot({ path: testInfo.outputPath('saved-edit.png') })
   const axe = await new AxeBuilder({ page }).include('[role="dialog"]')
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   expect(axe.violations.map(({ id, help }) => ({ id, help }))).toEqual([])
   await saved.getByRole('button', { name: 'Save changes' }).click()
-  await expect(page.getByText('Account updated.')).toBeVisible()
-  edit = await getAccountEditState(credentialRef)
+  await expect(saved.getByText('Account updated.')).toBeVisible()
+  edit = await getAccountEditState(daemon, credentialRef)
   expect(edit.values.delegated_subject ?? '').toBe('')
   expect(edit.secret_present).toEqual({ service_account_json: true })
   expect(testCalls).toBe(1)
   expect(oauthStarts).toBe(0)
-  errors.assertNone()
 })

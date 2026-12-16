@@ -1,157 +1,66 @@
-// Design-system verification protocol.
-//
-// For the core operator surfaces:
-//   - every viewport in the responsive set renders with a visible h1, no
-//     horizontal page overflow, and zero console errors;
-//   - axe (WCAG 2.0/2.1 A+AA) passes at mobile and desktop widths in both
-//     light and dark themes.
-
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
-import { createProject, resetProjects, trackConsoleErrors } from '../helpers'
+import { createProject, expect, test } from '../helpers'
+import { consoleRoutes, visit } from '../routes'
 
 test.use({ reducedMotion: 'reduce' })
 
-const VIEWPORTS = [
-  { width: 360, height: 740 },
-  { width: 640, height: 800 },
-  { width: 768, height: 900 },
-  { width: 1024, height: 800 },
-  { width: 1280, height: 800 },
-  { width: 1440, height: 900 },
+const screens = [
+  [320, 640], [360, 740], [390, 844], [640, 800], [768, 900], [960, 608],
+  [1024, 800], [1140, 860], [1280, 800], [1440, 900], [1920, 1080],
 ] as const
 
-const ROUTES = [
-  // overview redirects to the operations console (h1 = project name).
-  { path: 'overview', heading: 'Protocol Project' },
-  { path: 'inbox', heading: 'Attention' },
-  { path: 'activity', heading: 'Activity' },
-  { path: '/setup', heading: 'Backups' },
-  { path: 'runs', heading: /^Runs/ },
-  { path: 'connections', heading: 'Connections' },
-  { path: 'workflow-templates', heading: 'Workflow templates' },
-] as const
-
-async function assertNoHorizontalOverflow(page: Page): Promise<void> {
-  const overflow = await page.evaluate(() => {
-    const el = document.documentElement
-    return el.scrollWidth - el.clientWidth
-  })
-  expect(overflow, 'document should not scroll horizontally').toBeLessThanOrEqual(0)
+async function fits(page: Page, width: number, height: number) {
+  await page.setViewportSize({ width, height })
+  await page.evaluate(() => document.fonts.ready)
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth),
+    { message: `Horizontal overflow at ${width}px on ${page.url()}` }).toBeLessThanOrEqual(width)
 }
 
-async function runAxe(page: Page, label: string): Promise<void> {
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
-  const results = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+async function accessible(page: Page, label: string) {
+  const result = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze()
-  expect(
-    results.violations,
-    `axe violations on ${label}: ${results.violations
-      .map((violation) => `${violation.id} (${violation.nodes.length})`)
-      .join(', ')}`,
-  ).toEqual([])
+  const violations = result.violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) }))
+  expect.soft(violations, label).toEqual([])
 }
 
-test.describe('design system — responsive + accessibility protocol', () => {
-  test.beforeEach(async () => {
-    await resetProjects()
-  })
-
-  test('core surfaces render across the viewport set without console errors', async ({ page }) => {
-    test.setTimeout(180_000)
-    const errors = trackConsoleErrors(page)
-    const project = await createProject({
-      name: 'Protocol Project',
-      slug: 'protocol-project',
-      domain: 'protocol.example.com',
-      niche: 'qa',
-    })
-
-    for (const route of ROUTES) {
-      for (const viewport of VIEWPORTS) {
-        await page.setViewportSize(viewport)
-        await page.goto(route.path.startsWith('/') ? route.path : `/projects/${project.id}/${route.path}`)
-        await expect(
-          page.getByRole('heading', { level: 1, name: route.heading }),
-        ).toBeVisible()
-        await assertNoHorizontalOverflow(page)
-      }
+test('operational surfaces fit each viewport without horizontal page scrolling', async ({ page, daemon }) => {
+  test.setTimeout(180_000)
+  const project = await createProject(daemon, { name: 'Protocol Project', slug: 'protocol-project', domain: 'protocol.test' })
+  for (const route of consoleRoutes(project)) {
+    await visit(page, route)
+    for (const [width, height] of screens) {
+      await fits(page, width, height)
+      await expect(page.getByRole('heading', { level: 1, name: route[1], exact: true })).toBeVisible()
     }
+  }
+})
 
-    errors.assertNone()
-  })
-
-  test('axe passes on light theme at mobile and desktop widths', async ({ page }) => {
+for (const theme of ['light', 'dark']) {
+  test(`WCAG checks through the real routes in ${theme} mode at phone and desktop widths`, async ({ page, daemon }) => {
     test.setTimeout(180_000)
-    const project = await createProject({
-      name: 'Protocol Project',
-      slug: 'protocol-project',
-      domain: 'protocol.example.com',
-      niche: 'qa',
-    })
-
-    for (const route of ROUTES) {
-      for (const width of [360, 1280] as const) {
-        await page.setViewportSize({ width, height: width < 600 ? 740 : 800 })
-        await page.goto(route.path.startsWith('/') ? route.path : `/projects/${project.id}/${route.path}`)
-        await expect(
-          page.getByRole('heading', { level: 1, name: route.heading }),
-        ).toBeVisible()
-        await runAxe(page, `${route.path} @ ${width} (light)`)
+    const project = await createProject(daemon, { name: 'Protocol Project', slug: 'protocol-project', domain: 'protocol.test' })
+    await page.addInitScript(value => localStorage.setItem('cs:theme', value), theme)
+    for (const route of consoleRoutes(project)) {
+      for (const width of [360, 1280]) {
+        await page.setViewportSize({ width, height: width === 360 ? 740 : 800 })
+        await visit(page, route)
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+        await accessible(page, route[0] + ' ' + width + ' ' + theme)
       }
     }
   })
+}
 
-  test('axe passes on dark theme at mobile and desktop widths', async ({ page }) => {
-    test.setTimeout(180_000)
-    const project = await createProject({
-      name: 'Protocol Project',
-      slug: 'protocol-project',
-      domain: 'protocol.example.com',
-      niche: 'qa',
-    })
-
-    await page.addInitScript(() => {
-      window.localStorage.setItem('cs:theme', 'dark')
-    })
-
-    for (const route of ROUTES) {
-      for (const width of [360, 1280] as const) {
-        await page.setViewportSize({ width, height: width < 600 ? 740 : 800 })
-        await page.goto(route.path.startsWith('/') ? route.path : `/projects/${project.id}/${route.path}`)
-        await expect(
-          page.getByRole('heading', { level: 1, name: route.heading }),
-        ).toBeVisible()
-        await expect(page.locator('html.dark')).toHaveCount(1)
-        await runAxe(page, `${route.path} @ ${width} (dark)`)
-      }
-    }
-  })
-
-  test('root portfolio holds the protocol across viewports + axe', async ({ page }) => {
-    test.setTimeout(120_000)
-    const errors = trackConsoleErrors(page)
-    const project = await createProject({
-      name: 'Protocol Project',
-      slug: 'protocol-project',
-      domain: 'protocol.example.com',
-      niche: 'qa',
-    })
-    // Boot auto-opens the active project, so reach the portfolio via the brand
-    // link (SPA nav, not a full reload that would redirect again).
-    await page.goto(`/projects/${project.id}`)
-    await page.getByRole('link', { name: 'StackOS Local runtime home' }).click()
-    await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
-
-    for (const viewport of VIEWPORTS) {
-      await page.setViewportSize(viewport)
-      await assertNoHorizontalOverflow(page)
-    }
-
-    await page.setViewportSize({ width: 1280, height: 800 })
-    await runAxe(page, 'portfolio @ 1280 (light)')
-    errors.assertNone()
-  })
+test('app navigation reaches the workspace and the full Projects catalog', async ({ page, daemon }) => {
+  const project = await createProject(daemon, { name: 'Protocol Project', slug: 'protocol-project', domain: 'protocol.test' })
+  await page.goto('/projects/' + project.id)
+  await page.getByRole('link', { name: 'StackOS overview' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Workspace overview' })).toBeVisible()
+  await page.getByRole('main').getByRole('link', { name: 'Projects', exact: true }).click()
+  await expect(page.getByRole('main').getByRole('link', { name: /Protocol Project/ })).toBeVisible()
+  for (const [width, height] of screens) await fits(page, width, height)
+  await accessible(page, 'Workspace to Projects')
 })

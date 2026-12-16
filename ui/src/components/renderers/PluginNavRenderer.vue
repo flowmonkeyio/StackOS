@@ -140,7 +140,7 @@ a.selected .ui-icon { color: inherit; }
 @media (max-width: 1200px) {
   a, .plugin-trigger { font-size: 13px; gap: 9px; padding: 8px 11px; }
 }
-@media (min-width: 941px) and (max-height: 685px) {
+@media (min-width: 941px) and (max-height: 750px) {
   section + section { margin-top: 6px; padding-top: 6px; }
   a, h2, .plugin-trigger { min-height: 32px; padding-block: 5px; }
 }

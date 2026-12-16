@@ -1,15 +1,10 @@
 # StackOS Desktop Screen Redesign
 
-Historical screen exploration. The current shipped navigation and source-backed
-destinations are defined in [the page layout map](./ui-page-layout-map.md).
-Earlier Attention, Activity, global workflow/data and diagnostic routes below
-are superseded; do not restore them from these sketches.
-
-Status: implementation contract for the reopened desktop redesign delivery.
-
-This document goes below navigation and visual tokens. It defines the job,
-information hierarchy, interactions, states, and handoffs for each critical
-desktop screen.
+Historical screen exploration. For current navigation, first-screen
+hierarchy, interactions and destinations use the [page layout map](./ui-page-layout-map.md)
+and [console design guide](../ui/src/design/DESIGN.md). The earlier App
+footer, Attention, Activity, global workflow/data and diagnostic routes
+described below are superseded.
 
 ## Product boundary
 

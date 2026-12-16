@@ -7,6 +7,7 @@ import WorkTime from '@/components/domain/WorkTime.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import RunAbortDialog from '@/components/domain/RunAbortDialog.vue'
 import { UiButton, UiDescriptionList, UiIcon, UiIconButton, UiSidePanel } from '@/components/ui'
+import { canFocusControl } from '@/components/ui/overlayStack'
 import { resolveStatus } from '@/design/status'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { formatAbsoluteDateTime, formatRelativeDateTime, formatDurationMinutes, formatDurationBetween } from '@/lib/stackos/time'
@@ -72,15 +73,32 @@ function duration(row: ScheduledRun): string {
   return '—'
 }
 function refresh() { return store.refreshRuns(props.projectId) }
+function refreshAfterAbort() { return store.refreshRunsAfterAbort(props.projectId) }
+const historyPanel = ref<HTMLElement>()
+const closeRun = ref<InstanceType<typeof UiButton>>()
+function abortReturn(row: ScheduledRun, inspector = false) {
+  const original = identity(row)
+  return () => {
+    const panel = historyPanel.value
+    if (!panel) return
+    const current = rows.value.find(item => identity(item) === original)
+    const control = inspector && selected.value === original
+      ? closeRun.value?.$el
+      : current && panel.querySelector(`[data-run-request="${current.request_id}"] [data-run-trigger="detail"]`)
+    const fallback = control ?? panel.querySelector('input[type="search"]')
+    if (fallback instanceof HTMLElement && canFocusControl(fallback)) fallback.focus({ preventScroll: true })
+  }
+}
 </script>
 
 <template>
   <div
+    ref="historyPanel"
     role="tabpanel"
     aria-labelledby="cs-tab-runs"
     class="min-w-0"
   >
-    <RunAbortDialog />
+    <RunAbortDialog :refreshing="runsLoading" />
     <ScheduleList
       v-model:search="search"
       v-model:status="status"
@@ -219,8 +237,8 @@ function refresh() { return store.refreshRuns(props.projectId) }
                 <RunAbortAction
                   v-if="target(row)"
                   :target="target(row)"
-                  :refresh-after-abort="refresh"
-                  @refresh="refresh"
+                  :refresh-after-abort="refreshAfterAbort"
+                  :restore-focus="abortReturn(row)"
                 />
                 <UiIconButton
                   :aria-label="'View run ' + row.request_id"
@@ -371,10 +389,11 @@ function refresh() { return store.refreshRuns(props.projectId) }
           <RunAbortAction
             v-if="target(active)"
             :target="target(active)"
-            :refresh-after-abort="refresh"
-            @refresh="refresh"
+            :refresh-after-abort="refreshAfterAbort"
+            :restore-focus="abortReturn(active, true)"
           />
           <UiButton
+            ref="closeRun"
             variant="ghost"
             @click="dismiss"
           >

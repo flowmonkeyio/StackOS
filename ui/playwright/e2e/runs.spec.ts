@@ -1,47 +1,30 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from '../helpers'
+import { runs, scheduled } from '../scheduled'
 
-import { createProject, resetProjects, trackConsoleErrors } from '../helpers'
+test('filters loaded run history by status and request, then opens the matching details', async ({ page, daemon }) => {
+  const project = await runs(page, daemon, id => [
+    scheduled(id), { ...scheduled(id, 'aborted'), request_id: 23, task_key: 'workflow-41', run_plan_id: 41 },
+  ])
+  const table = page.getByRole('table', { name: 'Automation runs' })
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await page.getByRole('combobox', { name: 'Filter run status' }).click()
+  await page.getByRole('option', { name: 'Started' }).click()
+  await expect(table.locator('tbody tr')).toHaveCount(1)
+  await expect(table).toContainText('Request #24')
+  await page.getByRole('searchbox', { name: 'Search runs' }).fill('#23')
+  await expect(page.getByText('No matching runs in loaded history.')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await page.getByRole('button', { name: 'View run 23' }).click()
+  const panel = page.getByRole('dialog', { name: 'Daily review' })
+  await expect(panel).toContainText('Review the notes.')
+  await expect(panel.getByRole('link', { name: 'View in Work' })).toHaveAttribute(
+    'href', '/projects/' + project.id + '/tasks?view=graph&task=workflow-41')
+  await expect(panel.getByRole('button', { name: /Run actions/ })).toHaveCount(0)
+})
 
-test.describe('runs view — list + filters + sub-route navigation', () => {
-  test.beforeEach(async () => {
-    await resetProjects()
-  })
-
-  test('renders the audit-trail table with status pill bar', async ({ page }) => {
-    const errors = trackConsoleErrors(page)
-    const project = await createProject({
-      name: 'Runs Project',
-      slug: 'runs-project',
-      domain: 'runs.example.com',
-    })
-
-    await page.goto(`/projects/${project.id}/runs`)
-    await expect(page.getByRole('heading', { name: /^Runs/ })).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Running' })).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Success' })).toBeVisible()
-    await expect(page.getByLabel('Kind')).toBeVisible()
-    await expect(page.getByLabel('Parent run')).toBeVisible()
-
-    errors.assertNone()
-  })
-
-  test('renders the empty-state correctly when no runs exist', async ({ page }) => {
-    const errors = trackConsoleErrors(page)
-    const project = await createProject({
-      name: 'Runs Empty Project',
-      slug: 'runs-empty-project',
-      domain: 'runs-empty.example.com',
-    })
-
-    await page.goto(`/projects/${project.id}/runs`)
-    await expect(page.getByRole('heading', { name: /^Runs/ })).toBeVisible()
-    // The DataTable surfaces its empty-message slot.
-    await expect(
-      page.getByRole('cell', {
-        name: 'No runs match these filters — runs are recorded when agents execute plans, skills, and tools.',
-      }),
-    ).toBeVisible()
-
-    errors.assertNone()
-  })
+test('empty run history describes the first scheduled request', async ({ page, daemon }) => {
+  await runs(page, daemon)
+  await expect(page.getByText('No runs yet', { exact: true })).toBeVisible()
+  await expect(page.getByText('The first scheduled request will appear here.')).toBeVisible()
 })

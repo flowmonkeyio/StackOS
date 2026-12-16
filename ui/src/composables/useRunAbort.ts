@@ -86,10 +86,10 @@ export function canAbortRun(target: RunAbortTarget | null): target is RunAbortTa
 }
 
 export function useRunAbort() {
-  function show(current: CurrentRun, refresh: RefreshRun, page: AbortOwner | null) {
+  function show(current: CurrentRun, refresh: RefreshRun, page: AbortOwner | null, restoreFocus?: () => void) {
     const target = current()
     if (!canAbortRun(target) || pending.value || pendingRuns.has(`${target.projectId}:${target.runPlanId}`)) return
-    prompt = { current, refresh, page }
+    prompt = { current, refresh, page, restoreFocus }
     retryStop.value = false
     selected.value = { ...target }
     error.value = null
@@ -99,7 +99,7 @@ export function useRunAbort() {
   }
   function retire(current?: CurrentRun) {
     if (current && current !== prompt?.current) return
-    const restoreFocus = prompt?.page?.restoreFocus
+    const restoreFocus = prompt?.page?.restoreFocus ?? prompt?.restoreFocus
     prompt = null
     selected.value = null
     open.value = false

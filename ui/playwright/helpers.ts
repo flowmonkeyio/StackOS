@@ -1,189 +1,139 @@
-// Shared helpers for E2E tests.
+import { expect, test as base, type Page, type Request } from '@playwright/test'
+import { rmSync } from 'node:fs'
 
-import { expect, type Page } from '@playwright/test'
+import { checkOverrides, isolatedEnv, ownedUrl, privateHome, readOperation, withDaemon, type Daemon } from './daemon'
 
-export function getDaemonToken(): string {
-  const t = process.env.STACKOS_E2E_TOKEN
-  if (!t) throw new Error('STACKOS_E2E_TOKEN not set; global-setup must have failed')
-  return t
+export { expect, type Daemon }
+// Provider sign-in, session changes, verification and work execution must be
+// fulfilled by an explicit page fixture. Only local configuration reaches REST.
+export function allowedRequest(method: string, path: string): boolean {
+  if (method === 'GET') return !path.startsWith('/mcp') && !path.includes('/auth/oauth/')
+  const operation = path.match(/^\/api\/v1\/operations\/([\w.]+)\/call$/)?.[1]
+  if (operation) return method === 'POST' && (readOperation(operation) || operation === 'tracker.configureDelivery' || operation === 'project.move')
+  if (/^\/api\/v1\/auth\/accounts\/[\w.-]+$/.test(path)) return ['PATCH', 'POST'].includes(method)
+  if (/^\/api\/v1\/auth\/accounts\/[\w.-]+\/revoke$/.test(path)) return method === 'POST'
+  return /^\/api\/v1\/projects\/\d+\/connections\/accounts\/[\w.-]+$/.test(path) && ['POST', 'DELETE'].includes(method)
 }
 
-export function getBaseUrl(): string {
-  return process.env.STACKOS_E2E_BASE_URL ?? 'http://127.0.0.1:5181'
+const expectedErrors = new WeakMap<Page, { path: string; status: number }[]>()
+export function expectHttpError(page: Page, path: string, status: number) {
+  expectedErrors.get(page)!.push({ path, status })
 }
 
-/**
- * Reset every project the daemon knows about by hard-deleting via the
- * REST API. Safe to call between tests because each E2E spec is supposed
- * to set up its own state.
- */
-export async function resetProjects(): Promise<void> {
-  const token = getDaemonToken()
-  const base = getBaseUrl()
-  const headers = { Authorization: `Bearer ${token}` }
-  let cursor: number | null = null
-  for (let safety = 0; safety < 20; safety++) {
-    const url =
-      cursor === null
-        ? `${base}/api/v1/projects?limit=200`
-        : `${base}/api/v1/projects?limit=200&after=${cursor}`
-    const res = await fetch(url, { headers })
-    if (!res.ok) throw new Error(`list projects failed: ${res.status}`)
-    const body = (await res.json()) as { items: Array<{ id: number }>; next_cursor: number | null }
-    if (body.items.length === 0) break
-    for (const p of body.items) {
-      await fetch(`${base}/api/v1/projects/${p.id}?hard=true`, { method: 'DELETE', headers })
+export const test = base.extend<{ daemon: Daemon }>({
+  daemon: async ({ serviceWorkers }, use, info) => {
+    if (serviceWorkers !== 'block') throw new Error('Service workers would bypass the isolated request checks')
+    const { trace, screenshot, video } = info.project.use
+    if (trace !== 'off' || screenshot !== 'off' || video !== 'off') throw new Error('Disable fixture recording')
+    await withDaemon(use)
+  },
+  launchOptions: [async ({ browserName }, use) => {
+    if (browserName !== 'chromium') throw new Error('This fixture requires Chromium')
+    checkOverrides(process.env)
+    const home = privateHome()
+    try {
+      await use({ env: isolatedEnv(home), args: ['--no-proxy-server'] })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
     }
-    cursor = body.next_cursor ?? null
-    if (cursor === null) break
-  }
-}
+  }, { scope: 'worker' }],
+  baseURL: async ({ daemon }, use) => use(daemon.origin),
+  context: async ({ context, daemon, baseURL }, use) => {
+    if (baseURL !== daemon.origin) throw new Error('Unexpected browser origin')
+    await context.route('**/*', async route => {
+      daemon.live()
+      const request = route.request()
+      const { pathname } = ownedUrl(daemon.origin, request.url())
+      if (pathname.endsWith('/operations/hostMcp.subscriptions/call')) {
+        return route.fulfill({ json: { checked_at: new Date().toISOString(), readings: {}, selections: {} } })
+      }
+      if (pathname.endsWith('/operations/hostMcp.listAccounts/call')) {
+        return route.fulfill({ json: { hosts: {} } })
+      }
+      if (!allowedRequest(request.method(), pathname)) {
+        await route.abort()
+        throw new Error(`Unexpected browser action ${request.method()} ${pathname}`)
+      }
+      await route.continue()
+    })
+    await use(context)
+  },
+  page: async ({ page }, use) => {
+    const unexpected: string[] = []
+    const expected: { path: string; status: number }[] = []
+    const failedScripts = new WeakSet<Request>()
+    expectedErrors.set(page, expected)
+    page.on('response', response => {
+      if (response.status() < 400) return
+      const path = new URL(response.url()).pathname
+      const index = expected.findIndex(item => item.path === path && item.status === response.status())
+      if (index >= 0) {
+        expected.splice(index, 1)
+        if (response.request().resourceType() === 'script') failedScripts.add(response.request())
+      } else unexpected.push(`${response.status()} ${path}`)
+    })
+    page.on('requestfailed', request => {
+      const reason = request.failure()?.errorText
+      // Chromium also aborts parsing the exact module that returned an expected HTTP failure.
+      if (reason === 'net::ERR_ABORTED' && failedScripts.has(request)) return
+      // SPA navigation aborts the previous view’s fetches and long-lived streams.
+      if (reason === 'net::ERR_ABORTED' && ['fetch', 'eventsource'].includes(request.resourceType())) return
+      unexpected.push(`${reason} ${new URL(request.url()).pathname}`)
+    })
+    page.on('console', msg => {
+      if (!['error', 'warning'].includes(msg.type())) return
+      // Chromium reports a second copy of each failed HTTP response.
+      if (/^Failed to load resource: the server responded with a status of \d+/.test(msg.text())) return
+      unexpected.push(`${msg.type()} at ${msg.location().url.split('?')[0]}:${msg.location().lineNumber}`)
+    })
+    page.on('pageerror', err => unexpected.push('Unhandled ' + err.name))
+    await use(page)
+    expect(unexpected).toEqual([])
+    expect(expected, 'expected HTTP failures did not occur').toEqual([])
+  },
+})
 
-/** Revoke every detached global Account after project cleanup. */
-export async function resetAccounts(): Promise<void> {
-  const headers = { Authorization: `Bearer ${getDaemonToken()}` }
-  const res = await fetch(`${getBaseUrl()}/api/v1/auth/accounts`, { headers })
-  if (!res.ok) throw new Error(`list Accounts failed: ${res.status} ${await res.text()}`)
-  const body = (await res.json()) as {
-    accounts: Array<{ credential_ref: string; project_ids: number[] }>
-  }
-  for (const account of body.accounts) {
-    if (account.project_ids.length > 0) {
-      throw new Error(
-        `Account ${account.credential_ref} is still attached after project cleanup: ${account.project_ids.join(', ')}`,
-      )
-    }
-    const revoked = await fetch(
-      `${getBaseUrl()}/api/v1/auth/accounts/${encodeURIComponent(account.credential_ref)}/revoke`,
-      { method: 'POST', headers },
-    )
-    if (!revoked.ok) {
-      throw new Error(`revoke Account failed: ${revoked.status} ${await revoked.text()}`)
-    }
-  }
-}
-
-/**
- * Patterns that should be ignored when collecting console errors.
- *
- * Browser-emitted "Failed to load resource: HTTP <status>" lines are NOT
- * application bugs — they're a faithful echo of an HTTP error our app code
- * already handled (e.g. an integration `/test` that returns 502 because the
- * vendor isn't reachable). The CLAUDE.md "zero console errors" bar is
- * about JavaScript exceptions and uncaught promise rejections from our
- * own code, not network status codes.
- *
- * If you find a real bug being suppressed here, narrow the pattern.
- */
-const IGNORED_CONSOLE_ERROR_PATTERNS: RegExp[] = [
-  /Failed to load resource: the server responded with a status of \d+/i,
-]
-
-/**
- * Subscribe to console.error events; throws after the test if any fired.
- * Call from `beforeEach` and use `consoleErrors.assertNone()` before
- * test-end assertions.
- */
-export function trackConsoleErrors(page: Page): { errors: string[]; assertNone(): void } {
-  const errors: string[] = []
-  page.on('console', (msg) => {
-    if (msg.type() !== 'error') return
-    const text = msg.text()
-    if (IGNORED_CONSOLE_ERROR_PATTERNS.some((re) => re.test(text))) return
-    errors.push(`[${msg.location().url}:${msg.location().lineNumber}] ${text}`)
-  })
-  page.on('pageerror', (err) => {
-    errors.push(`[pageerror] ${err.message}`)
-  })
-  return {
-    errors,
-    assertNone(): void {
-      expect(errors, `console.error fired during test:\n${errors.join('\n')}`).toEqual([])
-    },
-  }
-}
-
-/**
- * Create a project via the REST API and return the row.
- */
-export async function createProject(input: {
+export async function createProject(daemon: Daemon, input: {
   name: string
   slug: string
   domain: string
   niche?: string
   locale?: string
-}): Promise<{ id: number; name: string; slug: string }> {
-  const token = getDaemonToken()
-  const base = getBaseUrl()
-  const res = await fetch(`${base}/api/v1/projects`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      name: input.name,
-      slug: input.slug,
-      domain: input.domain,
-      niche: input.niche ?? null,
-      locale: input.locale ?? 'en-US',
-      schedule_json: null,
-    }),
-  })
-  if (!res.ok) {
-    const text = await res.text()
-    throw new Error(`create project failed: ${res.status} ${text}`)
-  }
-  const body = (await res.json()) as { data: { id: number; name: string; slug: string } }
-  return body.data
+}) {
+  const result = await daemon.api('/api/v1/projects', 'POST', {
+    locale: 'en-US', niche: null, schedule_json: null, ...input,
+  }) as { data: { id: number; name: string; slug: string } }
+  return result.data
 }
 
-export async function storeAccount(input: {
+export function operation<T>(daemon: Daemon, name: string, args: Record<string, unknown>) {
+  return daemon.api('/api/v1/operations/' + name + '/call', 'POST', {
+    arguments: { response_mode: 'raw', ...args },
+  }) as Promise<T>
+}
+
+export async function storeAccount(daemon: Daemon, input: {
   providerKey: string
   authMethodKey: string
   displayName: string
   fields: Record<string, unknown>
   attachProjectId?: number | null
-}): Promise<{ credentialRef: string }> {
-  const res = await fetch(`${getBaseUrl()}/api/v1/auth/accounts/${input.providerKey}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${getDaemonToken()}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({
-      auth_method_key: input.authMethodKey,
-      display_name: input.displayName,
-      fields: input.fields,
-      attach_project_id: input.attachProjectId ?? null,
-    }),
-  })
-  if (!res.ok) throw new Error(`store Account failed: ${res.status} ${await res.text()}`)
-  const body = (await res.json()) as { data: { credential_ref: string } }
-  return { credentialRef: body.data.credential_ref }
+}) {
+  const result = await daemon.api('/api/v1/auth/accounts/' + encodeURIComponent(input.providerKey), 'POST', {
+    auth_method_key: input.authMethodKey,
+    display_name: input.displayName,
+    fields: input.fields,
+    attach_project_id: input.attachProjectId ?? null,
+  }) as { data: { credential_ref: string } }
+  return { credentialRef: result.data.credential_ref }
 }
 
-export async function attachAccount(projectId: number, credentialRef: string): Promise<void> {
-  const res = await fetch(
-    `${getBaseUrl()}/api/v1/projects/${projectId}/connections/accounts/${encodeURIComponent(credentialRef)}`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${getDaemonToken()}` },
-    },
-  )
-  if (!res.ok) throw new Error(`attach Account failed: ${res.status} ${await res.text()}`)
+export async function attachAccount(daemon: Daemon, projectId: number, credentialRef: string) {
+  await daemon.api(`/api/v1/projects/${projectId}/connections/accounts/${encodeURIComponent(credentialRef)}`, 'POST')
 }
 
-export async function getAccountEditState(
-  credentialRef: string,
-): Promise<{ values: Record<string, unknown>; secret_present: Record<string, boolean> }> {
-  const res = await fetch(
-    `${getBaseUrl()}/api/v1/auth/accounts/${encodeURIComponent(credentialRef)}`,
-    { headers: { Authorization: `Bearer ${getDaemonToken()}` } },
-  )
-  if (!res.ok) throw new Error(`get Account failed: ${res.status} ${await res.text()}`)
-  return (await res.json()) as {
-    values: Record<string, unknown>
-    secret_present: Record<string, boolean>
+export async function getAccountEditState(daemon: Daemon, credentialRef: string) {
+  return await daemon.api('/api/v1/auth/accounts/' + encodeURIComponent(credentialRef)) as {
+    values: Record<string, unknown>; secret_present: Record<string, boolean>
   }
 }

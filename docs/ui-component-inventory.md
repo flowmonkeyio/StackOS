@@ -1,16 +1,20 @@
 # UI Component Inventory
 
-A flat, honest list of what's shipped, what's coming, and what to migrate.
+Use this inventory with the [console design guide](../ui/src/design/DESIGN.md)
+and [route map](./ui-page-layout-map.md). Keep behavior in each surface's
+existing owner and reuse the shared primitives for presentation.
 
 ## Shipped — primitives (`ui/src/components/ui/`)
 
 | Component | Notes |
 |---|---|
-| `UiButton` | variants: primary, secondary, ghost, danger; sizes sm/md/lg; loading; iconLeft/Right; `align="start"` for menu choices (default/icon-only centered) |
+| `UiButton` | primary, secondary, ghost, danger, danger-ghost and link. Sizes sm/md/lg, loading, iconLeft/Right and `align="start"` for menu choices (default/icon-only centered) |
 | `UiIcon` | MIT Heroicons-backed icon registry for reusable control icons |
 | `UiIconButton` | square; aria-label required |
-| `UiButtonGroup` | segmented |
-| `UiInput` | label/help/error wired via UiFormField |
+| `UiButtonGroup` | Labelled group for related buttons |
+| `UiSegmentedControl` | Named tabs with a shared selection and keyboard navigation |
+| `UiInput` | Label, help and error linked through UiFormField. Date mode supports typed dates and the calendar. |
+| `UiDateCalendar` | Shared keyboard calendar for UiInput date fields |
 | `UiTextarea` | autosize optional |
 | `UiSelect` | custom listbox-style select; no native browser select chrome |
 | `UiCheckbox` | indeterminate supported |
@@ -19,9 +23,9 @@ A flat, honest list of what's shipped, what's coming, and what to migrate.
 | `UiRange` | tick marks optional |
 | `UiSecretInput` | reveal + copy |
 | `UiFormField` | label + control + help/error/dirty |
-| `UiDialog` | viewport portal; shared dialog/drawer stack; focus trap; H/B/F; `describedBy` links body-owned descriptions; optional `layout="detail"` with bounded 880px frame and scrolling body; centered 32px close target / 16px icon |
+| `UiDialog` | viewport portal; shared dialog/drawer stack; focus trap; H/B/F; `describedBy` links body-owned descriptions; optional `layout="detail"` with bounded 880px frame and scrolling body; centered medium close button with a larger target on narrow screens |
 | `UiConfirmDialog` | builds on Dialog; accessible explanation and supplemental slot in body above cancel/confirm actions |
-| `UiSidePanel` | left/right; 480/720 |
+| `UiSidePanel` | Viewport-clamped, 480px default. Shared overlay stack and scrollable body. |
 | `UiDropdownMenu` | keyboard arrows; sections; optional `portalTarget` for viewport-clamped actions inside scrolling lists |
 | `UiPopover` | trigger or external-element anchor; viewport flip/clamp, scroll/resize placement and focus return |
 | `UiReorderList`, `UiReorderHandle` | neutral vertical neighbor intents, handle/menu alternatives, insertion feedback, gesture-scoped edge scroll and cleanup |
@@ -30,15 +34,16 @@ A flat, honest list of what's shipped, what's coming, and what to migrate.
 | `UiPanel` | flat alt-surface; for sub-sections |
 | `UiCallout` | info/warning/danger/success |
 | `UiEmptyState` | icon + title + body + primary action |
-| `UiLoadingState` | for async regions |
-| `UiSkeleton` | shimmer |
-| `UiToast` | live region; 5s auto-dismiss |
+| `UiLoadingState` | Named status with inline, rows, detail or summary presentation |
+| `UiSkeleton` | Shape-matched placeholders with reduced motion support |
+| `UiToast` | Shared queue, status or alert according to severity |
 | `UiBadge` | status, neutral; sm/md |
 | `UiProgressBar` | determinate + indeterminate |
 | `UiScoreMeter` | radial 0–100 |
 | `UiCodeBlock` | copy button |
 | `UiJsonBlock` | folding optional |
 | `UiDiffBlock` | unified + side-by-side |
+| `UiPageShell` | Full available page width with shared vertical rhythm |
 | `UiPageHeader` | title + slug + description + actions |
 | `UiSectionHeader` | inside cards/panels; action slots stack below copy on narrow screens |
 | `UiToolbar` | sticky action bar; default, sunken, or plain treatment for controls directly on a page |
@@ -63,9 +68,21 @@ there is no decorative movement animation.
 The list contains vertical overscroll only; horizontal input can chain to an
 ancestor such as the Board. Consumers keep their existing overflow ownership.
 
+The shell in `App.vue` uses `lib/stackos/appNavigation.ts` for its masthead
+and `lib/stackos/nav.ts` for project links. The project chooser precedes the
+rail on desktop and sits beside Project pages on narrow windows. A short rail
+sticks within the document. Tall navigation scrolls with the page.
+`HomeProjectsSection` owns the separate Projects directory at `/?view=projects`.
+Its filters, order, project actions and Work links stay independent from
+dashboard filters.
+
+`ui/index.html` owns the launch panel before Vue mounts. A failed entry module
+replaces the progress indicator with local Retry at the same URL. The listener
+retires on module load. `main.ts` announces connection and project reads and
+`AuthErrorView` handles local service recovery after startup.
+
 `ProjectSwitcher` consumes this primitive for the complete, stored project
-catalog. Its closed sidebar trigger retains its geometry; only the open menu is
-wider. Project names select through `useProjectNavigation`; separate row actions
+catalog. Its trigger retains its geometry while the open menu can use more width. Project names select through `useProjectNavigation`; separate row actions
 request rename/delete targets from that same owner. The project store owns
 display-name updates and bounded moves through the browser-safe catalog
 operations, reloading all pages after move attempts. `ProjectRenameDialog` owns
@@ -124,7 +141,7 @@ answers remain in that session. Revision conflicts refresh the recorded question
 pending writes exclude competing answers, recovery and cancellation. Leaving the
 page only dismisses the UI; cancellation requires an explicit confirmation.
 `projectSetup.continue` resumes remaining work with the recorded selection.
-The shared `DataTable` and `projectSetup` status domain show independent workflow
+`SetupProgress` and the `projectSetup` status domain show independent workflow
 results, secondary last-verified versions, expandable details and partial-change
 warnings. Partial or unactivated setup never claims whole-project readiness.
 Ordinary Setup/Update explicitly requests ready-to-use setup and proceeds through
@@ -152,8 +169,8 @@ Closed controls make no capacity reads, including on scope or visibility changes
 | Component | Notes |
 |---|---|
 | `ProjectPageHeader` | project-aware title, breadcrumbs, utility action slot, and route chrome |
-| `ProviderMark` | canonical provider logo/initial mark backed by `provider-presentation.json`; shared by Connections and Plugins |
-| `AgentUsageSummary` | Shared fixed Input / Cache / Output renderer; accepts `metrics: AgentStatsMetrics \| null`, `compact?: boolean` and `active?: boolean`. Default mode keeps the analytics headline scale. Compact mode reserves three equal columns with fixed label, number and mini-canvas slots; values never wrap or toggle charts. Numbers retain task/ticket lifetime totals; bars show recent reported increments from that scope. Active charts use the existing shared feed clock, completed charts retain their last window. Missing measurements use N/A; measured zero stays 0. Exact focus/hover values remain available when a compact number is elided. Input uses paired `remaining_input`, Cache uses `cache_read`, Output uses `output`; raw input stays inclusive. No receipt parsing, subtotal calculation or polling. Work callers enforce automatic parent-task eligibility. |
+| `ProviderMark` | Canonical provider mark backed by `provider-presentation.json`. An optional fallback slot lets the inline services control show a decorative icon instead of extra text. Other uses keep initials. |
+| `AgentUsageSummary` | Shared fixed Input / Cache / Output renderer; accepts `metrics: AgentStatsMetrics \| null`, `compact?: boolean` and `active?: boolean`. Default mode keeps the analytics headline scale. Compact mode reserves three equal columns with fixed label, number and mini-canvas slots; values never wrap or toggle charts. Numbers retain task/ticket lifetime totals; bars show recent reported increments from that scope. Active charts use the shared feed clock. Completed charts retain their last window. Missing measurements use N/A; measured zero stays 0. Exact focus/hover values remain available when a compact number is elided. Input uses paired `remaining_input`, Cache uses `cache_read`, Output uses `output`; raw input stays inclusive. No receipt parsing, subtotal calculation or polling. Work callers enforce automatic parent-task eligibility. |
 | `UsageTrace` | Shared canvas bar renderer. `lib/liveUsage.ts` maps the producer's per-invocation `intervals` to one-minute buckets: source checkpoints use their event minute, known sparse deltas use an interval average weighted by duration overlap. Shared default is 20 bars; `barCount` accepts 5–60, `endAt` supplies the active clock or defaults to the last observation. Only measured usage draws bars, in one metric color: Input blue, Cache lime, Output green. Baseline/batch/reset observations retain accessible amounts/bounds and unknown exact consumption timing without overlays. Counter resets and missing fields stay gaps. Each metric has a separate zero-based scale; measured positive bars remain 1px tall at minimum and at most 2px wide. Chart values and interval-average semantics are accessible by title/ARIA. Resize, theme and pixel-density changes redraw; unmount releases observers/listeners. No SVG, animation, per-card timer or visibility decision based on sample count. |
 | `ActiveExecutionLine` / `WorkTime` | Shared actual current / explicitly Last execution identity using canonical `agentIdentity.ts` host marks and readable recorded roles. `WorkTime` formats the canonical `work_duration` interval union for the execution line and Scheduled Runs, independent of lifecycle dates, automation and tokens. Recorded duration has no coverage qualifier; metadata stays in the projection. Unavailable history shows `N/A`, and recorded zero shows `0m`. Only an exact matching owned live identity extends the total once after `observed_at` on the existing Work heartbeat; stopped, closed or disconnected observations freeze without per-card timers. Last retains full recorded provenance in its accessible title. Focusable instances disclose the full role/model or fallback owner in a hover/focus tooltip without expanding their layout slot. `owner` is ordinary assignment when no occurrence exists. Card footers reserve 56px and center the 32px mark and text; the blocker badge sits outside the bottom edge. Task and shared ticket details use the same Work time presentation without duplicate Started facts or separate current-call token totals. |
 | `UsageLiveIndicator` | Fixed centered recording dot and Live label for actual active executions with a healthy shared feed; Connecting/Reconnecting stays neutral. A 2.6s ease-in-out gradient glow animates opacity around the solid core only while visible; reduced motion stays static. Healthy feed updates retain the same element and animation. Consumes the existing subscription through `useUsageFeed`, opens no connection and owns no timer. Hidden for last execution or ordinary assignment. |
@@ -224,11 +241,19 @@ exception is signed off.
 
 ## View decomposition pattern
 
+`HomeDashboard` composes the header, applicable project reminder, AI tool
+connections, active tasks with queue controls, delivery activity and Local
+service, then Usage. The route view supplies Connected tools. The two dashboards
+share structure and retain independent scopes. Manage in `HomeSystemStatusCard`
+opens the Local service inspector. Desktop-only lifecycle controls remain
+disabled and explained in the browser.
+
 Both Home pages mount `views/home/ActiveTaskList.vue`, whose single
 `useActiveTasks` scope supplies the canonical task projection (including
 `work_duration`) and feed to
 `ActiveTaskRow.vue`. Continuous rows use shared lifetime usage, execution,
-priority and Work time renderers, fixed list-wide zones and container breakpoints.
+priority and Work time renderers with shared container breakpoints.
+Task names wrap in full. Short task facts group on narrow screens.
 Work time uses the recorded formatted duration without a coverage qualifier;
 the existing execution/Live slots retain their geometry.
 Manual rows reserve the same geometry without automated usage; current/Last
@@ -324,11 +349,14 @@ changes and pointer/focus inspection do not restart motion. Work is bounded by
 displayed daily buckets, not receipt histories. Pointer/focus selection does not rebuild geometry.
 Hover and keyboard focus (Left/Right, Home/End, Escape) expose exact values in
 the same visible tooltip. Home has no Daily values or Token details expansion.
-The adjacent breakdown uses distinct categorical markers and bars,
-retaining exact recorded names/models and full accessible labels. The six-column
-widget row and two-column analysis geometry remain aligned at 1280/1440px.
-Local service, aligned Active task rows and compact Connected tools retain
-their existing owners; this section adds no polling or per-widget requests.
+`UsageRanking` shows up to four identities with a measured share bar and
+a value per row. Its searchable Token breakdown panel shows all rows,
+exact names, values and shares. Changing the token metric updates the ranking.
+`UsageDaily` owns the daily Tokens and Delivery tables, first-review explanation
+and selected day. Enter opens the selected day from the chart. Previous and
+Next preserve the same panel. Closing returns focus and scroll to the opener.
+The six delivery trends reflow at narrower widths, with the analysis stacking
+below. This section adds no polling or per-widget requests.
 
 `components/domain/AgentUsageSummary.vue` accepts the existing typed summary
 metrics shared by Home and Work; consumers pass the appropriate backend
@@ -348,12 +376,9 @@ recorded review outcomes appear as compact, plainly labelled summary/row facts.
 Ordinary copy omits raw roles, classification and empty review
 sentences. Model versions remain exact. Existing Work layout remains owned by
 its consumers and the summary's compact mode.
-Breakdown rows use plain labels, with exact model and relevant project identity
-inline. IDs, project lists, host names, repeated identities and isolated review
-counts do not create disclosures or chevrons. Fixed table columns and elided
-identity cells keep long names and grouping changes from resizing the chart.
-The analytics table reserves its scrollbar gutter so short and scrolling groups
-retain the same column widths in browsers with classic scrollbars.
+Breakdown rows retain exact model and relevant project identity. The full
+panel accommodates long names and filters without resizing the chart.
+IDs, hosts or isolated counts do not create extra expansion controls.
 Home and Overview receive usage updates through the shared `usageUpdates`
 SSE transport. `useAgentStats` owns statistics requests, date/group/scope filters
 and stale-response protections, including manual and filter refreshes. Their
@@ -427,14 +452,14 @@ They read and edit actual project-local native definitions through the canonical
 source operations. Saved task defaults are adopted explicitly with digest
 readback; editing a definition does not execute work or rewrite frozen runs.
 Generic presets remain reusable guidance, separate from the live project list.
-The shared shell uses direct primary, Setup and enabled-domain links; see the
+The shared shell uses direct primary, Setup and Enabled plugins links. See the
 [route and wrapper map](./ui-page-layout-map.md).
 `lib/stackos/pluginPage.ts` owns supported generic page sections for both
 `nav.ts` and `PluginDomainView`. Only a nonempty supported page declaration
 creates a generic sidebar destination; section-only navigation metadata does
 not. Finance retains its dedicated console and a stable project-menu entry,
-including before setup; its landing page owns explicit enablement. Plugin cards
-inspect services and link to destinations without activation controls. Integration-only packages and
+including before setup; its landing page owns explicit enablement. Catalog rows
+open services and link to destinations without activation controls. Integration-only packages and
 Publishing stay in Plugins/Connections, with their saved information and files
 in Library. Direct plugin routes without a page offer setup and scoped Library
 links.
@@ -445,8 +470,12 @@ Connections is the reference implementation:
   cross-provider bot dispatch.
 - `useAccountCredentials` and `AddAccountPanel` own the global Account
   lifecycle: schema-driven creation and editing, inline validation,
-  verification, and revoke state. The same panel is composed by Accounts and
-  Connections.
+  verification, and revoke state. Accounts and Connections share the same panel. Footer controls
+  reserve space for both step labels, including Back and Cancel. Credentials
+  remain masked and scoped to the current in-memory provider and method draft.
+  Explicit discard, successful save and scope retirement clear that draft.
+  During a retest `AccountOverview` shows Testing connection and labels any
+  retained result as previous. Current diagnostics resume after completion.
 - `useConnectionCredentials` and `AttachAccountPanel` own only project
   attachment selection and attach/detach state.
 - `useCommunicationTopology` owns profile/target/surface/route loading.
@@ -461,11 +490,12 @@ Connections is the reference implementation:
   `ConnectionCredentialFields`, and `ConnectionCredentialField` own Account
   form regions and schema rendering.
 
-Plugins follows the same composition rule: `PluginsView.vue` owns route loading
-and catalog controls; `plugins/viewModel.ts` owns cross-plugin/provider/action
-search and sorting; focused plugin/provider card components own presentation.
-Both Plugins and Connections use the shared `ProviderMark` so website catalog
-logos and operator UI logos cannot drift.
+`PluginsView.vue` owns route loading and catalog controls.
+`plugins/viewModel.ts` owns cross-plugin, provider and action search and sorting.
+`CatalogTable` presents the plugin and service rows. An inline service strip
+keeps its accessible name aligned with the visible service count. Its missing
+logo fallback uses a decorative `UiIcon` through the shared `ProviderMark` slot.
+Connections and Plugins continue to use the shared provider manifest.
 
 Workflow details use `TemplateRenderer`'s compact stage list, declared inputs,
 outputs and approval gates, with the sanitized effective contract in Details.
@@ -497,7 +527,7 @@ test for cross-feature wiring, loading, and error-state truthfulness.
 | `views/accounts/TelegramProxySetupSection.vue` | Conditional disclosure of Telegram's manifest-backed proxy fields. | Keep proxy validation and normalization in the daemon's Account proxy contract. |
 | `views/ConnectionsView.vue` | Route/query synchronization, Account attachment, section composition, and project-bound communication/ingress dispatch remain. | Keep Account secret lifecycle in the reusable Accounts panel; do not fold it back into the project page. |
 | `views/connections/useConnectionCredentials.ts` | Lists attached Accounts, filters reusable unattached Accounts, and owns attach/detach confirmation state. | Keep global Account mutation and project communication topology out. |
-| `views/TaskTrackerView.vue` | Owns Board/map route history, independent map-task and popup identities, project-local Board preferences, task-index loading and focused detail dispatch. `boardFilters.ts` guards one localStorage record per project and owns explicit update/remove/clear commands plus one-shot Home entry intents. `TrackerBoardPanel` renders eight fixed projected Board columns with a 336px minimum, cards that grow from 224px with wrapping headers and normal-flow footers, eligible Backlog–Todo menu placement, and API-projected whole-task usage; `TaskTrackerCommandPanel` renders the unified `TrackerBoardFilterBar` on Board and groups task identity/Automated, status/completion, inline shared usage and Task details on Graph. The shared page-header switch stays top right in both views. `TrackerBoardFilterBar` uses the shared `UiFilterBar` editable-chip strip for measured overflow and editor focus, with `BoardFilterEditor` applying visible and overflow clause edits through the preference owner's commands. `TicketGraphNode` renders its own projected ticket usage; `graphModel.ts` owns its 328 × 224 geometry and prerequisite-title resolution. `TrackerTaskDetailDialog` owns one persistent `UiDialog layout="detail"` for task/ticket inspection and a six-row scrolling ticket list. `TrackerTicketDetailContent` is shared with the map's `TrackerTicketDetailPanel` side inspector. `useTrackerExecutionContexts` owns context/artifact pagination; `useTrackerGraphSession` composes focused graph loading, viewport and the existing project/task event stream. Pure projections and filters remain in `task-tracker/viewModel.ts`. | Keep Board filters independent from map selection. Task state and ticket-status containment filters have separate meanings. Graph visibility never changes whole-task values/trends. The task-index rollup supplies actual prerequisite titles only when all open work waits on dependencies; active execution suppresses the Board badge. No per-card requests or receipt summing. Shared current/Last identity stays independent of lifecycle status. Preserve task drafts, disclosure state and scroll during ticket inspection. No standalone Stories or Tickets modes. |
+| `views/TaskTrackerView.vue` | Owns Board/map route history, independent map-task and popup identities, project-local Board preferences, task-index loading and focused detail dispatch. `boardFilters.ts` guards one localStorage record per project and owns explicit update/remove/clear commands plus one-shot Home entry intents. `TrackerBoardPanel` renders projected Board lanes with one to four visible at a time, cards that grow from 224px with wrapping headers and normal-flow footers, eligible Backlog–Todo menu placement, and API-projected whole-task usage; `TaskTrackerCommandPanel` renders the unified `TrackerBoardFilterBar` on Board and groups task identity/Automated, status/completion, inline shared usage and Task details on Graph. The shared Board and Graph switch sits in the page header above the mode toolbar. `TrackerBoardFilterBar` uses the shared `UiFilterBar` editable-chip strip for measured overflow and editor focus, with `BoardFilterEditor` applying visible and overflow clause edits through the preference owner's commands. `TicketGraphNode` renders its own projected ticket usage; `graphModel.ts` owns its 328 × 224 geometry and prerequisite-title resolution. `TrackerTaskDetailDialog` owns one persistent `UiDialog layout="detail"` for task/ticket inspection and a bounded ticket list. `TrackerTicketDetailContent` is shared with the map's `TrackerTicketDetailPanel` side inspector. `useTrackerExecutionContexts` owns context/artifact pagination; `useTrackerGraphSession` composes focused graph loading, viewport and the existing project/task event stream. Pure projections and filters remain in `task-tracker/viewModel.ts`. | Keep Board filters independent from map selection. Task state and ticket-status containment filters have separate meanings. Graph visibility never changes whole-task values/trends. The task-index rollup supplies actual prerequisite titles only when all open work waits on dependencies; active execution suppresses the Board badge. No per-card requests or receipt summing. Shared current/Last identity stays independent of lifecycle status. Preserve task drafts, disclosure state and scroll during ticket inspection. No standalone Stories or Tickets modes. |
 | `views/connections/credentialPresentation.ts` | Provider/auth grouping, labels, connection status, and account presentation. | Keep provider catalog knowledge here; do not mix in communication topology facets. |
 | `views/connections/formatters.ts` | Communication profile, route, surface, Slack, ingress, and shared Account presentation exports. | Split another provider-specific facet only when it gains a distinct contract or test lifecycle. |
 | `views/finance/FinanceRequestDialog.vue` | Contextual safe request read, original source and status at the Finance origin. | Preserve exact request/project/workspace identity, stale-read rejection and explicit unavailable/retry states. Never infer a tracker task or execute recovery from inspection. |
@@ -517,11 +547,13 @@ manifest.
 
 Agent host marks have their own existing owner in
 `ui/src/lib/stackos/agentIdentity.ts`, shared by Overview connection cards and
-Work board owners. `HomeAgentHostStatus` renders the backend's host list and
-uses three columns on standard desktops and six on wide desktops. Each card
-keeps its first quota bar in the same position and anchors resets at the bottom.
-Overview reads subscription snapshots when opened or refreshed. The signed-in
-tool supplies the quota windows and plan. The Grok
+Work board owners. `HomeAgentHostStatus` renders the reported host list.
+`HomeToolCard` presents each reported model window separately in the dashboard
+and inspector. Use the reported remaining and used values and a 40-segment
+meter. Round reset timestamps to the nearest minute before Pacific conversion,
+preserving the exact value in `time[datetime]`. Invalid and missing times remain
+unavailable. Tool status remains visible without a reported allowance.
+The signed-in tool supplies quota windows and plan. The Grok
 mark in `ui/public/images/grok.png` is the unchanged 192px icon published by
 [grok.com](https://grok.com/images/android-chrome-192x192.png), retrieved
 2026-10-29 (SHA-256
@@ -531,7 +563,7 @@ Removed action-oriented demo components. They were removed from `ui/src`
 because they exposed or demonstrated domain mutations that now belong to the
 agent/MCP path.
 
-## Design-system showcase
+## Work interactions
 
 Work Board card edits use `useTaskBoardEdits` for bounded priority or
 same-column neighbor intents, with one pending edit per conflicting column,
@@ -582,12 +614,22 @@ manual checks.
 the Graph task header. `RunAbortDialog` stays at the page composition root so a
 task moving to the Aborted column cannot dismiss a stop error or its retry.
 `useRunAbort` owns the single pending request/confirmation and calls `runPlan.abort`
-with the recorded project/run-plan link. Page callbacks refresh existing projections;
-there is no abort poller. Board menus are siblings of card buttons, preserving
-the card's 224px minimum height and keyboard access. Board columns start at
-336px; header badges and counts wrap as whole items without text truncation.
-The visible automation badge reads Auto, with its full accessible meaning.
-Header growth moves the title, usage and normal-flow execution footer together.
+with the recorded project/run-plan link. Each caller refreshes its own projection exactly once.
+Scheduled Runs uses `refreshRunsAfterAbort` for its row and inspector.
+A newer full history read in the same scope can supply the accepted result
+without another request. Keep the retry prompt only for a confirmed matching
+aborted run with an unconfirmed stop. A failed read, scope change, reactivation
+or lost authority retires the prompt. When the original control disappears,
+return focus to View run in the same row or Close in the surviving inspector
+without scrolling or stealing unrelated focus.
+
+Board menus stay separate from card links. Cards grow from 224px as titles
+wrap, preserving priority, automated status, usage and execution. Board lanes
+scroll horizontally as a group and vertically below each heading. Graph Fit
+reserves space for the selection strip, minimap and controls. Current explicitly
+centers the active node. Inspector transitions keep the current camera.
+
+## Design-system showcase
 
 The `/__design-system` route was removed from the shipped app. Keep any future
 component demos outside the production router, and do not ship action-demo
@@ -595,45 +637,39 @@ components into `ui/src/components/domain`.
 
 ## Inline duplication patterns to remove
 
-These are the common copy-paste patterns I'd expect to find in views — when migrating, replace each with the listed primitive:
+Use these shared primitives when changing an existing view.
 
 | Inline pattern | Replace with |
 |---|---|
-| `<button class="bg-blue-600 text-white px-3 py-1.5 rounded">…` | `UiButton variant="primary"` |
+| Hand-styled primary button | `UiButton variant="primary"` |
 | Ad-hoc badge spans with lifecycle/status colors | `StatusBadge` or `UiBadge` with a tone from `resolveStatus()` in `status.ts` |
 | Sectioned drawer/detail facts built from repeated custom grids | `UiFactGroups` |
 | Simple ungrouped metadata rows | `UiDescriptionList` or `KvList`, depending on density |
 | `<input class="border rounded px-2 py-1">` with separate label/error divs | `UiFormField` + `UiInput` |
 | Custom modal with backdrop + dialog box | `UiDialog` |
 | Custom dropdown built from `<select>` styled to look rich | `UiDropdownMenu` |
-| `<table>` with hand-styled headers | upgraded `DataTable` consuming tokens |
-| Hand-rolled tab bars | `TabBar` (upgraded) |
+| `<table>` with hand-styled headers | `DataTable` with shared tokens |
+| Hand-rolled tab bars | `TabBar` or `UiSegmentedControl` |
 | Inline copy-to-clipboard buttons | `UiCodeBlock` / `UiSecretInput` |
 | Hand-rolled empty placeholders | `UiEmptyState` |
 
 ## Migration map (representative views)
 
-| View | Primary primitives | Domain components |
-|---|---|---|
-| Projects list | UiPageHeader, UiFilterBar, UiBadge, UiButton | (none) |
-| Project overview | UiPageHeader, UiDescriptionList, UiMetricCard, DataTable | ProjectPageHeader |
-| Project Automations / Runs tabs | TabBar, DataTable, UiSwitch, UiDropdownMenu, UiDialog, UiConfirmDialog, UiFormField | ProjectPageHeader, AgentUsageSummary |
-| Project budget tab | UiPanel, UiMetricCard, DataTable | ProjectPageHeader |
-| Runs list | UiFilterBar, DataTable, UiBadge | (none) |
-| Run detail | UiPageHeader, UiCodeBlock, UiJsonBlock, RunPlanRenderer, ArtifactRenderer | (none) |
-| Plugins | UiPanel, UiFilterBar, UiSegmentedControl, UiSelect, UiBadge, UiCard, UiEmptyState | ProjectPageHeader, ProviderMark |
-| Capabilities | DataTable, UiBadge, UiButton | ProjectPageHeader |
-| Connections | SubNav, UiMetricCard, UiSectionHeader, UiCard, UiEmptyState, UiCallout, UiFormField, UiInput, UiSecretInput, UiSidePanel, StatusBadge | ProjectPageHeader |
-| Workflow templates | DataTable, TemplateRenderer | ProjectPageHeader |
-| Project Data | UiSegmentedControl, DataTable, ArtifactRenderer | ProjectPageHeader |
-| Resource Explorer | DataTable, ResourceViewRenderer, ArtifactRenderer | ProjectPageHeader |
+| View | Primary primitives | Feature and domain components |
+| --- | --- | --- |
+| Projects | UiPageHeader, UiSegmentedControl, UiInput, UiSelect | HomeProjectsSection, ProjectOrder |
+| Overview and project Home | UiPageHeader, UiButton, UiPopover, UiSidePanel | HomeDashboard, HomeAgentHostStatus, ActiveTaskList, AgentActivitySection, HomeConnectionsSection |
+| Work | UiSegmentedControl, UiFilterBar, UiReorderList, UiDialog, UiSidePanel | TrackerBoardPanel, TaskTrackerCommandPanel, TrackerGraphPanel, AgentUsageSummary |
+| Automations and Runs | TabBar, UiSwitch, UiDropdownMenu, UiSidePanel, UiConfirmDialog | SchedulesTab, ScheduledRuns, ScheduleList, AgentUsageSummary, RunAbortAction |
+| Spend | UiMetricCard, UiLoadingState | ProjectPageHeader, SpendHistory, SpendVendors |
+| Agents | UiSelect, UiInput, UiSidePanel, UiConfirmDialog | ProjectAgents, ProjectRoleSettings |
+| Plugins | TabBar, UiInput, UiSelect, UiBadge | ProjectPageHeader, CatalogTable, ProviderMark |
+| Accounts and Connections | UiFormField, UiSecretInput, UiSidePanel, UiConfirmDialog | AddAccountPanel, AccountOverview, AttachAccountPanel |
+| Library | TabBar, UiPageShell | ProjectPageHeader, LibraryBrowser |
+| Workflow detail | UiCallout, UiSkeleton | ProjectPageHeader, TemplateRenderer |
 
 ## Refactor priority
 
-If you're carving up the work:
-
-1. Keep the observer-mode route audit green.
-2. Keep `read-only-ui.spec.ts` scanning product code for writes outside the
-   explicit provider-auth setup store.
-3. Add new domain components only when they display state or delegate to a
-   generic StackOS setup surface rather than owning workflow-specific mutations.
+1. Keep the route and wrapper contract covered by `page-layout-contract.spec.ts`.
+2. Preserve the operation allowlists in `read-only-ui.spec.ts` and the Vue watcher prohibition in `no-watch-ui.spec.ts`.
+3. Keep explicit setup and human decisions scoped to their registered operations. Domain components render state or delegate to the relevant controller.

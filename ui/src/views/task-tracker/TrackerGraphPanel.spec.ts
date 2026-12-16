@@ -11,9 +11,13 @@ const flowMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@xyflow/vue', () => ({
-  Background: defineComponent({ template: '<i />' }),
-  Controls: defineComponent({ template: '<i />' }),
-  MiniMap: defineComponent({ template: '<i />' }),
+  Background: { template: '<i />' },
+  Controls: {
+    name: 'GraphControls',
+    props: { fitViewOptions: { type: Object, required: true } },
+    template: '<i class="vue-flow__controls" />',
+  },
+  MiniMap: { template: '<i class="vue-flow__minimap" />' },
   VueFlow: defineComponent({
     name: 'VueFlow',
     inheritAttrs: false,
@@ -100,6 +104,22 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     await wrapper.setProps({ selectionVisible: true, selectionLabel: 'Selected ticket', currentNodeId: 'ticket:one' })
     await flushPromises()
     expect(flowMocks.setCenter).not.toHaveBeenCalled()
+    // Fit reads the live overlays when activated. Merely opening them must not move the camera.
+    const fit = wrapper.getComponent({ name: 'GraphControls' }).props('fitViewOptions')
+    const bounds = (selector: string, rect: DOMRect) =>
+      vi.spyOn(wrapper.get(selector).element, 'getBoundingClientRect').mockReturnValue(rect)
+    bounds('.tracker-flow-frame', new DOMRect(20, 120, 1160, 550))
+    bounds('.tracker-graph-selection', new DOMRect(716, 132, 452, 94))
+    const controls = bounds('.vue-flow__controls', new DOMRect(32, 534, 46, 124))
+    const minimap = bounds('.vue-flow__minimap', new DOMRect(968, 508, 200, 150))
+    expect(fit.padding.top).toBeGreaterThan(106)
+    expect(fit.padding.right).toBeGreaterThan(212)
+    expect(fit.padding.left).toBeGreaterThan(58)
+    controls.mockReturnValue(new DOMRect(30, 614, 124, 46))
+    minimap.mockReturnValue(new DOMRect())
+    expect(fit.padding.bottom).toBeGreaterThan(56)
+    expect(fit.padding.right).toBeLessThan(30)
+    expect(fit.padding.left).toBeLessThan(30)
     await wrapper.get('[title="Focus current ticket"]').trigger('click')
     expect(flowMocks.setCenter).toHaveBeenCalledWith(164, 752, expect.objectContaining({ zoom: 0.82 }))
     expect(flowMocks.fitView).toHaveBeenCalledTimes(1)

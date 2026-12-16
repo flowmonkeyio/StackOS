@@ -100,19 +100,21 @@ const preview = ref(false)
       v-else
       class="ticket-data text-fg-muted"
     >N/A<span class="sr-only"> tickets unavailable</span></span>
-    <UiBadge
-      class="task-state"
-      :tone="state.tone"
-      dot
-      variant="outline"
-    >
-      {{ state.label }}
-    </UiBadge>
-    <WorkTime
-      class="task-time"
-      :item="task"
-      :execution="task.active_execution"
-    />
+    <div class="task-meta">
+      <UiBadge
+        class="task-state"
+        :tone="state.tone"
+        dot
+        variant="outline"
+      >
+        {{ state.label }}
+      </UiBadge>
+      <WorkTime
+        class="task-time"
+        :item="task"
+        :execution="task.active_execution"
+      />
+    </div>
     <UiIconButton
       size="sm"
       class="task-preview"
@@ -224,8 +226,8 @@ const preview = ref(false)
 .active-task-row__link { color: var(--text); text-decoration: none; line-height: 1.4; }
 .active-task-row__link::after { content: ''; position: absolute; inset: 0; }
 .active-task-row__link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 10px; }
-.active-task-row__project, .active-task-row__title, .active-task-row__goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.active-task-row__title { font-size: 13.5px; font-weight: 540; letter-spacing: -.012em; }
+.active-task-row__project, .active-task-row__goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.active-task-row__title { overflow-wrap: anywhere; font-size: 13.5px; font-weight: 540; letter-spacing: -.012em; }
 .active-task-row__project, .active-task-row__goal, .active-task-row__facts { color: var(--muted); font-size: 11.5px; }
 .active-task-row__project { min-width: 5ch; flex: 0 1 auto; }
 .active-task-row__goal:not(.text-warning-fg) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
@@ -241,6 +243,7 @@ const preview = ref(false)
 .ticket-meter { width: clamp(59px, 9cqw, 106px); gap: 1.5px; }
 .ticket-meter i { flex: 1; height: 15px; border-radius: 2.5px; background: var(--chart-lite); overflow: hidden; }
 .ticket-meter i::before { display: block; content: ''; width: var(--part); height: 100%; background: var(--chart-tickets); }
+.task-meta { display: contents; }
 .task-time { width: auto; justify-content: flex-start; }
 .task-state { justify-self: start; border: 0; padding-inline: 0; }
 .task-preview { position: relative; }
@@ -255,8 +258,7 @@ const preview = ref(false)
   .active-task-row__facts { flex-wrap: wrap; gap: 2px 6px; }
   .active-task-row__identity { grid-area: 1 / 1 / 2 / 3; }
   .active-task-row__execution { grid-area: 2 / 1 / 3 / 3; }
-  .task-state { grid-area: 3 / 1; }
-  .task-time { grid-area: 3 / 2; }
+  .task-meta { grid-area: 3 / 1 / 4 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
   .ticket-data { grid-area: 1 / 3 / 4 / 4; display: grid; justify-items: end; }
   .ticket-meter { width: 54px; gap: 1px; }
   .ticket-meter i { height: 11px; }
@@ -265,7 +267,5 @@ const preview = ref(false)
 }
 @container active-tasks (max-width: 340px) {
   .active-task-row { padding-inline: 7px; }
-  .task-state { grid-column: 1 / 3; }
-  .task-time { grid-area: 4 / 1 / 5 / 3; }
 }
 </style>

@@ -222,6 +222,36 @@ describe('Account drawers', () => {
     expect(drawer().get<HTMLInputElement>('input[type=url]').element.value).toBe(original)
   })
 
+  it.each([
+    { prior: last, previous: 'failed', next: fresh, current: 'passed' },
+    { prior: fresh, previous: 'passed', next: last, current: 'failed' },
+  ])('identifies the previous $previous check throughout a pending Account test', async ({ prior, previous, next, current }) => {
+    const testing = deferred()
+    let result = prior
+    reads(url => {
+      if (url === accountsUrl) return json(inventory(result))
+      if (url === accountsUrl + '/' + ref + '/test') return testing.promise
+    })
+    await open()
+    await findButton('Manage Research index', page()).trigger('click')
+    await flushPromises()
+    await findButton('Test Account').trigger('click')
+    const status = () => drawer().get('.result [role="status"]').text()
+    expect(status()).toContain('Testing connection')
+    expect(status()).toContain('Previous test ' + previous)
+    expect(drawer().get('.account-tools').text()).toContain('Testing')
+    expect(drawer().text()).not.toContain('Connection test ' + previous)
+    expect(drawer().text()).not.toContain(prior.summary)
+    if (prior.next_action) expect(drawer().text()).not.toContain(prior.next_action)
+    expect(drawer().get('.result').text()).toContain('Checking the saved settings for this account.')
+    result = next
+    testing.resolve(json({ data: result }))
+    await flushPromises()
+    expect(status()).toContain('Connection test ' + current)
+    expect(drawer().get('.result').text()).not.toContain(prior.summary)
+    expect(drawer().text()).not.toContain('Previous test')
+  })
+
   it('separates test evidence and account state, protects duplicate checks and retains an edit across Back', async () => {
     const testing = deferred()
     let result = last

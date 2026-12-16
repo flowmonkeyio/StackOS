@@ -47,10 +47,13 @@ const initials = computed(() => {
       :src="logo.src"
       alt=""
     >
-    <template v-else>
+    <slot
+      v-else
+      name="fallback"
+    >
       <i />
       <b>{{ initials }}</b>
-    </template>
+    </slot>
   </span>
 </template>
 
