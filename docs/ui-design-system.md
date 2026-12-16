@@ -43,11 +43,13 @@ surface and its foreground in both themes.
 ## 4. Layout rules
 
 - `App.vue` owns the masthead, document scroll and current project rail. The masthead places the brand beside App navigation and utilities. Overview, Accounts, Backups and Patterns work without a selected project. Projects opens the directory at `/?view=projects`. Backups retains `/setup`.
-- The chooser sits above Home, Work, Automations, Library and Finance. **Setup** holds Connections, Spend, Agents and Plugins. **Enabled plugins** expands on request. Finance remains visible before enablement and owns setup. Plugins is a service catalog. Domain pages own their workflows and scoped Library links.
-- The document centers within 2060px. Each page fills the remaining width. The rail sticks when it fits and moves with the page when it grows. Keep Projects and Local service reachable on short displays. At 940px and below, put App navigation on its own row and expose project links through **Project pages**.
+- The chooser sits above Home, Work, Automations, Library and Finance. **Setup** holds Connections, Spend, Agents and Plugins. On desktop, **Enabled plugins** starts open. Preserve the operator’s choice to collapse it across navigation and resizing. Finance remains visible before enablement and owns setup. Plugins is a service catalog. Domain pages own their workflows and scoped Library links.
+- Center the document within 2060px. Keep the desktop rail within the viewport, with the chooser, Projects and Local service always reachable. Give overflowing links one native scroll area. Keep the focused or selected link visible after resizing without moving the page. At 940px and below, put App navigation on its own row and expose project links through **Project pages**.
 - Overview and project Home share a dashboard. Give the project its name once in the heading. Align the first row with the navigation below the chooser when the header fits on one line. Let longer names and actions wrap.
 - At desktop widths, group Current work, AI tool connections and Delivery activity across the top. Place Local service beside the full task list. As space narrows, keep the work filters and Task queues together above the list. Follow the [dashboard layout](../ui/src/design/DESIGN.md#layout) for the column changes.
 - Changing the reporting period updates Delivery activity and Usage. Tool balances keep their own check times, and task membership and lifetime values keep their own scope. A task opens its graph. Preserve the search, filters, scroll position and focus on return.
+- Show ticket completion as one continuous bar and an exact fraction in Active tasks, on the Work board and beside the selected task in Graph. Keep the 40 segments on AI tool allowances. Each allowance names the model scope and pairs the remaining balance with its Pacific reset.
+- Accounts and project Connections share a service grid. One card shows one matching account, with Add in the header and Manage beside the verification result. Use the service name to switch between multiple matches. Global Accounts includes project links and Test. Connections shows the accounts attached to the current project.
 - Work owns results and history in context. Library owns saved information and files. Finance requests remain inspectable at their origin even without a task. Use shared renderers for workflows, run plans, resources, artifacts, context, action schemas and plugin navigation. Keep execution in its registered operation path.
 - Patterns uses the app-wide `/patterns` list and `/patterns/:patternId` reader. Search, scope and freeform tags combine through the bounded catalog operation. Source badges come from server metadata. Preserve sanitized Markdown, dirty draft protection and deletion confirmation.
 - Use the page header for title, scope, contextual return and utilities. Allow actions to wrap without squeezing labels. Reserve independent scrolling for the relevant table, lane, inspector or other bounded content. Preserve selection and page width during empty, error and refresh states.
@@ -79,12 +81,29 @@ Use `layout="detail"` for stable reading/editing dialogs. This opt-in preset has
 the same viewport clamp. Project setup uses 720px through catalog loading,
 errors, host and optional-field changes, and pending submission.
 
-**UiSelect.** Menus portal to `body`, flip above the trigger when needed, and
-scroll within the available viewport space. Opening or navigating options never
-scrolls the containing form. The shared overlay stack owns menu layering;
-Escape closes the menu first, and Tab/Shift+Tab continue from its logical trigger
-in the parent dialog. Search, grouped/disabled options, slots and right metadata
-retain the same contract. Standalone menus do not lock page scrolling.
+**UiSelect.** Menus portal to `body` and flip above the trigger when needed.
+Preserve each option’s natural height. For variable rows use `fitOptions` to
+open on the selected option with as many complete neighbors as fit. Keep the
+search field above the list and place outer spacing outside option hit areas.
+Clicking a gap must leave selection and keyboard focus intact. Preserve the
+native scrollbar, text selection and touch scrolling. Arrow keys move within
+the list without scrolling the form. Escape closes the top menu. Tab and
+Shift+Tab continue from its logical trigger in a dialog. Standalone menus
+leave the page free to scroll.
+
+**Service cards.** The Services tab counts all active provider groups in the
+project. Filter counts refer to accounts within the current search and category.
+Search includes accounts hidden behind the current choice. Changing the visible
+account affects only its card. Keep the selection through refresh while that
+account still matches. Move attention to a surviving heading or search control
+if an action disappears, never to the same action on a different account.
+
+Reserve the footer for the latest test attempt, its time and actions. A
+connection can be Connected and still have an Untested or Failed verdict.
+Announce progress and results in place, keeping the surrounding cards still.
+Open the verdict or Manage for full diagnostics. Show a settings issue at
+Manage separately from the test. On a failed Accounts refresh, keep valid
+cards visible and put the last read time and details under **Stale data** beside Retry.
 
 `UiPopover` joins the stack without locking page scroll. Keep the panel 4px
 from its anchor when space permits. Flip to the other side if it fits there,
@@ -124,11 +143,8 @@ narrow windows and keep distinct keyboard targets for row actions.
 **Work cards and task header.** Put the title, status and priority above
 Input, Cache and Output. Board columns fit one to four lanes according to
 the available width. Cards grow from 224px with wrapping titles, counts and
-state. Keep controls and the execution footer in flow. Graph tickets use
-328 × 224px. Fit reserves space for the selection strip, controls and minimap.
-Current centers the active node. Opening an inspector keeps the camera still.
-Manual work uses the same minimum card
-geometry and omits usage. Current
+state. Keep controls and the execution footer in flow. Manual work uses the
+same minimum card geometry and omits usage. Current
 execution uses the canonical host mark, readable recorded role and exact model;
 retained execution is explicitly `Last:`. The same footer slot shows compact
 Work time (`0m`, `<1m`, `14m`, `2h 22m`, `1d 4h`) with an accessible Work time
@@ -148,9 +164,15 @@ Task and shared ticket details use the same presentation and omit duplicate
 Started facts. Ordinary assignment
 never invents an occurrence. Genuine prerequisites use actual ticket titles
 in a bounded bottom-edge badge with full text available on inspection. Board
-has no Graph handles. The Graph task picker shows the task number and title.
-Completion, lifetime usage and Task details stay in reading order as the
-toolbar wraps. Do not reflow the controls when an observed count changes.
+has no Graph handles.
+
+**Work Graph.** The task number and title form the searchable switcher.
+Keep one status per option. Place completion, lifetime usage when applicable
+and Task details within reach as the toolbar wraps. Use 328 × 224px tickets.
+Selection highlights dependency direction, dims unrelated tickets and shows
+the full title and metadata in a compact inspector. Preserve the camera when
+selecting a ticket, opening Details or returning. Fit measures the current
+inspector, controls and minimap. Current centers the active node.
 
 **StackOS renderers.** `TemplateRenderer`, `RunPlanRenderer`,
 `ResourceViewRenderer`, `ArtifactRenderer`, `ContextQueryRenderer`,

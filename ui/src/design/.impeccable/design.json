@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-16T18:04:16Z",
+  "generatedAt": "2026-12-16T21:48:21Z",
   "title": "Design System: StackOS console",
   "extensions": {
     "colorMeta": {
@@ -1150,6 +1150,10 @@
         "value": "750px"
       },
       {
+        "name": "rail-plugin-scroll-height-min",
+        "value": "760px"
+      },
+      {
         "name": "project-pages-max",
         "value": "940px"
       },
@@ -1190,6 +1194,18 @@
         "value": "1100px"
       },
       {
+        "name": "setup-home-narrow-max",
+        "value": "464px"
+      },
+      {
+        "name": "setup-home-inline-min",
+        "value": "595px"
+      },
+      {
+        "name": "setup-home-compact-max",
+        "value": "650px"
+      },
+      {
         "name": "usage-container-stack-max",
         "value": "894px"
       },
@@ -1212,6 +1228,14 @@
       {
         "name": "graph-minimap-hidden-max",
         "value": "1399px"
+      },
+      {
+        "name": "graph-compact-inspector-width-min",
+        "value": "650px"
+      },
+      {
+        "name": "graph-compact-inspector-height-max",
+        "value": "466px"
       }
     ]
   },
@@ -1299,7 +1323,7 @@
   ],
   "narrative": {
     "northStar": "Daily operations review",
-    "overview": "Scan current work, tool allowances and delivery together. Open a task to inspect its tickets, then return to the same row. The top bar holds app pages. The chooser and the rail below it identify the project.\n\nA warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. A reset time belongs beside its allowance, a completion count beside its segments and a recovery action beside the failed read.",
+    "overview": "Scan current work, tool allowances and delivery together. Open a task to inspect its tickets, then return to the same row. The top bar holds app pages. The chooser and the rail below it identify the project.\n\nA warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. Pair each tool allowance with its reset time, each continuous ticket bar with its exact fraction and each failed read with a recovery action.",
     "keyCharacteristics": [
       "App navigation and project navigation have separate places.",
       "High contrast marks the selected destination in both themes.",

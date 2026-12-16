@@ -453,12 +453,13 @@ active tasks, delivery activity, Local service and Usage. Projects has its
 own directory at `/?view=projects`. Backups retains `/setup` and Patterns
 uses `/patterns`.
 
-**Setup** contains Connections, Spend, Agents and Plugins. A separate **Enabled plugins**
-group links directly to enabled domain pages. Finance has a stable entry after
-Library, including before enablement; its landing page owns setup and retains
-its existing console sections. The Plugins catalog exposes services for inspection without activation
-controls. Domain pages expose their workflows and canonical
-Library content and contextual workflow details.
+**Setup** contains Connections, Spend, Agents and Plugins. On desktop,
+**Enabled plugins** starts open and links directly to enabled domain pages.
+Operators can collapse the group. Keep the chooser and footer in view while
+long lists scroll. On narrow windows **Project pages** has its own search
+and disclosure. Finance stays after Library even before enablement. Its
+landing page owns setup. The Plugins catalog offers inspection. Domain pages
+expose their workflows, Library content and contextual workflow details.
 
 Work shows task results and history contextually. Finance inspects the original
 analysis request at its origin, including pending/failed requests without a
@@ -480,7 +481,8 @@ not authorization to restore removed destinations.
 | Automations | What recurring work is configured? | Inspect/edit schedules and inspect their recorded runs |
 | Library | What saved information and files exist? | Filter and inspect source records/files with exact typed identity |
 | Backups | Is this installation and its enrolled data covered? | Inspect coverage and configure automatic backups through local-admin controls |
-| Connections | What providers can agents safely use? | Connect, test, revoke, repair |
+| Accounts | Which saved accounts are available across projects? | Set up, test, manage and revoke an account |
+| Connections | Which services and messaging accounts can this project use? | Add, attach, manage, detach and repair connections |
 | Agent clients | Which MCP hosts are registered and healthy? | Repair StackOS-owned registration, explain restart |
 | Agents | Which native project definitions are available? | Add/edit actual sources and explicitly adopt saved defaults |
 | Plugins/domains | Which enabled domain/workflow or integration is available? | Inspect domain pages, workflow details and integration readiness |
@@ -490,14 +492,26 @@ Every page should answer one inspection question in its first viewport. Use
 master/detail for large inspectable collections. Keep metrics compact and do not
 push the list or selected object below promotional content.
 
-Overview and project Home start with AI tool connections and clearly scoped
-allowances. Active tasks follow with queue controls, delivery activity and
-Local service alongside or below the list according to available width.
-Usage and Connected tools follow. Use the project header to surface applicable
-setup and update choices. Active rows keep the full task title readable,
-show the task number and preserve lifetime usage, current or last execution
-and work time. Group short facts together on narrow screens. Selecting a task
-opens its graph directly.
+On a wide dashboard, Current work, AI tool connections and Delivery activity
+share the first row. Local service sits beside Active tasks. Keep Task queues
+with the work controls as the layout narrows. Project Home places setup and
+update choices in the work summary. Usage and Connected tools follow.
+
+Lead each task row with its full title. Group priority, the project on
+Overview, the task number and any Automated label below it. Keep delivery
+warnings visible. Show ticket completion as a continuous bar with the exact
+fraction. Preserve lifetime usage, current or last execution and work time.
+Selecting a task opens its graph directly.
+
+In Graph, switch tasks from the selected title. Show the full selected
+ticket title, its prerequisites and the work it unlocks. Keep the camera
+steady while the operator reads details or returns to the graph.
+
+Accounts and Connections use one card per matching service. A local
+switcher keeps large account lists compact. Search reaches every matching
+account. Switching the displayed account leaves defaults and project
+attachments unchanged. Show connection status and the latest test separately.
+Keep Test in global Accounts and allow inspection from either directory.
 
 Task lifetime figures and membership remain independent of aggregate Usage's
 date, grouping and global Active/Archived/All project controls. Global active

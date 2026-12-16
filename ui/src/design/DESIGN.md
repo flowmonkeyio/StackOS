@@ -283,7 +283,7 @@ components:
 
 Scan current work, tool allowances and delivery together. Open a task to inspect its tickets, then return to the same row. The top bar holds app pages. The chooser and the rail below it identify the project.
 
-A warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. A reset time belongs beside its allowance, a completion count beside its segments and a recovery action beside the failed read.
+A warm gray canvas separates white panels in daylight. At night the panels turn charcoal and the selected destination turns ivory. The same names, figures and controls stay in place. Pair each tool allowance with its reset time, each continuous ticket bar with its exact fraction and each failed read with a recovery action.
 
 **Key characteristics**
 
@@ -350,7 +350,7 @@ Use sentence case. Name the action with a verb such as **Manage tools** or **Sav
 
 ## Layout
 
-[`shell.css`](../shell.css) centers the console within 2060px. Its `--rail` overrides the foundation default with `clamp(202px, 14.7vw, 250px)`. The rail sits 16px from the top when it fits. A tall rail scrolls with the page. Keep the scrollbar gutter stable on the document and main region.
+[`shell.css`](../shell.css) centers the console within 2060px. Its `--rail` overrides the foundation default with `clamp(202px, 14.7vw, 250px)`. On desktop, keep the sticky rail 16px from the top and within the viewport. At a height of 760px or more, scroll just the enabled plugin list. Below that height, scroll the project links together. Keep the chooser and footer available. Reveal the focused link on resize and let wheel input continue to the page at the scroll limits. Keep the scrollbar gutter stable on the document and main region.
 
 ### Scale reference
 
@@ -368,6 +368,8 @@ Above 940px, the [dashboard header](../views/home/HomeDashboard.vue) and project
 
 Measure the [dashboard grid](../views/home/ActiveTaskList.vue) after navigation and gutters. Keep the columns stable as task counts and filters change.
 
+Size the [project setup reminder](../views/HomeConsoleView.vue) to its own column. Reserve 120px through 464px wide, 108px above that to below 595px, 66px from 595px through 650px and 54px above 650px. Keep the same minimum while loading and on retry. Allow longer text to grow.
+
 | Dashboard width | Reading order |
 | --- | --- |
 | 1100px and wider | Current work, AI tool connections and Delivery activity align across the first row. Local service sits below Current work. The task list spans the other two columns. |
@@ -376,7 +378,7 @@ Measure the [dashboard grid](../views/home/ActiveTaskList.vue) after navigation 
 
 [AI tool connections](../views/home/HomeAgentHostStatus.vue) measures its own content width. Use two equal columns with an 8px gap from 302px, one column below. Reserve 53px per window. From 302px to below 380px, put the model scope below the balance and reserve 77px per window for both loading and measured states. Below 340px, give the check time and reset zone separate lines.
 
-[Usage](../views/home/AgentActivitySection.vue) shows six trends above the chart and breakdown. At 894px of available width the trends use three columns and the analysis stacks. A viewport of 760px or less uses two trend columns.
+[Usage](../views/home/AgentActivitySection.vue) shows six trends above the chart and breakdown. At 894px of available width the trends use three columns and the analysis stacks. A viewport of 760px or less uses two trend columns. Keep canvases within their containers during zoom and offscreen resizing. Enable pointer inspection once the visible plot and date axis match the current data.
 
 ## Elevation & Depth
 
@@ -403,17 +405,23 @@ Pair a `rounded-lg` surface with a `rounded-md` inset. Use `rounded-sm` on a tex
 
 ### Component anatomy
 
-**Navigation.** Overview, Accounts, Backups and Patterns stay in the app group. The project chooser sits above Home, Work, Automations, Library and Finance. `ProjectSwitcher` opens 8px below the trigger or above when space is tight. It separates search and the Active and Archived filters from the scrollable list. Preserve the grip and keyboard alternatives when reordering projects. Setup holds Connections, Spend, Agents and Plugins. Enabled plugins starts collapsed. Keep Projects and Local service accessible. Preserve keyboard access to search, theme, help and notifications. A workflow return link goes above its title and names the actual origin.
+**Navigation.** Overview, Accounts, Backups and Patterns stay in the app group. The project chooser sits above Home, Work, Automations, Library and Finance. `ProjectSwitcher` opens 8px below the trigger or above when space is tight. It separates search and the Active and Archived filters from the scrollable list. Preserve the grip and keyboard alternatives when reordering projects. Setup holds Connections, Spend, Agents and Plugins. Enabled plugins starts open. Keep its label and disclosure visible when the operator collapses it. Keep Projects and Local service accessible. Preserve keyboard access to search, theme, help and notifications. A workflow return link goes above its title and names the actual origin.
 
 **Buttons.** `UiButton` defaults to secondary. Give one permitted action in a group primary emphasis. Secondary starts on a soft fill, ghost starts clear and both gain the hover fill. Danger uses the shared deep red with white text. Danger ghost gains a red tint. A link underlines on hover. Standard text buttons have minimum heights of 30, 38 and 44px for sm, md and lg. Center icon-only targets. On narrow screens or coarse pointers, small buttons reach 36px. Loading prevents a second submission while reserving the label width.
 
 **Focus.** Use `focus-ring` or `focus-ring-sb` for a 3px outline offset by 2px. Use `focus-ring-inset` at a clipped edge. Fields use a 2px outline offset by 1px. Every pointer action needs a keyboard path, an accessible name and an announced state.
 
-**Inputs and menus.** Use `UiFormField` with a label and linked help or error. Medium `UiInput` and `UiSelect` have a 39px minimum height. The border strengthens on hover and turns red on invalid fields. Read-only text fields use the sunken fill. Keep the custom calendar and listbox keyboard paths. Search stays above scrolling results. Escape closes the top menu first.
+**Inputs and menus.** Use `UiFormField` with a label and linked help or error. Medium `UiInput` and `UiSelect` have a 39px minimum height. The border strengthens on hover and turns red on invalid fields. Read-only text fields use the sunken fill. Keep the custom calendar and listbox keyboard paths. Search stays above scrolling results. Escape closes the top menu first. For account and task choices, open on the current selection with complete neighboring rows where space permits. Measure wrapped rows at their natural height. Clicking the gaps leaves selection, typing and arrow navigation intact.
 
 **Chips.** A small `UiBadge` uses a short label and optional 6px dot. Keep state chips distinct from editable filters. `UiFilterBar` keeps an edit anchored to its chip or overflow control as space changes.
 
 **Cards and lists.** `UiCard` defaults to a flat compact surface. Comfortable density uses 20px padding. Use `UiPanel` or `UiSectionHeader` for a subgroup. `DataTable` pairs a sticky header with 13px vertical cell padding, a soft hover and a selection tint. Keep sorting, accessible row actions and current selection available in the narrow layout.
+
+**Service cards.** Accounts and project Services share a grid with a 294px minimum column that can shrink to fit narrow screens. Show one matching account per service. Pair the provider mark with the service name, then category and matching count. For multiple accounts, use the name as the chooser. Show two to five choices directly and add search above five. Keep method, identity and warnings clear without repeating the same label. Preserve the selected match on refresh. Show connection state separately from the test result and time. Keep the footer steady during Test and link to full details through Manage.
+
+**Current work.** Let the full task title wrap above priority, project when relevant, task number and automation status. Keep warnings on a separate line. The row opens Graph and More opens the preview. Preserve the list position and focus on return.
+
+**Ticket progress.** [`TicketProgress`](../components/domain/TicketProgress.vue) pairs a tabular completed/total fraction with a continuous 6px bar on Overview, Home and Work. An empty track represents zero completed tickets out of a positive total. Omit the track for zero total. Keep missing counts distinct from measured zero.
 
 **Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) places the host mark and account control above its model windows. Each window shows the balance, scope, Pacific reset or unavailable message, and 40 segments. Fill the last segment proportionally. Keep a 1px minimum for a tiny positive share and leave zero empty. Preserve the full scope and both remaining and used values in the meter’s accessible text.
 
@@ -423,7 +431,9 @@ Dashboard tracks are 6px tall with 2px gaps, narrowing to 1px gaps below 172px o
 
 **Work.** [Board](../views/task-tracker/TrackerBoardPanel.vue) scrolls horizontally. Each lane scrolls vertically beneath its heading. With 16px gaps, one lane fits through 646px, two through 955px, three below 1450px and four from 1450px. Cards grow from 224px as titles wrap. Keep reorder grips, menu alternatives and priority actions separate from opening a card. Retain automated usage, execution identity and recorded work time with their original scope.
 
-[Graph](../lib/task-tracker/graphModel.ts) uses 328 × 224px tickets. Keep selection independent of camera movement. Preserve pan, wheel and pinch zoom, Current and Fit controls. The minimap is visible from 1400px. Keep a ticket’s status identifiable at Fit scale and readable by name on inspection. Ordinary workflow previews scroll with the page. Return from inspection to the same selection and viewport.
+[Graph](../lib/task-tracker/graphModel.ts) uses 328 × 224px tickets. Pair the task switcher with its title, status and progress. Show the full selected title, metadata and upstream and downstream relationships. Dim unrelated nodes. Keep selection, inspection and return independent of camera movement. Preserve pan, wheel and pinch zoom. Current centers the active node. Fit reserves measured space for the inspector, controls and minimap, which appears from 1400px.
+
+Check the 1280 × 860px and 960 × 640px desktop windows with their 1280 × 828px and 960 × 608px content areas. At a graph width of at least 650px and height up to 466px, use the compact side inspector, at most 272px wide, with actions in reach. Keep status identifiable at Fit scale. Ordinary workflow previews scroll with the page.
 
 **Dialogs and drawers.** Use `UiDialog`, `UiConfirmDialog` and `UiSidePanel` with the shared overlay stack. Account setup moves the changed step by 10px over 190ms inside the same drawer. Keep the body scrollable between the header and footer. The top layer owns Escape and Tab. Protect dirty drafts, destructive confirmations and pending submissions. Restore focus to the opener or a stable surviving control.
 

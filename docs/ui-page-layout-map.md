@@ -11,10 +11,13 @@ theme, search, Needs attention and Help. The chooser sits above the project
 links. Projects and Local service follow those links. At 940px and below, App
 pages occupy a second row and **Project pages** opens the navigation drawer.
 
-The document scrolls. A rail that fits sticks 16px below the top. Longer lists
-and expanded navigation scroll with the document. Short desktop windows use
-the compact masthead and rail through 750px high. The console centers within
-2060px. Each `UiPageShell` fills its available column at `min-width: 0`.
+On desktop the rail sticks 16px from the top and fits the available height.
+**Enabled plugins** starts open. Keep the chooser above the links and Projects
+and Local service below them. At heights of 760px or more, only the plugin
+links scroll when needed. Below 760px, all project links scroll together.
+Wheel input passes to the document at either end. Short windows use the
+compact masthead through 750px high. The console centers within 2060px.
+Each `UiPageShell` fills its available column at `min-width: 0`.
 Keep that width through loading, empty, failure and detail states. Confine
 independent scrolling to the surfaces that need it, such as Board lanes, a
 bounded results list or an inspector body. See the [layout reference](../ui/src/design/DESIGN.md#layout).
@@ -44,9 +47,9 @@ use the existing Vue recovery route.
 | `/projects/:id/library` | Library | `LibraryView` | Saved information / Files with typed source identity, filters and shared reader |
 | `/projects/:id/agents` | Agents | `AgentsView` | native project sources, Add/Edit and explicit saved-default adoption |
 | `/projects/:id/finance` | Finance | `FinanceView` | Full-width horizontal Overview / Expenses & income / Reports, compact shared filter chips, stable loading region; contextual record and request inspection without inferred task links |
-| `/accounts` | Accounts | `AccountsView` | global named Account inventory and reusable Account setup |
+| `/accounts` | Accounts | `AccountsView` | Service cards across projects with an account chooser, project links, Test, Manage and reusable Account setup |
 | `/patterns` and `/patterns/:patternId` | Patterns | `PatternsView` | installation-wide searchable guidance, selective Markdown reading and ordinary add/edit/delete |
-| `/projects/:id/connections` | Connections | `ConnectionsView` | Account attachment plus project-bound communication setup |
+| `/projects/:id/connections` | Connections | `ConnectionsView` | Project service cards with attached accounts, messaging setup, connectivity and diagnostics |
 
 `/projects` redirects to Overview and does not own a shell. Replaced human
 routes have no forwarding shims. Their shared backend APIs and records remain.
@@ -56,12 +59,12 @@ that nested router because `HomeConsoleView` and its setup child own their compl
 
 ## Mode continuity
 
-Work uses one wrapper for Board and Graph:
+Work uses one wrapper for Board and Graph.
 
 ```text
 Project page header
   -> Board / Graph switch + view-specific controls
-  -> Board filters, or graph task picker + whole-task token total
+  -> Board filters, or selected task switcher + completion and task controls
   -> mode content (only this region changes)
 ```
 
@@ -71,14 +74,24 @@ the selected task independently of Board filters. The task chooser identifies
 the task by number and title, followed by status, completion, lifetime usage
 when applicable and Task details. Ticket nodes show their own usage.
 Graph filters change visible tickets without changing the task total. Usage
-wraps under the controls at narrow widths. Fit accounts for the selection
-strip, minimap and controls. Inspecting a ticket preserves the user's camera.
-Current explicitly recenters the active node.
+wraps under the controls at narrow widths. On a shallow canvas the selected
+ticket uses a narrow side inspector with the full title and sticky actions.
+Fit reserves space around the visible inspector, minimap and controls.
+Inspecting a ticket preserves the camera. Current recenters the active node.
 
-Overview and project Home share `HomeDashboard`. Usage pairs token metrics and
+Overview and project Home share `HomeDashboard`. On wide Overview layouts,
+the first-review acceptance figure in Current work opens Usage. Project
+Home uses that space for setup. Active tasks open the matching graph. Returning restores the task
+filters, list position and focus. Usage pairs token metrics and
 a keyboard-accessible daily chart with a ranked Agent, Model or Agent + model
 breakdown. The full breakdown and daily table carry exact counts. Project
-visibility filters apply to global Usage. Active tasks retain their own filters.
+visibility filters apply to global Usage.
+
+Accounts and the Services section of Connections use `AccountInventory`.
+Each service shows one matching account at a time. A service with more than
+one match offers a switcher in its heading. The choice stays local to the
+directory. Global Accounts exposes Test and project links. Project Services
+keeps Add and Manage in context, with separate attachment controls.
 
 Library URLs preserve `tab=saved|files`, `plugin`, `type` and
 `item=<source-kind>:<id>`. Switching projects preserves reusable filters and
