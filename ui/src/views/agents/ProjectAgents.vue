@@ -12,6 +12,7 @@ import { agentError, agentIdentity, agentTitle as title, useProjectAgents, type 
 import ProjectRoleSettings from './ProjectRoleSettings.vue'
 
 const props = defineProps<{ projectId: number; standalone?: boolean }>()
+const page = ref<HTMLElement | null>(null)
 const roleSettings = ref<InstanceType<typeof ProjectRoleSettings> | null>(null)
 let reloadAgents = () => {}
 const { projectDir, folderIssue, folderReady, folderStatus, folderTitle, folderLoading, refreshFolder } = useProjectFolder(toRef(props, 'projectId'), () => reloadAgents())
@@ -22,6 +23,23 @@ const { hostStatuses, loadHostStatuses } = useHomeAgentHostStatuses(isDesktopShe
 let catalogRequested = false
 function resetEditorOptions(fields: AgentFields | null) {
   optionsError.value = ''
+  if (!fields && editor.value) {
+    // The shared overlay returns focus to its opener. A denied or removed
+    // source no longer has one, so restore a stable control on the same page.
+    const closing = editor.value.closest('[role="dialog"]')
+    void nextTick(() => {
+      if (!page.value || draft.value || requestedSource.value) return
+      // During a leave transition Chromium may still report the inert panel
+      // (or its disabled trigger) as active until the next layout.
+      const active = document.activeElement
+      if (active && active !== document.body && !closing?.contains(active) &&
+          !active.closest('[inert],[aria-hidden="true"],:disabled')) return
+      const search = page.value.querySelector<HTMLElement>('input[aria-label="Find an agent"]')
+      const retry = page.value.querySelector<HTMLElement>('[data-agent-retry]:not(:disabled)')
+      const fallback = search ?? retry ?? page.value
+      fallback.focus({ preventScroll: true })
+    })
+  }
   features.value = JSON.stringify(fields?.features ?? null, null, 2)
   skills.value = JSON.stringify(fields?.skills ?? null, null, 2)
   customModel.value = false
@@ -115,6 +133,8 @@ function select(row: Pick<AgentSummary, 'source_ref'>) { guarded(() => { void ed
 
 <template>
   <section
+    ref="page"
+    tabindex="-1"
     class="project-agents"
     aria-label="Project agents"
   >
@@ -185,6 +205,7 @@ function select(row: Pick<AgentSummary, 'source_ref'>) { guarded(() => { void ed
     >
       {{ error }}
       <UiButton
+        data-agent-retry
         :disabled="loading || folderLoading"
         @click="guardedRefresh"
       >

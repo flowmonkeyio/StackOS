@@ -69,30 +69,46 @@ export const useSchedulesStore = defineStore('schedules', () => {
   async function refreshRuns(projectId: number, more = false): Promise<boolean> {
     const request = requests.begin(projectId, 'runs')
     const checkpoint = usageCheckpoint()
-    const cursor = more ? nextCursor.value : null
+    const append = more && nextCursor.value != null
+    let cursor = append ? nextCursor.value : null
+    // Build the full previously visible range under one gate. Replacing a
+    // single page while the next read is pending would retire its inspector.
+    const depth = append ? 0 : runs.value.length
+    const rows = new Map<number, ScheduledRun>()
+    if (append) for (const row of runs.value) rows.set(row.request_id, row)
     runsLoading.value = true
     try {
-      const page = await callOperation<components['schemas']['Page_ScheduledRunOut_']>('schedule.runs', {
-        project_id: projectId, limit: 50, ...(cursor == null ? {} : { after_id: cursor }),
-      })
-      if (!request.isCurrent() || currentProjectId.value !== projectId) return false
-      const rows = page.items ?? []
-      if (rows.some(row => row.project_id !== projectId)) {
-        clearRuns()
-        runsError.value = 'Run history belongs to another project. Refresh to retry.'
-        return false
-      }
+      do {
+        const page = await callOperation<components['schemas']['Page_ScheduledRunOut_']>('schedule.runs', {
+          project_id: projectId, limit: 50, ...(cursor == null ? {} : { after_id: cursor }),
+        })
+        if (!request.isCurrent() || currentProjectId.value !== projectId) return false
+        const records = page.items ?? []
+        if (records.some(row => row.project_id !== projectId)) {
+          clearRuns()
+          runsError.value = 'Run history belongs to another project. Refresh to retry.'
+          return false
+        }
+        const before = rows.size
+        for (const row of records) {
+          if (!rows.has(row.request_id)) rows.set(row.request_id, row)
+        }
+        if (page.next_cursor != null && (cursor === page.next_cursor || rows.size === before)) {
+          throw new Error('Run history did not advance. Refresh to retry.')
+        }
+        cursor = page.next_cursor ?? null
+      } while (cursor != null && rows.size < depth)
       runsError.value = null
       runsAt.value = Date.now()
       loadMoreFailed.value = false
-      runs.value = cursor != null ? [...runs.value, ...rows.filter(row => !runs.value.some(old => old.request_id === row.request_id))] : rows
-      nextCursor.value = page.next_cursor ?? null
+      runs.value = Array.from(rows.values())
+      nextCursor.value = cursor
       applyUsage(usageAfter(projectId, checkpoint))
       return true
     } catch (err) {
       if (!request.isCurrent()) return false
       if (denied(err)) clearRuns()
-      else loadMoreFailed.value = cursor != null
+      else loadMoreFailed.value = append
       runsError.value = formatApiError(err, 'Failed to load runs')
       return false
     } finally {

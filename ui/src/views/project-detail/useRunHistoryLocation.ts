@@ -1,5 +1,5 @@
 import { nextTick, onBeforeUpdate, ref, type Ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { useSchedulesStore, type ScheduledRun } from '@/stores/schedules'
 
 type Visit = {
@@ -53,6 +53,14 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
       history.replace(history.location, { ...history.state, scheduleReturn: null })
     }
   }
+  // An ordinary dismissal consumes the shell's separate dialog visit. When
+  // the page later leaves, discard its earlier opener unless this is the
+  // matching Work destination. Never write into the destination of a pop.
+  onBeforeRouteLeave(to => {
+    const visit = history.state?.scheduleReturn as Visit | undefined
+    if (visit && (activeTab.value !== 'runs' || to.path !== '/projects/' + visit.project + '/tasks' ||
+      to.query.task !== visit.task || to.query.view !== 'graph')) clearReturn()
+  })
   function clearRuns() {
     runSearch.value = ''
     runStatus.value = ''
@@ -93,5 +101,5 @@ export function useRunHistoryLocation(projectId: Readonly<Ref<number>>) {
     })
   }
   let previousCount = -1
-  return { activeTab, runSearch, runStatus, schedule, remember, clearRuns, restore }
+  return { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, restore }
 }

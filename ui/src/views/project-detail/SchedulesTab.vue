@@ -21,7 +21,7 @@ import { readableSchedule } from './schedulePresentation'
 const store = useSchedulesStore()
 const { projectId } = useProjectRouteScope()
 const { items, loading, error, saving, schedulesAt, runsLoading } = storeToRefs(store)
-const { activeTab, runSearch, runStatus, schedule, remember, clearRuns, restore } = useRunHistoryLocation(projectId)
+const { activeTab, runSearch, runStatus, schedule, remember, clearReturn, clearRuns, restore } = useRunHistoryLocation(projectId)
 const scopedJob = computed(() => items.value.find(row => row.id === schedule.value))
 const tabs = [{ key: 'automations', label: 'Automations' }, { key: 'runs', label: 'Runs' }]
 const history = computed(() => activeTab.value === 'runs')
@@ -32,6 +32,7 @@ const filters = [
   { value: 'disabled', label: 'Disabled' }, { value: 'setup', label: 'Needs setup' },
 ]
 const editing = ref(false)
+const editorVersion = ref(0)
 const selectedJob = ref<ScheduledJob | null>(null)
 const removing = ref<ScheduledJob | null>(null)
 const actionError = ref<string | null>(null)
@@ -74,6 +75,7 @@ function clear() { search.value = ''; status.value = '' }
 function edit(job: ScheduledJob | null) {
   if (!canChange.value || (job && !owns(job))) return
   selectedJob.value = job
+  ++editorVersion.value
   editing.value = true
   actionError.value = null
 }
@@ -283,12 +285,15 @@ async function remove() {
     :schedule="scopedJob"
     @clear="clearRuns"
     @remember="remember"
+    @dismiss="clearReturn"
   />
   <ScheduleEditor
     v-if="editing"
+    :key="editorVersion"
     :project-id="projectId"
     :job="selectedJob"
     :source-error="error"
+    @reload="edit"
     @close="editing = false"
     @saved="editing = false; clear()"
   />

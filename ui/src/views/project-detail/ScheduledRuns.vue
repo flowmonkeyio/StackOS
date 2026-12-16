@@ -15,7 +15,7 @@ import ScheduleList from './ScheduleList.vue'
 import ScheduledNativeUsage from './ScheduledNativeUsage.vue'
 
 const props = defineProps<{ projectId: number; schedule?: ScheduledJob }>()
-const emit = defineEmits<{ clear: []; remember: [row: ScheduledRun, source: 'link' | 'name' | 'detail'] }>()
+const emit = defineEmits<{ clear: []; dismiss: []; remember: [row: ScheduledRun, source: 'link' | 'name' | 'detail'] }>()
 const store = useSchedulesStore()
 const { runs, runsLoading, runsError, runsAt, nextCursor } = storeToRefs(store)
 const search = defineModel<string>('search', { default: '' })
@@ -41,7 +41,11 @@ function identity(row: ScheduledRun) {
   return JSON.stringify([props.projectId, row.request_id, row.schedule_id, row.run_plan_id, row.task_key, row.native_execution?.invocation_id])
 }
 const active = computed(() => selected.value ? rows.value.find(row => identity(row) === selected.value) : undefined)
-onBeforeUpdate(() => { if (!active.value) selected.value = '' })
+function dismiss() {
+  selected.value = ''
+  emit('dismiss')
+}
+onBeforeUpdate(() => { if (selected.value && !active.value) dismiss() })
 function inspect(row: ScheduledRun, source: 'name' | 'detail') {
   emit('remember', row, source)
   selected.value = identity(row)
@@ -263,7 +267,7 @@ function refresh() { return store.refreshRuns(props.projectId) }
       :model-value="!!active"
       :title="active?.schedule_name"
       :description="'Request #' + active?.request_id"
-      @close="selected = ''"
+      @close="dismiss"
     >
       <div
         v-if="active"
@@ -372,7 +376,7 @@ function refresh() { return store.refreshRuns(props.projectId) }
           />
           <UiButton
             variant="ghost"
-            @click="selected = ''"
+            @click="dismiss"
           >
             Close
           </UiButton>

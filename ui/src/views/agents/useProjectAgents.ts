@@ -114,6 +114,14 @@ export function useProjectAgents(projectId: Ref<number>, projectDir: Ref<string>
       loaded.value = true; validated.value = true
     } catch (cause) { if (ownsScope(input) && request === generation) { rejectAuthority(cause); reportError(cause, 'list') } }
     finally { if (request === generation) loading.value = false }
+    // Refresh from a failed first read must resolve the requested file as well
+    // as the directory. A loaded draft always stays local.
+    if (request === generation && ready.value && requestedSource.value && !draft.value) {
+      const key = agentIdentity(requestedSource.value)
+      const row = items.value.find(item => agentIdentity(item.source_ref) === key)
+      if (row && row.capabilities?.read !== false) await edit(row)
+      else close()
+    }
   }
   async function edit(row: Pick<AgentDefinition, 'source_ref'>) {
     if (disposed) return

@@ -105,6 +105,23 @@ describe('Agents route role refresh lifetime', () => {
     expect(callOperation).not.toHaveBeenCalledWith('tracker.configureDelivery', expect.not.objectContaining({ preview: true }))
   })
 
+  it.each([401, 403])('retires saved role text after %i while preserving only the changed fields for authorized reload', async status => {
+    const ui = await setup()
+    await ui.instructions().setValue('My review edit')
+    await ui.selectRole('delivery_agent')
+    expect(ui.instructions().props('modelValue')).toBe('Build fixture')
+    vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Settings access denied', status, null))
+    await ui.button('Reload and retain edits').trigger('click'); await flushPromises()
+    expect(wrapper!.get('aside').text()).toContain('Settings access denied')
+    expect(wrapper!.findAll<HTMLTextAreaElement>('aside textarea').map(field => field.element.value)).not.toContain('Build fixture')
+    expect(ui.button('Save role').attributes('disabled')).toBeDefined()
+    await ui.button('Reload and retain edits').trigger('click'); await flushPromises()
+    expect(ui.instructions().props('modelValue')).toBe('Build fixture')
+    await ui.selectRole('review_agent')
+    expect(ui.instructions().props('modelValue')).toBe('My review edit')
+    expect(ui.button('Save role').attributes('disabled')).toBeUndefined()
+  })
+
   it('shows saved defaults and guards the role drawer without changing any source', async () => {
     const ui = await setup()
     const cards = wrapper!.findAll('button.role-card')

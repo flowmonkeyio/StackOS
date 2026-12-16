@@ -47,7 +47,25 @@ export const useCostsStore = defineStore('costs', () => {
   const error = computed(() => costError.value || budgetsError.value || Object.values(historyErrors.value)[0] || null)
   const currentProjectId = ref<number | null>(null)
   const month = ref<string | null>(null)
+  // Snapshot and history call the same month endpoint independently. A refusal
+  // invalidates that month in both consumers, including outstanding reads.
+  const revoked = new Map<string, number>()
+  function retireMonth(ym: string, message: string) {
+    revoked.set(ym, (revoked.get(ym) ?? 0) + 1)
+    if (month.value === ym) {
+      cost.value = null
+      costAt.value = null
+      costError.value = message
+    }
+    if (historyMonths.value.includes(ym)) {
+      history.value = history.value.filter(row => row.month !== ym)
+      historyEmpty.value = false
+      delete historyAt.value[ym]
+      historyErrors.value[ym] = message
+    }
+  }
   const requests = createProjectRequestGate((projectId) => {
+    revoked.clear()
     cost.value = null
     budgets.value = []
     history.value = []
@@ -78,29 +96,26 @@ export const useCostsStore = defineStore('costs', () => {
       costError.value = null
     }
     month.value = ym
+    const access = revoked.get(ym)
     costLoading.value = true
     try {
       const params = new URLSearchParams({ month: ym })
       const nextCost = await apiFetch<CostResponse>(
         `/api/v1/projects/${projectId}/cost?${params.toString()}`,
       )
-      if (!request.isCurrent()) return
+      if (!request.isCurrent() || access !== revoked.get(ym)) return
       if (!matchesMonth(nextCost, projectId, ym)) {
-        cost.value = null
-        costAt.value = null
-        costError.value = 'Spend belongs to another project or month.'
+        retireMonth(ym, 'Spend belongs to another project or month.')
         return
       }
       cost.value = nextCost
       costError.value = null
       costAt.value = Date.now()
     } catch (err) {
-      if (request.isCurrent()) {
-        costError.value = formatApiError(err, 'failed to load cost')
-        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
-          cost.value = null
-          costAt.value = null
-        }
+      if (request.isCurrent() && access === revoked.get(ym)) {
+        const message = formatApiError(err, 'failed to load cost')
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) retireMonth(ym, message)
+        else costError.value = message
       }
     } finally {
       const current = request.isCurrent()
@@ -165,6 +180,7 @@ export const useCostsStore = defineStore('costs', () => {
         historyErrors.value = {}
         historyAt.value = Object.fromEntries(Object.entries(historyAt.value).filter(([ym]) => ymRange.includes(ym)))
       }
+      const access = new Map(revoked)
       const results = await Promise.allSettled(
         ymRange.map(async (ym) => {
           const params = new URLSearchParams({ month: ym })
@@ -179,11 +195,9 @@ export const useCostsStore = defineStore('costs', () => {
             }
             return row
           } catch (cause) {
-            if (request.isCurrent() && (invalidIdentity || (cause instanceof ApiError && [401, 403, 404].includes(cause.status)))) {
-              history.value = history.value.filter(row => !row.period_start.startsWith(ym))
-              historyEmpty.value = false
-              delete historyAt.value[ym]
-              historyErrors.value[ym] = formatApiError(cause)
+            if (request.isCurrent() && access.get(ym) === revoked.get(ym) &&
+              (invalidIdentity || (cause instanceof ApiError && [401, 403, 404].includes(cause.status)))) {
+              retireMonth(ym, formatApiError(cause))
             }
             throw cause
           }
@@ -195,15 +209,16 @@ export const useCostsStore = defineStore('costs', () => {
       if (request.isCurrent()) {
         for (const [index, result] of results.entries()) {
           const ym = ymRange[index]!
-          if (result.status === 'fulfilled') {
+          if (access.get(ym) !== revoked.get(ym)) {
+            failures[ym] = historyErrors.value[ym] ?? 'Month unavailable.'
+            accessLost = true
+          } else if (result.status === 'fulfilled') {
             next.push(result.value)
             historyAt.value[ym] = Date.now()
           } else {
             failures[ym] = formatApiError(result.reason, 'Failed to load history')
             const previous = history.value.find(row => row.period_start.startsWith(ym))
-            const denied = result.reason instanceof ApiError && [401, 403, 404].includes(result.reason.status)
-            accessLost ||= denied
-            if (previous && !denied) next.push(previous)
+            if (previous) next.push(previous)
           }
         }
         next.sort((a, b) => a.period_start.localeCompare(b.period_start))
@@ -228,6 +243,7 @@ export const useCostsStore = defineStore('costs', () => {
 
   function reset(): void {
     requests.invalidate()
+    revoked.clear()
     cost.value = null
     budgets.value = []
     history.value = []

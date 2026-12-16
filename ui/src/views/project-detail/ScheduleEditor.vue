@@ -9,12 +9,27 @@ import { readableSchedule } from './schedulePresentation'
 import { useSchedulesStore, type ScheduledJob, type ScheduleConfiguration } from '@/stores/schedules'
 
 const props = defineProps<{ projectId: number; job: ScheduledJob | null; sourceError?: string | null }>()
-const emit = defineEmits<{ close: []; saved: [] }>()
+const emit = defineEmits<{ close: []; saved: []; reload: [job: ScheduledJob] }>()
 const store = useSchedulesStore()
 const editorProjectId = props.projectId
 const scopeChanged = computed(() => editorProjectId !== props.projectId)
 const { projectDir: configuredDir, folderIssue, folderLoading, refreshFolder } = useProjectFolder(toRef(props, 'projectId'))
 const job = props.job
+// Only the values written by schedule.set can invalidate a draft. A run changing
+// status or next fire time leaves its configuration intact.
+function settingsOf(row: ScheduledJob | ScheduleConfiguration) {
+  return JSON.stringify([row.name, row.template_key, row.goal, row.cron_expr, row.timezone,
+    row.enabled, row.inputs_json, row.execution_json], (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+      : value)
+}
+const initialSettings = ref(job && settingsOf(job))
+const latest = computed(() => job && store.items.find(row => row.id === job.id &&
+  row.kind === job.kind && row.project_id === editorProjectId))
+const changed = computed(() => !!latest.value && initialSettings.value !== settingsOf(latest.value))
+const saveBlocked = computed(() => store.saving || store.loading || !!props.sourceError || scopeChanged.value ||
+  changed.value || (!!job && store.schedulesAt !== null && !latest.value))
 const kind = job?.kind ?? `automation-${crypto.randomUUID()}`
 const name = ref(job?.name ?? '')
 const templateKey = ref(job?.template_key ?? '')
@@ -87,6 +102,13 @@ function requestClose() {
   if (dirty.value) discardAction.value = () => emit('close')
   else emit('close')
 }
+function requestReload() {
+  const reload = () => {
+    if (latest.value && !store.loading && !store.saving && !props.sourceError) emit('reload', latest.value)
+  }
+  if (dirty.value) discardAction.value = reload
+  else reload()
+}
 function discard() {
   const action = discardAction.value
   discardAction.value = null
@@ -111,7 +133,7 @@ window.addEventListener('beforeunload', beforeUnload)
 onBeforeUnmount(() => { cancelNavigation?.(); window.removeEventListener('beforeunload', beforeUnload) })
 
 async function save(): Promise<void> {
-  if (store.saving || props.sourceError) return
+  if (saveBlocked.value) return
   error.value = null
   submitted.value = true
   try {
@@ -132,7 +154,11 @@ async function save(): Promise<void> {
       } : null,
     }
     await store.save(editorProjectId, configuration)
-    if (!disposed && !scopeChanged.value) { baseline.value = draftIdentity(); emit('saved') }
+    if (!disposed && !scopeChanged.value) {
+      initialSettings.value = settingsOf(configuration)
+      baseline.value = draftIdentity()
+      emit('saved')
+    }
   } catch (cause) { error.value = formatApiError(cause) }
 }
 </script>
@@ -178,6 +204,20 @@ async function save(): Promise<void> {
           @click="store.refresh(editorProjectId)"
         >
           Retry
+        </UiButton>
+      </UiCallout>
+      <UiCallout
+        v-else-if="changed"
+        tone="warning"
+        title="Automation settings changed"
+        role="alert"
+      >
+        Your edits are still here. Reload the latest settings before saving.
+        <UiButton
+          :disabled="store.loading || store.saving"
+          @click="requestReload"
+        >
+          Reload automation
         </UiButton>
       </UiCallout>
       <UiFormField
@@ -337,7 +377,7 @@ async function save(): Promise<void> {
         form="schedule-editor"
         variant="primary"
         :loading="store.saving"
-        :disabled="scopeChanged || !!sourceError"
+        :disabled="saveBlocked"
       >
         Save automation
       </UiButton>

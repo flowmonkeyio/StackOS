@@ -338,7 +338,7 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
           </p>
           <template v-else>
             <UiFormField
-              v-if="hostKey === 'codex'"
+              v-if="hostKey === 'codex' && !(!ready && draft.instructions)"
               label="Codex role source"
               help="Native source editing is Codex-only. Edit the selected file from Project agents."
             >

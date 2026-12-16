@@ -96,6 +96,43 @@ describe('costs store', () => {
     expect(store.error).toContain('Not Found')
   })
 
+  it.each(['cost', 'history'])('retires matching spend on %s refusal even across a late sibling success', async source => {
+    const store = useCostsStore()
+    const current = new Date().toISOString().slice(0, 7)
+    const respond = (input: unknown) => {
+      const month = new URL(String(input), 'http://localhost').searchParams.get('month')!
+      return Response.json({ ...ZERO_COST, month, period_start: month + '-01', total_usd: month === current ? 42 : 11 })
+    }
+    globalThis.fetch = vi.fn(async input => String(input).includes('/budgets') ? Response.json([BUDGET]) : respond(input)) as typeof fetch
+    await Promise.all([store.refreshCost(1), store.refreshHistory(1, 2), store.refreshBudgets(1)])
+    expect(store.history.map(row => row.total_usd)).toEqual([11, 42])
+    const held = deferred<void>()
+    let count = 0
+    globalThis.fetch = vi.fn(async input => {
+      if (String(input).includes(current)) {
+        if (count++) return Response.json({ detail: 'Denied' }, { status: source === 'cost' ? 401 : 403 })
+        await held.promise
+      }
+      return respond(input)
+    }) as typeof fetch
+    const late = source === 'cost' ? store.refreshHistory(1, 2) : store.refreshCost(1)
+    await (source === 'cost' ? store.refreshCost(1) : store.refreshHistory(1, 2))
+    expect(store.cost).toBeNull()
+    expect(store.history.map(row => row.total_usd)).toEqual([11])
+    held.resolve()
+    await late
+    expect(store.cost).toBeNull()
+    expect(store.costError).toContain('Denied')
+    expect(store.historyErrors[current]).toContain('Denied')
+    expect(store.history.map(row => row.total_usd)).toEqual([11])
+    expect(store.budgets).toEqual([BUDGET])
+    globalThis.fetch = vi.fn(async input => respond(input)) as typeof fetch
+    await Promise.all([store.refreshCost(1), store.refreshHistory(1, 2)])
+    expect(store.cost?.total_usd).toBe(42)
+    expect(store.history.map(row => row.total_usd)).toEqual([11, 42])
+    expect(store.error).toBeNull()
+  })
+
   it('drops stale history on a wrong or missing identity during refresh', async () => {
     const store = useCostsStore()
     globalThis.fetch = vi.fn(async input => {

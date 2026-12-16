@@ -41,14 +41,32 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
   const scopeChanged = computed(() => !!scope.value.project_dir && !ownsScope())
   const ready = computed(() => folderReady?.value !== false && ownsScope() && authorized.value && revision.value !== null && !loading.value && !saving.value)
   const draft = computed<RoleFields>(() => drafts.value[role.value] ?? {})
-  const dirty = computed(() => Object.entries(drafts.value).some(([key, value]) => Object.keys(changes(originals.value[key as HarnessRole] ?? {}, value)).length > 0))
-  const roleDirty = computed(() => Object.keys(changes(originals.value[role.value] ?? {}, draft.value)).length > 0)
+  // After access is lost each draft is just the operator's patch, including
+  // explicit nulls, never the previously authorized role snapshot.
+  function editsFor(selected: HarnessRole) {
+    const local = drafts.value[selected] ?? {}
+    return revision.value === null ? local : changes(originals.value[selected] ?? {}, local)
+  }
+  const dirty = computed(() => Object.keys(drafts.value).some(key => Object.keys(editsFor(key as HarnessRole)).length > 0))
+  const roleDirty = computed(() => Object.keys(editsFor(role.value)).length > 0)
   const hostDrafts = new Map<string, RoleFields>()
   function saved(fields: Defaults, selected: HarnessRole): RoleFields {
     if (selected === 'main_agent') return copy(fields.main_agent ?? {})
     return copy({ ...fields[selected], ...fields.agents?.[selected] })
   }
   function rejectAuthority() { authorized.value = false; effective.value = {}; checking.value = false; ++previewGeneration }
+  function revokeReadback() {
+    rejectAuthority()
+    for (const selected of Object.keys(drafts.value) as HarnessRole[]) drafts.value[selected] = editsFor(selected)
+    revision.value = null
+    defaults.value = {}
+    originals.value = {}
+    message.value = ''
+  }
+  function denied(cause: unknown) {
+    return cause instanceof ApiError && ([401, 403, 404].includes(cause.status) ||
+      (cause.data as { code?: string } | undefined)?.code === 'missing_scope')
+  }
   async function checkSaved() {
     if (!ready.value) return
     const selected = role.value, request = ++previewGeneration
@@ -65,11 +83,12 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
     } catch (cause) {
       if (ownsScope() && request === previewGeneration) {
         effectiveError.value = agentError(cause)
-        if (cause instanceof ApiError && ([401, 403].includes(cause.status) || (cause.data as { code?: string } | undefined)?.code === 'missing_scope')) rejectAuthority()
+        if (denied(cause)) revokeReadback()
       }
     } finally { if (request === previewGeneration) checking.value = false }
   }
   async function readSettings(preview: boolean) {
+    if (scopeChanged.value) revokeReadback()
     if (folderReady?.value === false || !projectDir.value) return
     // Mount with the project, then bind once its first folder lookup completes.
     // Retain that identity and drafts through later failed refreshes.
@@ -82,17 +101,25 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
         project_id: scope.value.project_id, response_mode: 'raw', task_index_only: true, include_graph: false,
       })
       if (!ownsScope() || request !== generation) return
-      if (result.tracker.project_id !== scope.value.project_id || !Number.isInteger(result.tracker.rev)) throw new Error('Settings readback belongs to another project.')
+      if (result.tracker.project_id !== scope.value.project_id || !Number.isInteger(result.tracker.rev)) {
+        revokeReadback()
+        throw new Error('Settings readback belongs to another project.')
+      }
       const next = (result.tracker.config_json?.delivery ?? {}) as Defaults
       for (const selected of ['delivery_agent', 'review_agent', 'main_agent'] as const) {
         // An explicit reload rebases only edited fields; late reads never erase a draft.
-        const edits = changes(originals.value[selected] ?? {}, drafts.value[selected] ?? {})
+        const edits = editsFor(selected)
         const original = saved(next, selected)
         originals.value[selected] = original
         drafts.value[selected] = { ...copy(original), ...edits }
       }
       defaults.value = next; revision.value = result.tracker.rev; authorized.value = true
-    } catch (cause) { if (ownsScope() && request === generation) error.value = agentError(cause) }
+    } catch (cause) {
+      if (ownsScope() && request === generation) {
+        if (denied(cause)) revokeReadback()
+        error.value = agentError(cause)
+      }
+    }
     finally {
       if (request === generation) {
         loading.value = false
@@ -131,9 +158,11 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
     const previous = draft.value.host_key || ''
     if (previous === host) return
     const inherited = defaults.value.host_key || effective.value[role.value]?.host_key || 'codex'
-    hostDrafts.set(`${role.value}:${previous}`, copy(draft.value))
-    if (!previous) hostDrafts.set(`${role.value}:${inherited}`, copy(draft.value))
-    drafts.value[role.value] = copy(hostDrafts.get(`${role.value}:${host}`) ?? {
+    const edits = copy(editsFor(role.value))
+    hostDrafts.set(`${role.value}:${previous}`, edits)
+    if (!previous) hostDrafts.set(`${role.value}:${inherited}`, edits)
+    const cached = hostDrafts.get(`${role.value}:${host}`)
+    drafts.value[role.value] = copy(cached ? { ...originals.value[role.value], ...cached } : {
       ...draft.value, host_key: host || null, model: null, model_reasoning_effort: null, provider: null, profile: null,
       ...(role.value === 'main_agent' ? {} : { source_ref: null, instructions: null }),
     })
@@ -163,7 +192,11 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
       effective.value[selected] = result.data.role_settings.effective
       message.value = 'Saved for fresh invocations. Active and resumed sessions keep their frozen settings.'
     } catch (cause) {
-      if (ownsScope() && request === generation) { error.value = agentError(cause); rejectAuthority() }
+      if (ownsScope() && request === generation) {
+        error.value = agentError(cause)
+        if (denied(cause)) revokeReadback()
+        else rejectAuthority()
+      }
     } finally { if (request === generation) saving.value = false }
   }
   onBeforeUnmount(() => { disposed = true; ++generation; ++previewGeneration })

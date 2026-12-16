@@ -75,7 +75,9 @@ describe('Agents list and native editor', () => {
 
   it('keeps a same-folder draft read-only after edit is revoked and retires it if its source is removed', async () => {
     const w = setup()
+    document.body.append(w.element)
     await flushPromises()
+    w.get<HTMLButtonElement>('.agent-row').element.focus()
     await w.get('.agent-row').trigger('click'); await flushPromises()
     await w.get('textarea').setValue('Unsaved update')
     async function reload(items: typeof row[]) {
@@ -93,6 +95,8 @@ describe('Agents list and native editor', () => {
     await reload([])
     expect(w.find('aside').exists()).toBe(false)
     expect(w.text()).not.toContain('Unsaved update')
+    expect(document.activeElement).toBe(w.get('input[aria-label="Find an agent"]').element)
+    w.element.remove()
   })
 
   it('reserves one editor slot for the first deferred read and keeps it through completion', async () => {
@@ -212,7 +216,9 @@ describe('Agents list and native editor', () => {
     expect(w.get('.agent-list').element).toBe(list)
     expect(w.get('[aria-label="Agent editor"]').text()).toContain('Read unavailable')
     expect(w.findAll('[role="alert"]').some(node => node.text().includes('Read unavailable'))).toBe(true)
-    await w.get('.agent-row').trigger('click'); await flushPromises()
+    await w.findAll('aside button').find(button => button.text() === 'Refresh')!.trigger('click'); await flushPromises()
+    expect(w.get<HTMLTextAreaElement>('aside textarea').element.value).toBe(row.fields.description)
+    expect(w.get('.agent-list').element).toBe(list)
     expect(w.find('[aria-label="Agent editor"]').exists()).toBe(true)
     expect(w.text()).not.toContain('Read unavailable')
   })

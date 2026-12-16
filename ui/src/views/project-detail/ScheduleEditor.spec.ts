@@ -58,7 +58,8 @@ describe('simple automation setup', () => {
     expect(vi.mocked(callOperation).mock.calls.map(([operation]) => operation)).toEqual(['project.get', 'schedule.set', 'project.get'])
   })
   it('retains migrated context, identity, schedule and native settings across edits and mode/workflow changes', async () => {
-    const job = saved(); mountEditor(job); await useSchedulesStore().refresh(1); await flushPromises()
+    const job = saved(); rows = [job]
+    mountEditor(job); await useSchedulesStore().refresh(1); await flushPromises()
     await field('Name').getComponent(UiInput).get('input').setValue('Renamed')
     field('Workflow').getComponent(UiSelect).vm.$emit('update:modelValue', 'second'); await submit()
     expect(rows[0]).toMatchObject({ kind: 'stable', name: 'Renamed', goal: job.goal, cron_expr: job.cron_expr, timezone: job.timezone, inputs_json: job.inputs_json, execution_json: job.execution_json, template_key: 'second' })

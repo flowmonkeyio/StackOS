@@ -158,6 +158,53 @@ describe('Automations and Runs', () => {
     expect(document.activeElement).toBe(wrapper.get('button[aria-label="View run 24"]').element)
   })
 
+  it('refreshes the full loaded range before reconciling the inspected run', async () => {
+    const w = await mountTab()
+    const store = useSchedulesStore()
+    const run = { project_id: 1, schedule_name: 'Daily', schedule_id: 1, task_key: 'workflow-42', run_plan_id: 42, status: 'complete' }
+    const first = () => json({ items: Array.from({ length: 50 }, (_, n) => ({ ...run, request_id: 70 - n })), next_cursor: 21 })
+    const second = (summary: string) => json({ items: [{ ...run, request_id: 20, summary }], next_cursor: null })
+    let reply!: (r: Response) => void
+    globalThis.fetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(first()).mockResolvedValueOnce(second('Old result'))
+      .mockResolvedValueOnce(first()).mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+      .mockResolvedValueOnce(first()).mockResolvedValueOnce(json({ items: [], next_cursor: null }))
+    await store.refreshRuns(1)
+    await store.refreshRuns(1, true)
+    await w.get('#cs-tab-runs').trigger('click')
+    await w.get('[aria-label="View run 20"]').trigger('click')
+    const panel = w.get('aside').element
+    const refreshing = store.refreshRuns(1)
+    await flushPromises()
+    expect(w.get('aside').element).toBe(panel)
+    expect(w.get('aside').text()).toContain('Old result')
+    reply(second('Fresh result'))
+    expect(await refreshing).toBe(true)
+    expect(w.get('aside').element).toBe(panel)
+    expect(w.get('aside').text()).toContain('Fresh result')
+    await store.refreshRuns(1)
+    expect(w.find('aside').exists()).toBe(false)
+    expect(store.runs).toHaveLength(50)
+  })
+
+  it('forgets the inspected run after dismissal and unrelated navigation', async () => {
+    const w = await mountTab()
+    const router = w.vm.$router
+    useSchedulesStore().runs = [{ project_id: 1, schedule_id: 1, request_id: 7, run_plan_id: 77,
+      task_key: 'workflow-77', schedule_name: 'Recent', status: 'complete' } as never]
+    document.body.append(w.element)
+    await w.get('#cs-tab-runs').trigger('click')
+    await w.get('[aria-label="View run 7"]').trigger('click')
+    await w.findAll('aside button').find(button => button.text() === 'Close')!.trigger('click')
+    await w.get('#cs-tab-automations').trigger('click')
+    await router.push('/projects/1/tasks')
+    router.back()
+    await flushPromises()
+    await flushPromises()
+    expect(w.get('#cs-tab-automations').attributes('aria-selected')).toBe('true')
+    w.element.remove()
+  })
+
   it('has exactly two standard tabs, explicit empty states and keyboard activation', async () => {
     const w = await mountTab()
     expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['Automations', 'Runs'])
@@ -262,6 +309,31 @@ describe('Automations and Runs', () => {
     await flushPromises()
     expect(save).toHaveBeenCalledWith(1, expect.objectContaining({ kind: 'stable-key', name: job.name, inputs_json: job.inputs_json, execution_json: job.execution_json }))
     expect(w.findComponent(ScheduleEditor).exists()).toBe(false)
+  })
+
+  it('blocks a stale draft until explicit reload and accepts status-only refreshes', async () => {
+    mockFetch([job])
+    const w = await mountTab()
+    await w.get('.schedule-name').trigger('click'); await flushPromises()
+    const store = useSchedulesStore()
+    const save = vi.spyOn(store, 'save').mockResolvedValue()
+    const name = () => w.get<HTMLInputElement>('form input[data-autofocus]')
+    await name().setValue('Unsaved edit')
+    const current = { ...job, goal: 'Updated elsewhere', execution_json: { ...job.execution_json, host_key: 'claude-code' } }
+    mockFetch([current])
+    await store.refresh(1)
+    await w.get('form').trigger('submit')
+    expect(save).not.toHaveBeenCalled()
+    expect(name().element.value).toBe('Unsaved edit')
+    await w.findAll('button').find(button => button.text() === 'Reload automation')!.trigger('click')
+    await w.findAll('button').find(button => button.text() === 'Discard edits')!.trigger('click')
+    await flushPromises()
+    expect(name().element.value).toBe(job.name)
+    await name().setValue('Reconciled')
+    mockFetch([{ ...current, last_run_status: 'started', last_request_id: 428 }])
+    await store.refresh(1)
+    await w.get('form').trigger('submit'); await flushPromises()
+    expect(save).toHaveBeenCalledWith(1, expect.objectContaining({ name: 'Reconciled', goal: current.goal, execution_json: current.execution_json }))
   })
 
   it('requires a goal rather than workflow business inputs before enabling', async () => {
