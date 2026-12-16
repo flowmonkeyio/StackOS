@@ -19,6 +19,7 @@ import type {
 
 interface SlackProfileEditorOptions {
   projectId: ComputedRef<number>
+  ready: ComputedRef<boolean>
   profiles: Ref<CommunicationProfile[]>
   connectedConnections: ComputedRef<ConnectionRow[]>
   busyAction: Ref<string | null>
@@ -56,7 +57,7 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
   })
 
   function openAdd(): void {
-    if (retired || options.busyAction.value) return
+    if (retired || !options.ready.value || options.busyAction.value) return
     owner = options.projectId.value
     profileRef = null
     form.value = {
@@ -72,7 +73,7 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
   }
 
   function edit(profile: CommunicationProfile): void {
-    if (retired || options.busyAction.value || profile.project_id !== options.projectId.value) return
+    if (retired || !options.ready.value || options.busyAction.value || profile.project_id !== options.projectId.value) return
     owner = options.projectId.value
     profileRef = profile.profile_ref
     const access = profile.access_policy
@@ -96,8 +97,20 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
     panelOpen.value = true
   }
 
+  function close(): void {
+    panelOpen.value = false
+    owner = null
+    profileRef = null
+    form.value = emptyForm()
+    message.value = null
+  }
+
+  function current(): boolean {
+    return !retired && panelOpen.value && options.ready.value && owner === options.projectId.value
+  }
+
   async function save(): Promise<void> {
-    if (retired || owner !== options.projectId.value || options.busyAction.value) return
+    if (!current() || options.busyAction.value) return
     const values = form.value
     const key = values.key.trim()
     const credentialRef = values.credential_ref.trim()
@@ -143,12 +156,12 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
           ingressEnabled: values.ingress_enabled,
         }),
       )
-      if (retired || owner !== options.projectId.value) return
+      if (!current()) return
       message.value = { tone: 'success', text: `Saved ${key}.` }
       panelOpen.value = false
       await options.reload()
     } catch (err) {
-      if (retired || owner !== options.projectId.value) return
+      if (!current()) return
       message.value = {
         tone: 'danger',
         text: formatApiError(err, 'failed to save Slack bot'),
@@ -189,6 +202,7 @@ export function useSlackProfileEditor(options: SlackProfileEditorOptions) {
     teamLabel,
     openAdd,
     edit,
+    close,
     save,
   }
 }

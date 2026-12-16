@@ -123,11 +123,19 @@ async function copyReference() {
             <RouterLink
               v-for="usage in uses"
               :key="usage.project_id + usage.profile_ref"
-              class="focus-ring inline-flex min-h-7 items-center text-fg-link hover:underline"
+              v-slot="{ href, navigate }"
+              custom
               :to="`/projects/${usage.project_id}/connections?section=bots`"
-              :aria-disabled="dirty || busy"
-              @click="(dirty || busy) && $event.preventDefault()"
-            >{{ usage.profile_display_name }}</RouterLink>
+            >
+              <a
+                role="link"
+                class="focus-ring inline-flex min-h-7 items-center"
+                :class="dirty || busy ? 'text-fg-muted' : 'text-fg-link hover:underline'"
+                :href="dirty || busy ? undefined : href"
+                :aria-disabled="dirty || busy"
+                @click="dirty || busy ? $event.preventDefault() : navigate($event)"
+              >{{ usage.profile_display_name }}</a>
+            </RouterLink>
           </dd>
         </template>
       </dl>

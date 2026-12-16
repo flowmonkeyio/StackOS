@@ -632,8 +632,9 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
     oauthReturnMessage.value = null
     try {
       let credentialRef = editingCredentialRef.value
+      const saving = !authorizationPending.value || draftDirty.value
       if (credentialRef) {
-        if (!authorizationPending.value || draftDirty.value) {
+        if (saving) {
           await catalogStore.updateCredential(credentialRef, {
             display_name: draft.displayName,
             fields: draft.fields,
@@ -659,6 +660,11 @@ export function useAccountCredentials(attachProjectId: ComputedRef<number | null
         if (!isSecretField(field) || !draft.fields[field.key]) continue
         editingSecretPresent.value[field.key] = true
         setRawFieldValue(provider.key, method.key, field.key, '')
+      }
+      // Creating an Account also attaches it, independently of provider consent.
+      if (scope && saving) {
+        await catalogStore.refreshAuth(scope, { silent: true })
+        if (!current()) return null
       }
       const response = await catalogStore.startCredential(provider.key, {
         auth_method_key: method.key,

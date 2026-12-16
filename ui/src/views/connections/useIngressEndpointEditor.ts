@@ -28,6 +28,17 @@ interface IngressEndpointEditorOptions {
   onTopologyChanged: () => Promise<void>
 }
 
+const defaultDiscoveryUrl = 'http://127.0.0.1:4040/api/endpoints'
+
+function endpointForm(endpoint?: IngressEndpointOut | null): IngressForm {
+  const discovery = endpoint?.driver_config?.discovery_url
+  return {
+    driver: endpoint?.driver === 'public-url' ? 'public-url' : 'local-tunnel',
+    public_base_url: endpoint?.public_base_url ?? '',
+    discovery_url: typeof discovery === 'string' && discovery ? discovery : defaultDiscoveryUrl,
+  }
+}
+
 export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) {
   const status = ref<IngressEndpointStatusOut | null>(null)
   const lastProviderResults = ref<IngressProviderResult[]>([])
@@ -42,11 +53,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
       ? { tone: failure.tone, text: `${outcome.text} ${failure.text}` }
       : failure ?? outcome
   })
-  const form = ref<IngressForm>({
-    driver: 'local-tunnel',
-    public_base_url: '',
-    discovery_url: 'http://127.0.0.1:4040/api/endpoints',
-  })
+  const form = ref<IngressForm>(endpointForm())
   let loadRequestSequence = 0
   let loadScope: number | null = null
   let authorityGeneration = 0
@@ -93,12 +100,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
 
   function openPanel(): void {
     if (options.busyAction.value || retired || !status.value) return
-    const endpoint = status.value?.endpoint
-    form.value = {
-      driver: endpoint?.driver === 'public-url' ? 'public-url' : 'local-tunnel',
-      public_base_url: endpoint?.public_base_url ?? '',
-      discovery_url: form.value.discovery_url || 'http://127.0.0.1:4040/api/endpoints',
-    }
+    form.value = endpointForm(status.value.endpoint)
     mutationMessage.value = null
     panelOpen.value = true
   }
@@ -107,6 +109,7 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
     authorityGeneration += 1
     loadRequestSequence += 1
     status.value = null
+    form.value = endpointForm()
     receivedAt = null
     lastProviderResults.value = []
     loading.value = false
@@ -141,13 +144,13 @@ export function useIngressEndpointEditor(options: IngressEndpointEditorOptions) 
   }
 
   async function save(): Promise<void> {
-    if (retired || options.busyAction.value) return
+    if (retired || options.busyAction.value || !panelOpen.value || loadScope !== options.projectId.value) return
     const values = form.value
     if (values.driver === 'public-url' && !values.public_base_url.trim()) {
       mutationMessage.value = { tone: 'danger', text: 'A public address is required.' }
       return
     }
-    const discoveryUrl = values.discovery_url.trim() || 'http://127.0.0.1:4040/api/endpoints'
+    const discoveryUrl = values.discovery_url.trim() || defaultDiscoveryUrl
     const mutation = beginMutation('ingress:configure')
     try {
       const configured = await callOperation<OperationWriteEnvelope<IngressEndpointOut>>(

@@ -58,13 +58,6 @@ function updateBooleanField(key: keyof SlackProfileForm, value: boolean): void {
         :disabled="!!busyAction"
         class="grid min-w-0 gap-5"
       >
-        <UiCallout
-          v-if="message"
-          :tone="message.tone"
-        >
-          {{ message.text }}
-        </UiCallout>
-
         <section
           class="grid gap-4"
           aria-label="Connection"
@@ -192,6 +185,14 @@ function updateBooleanField(key: keyof SlackProfileForm, value: boolean): void {
     </form>
 
     <template #footer>
+      <UiCallout
+        v-if="message"
+        :tone="message.tone"
+        density="compact"
+        class="max-h-[20dvh] min-w-0 basis-full overflow-y-auto"
+      >
+        {{ message.text }}
+      </UiCallout>
       <UiButton
         variant="ghost"
         :disabled="!!busyAction"

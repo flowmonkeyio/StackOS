@@ -38,6 +38,9 @@ export function useAccountDrawer(
     : connections ? 'Choose an Account for this project.' : 'Set up an external service for your projects.')
   const editLabel = computed(() => {
     if (editor.editing) return 'Resume editing'
+    if (account.value?.status === 'expired' && provider.value &&
+        editor.authMethods(provider.value).some(item => item.key === account.value?.auth_method_key && item.interactive))
+      return 'Reconnect'
     if (account.value?.provider_key === 'telegram') {
       if (account.value.auth_method_key === 'tdlib-user-session')
         return telegramAuthorizationSaved(account.value) ? 'Manage sign-in' : 'Sign in'

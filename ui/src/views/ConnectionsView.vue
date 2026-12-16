@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, proxyRefs, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, proxyRefs, ref } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
@@ -87,6 +87,7 @@ const {
 const communicationSetupLoading = computed(
   () => communicationTopologyLoading.value || ingressLoading.value,
 )
+const slackReady = computed(() => connections.ready && topologyReads.value.profiles.loaded)
 const {
   panelOpen: slackProfilePanelOpen,
   message: slackProfileMessage,
@@ -97,9 +98,11 @@ const {
   teamLabel: slackProfileTeamLabel,
   openAdd: openAddSlackProfile,
   edit: editSlackProfile,
+  close: closeSlackProfile,
   save: saveSlackProfile,
 } = useSlackProfileEditor({
   projectId,
+  ready: slackReady,
   profiles: communicationProfiles,
   connectedConnections,
   busyAction,
@@ -205,8 +208,29 @@ function openIngressSetup() {
 }
 function closeForm() {
   discard.value = null
-  slackProfilePanelOpen.value = false
+  draftChanged = false
+  if (slackProfilePanelOpen.value) closeSlackProfile()
   ingressSetupOpen.value = false
+}
+function retireAccountForm() {
+  // A new visit also replaces the panel. Only discard when access is lost.
+  if (retired || connections.ready) return
+  editor.closeAccount()
+  connections.closeAttachPanel()
+  connections.pendingDetach = null
+}
+function retireBotForm() {
+  if (retired || slackReady.value) return
+  if (discard.value === 'bot') discard.value = null
+  closeSlackProfile()
+}
+async function saveSettings(id: string, save: () => Promise<void>) {
+  if (busyAction.value) return
+  const button = document.querySelector<HTMLButtonElement>(`button[form="${id}"]`)
+  await save()
+  await nextTick()
+  // The disabled submit button can lose focus while the request is pending.
+  if (!retired && button?.isConnected && !button.disabled) button.focus({ preventScroll: true })
 }
 function requestClose() {
   if (busyAction.value) return
@@ -355,7 +379,7 @@ onBeforeRouteUpdate((to) => {
           :loading="connections.initializing || topologyReads.profiles.loading"
           :loaded="topologyReads.profiles.loaded"
           :credentials-loaded="connections.ready"
-          :message="topologyReads.profiles.message ?? slackProfileMessage"
+          :message="topologyReads.profiles.message ?? (slackProfileMessage?.tone === 'success' ? slackProfileMessage : null)"
           @refresh="loadCommunicationTopology('profiles')"
           @services="setActiveSection('services')"
           @add-connection="openAddConnection"
@@ -442,12 +466,15 @@ onBeforeRouteUpdate((to) => {
     </div>
 
     <AddAccountPanel
+      v-if="connections.ready"
       :key="connections.attachVisit + '-' + editor.drawerVisit"
       :editor="editor"
       :connections="connections"
+      @vue:before-unmount="retireAccountForm"
       @close="clearProviderQuery"
     />
     <SlackBotSidePanel
+      v-if="slackReady"
       :model-value="slackProfilePanelOpen"
       :form="slackProfileForm"
       :is-new="isNewSlackProfile"
@@ -455,9 +482,10 @@ onBeforeRouteUpdate((to) => {
       :team-label="slackProfileTeamLabel"
       :message="slackProfileMessage"
       :busy-action="busyAction"
+      @vue:before-unmount="retireBotForm"
       @update:model-value="requestClose"
       @update:form="slackProfileForm = $event; draftChanged = true"
-      @save="saveSlackProfile"
+      @save="saveSettings('slack-settings', saveSlackProfile)"
     />
 
     <ConnectivitySetupPanel
@@ -467,7 +495,7 @@ onBeforeRouteUpdate((to) => {
       :message="ingressMessage"
       @update:model-value="requestClose"
       @update:form="ingressForm = $event; draftChanged = true"
-      @save="saveIngressSetup"
+      @save="saveSettings('endpoint-settings', saveIngressSetup)"
     />
     <UiConfirmDialog
       :model-value="!!discard"

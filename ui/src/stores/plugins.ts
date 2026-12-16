@@ -408,6 +408,18 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
         method: 'POST',
       },
     )
+    // A test is independent of Account status. Keep its confirmed result even
+    // if the following inventory refresh fails and we retain the older snapshot.
+    const result = response.data
+    if (result.credential_ref === credentialRef) {
+      for (const snapshot of [globalAccountsStatus.value, authStatus.value]) {
+        const account = snapshot?.accounts.find(row => row.credential_ref === credentialRef)
+        if (!account || account.provider_key !== result.provider_key || account.revoked_at) continue
+        if (account.last_tested_at && Date.parse(account.last_tested_at) > Date.parse(result.checked_at)) continue
+        account.last_test = result
+        account.last_tested_at = result.checked_at
+      }
+    }
     await refreshAccounts({ silent: true })
     return response
   }

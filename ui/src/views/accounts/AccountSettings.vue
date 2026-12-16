@@ -3,6 +3,7 @@ import { computed } from 'vue'
 
 import type { SchemaAuthProviderOut } from '@/api'
 import { UiButton, UiCallout, UiIcon } from '@/components/ui'
+import { useProjectsStore } from '@/stores/projects'
 import { providerSetupGuidance } from '@/views/connections/providerSetup'
 import ConnectionCredentialFields from '@/views/connections/ConnectionCredentialFields.vue'
 import ConnectionProviderSetupGuidance from '@/views/connections/ConnectionProviderSetupGuidance.vue'
@@ -20,6 +21,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ submit: [] }>()
 const editor = props.editor
+const projects = useProjectsStore()
+const attachedProjects = computed(() => editor.managedAccount?.project_ids.map(id =>
+  projects.items.find(project => project.id === id)?.name ?? 'Project ' + id) ?? [])
 const currentMethod = computed(() => editor.selectedProvider ? editor.selectedMethod(editor.selectedProvider) : null)
 const isTelegram = computed(() => editor.selectedProvider?.key === 'telegram')
 const isTelegramUser = computed(() => isTelegram.value && currentMethod.value?.config?.account_kind === 'user')
@@ -109,6 +113,13 @@ function updateCredentialField(
         :disabled="Boolean(editor.busyAction)"
         class="grid min-w-0 gap-4"
       >
+        <UiCallout
+          v-if="editor.editing && attachedProjects.length > 1"
+          tone="warning"
+          density="compact"
+        >
+          Used by {{ attachedProjects.join(', ') }}. Changes affect every attached project.
+        </UiCallout>
         <UiCallout
           v-if="editor.authorizationPending"
           tone="warning"
