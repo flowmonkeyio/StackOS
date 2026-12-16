@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SchemaAuthProviderOut } from '@/api'
 import { authConnection, authProvider } from '../connections/connectionsViewTestSupport'
 import type { AccountRow } from './useAccountCredentials'
-import { accountGroups, categoryOptions, filterAccounts } from './viewModel'
+import { accountGroups, accountOptions, categoryOptions, currentOption, filterAccounts } from './viewModel'
 
 function row(key: string, label: string): AccountRow {
   return {
@@ -31,5 +31,20 @@ describe('Account inventory', () => {
     const terms = (account: AccountRow) => account.id === 'Research' ? ['Website'] : []
     expect(filterAccounts(groups, ' webSite ', '', '', null, terms)[0]?.connections).toEqual([rows[0]])
     expect(filterAccounts(groups, 'Website', '', 'unattached', null, terms)).toHaveLength(0)
+  })
+
+  it('keeps duplicate labels aligned with account IDs across read order, filtering and fallback', () => {
+    const a = { ...row('linear', 'first'), credential_id: 42, display_name: 'Studio' }
+    const b = { ...row('linear', 'second'), credential_id: 21, display_name: 'Studio', setup_required: true }
+    const all = (accounts: AccountRow[]) =>
+      accountOptions(accountGroups(accounts, providers, new Set()), [], id => 'Project ' + id)
+    const initial = all([a, b])
+    expect(initial.get(a.id)?.label).toBe('Studio · 2')
+    expect(initial.get(b.id)?.label).toBe('Studio · 1')
+    expect(all([b, a]).get(a.id)?.label).toBe('Studio · 2')
+    const matches = [...initial.values()]
+    expect(currentOption(matches)?.row).toBe(b)
+    expect(currentOption(matches, a.id)?.row).toBe(a)
+    expect(currentOption(matches.filter(item => item.value !== a.id), a.id)?.row).toBe(b)
   })
 })

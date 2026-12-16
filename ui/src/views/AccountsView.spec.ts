@@ -608,11 +608,18 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Second Bot'))
+    const select = async (name: string) => {
+      await wrapper.get('.provider button[role="combobox"]').trigger('click')
+      await wrapper.findAll('[role=option]').find(option => option.text().includes(name))!.trigger('click')
+      expect(wrapper.get('.account-name').text()).toBe(name)
+    }
+    await select('First Bot')
     await clickButton(wrapper, 'Manage')
     await clickButton(wrapper, 'Edit settings')
     await vi.waitFor(() => expect(wrapper.get('section[aria-label="Native authorization"] h3').text())
       .toBe('Telegram bot authorization saved'))
     await clickButton(wrapper, 'Done')
+    await select('Second Bot')
     await wrapper.get('button[aria-label="Manage Second Bot"]').trigger('click')
     await clickButton(wrapper, 'Review verification')
     await vi.waitFor(() => expect(wrapper.get('section[aria-label="Native authorization"] h3').text())
@@ -1140,7 +1147,7 @@ describe('AccountsView', () => {
     expect(wrapper.get('[role="dialog"]').text()).toContain('cred_slack_ops')
     await clickButton(wrapper, 'Close')
     expect(wrapper.text()).toContain('Unattached')
-    expect(wrapper.text()).toContain('No test yet')
+    expect(wrapper.get('[aria-label="Untested · Firecrawl - Archive"]').text()).toBe('Untested')
     expect(wrapper.text()).toContain('expires')
 
     await wrapper
@@ -1234,12 +1241,17 @@ describe('AccountsView', () => {
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Operator Slack needs a Slack webhook'))
-    const accountRows = wrapper.findAll('li.account-row')
-    const usedRow = accountRows.find((row) => row.text().includes('Slack - Operations'))
-    const spareRow = accountRows.find((row) => row.text().includes('Slack - Spare'))
-    expect(usedRow?.text()).toContain('Operator Slack needs a Slack webhook update')
-    expect(usedRow?.text()).toContain('Communication profiles')
-    expect(spareRow?.text()).not.toContain('webhook update')
+    const active = () => wrapper.get('li.account-row')
+    expect(active().text()).toContain('Slack - Operations')
+    expect(active().text()).toContain('Operator Slack needs a Slack webhook update')
+    expect(active().text()).toContain('Communication profiles')
+    expect(active().get('a[href$="?section=connectivity"]').text()).toBe('Review connectivity')
+    const select = wrapper.get('.provider button[role=combobox]')
+    await select.trigger('click')
+    await wrapper.findAll('[role=option]').find(option => option.text().includes('Slack - Spare'))!.trigger('click')
+    expect(active().text()).toContain('Slack - Spare')
+    expect(active().text()).not.toContain('webhook update')
+    expect(select.attributes('aria-label')).toContain('1 other account needs attention')
   })
 
   it('announces and focuses a missing Account name', async () => {
@@ -1310,8 +1322,9 @@ describe('AccountsView', () => {
 
     const cold = wrapper.get('section[aria-label="Accounts by service"] .ui-loading-state')
     expect(cold.get('[role="status"]').attributes('aria-label')).toBe('Loading Accounts')
-    expect(cold.findAll('.ui-skeleton[data-shape="circle"]')).toHaveLength(5)
-    expect(cold.find('.service-grid').exists()).toBe(false)
+    expect(cold.findAll('.ui-skeleton[data-shape="circle"]')).toHaveLength(8)
+    expect(cold.findAll('.service-grid .provider .project-line')).toHaveLength(8)
+    expect(cold.find('input,button').exists()).toBe(false)
     await vi.waitFor(() => expect(wrapper.text()).toContain('Accounts unavailable'))
     expect(wrapper.text()).not.toContain('No Accounts yet')
     expect(wrapper.text()).toContain('Retry')

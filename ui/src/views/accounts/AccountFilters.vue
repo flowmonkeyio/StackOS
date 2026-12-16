@@ -6,35 +6,31 @@ defineProps<{
   count: number
   attention: number
   untested: number
+  unattached: number
   categories: { value: string; label: string }[]
 }>()
 defineEmits<{ filter: [] }>()
 const search = defineModel<string>('search', { required: true })
 const status = defineModel<string>('status', { required: true })
 const category = defineModel<string>('category', { required: true })
-const statuses = [
-  { label: 'All Accounts', value: '' },
-  { label: 'Needs attention', value: 'attention' },
-  { label: 'Unattached', value: 'unattached' },
-]
 </script>
 
 <template>
-  <header :class="connections ? 'directory-head' : 'inventory-head'">
+  <header class="directory-head">
+    <h2 class="sr-only">
+      {{ connections ? 'Services' : 'Accounts by service' }}
+    </h2>
     <div
-      v-if="connections"
       class="status-filters"
       role="group"
-      aria-label="Connection status filters"
+      :aria-label="connections ? 'Connection status filters' : 'Account status filters'"
     >
-      <h2 class="sr-only">
-        Services
-      </h2>
       <UiButton
         v-for="choice in [
           { value: '', label: 'All accounts', total: count },
           { value: 'untested', label: 'Untested', total: untested },
           { value: 'attention', label: 'Needs attention', total: attention },
+          ...(connections ? [] : [{ value: 'unattached', label: 'Unattached', total: unattached }]),
         ]"
         :key="choice.value"
         size="sm"
@@ -46,26 +42,7 @@ const statuses = [
       </UiButton>
     </div>
     <div
-      v-else
-      class="flex flex-wrap items-center gap-2"
-    >
-      <h2 class="t-h2">
-        Accounts by service
-      </h2>
-      <span class="tabular-nums text-fg-muted">{{ count }}</span>
-      <UiButton
-        size="sm"
-        :class="{ attention: attention || status === 'attention' }"
-        :icon-left="attention ? 'alert-octagon' : 'check-circle'"
-        :disabled="!attention && status !== 'attention'"
-        :aria-pressed="status === 'attention'"
-        @click="$emit('filter'); status = status === 'attention' ? '' : 'attention'"
-      >
-        {{ attention }} {{ attention === 1 ? 'needs' : 'need' }} attention
-      </UiButton>
-    </div>
-    <div
-      :class="connections ? 'service-search' : 'filters'"
+      class="service-search"
       role="search"
       :aria-label="connections ? 'Service filters' : 'Account filters'"
     >
@@ -90,26 +67,13 @@ const statuses = [
         aria-label="Service category"
         @update:model-value="$emit('filter')"
       />
-      <UiSelect
-        v-if="!connections"
-        v-model="status"
-        :options="statuses"
-        aria-label="Account status"
-        @update:model-value="$emit('filter')"
-      />
     </div>
   </header>
 </template>
 
 <style scoped>
-.inventory-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 22px 24px; flex-wrap: wrap; }
-.inventory-head > div:first-child { min-width: min(100%, 386px); }
-.inventory-head > div:first-child > button { width: 157px; }
-.inventory-head .attention { background: var(--accent-bg); color: var(--accent); }
-.inventory-head .attention:is(:hover,[aria-pressed=true]) { background: var(--button); color: var(--on-button); }
-.filters { display: grid; grid-template-columns: 255px repeat(2, 162px); gap: 8px; }
 .status-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; background: var(--panel); border-radius: 24px; padding: 4px; }
-.status-filters button { font-size: 13px; min-height: 32px; padding-inline: 12px; }
+.status-filters button { min-height: 32px; padding-inline: 12px; font-size: 13px; }
 .status-filters button[aria-pressed=false] { color: var(--muted); }
 .status-filters button[aria-pressed=false]:hover { color: var(--text); }
 .status-filters button span { margin-left: 4px; font-variant-numeric: tabular-nums; }
@@ -117,16 +81,12 @@ const statuses = [
   .status-filters { width: 100%; }
   .status-filters button { flex: auto; padding-inline: 7px; }
 }
-@container (max-width: 350px) {
-  .status-filters { display: grid; grid-template-columns: 1fr 1fr; border-radius: var(--radius); }
-  .status-filters button:last-child { grid-column: 1/-1; }
+@container (max-width: 520px) {
+  .status-filters:has(:nth-child(4)) { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: var(--radius); }
 }
-
-@container (max-width: 945px) { .inventory-head { padding: 18px; } }
-@container (max-width: 655px) {
-  .filters { width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .filters > :first-child { grid-column: 1/-1; }
+@container (max-width: 365px) {
+  .status-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border-radius: var(--radius); }
+  .status-filters button:last-child:nth-child(3) { grid-column: 1/-1; }
+  .status-filters button { white-space: normal; gap: 2px; padding-inline: 4px; }
 }
-@container (max-width: 515px) { .inventory-head { padding: 16px; } }
-@container (max-width: 360px) { .filters { grid-template-columns: minmax(0,1fr); } }
 </style>

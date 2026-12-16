@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import { UiButton, UiCallout, UiPageHeader, UiPageShell } from '@/components/ui'
@@ -13,6 +13,7 @@ import type { OAuthReturnStatus } from './connections/types'
 const route = useRoute()
 const router = useRouter()
 const projects = useProjectsStore()
+const inventory = useTemplateRef<InstanceType<typeof AccountInventory>>('inventory')
 const editor = useAccountCredentials(computed(() => null))
 const issues = computed(() => [
   { title: 'Could not refresh Accounts', text: editor.loaded && editor.accountsError, at: editor.accountsReadAt },
@@ -60,6 +61,16 @@ async function load() {
   handleOAuthReturn()
   if (typeof route.query.account === 'string') editor.openManageAccount(route.query.account)
 }
+async function refresh(event: MouseEvent) {
+  const button = event.currentTarget
+  const restore = button instanceof HTMLButtonElement && document.activeElement === button
+  const path = route.fullPath
+  await load()
+  await nextTick()
+  if (!restore || retired || route.fullPath !== path || editor.panelOpen || document.activeElement !== document.body) return
+  if (!button.isConnected) inventory.value?.focusSearch()
+  else if (!button.disabled) button.focus({ preventScroll: true })
+}
 onMounted(load)
 onBeforeRouteUpdate(to => {
   if (!editor.panelOpen && typeof to.query.account === 'string' && editor.loaded)
@@ -78,7 +89,7 @@ onBeforeRouteUpdate(to => {
           icon-left="refresh"
           :loading="editor.loading"
           :disabled="!!editor.busyAction"
-          @click="load"
+          @click="refresh"
         >
           Refresh
         </UiButton>
@@ -108,7 +119,7 @@ onBeforeRouteUpdate(to => {
         <UiButton
           size="sm"
           :loading="editor.loading"
-          @click="load"
+          @click="refresh"
         >
           Retry
         </UiButton>
@@ -121,6 +132,7 @@ onBeforeRouteUpdate(to => {
       {{ editor.oauthReturnMessage.text }}
     </UiCallout>
     <AccountInventory
+      ref="inventory"
       :editor="editor"
       @add="editor.openAddAccount"
       @retry="load"

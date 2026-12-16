@@ -179,8 +179,11 @@ export function useAccountDrawer(
   }
   async function attach() {
     if (!connections || !canAttach.value || busy.value) return
+    const selected = connections.selectedAccountRef
     await connections.attachSelectedAccount()
     if (!connections.attachPanelOpen) {
+      if (connections.ready && connections.activeConnections.some(row => row.id === selected))
+        editor.lastSavedRef = selected
       close()
       emit('updated')
     }

@@ -1,13 +1,17 @@
 import type { SchemaAuthProviderOut } from '@/api'
+import { resolveStatus } from '@/design/status'
 import {
   accountLabel,
   accountRowNeedsAttention,
+  connectionStatusKey,
+  formatAuthType,
+  methodLabel,
   providerGroupLabel,
   providerLabel,
   serviceName,
 } from '../connections/formatters'
 import type { ServiceGroup } from '../connections/types'
-import type { AccountRow } from './useAccountCredentials'
+import type { AccountRow, CommunicationAccountUse } from './useAccountCredentials'
 
 export function accountGroups(
   accounts: AccountRow[],
@@ -40,6 +44,68 @@ export function categoryOptions(providers: SchemaAuthProviderOut[]) {
     { value: '', label: 'All categories' },
     ...[...names].sort().map(label => ({ value: label, label })),
   ]
+}
+
+export type AccountOption = {
+  row: AccountRow
+  label: string
+  value: string
+  method: string
+  identity: string
+  details: string
+  needsAttention: boolean
+  searchText: string
+  projects: { id: number; name: string }[]
+  uses: CommunicationAccountUse[]
+}
+
+// Assign duplicate names a stable local number across filtering and reordering.
+// Opaque IDs stay internal. Only the display identity reaches the card or menu.
+export function accountOptions(
+  groups: ServiceGroup[],
+  usages: CommunicationAccountUse[],
+  projectName: (id: number) => string,
+): Map<string, AccountOption> {
+  const profiles = new Map<string, CommunicationAccountUse[]>()
+  for (const use of usages) {
+    if (!use.credential_ref) continue
+    const items = profiles.get(use.credential_ref) ?? []
+    items.push(use)
+    profiles.set(use.credential_ref, items)
+  }
+  const options = new Map<string, AccountOption>()
+  for (const group of groups) {
+    const names = new Map<string, AccountRow[]>()
+    for (const row of group.connections) {
+      const key = row.display_name.trim().toLocaleLowerCase()
+      const matches = names.get(key) ?? []
+      matches.push(row)
+      names.set(key, matches)
+    }
+    for (const matches of names.values()) {
+      matches.sort((a, b) => a.credential_id - b.credential_id || a.id.localeCompare(b.id))
+      matches.forEach((row, index) => {
+        const label = matches.length > 1 ? row.display_name + ' · ' + (index + 1) : row.display_name
+        const method = group.provider ? methodLabel(group.provider, row.auth_method_key) : formatAuthType(row.auth_type)
+        const identity = accountLabel(row) === row.display_name ? '' : accountLabel(row)
+        const projects = row.project_ids.map(id => ({ id, name: projectName(id) }))
+        const uses = profiles.get(row.id) ?? []
+        const needsAttention = accountRowNeedsAttention(row) ||
+          uses.some(item => item.attention_required || item.profile_enabled && item.binding_state !== 'ready')
+        const status = resolveStatus('connection', connectionStatusKey(row)).label
+        const result = !row.last_test ? 'Untested' : row.last_test.ok ? 'Test passed' : 'Test failed'
+        const details = [identity, method, status, result].filter(Boolean).join(' · ')
+        const searchText = [details, ...projects.map(project => project.name), ...uses.map(item => item.profile_display_name)].join(' ')
+        options.set(row.id, { row, label, value: row.id, method, identity, details, needsAttention, searchText, projects, uses })
+      })
+    }
+  }
+  return options
+}
+
+export function currentOption(matches: AccountOption[], preferred?: string | null) {
+  return matches.find(option => option.value === preferred) ??
+    matches.find(option => option.needsAttention) ?? matches[0]
 }
 
 export function filterAccounts(
