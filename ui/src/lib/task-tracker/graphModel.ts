@@ -107,8 +107,15 @@ export function createTrackerFlowProjector() {
     }
     const nodes = new Map(graph?.nodes.map(node => [node.id, node]))
     return {
-      nodes: layout.nodes.map(node => ({ ...node, data: vueNodeData(nodes.get(node.id)!, options, index),
-        class: nodeClass(options, node.id), zIndex: nodeZIndex(options, node.id) })),
+      nodes: layout.nodes.map(node => ({
+        ...node,
+        // Vue Flow retains observed handle bounds across node replacements
+        // only when the incoming node is measured. Task groups size themselves.
+        ...(node.type === 'tracker-ticket' && { measured: { width: TICKET_WIDTH, height: TICKET_HEIGHT } }),
+        data: vueNodeData(nodes.get(node.id)!, options, index),
+        class: nodeClass(options, node.id),
+        zIndex: nodeZIndex(options, node.id),
+      })),
       edges: (graph?.edges ?? []).filter(edge => layout!.edgeIds.has(edge.id)).map(edge => vueEdge(edge, options)),
       warnings: layout.warnings,
     }

@@ -39,8 +39,8 @@ import TrackerGraphPanel from './TrackerGraphPanel.vue'
 describe('TrackerGraphPanel interaction and sizing', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('keeps the primary graph bounded and zoomable', async () => {
-    const wrapper = mount(TrackerGraphPanel, {
+  function mountGraph() {
+    return mount(TrackerGraphPanel, {
       props: {
         flow: {
           nodes: [
@@ -48,7 +48,7 @@ describe('TrackerGraphPanel interaction and sizing', () => {
               id: 'ticket:one',
               type: 'tracker-ticket',
               position: { x: 0, y: 640 },
-              data: {},
+              data: { raw: { id: 42 } },
             },
           ],
           edges: [],
@@ -78,7 +78,58 @@ describe('TrackerGraphPanel interaction and sizing', () => {
         selectionStats: [],
       },
     })
+  }
 
+  it('preserves the numeric identity and reads direction from the relation even with a singular count', async () => {
+    const wrapper = mountGraph()
+    const incoming = { id: 'incoming', source: 'ticket:two', target: 'ticket:one', data: { kind: 'dependency' } }
+    const outgoing = { ...incoming, id: 'outgoing', source: 'ticket:one', target: 'ticket:three' }
+    await wrapper.setProps({
+      flow: { ...wrapper.props('flow'), edges: [incoming, outgoing] },
+      selectionVisible: true, selectionLabel: 'Selected ticket',
+      selectedTicket: { key: 'one', task_key: 'trial', title: 'Verify the change', status: 'in-progress', assignee: null, run_plan_id: null },
+      selectionStats: ['1 dependency', '1 unblocked next'],
+    })
+    const selection = wrapper.get('.tracker-graph-selection')
+    expect(selection.text()).toContain('#42')
+    expect(selection.text()).toContain('one')
+    expect(selection.get('.is-upstream').element.parentElement?.textContent).toContain('1 dependency')
+    expect(selection.get('.is-downstream').element.parentElement?.textContent).toContain('1 unblocked next')
+    await wrapper.setProps({
+      flow: { ...wrapper.props('flow'), edges: [outgoing] },
+      selectionStats: ['1 unblocked next'],
+    })
+    expect(selection.find('.is-upstream').exists()).toBe(false)
+    expect(selection.find('.is-downstream').exists()).toBe(true)
+    expect(flowMocks.setCenter).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('applies both filter identities and clears them together without opening the inspector', async () => {
+    const wrapper = mountGraph()
+    await wrapper.setProps({
+      statusRows: [{ key: 'not-started', label: 'Not Started', count: 1 }],
+      blockRows: [{ key: 'blocked', label: 'Blocked', count: 1 }],
+    })
+    const trigger = wrapper.get('[data-popover-trigger]')
+    expect(trigger.text()).toBe('Filter tickets')
+    await trigger.trigger('click')
+    await flushPromises()
+    const choices = wrapper.findAll('input[type="checkbox"]')
+    expect(choices).toHaveLength(2)
+    for (const choice of choices) await choice.setValue(true)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('applyFilters')).toEqual([[['not-started'], ['blocked']]])
+    await wrapper.setProps({ filtersActive: true, statusFilters: ['not-started'], blockFilters: ['blocked'] })
+    expect(trigger.text()).toBe('2 filters')
+    await wrapper.get('[aria-label="Clear graph filters"]').trigger('click')
+    expect(wrapper.emitted('applyFilters')?.at(-1)).toEqual([[], []])
+    expect(wrapper.emitted('openSelectedDetail')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps the primary graph bounded and zoomable', async () => {
+    const wrapper = mountGraph()
     const flow = wrapper.getComponent({ name: 'VueFlow' })
     expect(flow.props('panOnScroll')).toBe(true)
     // A 44-ticket graph can require < 0.08 even before adding Fit padding.
@@ -101,15 +152,34 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     await flushPromises()
     expect(flowMocks.fitView).toHaveBeenCalledWith(expect.objectContaining({ padding: '3.7%', minZoom: flow.props('minZoom') }))
     expect(flowMocks.setCenter).not.toHaveBeenCalled()
-    await wrapper.setProps({ selectionVisible: true, selectionLabel: 'Selected ticket', currentNodeId: 'ticket:one' })
+    const title = 'Rehearse the proposed conversion and report measured differences'
+    await wrapper.setProps({
+      selectionVisible: true, selectionLabel: 'Selected ticket', currentNodeId: 'ticket:one',
+      selectedTicket: { key: 'one', task_key: 'trial', title, status: 'not-started', assignee: 'Team A', run_plan_id: 7 },
+      selectionStats: ['2 dependencies', '3 unblocked next'],
+    })
     await flushPromises()
     expect(flowMocks.setCenter).not.toHaveBeenCalled()
+    const selection = wrapper.get('.tracker-graph-selection')
+    expect(selection.get('h2').text()).toBe(title)
+    expect(selection.text()).toContain('Owner Team A')
+    expect(selection.text()).toContain('Run 7')
+    expect(selection.text()).toContain('2 dependencies')
+    expect(selection.text()).toContain('3 unblocked next')
+    const canvasClicks = wrapper.emitted('graphCanvasClick')?.length ?? 0
+    await selection.get('h2').trigger('click')
+    expect(wrapper.emitted('graphCanvasClick') ?? []).toHaveLength(canvasClicks)
+    await selection.get('.tracker-graph-selection__actions button').trigger('click')
+    expect(wrapper.emitted('openSelectedDetail')).toHaveLength(1)
+    await wrapper.setProps({ selectionLabel: 'Selected relation', selectedEdgeLabel: 'blocks' })
+    expect(selection.text()).toContain('Selected relation')
+    expect(selection.text()).toContain('blocks')
     // Fit reads the live overlays when activated. Merely opening them must not move the camera.
     const fit = wrapper.getComponent({ name: 'GraphControls' }).props('fitViewOptions')
     const bounds = (selector: string, rect: DOMRect) =>
       vi.spyOn(wrapper.get(selector).element, 'getBoundingClientRect').mockReturnValue(rect)
-    bounds('.tracker-flow-frame', new DOMRect(20, 120, 1160, 550))
-    bounds('.tracker-graph-selection', new DOMRect(716, 132, 452, 94))
+    const frame = bounds('.tracker-flow-frame', new DOMRect(20, 120, 1160, 550))
+    const inspector = bounds('.tracker-graph-selection', new DOMRect(716, 132, 452, 94))
     const controls = bounds('.vue-flow__controls', new DOMRect(32, 534, 46, 124))
     const minimap = bounds('.vue-flow__minimap', new DOMRect(968, 508, 200, 150))
     expect(fit.padding.top).toBeGreaterThan(106)
@@ -120,6 +190,14 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     expect(fit.padding.bottom).toBeGreaterThan(56)
     expect(fit.padding.right).toBeLessThan(30)
     expect(fit.padding.left).toBeLessThan(30)
+    // A shallow canvas uses a side inspector. Keep room below the controls
+    // without reserving the full height of the inspector above the graph.
+    frame.mockReturnValue(new DOMRect(225, 290, 710, 304))
+    inspector.mockReturnValue(new DOMRect(727, 298, 200, 253))
+    controls.mockReturnValue(new DOMRect(235, 538, 124, 46))
+    expect(fit.padding).toMatchObject({ top: 12, right: 220, bottom: 68 })
+    minimap.mockReturnValue(new DOMRect(741, 451, 184, 108))
+    expect(fit.padding.right).toBe(220)
     await wrapper.get('[title="Focus current ticket"]').trigger('click')
     expect(flowMocks.setCenter).toHaveBeenCalledWith(164, 752, expect.objectContaining({ zoom: 0.82 }))
     expect(flowMocks.fitView).toHaveBeenCalledTimes(1)
@@ -164,5 +242,6 @@ describe('TrackerGraphPanel interaction and sizing', () => {
     await wrapper.setProps({ loading: true })
     expect(wrapper.text()).toContain('Loading selected graph…')
     expect(wrapper.find('[data-test="vue-flow"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

@@ -760,6 +760,7 @@ useProjectScopedLoader({
 <template>
   <UiPageShell
     class="tracker-page-shell"
+    :class="{ 'tracker-page-shell--joined': viewMode === 'graph' && activeTaskRow && !graph.metricError.value && !flow.warnings.length }"
     :inert="detailTaskKey || detailTicketKey ? true : undefined"
     :aria-hidden="detailTaskKey || detailTicketKey ? true : undefined"
   >
@@ -1027,6 +1028,8 @@ useProjectScopedLoader({
 .tracker-page-shell :deep(.ui-page-header__layout > :first-child) { flex-basis: max-content; }
 .tracker-page-shell :deep(.ui-page-header) { padding-bottom: 0; }
 .tracker-page-shell :deep(.ui-page-header__actions) { align-items: center; }
+.tracker-page-shell--joined > .tracker-command-panel { margin-block-end: 0; --graph-header-radius: var(--radius) var(--radius) 0 0; }
+.tracker-page-shell--joined > .tracker-flow-shell { margin-block-start: 0; border-start-start-radius: 0; border-start-end-radius: 0; }
 .tracker-board-workspace { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; container-type: inline-size; }
 @media (min-width: 941px) {
   /* Share the remaining desktop height with the actual masthead and rail. */

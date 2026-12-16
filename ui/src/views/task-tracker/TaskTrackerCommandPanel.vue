@@ -2,6 +2,7 @@
 import { UiBadge, UiButton, UiSelect, UiToolbar } from '@/components/ui'
 import TrackerBoardFilterBar from './TrackerBoardFilterBar.vue'
 import AgentUsageSummary from '@/components/domain/AgentUsageSummary.vue'
+import TicketProgress from '@/components/domain/TicketProgress.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import type { RunAbortTarget } from '@/composables/useRunAbort'
 import UsageLiveIndicator from '@/components/domain/UsageLiveIndicator.vue'
@@ -79,6 +80,7 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
           ref="picker"
           :model-value="activeTaskKey"
           :options="taskOptions"
+          :block="false"
           :menu-min-width="754"
           fit-options
           :disabled="!indexAvailable || !tasksCount"
@@ -117,7 +119,16 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
             {{ state.label }}
           </UiBadge>
           <UsageLiveIndicator :active="!!activeExecution" />
-          <span>{{ completedCount ?? 0 }}/{{ totalCount ?? 0 }} complete</span>
+          <span
+            v-if="completedCount != null && totalCount != null"
+            class="tracker-command-panel__completion"
+          >
+            <TicketProgress
+              :completed="completedCount"
+              :total="totalCount"
+            />
+            <span aria-hidden="true"> complete</span>
+          </span>
         </div>
       </div>
       <AgentUsageSummary
@@ -153,30 +164,57 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px 18px;
+  gap: 10px 20px;
   width: 100%;
-  padding: 14px 20px;
-  border-radius: var(--radius);
+  padding: 12px var(--inset) 8px;
+  border-radius: var(--graph-header-radius, var(--radius));
   background: var(--panel);
 }
-.tracker-command-panel__task { display: grid; flex: 1 1 285px; min-width: 0; gap: 6px; }
+.tracker-command-panel__task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 4px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
 .tracker-command-panel__task :deep(.ui-select__button) {
-  min-height: 34px;
+  min-height: 36px;
   margin-inline-start: -8px;
   width: calc(100% + 8px);
   border-color: transparent;
-  padding: 2px 30px 2px 8px;
+  padding: 3px 36px 3px 8px;
   background-color: transparent;
 }
-.tracker-command-panel__task :deep(.ui-select__button:hover) { color: var(--accent); }
+.tracker-command-panel__task :deep(.ui-select__button:is(:enabled:hover, [aria-expanded=true])) {
+  background-color: var(--soft);
+}
+.tracker-command-panel__task :deep(.ui-select__button > [aria-hidden=true]) {
+  display: grid;
+  place-items: center;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-full);
+  background: var(--soft);
+  color: var(--text);
+}
+.tracker-command-panel__task :deep(.ui-select__button:is(:enabled:hover, [aria-expanded=true]) > [aria-hidden=true]) {
+  background: var(--hover);
+}
 .tracker-command-panel__task :deep(.ui-select__button > .truncate) { display: flex; align-items: baseline; gap: 8px; }
 .tracker-command-panel__task strong {
   min-width: 0;
-  font-size: 17px;
-  line-height: 1.4;
-  font-weight: 620;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 590;
   letter-spacing: -.025em;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .tracker-command-panel__task :deep(.ui-select__button > :has(.ui-select__right-chip)) { display: none; }
@@ -185,19 +223,45 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
-.tracker-command-panel__progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+.muted-number { font-family: var(--font-mono); }
+.tracker-command-panel__progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.tracker-command-panel__progress :deep(.usage-live-indicator-slot:empty) { display: none; }
+.tracker-command-panel__completion { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tracker-command-panel__completion :deep(.ticket-progress__track) { flex: none; width: clamp(64px, 8cqw, 112px); }
+.tracker-command-panel__completion :deep(.ticket-progress__count) { min-width: 0; color: var(--text); font-weight: 550; }
 .tracker-command-panel__option { font-size: 14px; }
 .tracker-command-panel__usage { flex: 0 1 285px; min-width: 0; }
 .task-buttons { margin-left: auto; }
-@container (max-width: 805px) {
-  .tracker-command-panel__context { gap: 12px; padding: 12px 16px; }
+@container (min-width: 1060px) {
+  .tracker-command-panel__task:has(+ .task-buttons) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 16px;
+    align-items: center;
+  }
+  .tracker-command-panel__progress { gap: 12px; }
+}
+@container (max-width: 900px) {
+  .tracker-command-panel__context { gap: 8px 12px; padding-block: 8px; }
+  .tracker-command-panel__task strong { font-size: 16px; }
   .tracker-command-panel__task:has(+ .tracker-command-panel__usage) { flex-basis: 100%; }
+}
+@container (min-width: 630px) and (max-width: 900px) {
+  .tracker-command-panel__context:has(.tracker-command-panel__usage) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 236px;
+    gap: 2px 12px;
+  }
+  .tracker-command-panel__task:has(+ .tracker-command-panel__usage) { display: contents; }
+  .tracker-command-panel__task:has(+ .tracker-command-panel__usage) :deep(.ui-select) { justify-self: start; }
+  .tracker-command-panel__usage { grid-area: 2 / 2; }
+  .tracker-command-panel__usage + .task-buttons { grid-area: 1 / 2; }
 }
 @container (max-width: 545px) {
   .tracker-command-panel__task { flex-basis: 100%; }
-  .tracker-command-panel__task strong { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .tracker-command-panel__task strong { -webkit-line-clamp: 3; }
   .task-buttons { width: 100%; }
   .task-buttons > :first-child { flex: 1; }
+  .tracker-command-panel__completion :deep(.ticket-progress__track) { width: 50px; }
 }
 </style>
 

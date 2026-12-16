@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { mount } from '@vue/test-utils'
+import { compileStyle } from 'vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { WorkDurationOutCoverage } from '@/api'
 
@@ -6,8 +9,46 @@ import type { TrackerVueNodeData } from '@/lib/task-tracker/graphModel'
 import { agentStatsFixture } from '@/views/home/agentStatsFixtures'
 
 import TicketGraphNode from './TicketGraphNode.vue'
+import nodeSource from './TicketGraphNode.vue?raw'
+import panelSource from './TrackerGraphPanel.vue?raw'
 
 describe('TicketGraphNode', () => {
+  it.each(['light', 'dark'])('dims unrelated tickets in %s without fading their status or usage', theme => {
+    // Apply the real graph's scoped :deep selectors to the mounted card.
+    const style = document.createElement('style')
+    const themeStyles = readFileSync(join(import.meta.dirname, '../../design/colors_and_type.css'), 'utf8')
+    const scoped = (source: string) => source.match(/<style scoped>([\s\S]*?)<\/style>/)![1]!
+    const panel = compileStyle({ source: scoped(panelSource), filename: 'TrackerGraphPanel.vue', id: 'data-v-flow', scoped: true })
+    style.textContent = [themeStyles, scoped(nodeSource), panel.code].join('\n')
+    const flow = document.createElement('div')
+    flow.className = `tracker-flow theme-${theme}`
+    flow.setAttribute('data-v-flow', '')
+    const node = flow.appendChild(document.createElement('div'))
+    document.head.append(style)
+    document.body.append(flow)
+    const wrapper = mount(TicketGraphNode, {
+      attachTo: node,
+      props: { data: nodeData({ taskAutomated: true, agentStats: agentStatsFixture().totals }) },
+      global: { stubs: { Handle: true } },
+    })
+    try {
+      const title = () => getComputedStyle(wrapper.get('.ticket-graph-node__title').element).color
+      const fill = () => getComputedStyle(wrapper.element).backgroundColor
+      const before = [title(), fill()]
+      node.className = 'tracker-node-muted'
+      expect(title()).toBe(getComputedStyle(wrapper.get('.ticket-graph-node__subtitle').element).color)
+      expect(title()).not.toBe(before[0])
+      expect(fill()).not.toBe(before[1])
+      for (const element of [node, wrapper.element]) expect(getComputedStyle(element).opacity || '1').toBe('1')
+      node.className = 'tracker-node-highlighted'
+      expect([title(), fill()]).toEqual(before)
+    } finally {
+      wrapper.unmount()
+      flow.remove()
+      style.remove()
+    }
+  })
+
   it('shows recorded ticket work independently of lifecycle, execution identity and token eligibility', async () => {
     const lifecycle = { status: 'complete' as const, started_at: '2026-11-01T01:00:00', completed_at: '2026-11-08T03:22:00', work_duration: { coverage: WorkDurationOutCoverage.partial, total_seconds: 8520, observed_at: null, endpoint_at: null, recorded_intervals: 3, unavailable_intervals: 1 } }
     const data = nodeData({ lifecycle, owner: null })

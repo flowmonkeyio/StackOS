@@ -86,7 +86,7 @@ async function render(url = '/projects/7/tasks', realDialogs = false, realContro
       DeliveryCapacityControl: realCapacity ? false : { name: 'DeliveryCapacityControl', props: ['projectId'], template: '<div data-test="queue-control" />' },
       TaskTrackerCommandPanel: realControls ? false : { name: 'TaskTrackerCommandPanel', props: ['viewMode','activeTaskKey','taskOptions','search','filtersActive','boardFilters','taskAgentStats','taskAutomated','taskDelivery','abortTarget'], template: '<nav />' },
       TrackerBoardPanel: realBoard ? false : { name: 'TrackerBoardPanel', components: { FeedProbe }, props: ['rows','hideEmptyColumns','editPending','editPendingColumns','editError'], template: '<section data-test="board"><FeedProbe /><button v-for="row in rows" :key="row.key" @click="$emit(\'openTask\', row.key)">{{ row.task.title }}</button></section>' },
-      TrackerGraphPanel: { name: 'TrackerGraphPanel', components: { FeedProbe }, props: ['loading','activeTaskTitle','selectedTicket','selectionVisible','selectionLabel','flow'], template: '<section data-test="graph"><FeedProbe /></section>' },
+      TrackerGraphPanel: { name: 'TrackerGraphPanel', components: { FeedProbe }, props: ['loading','activeTaskTitle','selectedTicket','selectionVisible','selectionLabel','selectionStats','flow'], template: '<section data-test="graph"><FeedProbe /></section>' },
       TrackerWarningSummary: true,
       TrackerTaskDetailDialog: realDialogs ? false : { name: 'TrackerTaskDetailDialog', props: ['modelValue','task','tickets','loading','error','contexts','ticket','ticketKey','results','activity','refreshContent'], template: '<aside />' },
       TrackerTicketDetailPanel: realDialogs ? false : { name: 'TrackerTicketDetailPanel', props: ['modelValue','ticket','parentTask','loading','error','presentation'], template: '<aside />' },
@@ -1239,6 +1239,10 @@ describe('Work board navigation', () => {
       expect(layout).toHaveBeenCalledTimes(1)
       layout.mockClear()
       const positions = graph().props('flow').nodes.map((node: { position: unknown }) => node.position)
+      const dependent = graph().props('flow').nodes.find((node: { id: string }) => node.id === 'ticket:scale-1')
+      graph().vm.$emit('nodeClick', { event: new MouseEvent('click'), node: dependent })
+      await flushPromises()
+      expect(graph().props('selectionStats')).toContain('1 dependency')
       graph().vm.$emit('nodeClick', { event: new MouseEvent('click'), node: graph().props('flow').nodes[0] })
       const stream = mocks.stream.mock.calls.at(-1)![0]
       stream.onUsage({ tasks: [], tickets: [{ key: 'scale-0', agent_stats: agentStatsFixture().totals, active_execution: null }] })
