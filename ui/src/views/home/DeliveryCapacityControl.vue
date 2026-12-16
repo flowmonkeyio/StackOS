@@ -254,24 +254,26 @@ async function save(): Promise<void> {
                       aria-hidden="true"
                     >{{ row.project_name.charAt(0).toUpperCase() }}</span>
                     <span
-                      class="truncate"
+                      class="min-w-0 [overflow-wrap:anywhere]"
                       :title="row.project_name"
                     >{{ row.project_name }}</span>
                   </div>
                 </th>
                 <td
                   data-count="running"
+                  data-heading="Running"
                   class="text-center tabular-nums"
                 >
                   {{ count(row.running_count) }}
                 </td>
                 <td
                   data-count="waiting"
+                  data-heading="Waiting"
                   class="text-center tabular-nums"
                 >
                   {{ count(row.queued_count) }}
                 </td>
-                <td>
+                <td data-heading="Run at once">
                   <div class="flex items-center justify-between gap-1">
                     <UiIconButton
                       :aria-label="`Decrease run at once for ${row.project_name}`"
@@ -395,5 +397,13 @@ async function save(): Promise<void> {
 @media (max-width: 520px) {
   .queue-count-column { width: 52px; }
   .queue-limit-column { width: 104px; }
+}
+@media (max-width: 450px) {
+  .queue-table, .queue-table tbody { display: block; }
+  .queue-table colgroup { display: none; }
+  .queue-table thead { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; }
+  .queue-table tbody tr { display: grid; align-items: baseline; grid-template-columns: 1fr 1fr 130px; }
+  .queue-table th { grid-column: 1 / -1; }
+  .queue-table td::before { content: attr(data-heading); display: block; text-align: center; color: var(--muted); font-size: 12px; margin-bottom: 5px; }
 }
 </style>

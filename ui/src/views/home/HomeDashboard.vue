@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
 import { ProjectPageHeader } from '@/components/domain'
-import { UiButton, UiConfirmDialog, UiIcon, UiIconButton, UiPageHeader, UiSegmentedControl } from '@/components/ui'
+import { UiButton, UiConfirmDialog, UiIcon, UiIconButton, UiPageHeader, UiSegmentedControl, UiSkeleton } from '@/components/ui'
 import { isDesktopShell } from '@/lib/desktop'
 import type { AgentStatsFilters } from '@/lib/agentActivity'
+import { formatDeliveryValue } from '@/lib/deliveryTrends'
 import ActiveTaskList from './ActiveTaskList.vue'
 import DeliveryCapacityControl from './DeliveryCapacityControl.vue'
 import HomeAgentHostStatus from './HomeAgentHostStatus.vue'
@@ -20,7 +21,6 @@ import { periodValue, rangeLabel } from './usageViewModel'
 const props = defineProps<{
   projectId?: number
   projectName?: string
-  description?: string
   refreshScope: () => Promise<unknown>
 }>()
 const isShell = isDesktopShell()
@@ -31,6 +31,7 @@ const period = ref<InstanceType<typeof ReportingPeriod>>()
 const usage = ref<HTMLElement>()
 const agents = useAgentStats(props.projectId == null ? undefined : toRef(() => props.projectId!))
 const { summary, loading, error, filters } = agents
+const review = computed(() => summary.value?.delivery_trends.totals.first_review_acceptance)
 const usageVisibility = ref('active')
 const scopes = [{ key: 'active', label: 'Active' }, { key: 'archived', label: 'Archived' }, { key: 'all', label: 'All' }]
 function setUsageVisibility(value: string | number, dates?: Partial<AgentStatsFilters>): void {
@@ -91,7 +92,6 @@ function confirmRepair() {
     :is="projectId ? ProjectPageHeader : UiPageHeader"
     :project-id="projectId"
     :title="projectId ? projectName || 'Project' : 'Workspace overview'"
-    :description="description"
     class="home-project-header"
   >
     <template #actions>
@@ -123,10 +123,6 @@ function confirmRepair() {
           @click="activeTasks?.jump()"
         >
           <span><span class="jump-label">Active </span>tasks</span>
-          <span
-            class="count"
-            :class="{ invisible: activeTasks?.count === undefined }"
-          >{{ activeTasks?.count }}</span>
         </UiButton>
         <UiButton
           class="usage-jump"
@@ -153,14 +149,6 @@ function confirmRepair() {
       </div>
     </template>
   </component>
-  <slot name="reminder" />
-  <HomeAgentHostStatus
-    :state="hostStatuses"
-    :summary="hostStatusSummary"
-    :subscriptions="quotas.subscriptions"
-    :project="!!projectId"
-    @refresh="refreshHostPanel"
-  />
   <ActiveTaskList
     ref="activeTasks"
     :project-id="projectId"
@@ -171,7 +159,49 @@ function confirmRepair() {
         :project-id="projectId"
       />
     </template>
-    <template #brief>
+    <template #summary>
+      <slot name="reminder">
+        <button
+          type="button"
+          class="review-summary focus-ring"
+          @click="jumpUsage"
+        >
+          <span class="review-title">
+            First-review acceptance
+            <UiIcon name="chevron-right" />
+          </span>
+          <UiSkeleton
+            v-if="loading && !review"
+            width="85%"
+          />
+          <template v-else-if="review?.reviewed && review.rate != null">
+            <span class="review-track">
+              <span :style="{ width: review.rate * 100 + '%' }" />
+            </span>
+            <span class="review-tally">
+              <strong>{{ formatDeliveryValue(review.rate, 'first_review_acceptance') }}</strong>
+              {{ review.accepted.toLocaleString() }} of {{ review.reviewed.toLocaleString() }} tickets
+            </span>
+          </template>
+          <span v-else>{{ !review || review.coverage.status === 'unavailable' ? 'History unavailable' : 'No reviews' }}</span>
+          <span>
+            {{ scopes.find(scope => scope.key === usageVisibility)?.label }} projects · {{ periodLabel }}
+            <template v-if="summary && error"> · Previous results</template>
+            <template v-else-if="summary && loading"> · Refreshing…</template>
+          </span>
+        </button>
+      </slot>
+    </template>
+    <template #tools>
+      <HomeAgentHostStatus
+        :state="hostStatuses"
+        :summary="hostStatusSummary"
+        :subscriptions="quotas.subscriptions"
+        :project="!!projectId"
+        @refresh="refreshHostPanel"
+      />
+    </template>
+    <template #activity>
       <DeliveryActivity
         :summary="summary"
         :loading="loading"
@@ -180,6 +210,8 @@ function confirmRepair() {
         @choose="period?.open()"
         @retry="agents.load()"
       />
+    </template>
+    <template #brief>
       <HomeSystemStatusCard
         :health="health"
         :checking="checking"
@@ -246,10 +278,19 @@ function confirmRepair() {
 <style scoped>
 .home-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
 .home-project-header :deep(.ui-page-header__layout) { align-items: center; }
-.home-project-header :deep(.ui-page-header__layout > div:first-child) { flex-basis: auto; }
+.home-project-header :deep(.ui-page-header__layout > div:first-child) { flex-basis: max-content; }
 .projects-jump { height: 36px; width: 36px; display: grid; place-content: center; border-radius: 50%; }
 .projects-jump:hover { background: var(--hover); }
-.section-jump .count { display: inline-grid; place-content: center; background: var(--accent-bg); color: var(--accent); min-width: 24px; height: 24px; padding-inline: 5px; border-radius: 99px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.review-summary { display: grid; gap: 6px; text-align: left; width: 100%; padding: 14px 16px; font-size: 12px; color: var(--muted); background: var(--soft); border-radius: var(--radius-md); font-variant-numeric: tabular-nums; }
+.review-summary:hover { background: var(--hover); }
+.review-title, .review-tally { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.review-title, .review-tally strong { color: var(--text); font-size: 14px; font-weight: 550; }
+.review-track { margin-top: 4px; height: 9px; border-radius: 12px; background: var(--line-strong); }
+.review-track > span { display: block; height: 100%; border-radius: inherit; background: var(--orange); }
+/* The full Usage trend, with its drill-down, remains below the task list. */
+@container dashboard (width < 1100px) {
+  .review-summary { display: none; }
+}
 .home-header-actions :deep(.ui-button__label) { display: inline-flex; flex-wrap: wrap; gap: 7px; align-items: center; }
 .date-button { max-width: 100%; }
 .range-scope { border-right: 1px solid var(--line-strong); padding-right: 10px; margin-right: 2px; }
@@ -259,6 +300,12 @@ function confirmRepair() {
 }
 @media (max-width: 1090px) {
   .range-scope { display: none; }
+}
+@container dashboard (660px <= width < 815px) {
+  .home-header-actions { gap: 2px; }
+  .home-header-actions :is(.section-jump, .usage-jump, .date-button) { padding-inline: 8px; }
+  .home-header-actions :deep(.section-jump .ui-icon), .home-header-actions :deep(.usage-jump .ui-icon), .jump-label { display: none; }
+  .section-jump { text-transform: capitalize; }
 }
 @media (max-width: 640px) {
   .home-header-actions { gap: 3px; }

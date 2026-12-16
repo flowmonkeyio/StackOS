@@ -9,7 +9,12 @@ import { agentHostLabel, agentHostPresentation, knownAgentHosts as tools } from 
 import type { HostStatusState } from './useHomeAgentHostStatuses'
 import type { HomeSubscriptions } from './useHomeSubscriptions'
 
-const props = defineProps<{ project?: boolean; state: HostStatusState; summary: string; subscriptions: HomeSubscriptions }>()
+const props = defineProps<{
+  project?: boolean
+  state: HostStatusState
+  summary: string
+  subscriptions: HomeSubscriptions & { previousAt?: Record<string, string> }
+}>()
 const emit = defineEmits<{ refresh: [] }>()
 function hostAvailable(key: string) {
   const host = props.state.items.find(item => item.host_key === key)
@@ -48,17 +53,29 @@ onBeforeUpdate(loadDetectedAccounts)
 onBeforeUnmount(() => { disposed = true })
 
 const resetFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles', timeZoneName: 'short' })
-const checkedTime = computed(() => {
-  const time = props.subscriptions.checked_at
-  return time && Number.isFinite(Date.parse(time)) ? clock.format(Date.parse(time)) : null
-})
+const zone = 'America/Los_Angeles'
+const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: zone, timeZoneName: 'short' })
+const day = new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric', year: 'numeric' })
+function checked(time?: string | null) {
+  const at = time ? Date.parse(time) : NaN
+  if (!Number.isFinite(at)) return null
+  const date = day.format(at)
+  return (date === day.format(Date.now()) ? '' : date + ' · ') + clock.format(at)
+}
+const denied = computed(() => props.state.kind === 'error' && props.state.denied)
+const checkedTime = computed(() => denied.value ? null : checked(props.subscriptions.checked_at))
+const detecting = computed(() => props.state.kind === 'loading' || props.state.kind === 'idle')
 const cards = computed(() => {
+  if (denied.value) return []
   const hosts = new Map(props.state.items.map(host => [host.host_key, host]))
   const readings = props.subscriptions.readings
-  if (props.state.kind === 'error' && !props.state.denied) {
+  // A subscription is a measurement, never evidence of a connection or a
+  // usable account. Keep its host key stable while detection catches up.
+  if (detecting.value || props.state.kind === 'error') {
     for (const [key, reading] of Object.entries(readings)) {
-      if (!hosts.has(key) && tools[key] && reading) hosts.set(key, { host_key: key, status_label: 'Status unavailable' })
+      if (!hosts.has(key) && tools[key] && reading) hosts.set(key, {
+        host_key: key, status_label: detecting.value ? 'Checking connection…' : 'Status unavailable',
+      })
     }
   }
   return [...hosts.values()].map(host => {
@@ -70,9 +87,12 @@ const cards = computed(() => {
     const checking = props.subscriptions.loading || props.state.kind === 'loading' || accounts.inventoryLoading.value
     const pending = !!tool && !reading && (previous !== undefined
       ? previous > 0 && checking
-      : props.subscriptions.loading && !props.subscriptions.checked_at)
+      : props.subscriptions.loading && (!props.subscriptions.checked_at || !(key in readings)))
+    const previousAt = props.subscriptions.previousAt?.[key]
     return {
       host, name: tool?.name ?? agentHostLabel(host), reading, pending, windows,
+      previousTime: reading && previousAt && previousAt !== props.subscriptions.checked_at ? checked(previousAt) : null,
+      detecting: detecting.value,
       picker: accountHosts.has(key) && hostAvailable(key) && !!accounts.hosts.value[key],
     }
   }).sort((a, b) =>
@@ -105,10 +125,10 @@ onBeforeUpdate(() => {
         <h2>AI tool connections</h2>
         <small
           v-if="project"
-          class="text-fg-muted"
+          class="device text-fg-muted"
         >On this device</small>
         <span
-          v-if="state.items.length"
+          v-if="state.kind === 'loaded' && state.items.length"
           class="connected-count"
           :title="summary"
         >
@@ -116,29 +136,38 @@ onBeforeUpdate(() => {
         </span>
       </div>
       <div class="allow-controls">
-        <small role="status">
-          <span v-if="pending">{{ checkedTime ? 'Refreshing…' : 'Checking tools…' }}</span>
-          <template v-else-if="checkedTime">Checked <time :datetime="subscriptions.checked_at!">{{ checkedTime }}</time></template>
-          <span v-else>Last check unavailable</span>
-          <span class="zone">Resets in Pacific time</span>
-        </small>
         <UiIconButton
           aria-label="Refresh AI tools"
+          title="Refresh AI tools"
+          size="sm"
           :loading="pending"
           @click="refresh"
         >
           <UiIcon name="refresh" />
           <span class="sr-only">Refresh</span>
         </UiIconButton>
-        <UiButton
-          variant="primary"
-          icon-left="settings"
+        <UiIconButton
+          aria-label="Manage tools"
+          title="Manage tools"
+          size="sm"
+          variant="secondary"
           @click="manage = true"
         >
-          Manage tools
-        </UiButton>
+          <UiIcon name="settings" />
+        </UiIconButton>
       </div>
     </div>
+    <small
+      class="checked"
+      role="status"
+    >
+      <template v-if="checkedTime">
+        {{ pending ? 'Refreshing… Last check' : 'Checked' }}
+        <time :datetime="subscriptions.checked_at!">{{ checkedTime }}</time>
+      </template>
+      <span v-else>{{ pending ? 'Checking tools…' : 'Last check unavailable' }}</span>
+      <span class="zone">Resets in Pacific time</span>
+    </small>
     <p
       v-if="warning"
       role="alert"
@@ -154,26 +183,7 @@ onBeforeUpdate(() => {
       </UiButton>
     </p>
     <ul
-      v-if="state.kind === 'loading' && !cards.length"
-      class="host-grid"
-      aria-hidden="true"
-    >
-      <li
-        v-for="slot in 6"
-        :key="slot"
-        class="placeholder"
-        :class="{ large: slot === 3 || slot === 4, compact: slot > 4 }"
-      >
-        <UiSkeleton width="48%" />
-        <UiSkeleton
-          v-if="slot <= 4"
-          width="90%"
-          height="32px"
-        />
-      </li>
-    </ul>
-    <ul
-      v-else-if="cards.length"
+      v-if="cards.length || detecting"
       class="host-grid"
     >
       <li
@@ -181,6 +191,7 @@ onBeforeUpdate(() => {
         :key="card.host.host_key"
         :aria-label="card.name"
         class="host-card"
+        :class="{ compact: !card.pending && !card.reading?.meters.length }"
       >
         <HomeToolCard
           v-bind="card"
@@ -188,6 +199,22 @@ onBeforeUpdate(() => {
           @inspect="inspect(card.host.host_key)"
         />
       </li>
+      <template v-if="detecting && !state.items.length">
+        <li
+          v-for="slot in Math.max(0, 6 - cards.length)"
+          :key="slot"
+          class="placeholder"
+          :class="{ large: cards.length + slot > 2, compact: cards.length + slot > 4 }"
+          aria-hidden="true"
+        >
+          <UiSkeleton width="48%" />
+          <UiSkeleton
+            v-if="cards.length + slot <= 4"
+            width="90%"
+            height="20px"
+          />
+        </li>
+      </template>
     </ul>
     <p
       v-else-if="!warning"
@@ -198,7 +225,7 @@ onBeforeUpdate(() => {
     <UiSidePanel
       v-model="manage"
       title="AI tool connections"
-      :description="summary"
+      :description="detecting ? 'Checking connections…' : summary"
     >
       <div class="grid gap-2">
         <button
@@ -209,7 +236,7 @@ onBeforeUpdate(() => {
           @click="inspect(card.host.host_key)"
         >
           <strong class="grow">{{ card.name }}</strong>
-          {{ agentHostPresentation(card.host).label }}
+          {{ card.detecting ? 'Checking connection…' : agentHostPresentation(card.host).label }}
           <UiIcon name="chevron-right" />
         </button>
         <p
@@ -232,7 +259,7 @@ onBeforeUpdate(() => {
     <UiSidePanel
       :model-value="!!inspected"
       title="Tool details"
-      :description="(checkedTime ? 'Checked ' + checkedTime + ' · ' : '') + 'Resets in Pacific time'"
+      :description="(pending ? 'Refreshing… ' : '') + (checkedTime ? 'Checked ' + checkedTime + ' · ' : '') + 'Resets in Pacific time'"
       @close="selected = null"
     >
       <HomeToolCard
@@ -341,60 +368,50 @@ onBeforeUpdate(() => {
 </template>
 
 <style scoped>
-.host-section { display: grid; gap: 14px; container: allowances / inline-size; }
-.allow-head, .allow-title, .allow-controls, .warning { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.allow-head, .warning { justify-content: space-between; row-gap: 8px; }
-.allow-title h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025em; }
-.connected-count { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
-.connected-count i { border-radius: 100%; width: 6px; height: 6px; background: var(--faint); }
+.host-section { container: allowances / inline-size; min-width: 0; padding: 10px 12px 12px; display: flex; flex-direction: column; border-radius: var(--radius); background: var(--panel); }
+.allow-head, .allow-title, .allow-controls, .warning, .checked { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.allow-head, .warning { justify-content: space-between; }
+.allow-head { padding-inline: 4px 0; }
+.allow-title h2 { font-size: 16px; font-weight: 550; letter-spacing: -.025em; }
+.connected-count { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.connected-count i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
 .connected-count i.online { background: var(--chart-green); }
-.allow-controls { gap: 8px; }
-.allow-controls .ui-button--icon { background: var(--panel); width: 35px; height: 35px; }
-.allow-controls .ui-button[data-variant=primary] { min-height: 35px; padding-inline: 14px; font-size: 13px; }
-.allow-controls small { color: var(--muted); font-size: 12px; margin-right: 4px; }
-.zone::before { content: ' · '; }
+.allow-controls { gap: 4px; }
+.checked { color: var(--muted); font-size: 12px; min-height: 18px; gap: 0 4px; margin: 0 4px 8px; }
+.zone { margin-left: auto; }
+.warning { color: var(--amber); font-size: 13px; margin-bottom: 8px; }
 .host-grid {
-  --tool-header: 38px;
-  --tool-window: 74px;
-  --tool-inset: clamp(14px, 1.28cqw, 20px);
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(11px, 1.05cqw, 16px) var(--space); }
-.placeholder { display: grid; align-content: center; padding: 14px; gap: 20px; height: calc(2 * var(--tool-inset) + var(--tool-header) + 13px + var(--tool-window)); background: var(--panel); border-radius: var(--radius); }
-.placeholder.large { height: calc(2 * var(--tool-inset) + var(--tool-header) + 13px + 2 * var(--tool-window)); }
-.placeholder.compact { height: 54px; }
-/* The same header and row geometry carries through detection, native account
-   discovery and the first quota probe. Narrow labels use an extra line. */
-@container allowances (min-width: 1090px) {
-  .host-grid { --tool-header: 39px; --tool-window: 76px; }
-  .placeholder.compact { height: 50px; }
+  --tool-header: 26px;
+  --tool-window: 53px;
+  --tool-pad: 7px;
+  --tool-gap: 4px;
+  --compact: 26px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1; align-content: start;
 }
-@container allowances (708px <= width <= 990px) or (max-width: 494px) {
-  .host-grid { --tool-header: 54px; }
+.host-card { min-width: 0; }
+.placeholder { display: grid; align-content: center; padding: var(--tool-pad); gap: 12px; min-height: calc(2 * var(--tool-pad) + var(--tool-header) + var(--tool-gap) + var(--tool-window)); background: var(--soft); border-radius: 14px; }
+.placeholder.large { min-height: calc(2 * var(--tool-pad) + var(--tool-header) + var(--tool-gap) + 2 * var(--tool-window) + 4px); }
+.placeholder.compact { min-height: var(--compact); }
+@container allowances (width < 460px) {
+  .device { order: 2; }
+  .allow-title { gap: 6px; }
 }
-@container allowances (max-width: 348px) {
-  .host-grid { --tool-header: 83px; }
-  .placeholder.large:nth-child(4) { --tool-header: 38px; }
-  .placeholder.compact { height: 99px; }
+@container allowances (width < 400px) {
+  .device { display: none; }
 }
-@container allowances (max-width: 330px) {
-  .host-grid { --tool-window: 92px; }
-}
-.warning { color: var(--amber); font-size: 13px; }
-@container allowances (max-width: 805px) {
-  .zone { display: block; font-size: 11px; }
-  .zone::before { content: none; }
-}
-@container allowances (max-width: 707px) {
+@container allowances (width < 302px) {
   .host-grid { grid-template-columns: minmax(0, 1fr); }
-  .allow-title { justify-content: space-between; width: 100%; }
-  .allow-controls { width: 100%; }
-  .allow-controls small { flex: 1; }
 }
-@container allowances (max-width: 455px) {
-  .allow-title { gap: 4px 8px; }
-  .allow-title h2 { font-size: 17px; }
-  .connected-count { font-size: 11.5px; }
-  .allow-controls { gap: 5px; }
-  .allow-controls small { margin: 0; font-size: 11.5px; }
-  .allow-controls .ui-button[data-variant=primary] { padding-inline: 10px; font-size: 12px; }
+@container allowances (302px <= width < 349px) {
+  .host-grid { --tool-window: 72px; }
+}
+@container allowances (width < 340px) {
+  .allow-title { flex-direction: column; align-items: start; gap: 0; }
+  .zone { margin-left: 0; }
+  .zone::before { content: ' · '; }
+  .checked { min-height: 36px; }
+}
+@media (max-width: 740px), (pointer: coarse) {
+  .host-grid { --tool-header: 36px; --compact: 36px; }
 }
 </style>

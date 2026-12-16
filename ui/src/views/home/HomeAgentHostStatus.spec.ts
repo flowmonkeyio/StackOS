@@ -38,6 +38,51 @@ describe('native account picker', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
   afterEach(() => { useToastsStore().clear(); globalThis.fetch = originalFetch; document.body.innerHTML = ''; vi.useRealTimers() })
 
+  it('displays the original readings and clock before detection without inventing connections or accounts', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-16T19:00:00Z'))
+    globalThis.fetch = vi.fn(async () => json(inventory())) as typeof fetch
+    const checked_at = '2026-12-15T23:45:00Z'
+    const subscriptions = {
+      checked_at, loading: true, failed: false,
+      readings: { codex: { plan: 'Test plan', meters: [{ scope: 'Weekly', remaining_percent: 45, resets_at: '2026-12-16T16:00:00Z' }] } },
+    }
+    const wrapper = mount(HomeAgentHostStatus, { props: {
+      state: { kind: 'loading', items: [] }, summary: 'Checking connections…', subscriptions,
+    }, attachTo: document.body })
+    try {
+      const tool = wrapper.get('li[aria-label="Codex"]')
+      expect(tool.get('[role="meter"]').attributes('aria-valuenow')).toBe('45')
+      expect(tool.text()).toContain('Weekly')
+      expect(tool.text()).toMatch(/Reset was Dec 16,? 8:00 AM/)
+      expect(tool.text()).not.toContain('Connected')
+      expect(wrapper.find('.connected-count').exists()).toBe(false)
+      expect(wrapper.find('[aria-haspopup="menu"]').exists()).toBe(false)
+      expect(wrapper.get('time[datetime="' + checked_at + '"]').text()).toMatch(/Dec 15.*3:45 PM PST/)
+      expect(wrapper.text()).toContain('Refreshing')
+      expect(fetch).not.toHaveBeenCalled()
+      await tool.get('[aria-label="Manage Codex"]').trigger('click')
+      const body = new DOMWrapper(document.body)
+      const detail = () => body.get('[role="dialog"]')
+      expect(detail().text()).toContain('45% left')
+      expect(detail().text()).toMatch(/Dec 15.*3:45 PM PST/)
+      expect(detail().text()).toContain('Refreshing')
+      await wrapper.setProps({ state: { kind: 'loaded', items: [{ host_key: 'codex', available: true, connection_state: 'connected' }] } })
+      await flushPromises()
+      expect(tool.find('button[aria-label="Codex account: first@example.com"]').exists()).toBe(true)
+      expect(detail().text()).toContain('Connected')
+      const partial = { ...subscriptions, checked_at: '2026-12-16T19:00:00Z', loading: false, previousAt: { codex: checked_at } }
+      await wrapper.setProps({ subscriptions: partial })
+      for (const surface of [tool, detail()]) {
+        expect(surface.text()).toMatch(/Previous.*Dec 15.*3:45 PM PST/)
+        expect(surface.text()).toContain('45% left')
+      }
+      await wrapper.setProps({ state: { kind: 'error', denied: true, items: [], message: 'Denied' } })
+      expect(wrapper.find('[role="meter"]').exists()).toBe(false)
+      expect(body.find('[role="dialog"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('shares a pending adoption between routes and retires only the refused host', async () => {
     let settle!: (value: Response) => void
     globalThis.fetch = vi.fn(url => String(url).includes('adoptAccount')
@@ -231,7 +276,7 @@ describe('native account picker', () => {
       await loading
       await wrapper.setProps({ subscriptions: store.subscriptions })
       expect(card.findAll('.meter-heading > span:first-child').map(el => el.text()))
-        .toEqual(['Gemini Models · Weekly', 'Claude and GPT models · Weekly'])
+        .toEqual(['Gemini · Weekly', 'Claude & GPT · Weekly'])
       expect(card.findAll('.meter-value strong').map(el => el.text())).toEqual(['0.12% left', '100% left'])
       expect(card.findAll('.meter-value > span').map(el => el.text())).toEqual(['99.88% used', '0% used'])
       expect(card.get('time').attributes('datetime')).toBe(meters[0]!.resets_at)

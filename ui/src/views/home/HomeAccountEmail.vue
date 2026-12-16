@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { UiIcon } from '@/components/ui'
 
 defineProps<{ email: string }>()
 const text = ref<HTMLElement | null>(null)
@@ -19,8 +20,20 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <template>
-  <span class="relative block min-w-0 overflow-hidden whitespace-nowrap" aria-hidden="true">
-    <span ref="text" class="block overflow-hidden">{{ email }}</span>
-    <span v-if="overflow" class="absolute right-0 top-0 bg-bg-surface-alt">...</span>
+  <span
+    class="relative block min-w-0 overflow-hidden whitespace-nowrap"
+    aria-hidden="true"
+  >
+    <span
+      ref="text"
+      class="block"
+      :class="{ invisible: overflow }"
+    >{{ email }}</span>
+    <UiIcon
+      v-if="overflow"
+      name="user"
+      :size="16"
+      class="absolute right-0 top-0"
+    />
   </span>
 </template>

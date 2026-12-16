@@ -7,6 +7,7 @@ import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { taskPriorities } from '../task-tracker/taskPriority'
 import { emptyFilters, matchesTask, taskAgent, taskScope, taskScopes, type TaskFilters } from './activeTaskFilters'
 import ActiveTaskRow from './ActiveTaskRow.vue'
+import HomeWorkSummary from './HomeWorkSummary.vue'
 
 const props = withDefaults(defineProps<{ projectId?: number | null }>(), { projectId: null })
 const { items, loading, error, asOf, feed, refresh } = useActiveTasks(props.projectId)
@@ -31,9 +32,6 @@ const counts = computed(() => {
   return counts
 })
 const count = computed(() => asOf.value ? counts.value.active : undefined)
-const scopes = computed(() => taskScopes.map(({ value, label }) => ({
-  key: value, label: asOf.value ? label + ' ' + counts.value[value] : label, disabled: !asOf.value,
-})))
 const filtered = computed(() => items.value.filter(item => matchesTask(item, filters.value, query.value)))
 const preview = computed(() => items.value.filter(item => matchesTask(item, draft.value, query.value)).length)
 const applied = computed(() => [filters.value.priority, filters.value.agent, filters.value.project].filter(Boolean).length)
@@ -127,10 +125,32 @@ defineExpose({ refresh, count, jump })
 </script>
 
 <template>
-  <div
-    class="dash-sections"
-    :class="{ short: items.length < 7 }"
-  >
+  <div class="dash-sections">
+    <HomeWorkSummary
+      :counts="asOf ? counts : null"
+      :project-count="projectId == null ? projects.length - 1 : undefined"
+      :status="filters.status"
+      :loading="loading"
+      :error="!!error"
+      @select="filters.status = $event"
+    >
+      <template #queues>
+        <slot name="queues" />
+      </template>
+      <slot name="summary" />
+    </HomeWorkSummary>
+    <div
+      v-if="$slots.tools"
+      class="tools"
+    >
+      <slot name="tools" />
+    </div>
+    <div
+      v-if="$slots.activity"
+      class="delivery"
+    >
+      <slot name="activity" />
+    </div>
     <section
       ref="section"
       class="active-task-list focus-ring"
@@ -164,15 +184,6 @@ defineExpose({ refresh, count, jump })
           >
             Filter{{ applied ? ' ' + applied : '' }}
           </UiButton>
-        </div>
-        <UiSegmentedControl
-          :model-value="filters.status"
-          :options="scopes"
-          label="Task status"
-          @update:model-value="filters.status = String($event)"
-        />
-        <div class="task-queues">
-          <slot name="queues" />
         </div>
       </div>
       <div
@@ -314,8 +325,9 @@ defineExpose({ refresh, count, jump })
 </template>
 
 <style scoped>
-.dash-sections { container: dashboard / inline-size; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: var(--space); }
-.active-task-list, .brief { grid-column: 1 / -1; min-width: 0; }
+.dash-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); reading-flow: grid-rows; }
+.dash-sections > * { grid-column: 1 / -1; min-width: 0; }
+.tools, .delivery { display: grid; grid-template-columns: minmax(0, 1fr); }
 .active-task-list { padding: var(--inset); border-radius: var(--radius); background: var(--panel); container: active-tasks / inline-size; scroll-margin-top: 18px; }
 .brief { display: grid; align-content: start; gap: var(--space); }
 .task-controls { display: grid; grid-template-columns: 1fr auto; gap: 14px 8px; align-items: center; margin-bottom: 14px; }
@@ -323,9 +335,6 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
 .task-search, .task-error, .task-foot, .empty { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .task-search { justify-self: end; width: min(310px, 100%); }
 .task-search > .ui-button { border: 1px solid var(--line); background: var(--panel); border-radius: 11px; min-height: 38px; }
-.task-controls > .ui-segmented-control { justify-self: start; }
-.task-controls :deep([role=tab]) { font-size: 12.5px; }
-.task-queues { justify-self: end; }
 .task-error, .empty, .task-foot { color: var(--muted); font-size: 12px; flex-wrap: wrap; }
 .task-error { color: var(--amber); padding-bottom: 12px; }
 .empty { min-height: 100px; font-size: 14px; }
@@ -336,13 +345,28 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
   --task-pad: clamp(9px, 1.2cqw, 17px);
   border: 1px solid var(--line); border-radius: 14px;
 }
-.task-labels { display: grid; grid-template-columns: var(--task-columns); column-gap: var(--task-gap); padding: 14px var(--task-pad); color: var(--muted); font-size: 13px; background: var(--soft); border-radius: 14px 14px 0 0; }
-@container dashboard (min-width: 730px) {
-  .brief { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.task-labels { display: grid; grid-template-columns: var(--task-columns); column-gap: var(--task-gap); padding: 10px var(--task-pad); color: var(--muted); font-size: 13px; background: var(--soft); border-radius: 14px 14px 0 0; }
+@container dashboard (width < 680px) {
+  .tools { grid-row: 1; }
+  .delivery { grid-row: 4; }
 }
-@container dashboard (min-width: 1110px) {
-  .dash-sections:not(.short):has(.brief) .active-task-list { grid-column: 1 / 3; grid-row: 1; }
-  .dash-sections:not(.short) .brief { grid-column: 3 / 4; grid-row: 1; grid-template-columns: minmax(0, 1fr); align-self: stretch; grid-template-rows: minmax(auto, 1fr) auto; max-height: 820px; }
+@container dashboard (680px <= width < 1100px) {
+  .dash-sections { grid-template-columns: minmax(406px, 1.2fr) minmax(0, 1fr); }
+  .tools { grid-area: 1 / 1; }
+  .delivery { grid-area: 1 / 2; }
+  .active-task-list { padding-top: 12px; scroll-margin-top: 86px; }
+  .task-controls { margin-bottom: 10px; }
+}
+@container dashboard (min-width: 1100px) {
+  .dash-sections { grid-template-columns: minmax(0, 1fr) minmax(448px, 1.19fr) minmax(0, 1fr); }
+  .work-summary { grid-area: 1 / 1; }
+  .tools { grid-area: 1 / 2; }
+  .delivery { grid-area: 1 / 3; }
+  .active-task-list { grid-area: 2 / 2 / 3 / -1; }
+  .brief { grid-area: 2 / 1; align-self: start; }
+  @media (min-height: 520px) {
+    .brief { position: sticky; top: 16px; }
+  }
 }
 @container active-tasks (max-width: 825px) {
   .task-table { --task-columns: minmax(0, 1fr) 18% 101px 104px 68px 32px; --task-gap: 7px; }
@@ -351,7 +375,6 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
 @container active-tasks (max-width: 690px) {
   .task-controls { grid-template-columns: minmax(0, 1fr) auto; }
   .task-search { max-width: 264px; }
-  .task-controls :deep([role=tab]) { font-size: 12px; padding-inline: 7px; }
 }
 @container active-tasks (max-width: 599px) {
   .task-table { --task-columns: auto minmax(0, 1fr) 56px 32px; }
@@ -362,16 +385,8 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
   .task-controls { gap: 11px 5px; }
   h2 { grid-area: 1 / 1; font-size: 18px; }
   .task-search { width: 100%; max-width: none; grid-area: 2 / 1 / 3 / 3; }
-  .task-queues { grid-area: 1 / 2; }
-  .task-controls > .ui-segmented-control { grid-area: 3 / 1 / 4 / 3; display: grid; grid-template-columns: repeat(4, minmax(0, auto)); width: 100%; }
-}
-@container active-tasks (max-width: 384px) {
-  .task-controls :deep([role=tab]) { padding-inline: 3px; font-size: 11.5px; }
-  .task-controls :deep([role=tab] span) { text-wrap: balance; }
-  .task-controls :deep([data-popover-trigger]) { font-size: 12px; padding-inline: 6px; }
 }
 @container active-tasks (max-width: 275px) {
   h2 { font-size: 16px; }
-  .task-controls :deep([data-popover-trigger] .ui-icon) { display: none; }
 }
 </style>

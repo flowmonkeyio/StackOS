@@ -197,6 +197,17 @@ describe('project Home active work', () => {
     try {
       expect(wrapper.findAll('[aria-label="Active tasks"], [aria-label="Agent activity"], [aria-label="Connected tools"]').map(node => node.attributes('aria-label')))
         .toEqual(['Active tasks', 'Agent activity', 'Connected tools'])
+      const current = wrapper.get('[aria-label="Current work"]')
+      expect(current.find('.project-count').exists()).toBe(false)
+      expect(current.find('.review-summary').exists()).toBe(false)
+      expect(current.get('.home-setup-slot').text()).toContain('Set up this project')
+      expect(current.get('.work-choice.waiting').text()).toBe('Waiting 1')
+      expect(current.get('.work-choice.active').text()).toBe('0 in progress')
+      expect(current.get('[aria-pressed=true]').text()).toBe('All 1')
+      await current.get('.work-choice.active').trigger('click')
+      expect(wrapper.find('.active-task-row').exists()).toBe(false)
+      await current.get('.work-choice.waiting').trigger('click')
+      expect(wrapper.findAll('.active-task-row')).toHaveLength(1)
       expect(callOperation).toHaveBeenCalledWith('tracker.activeTasks', { project_id: 1, limit: 200 })
       expect(callOperation).toHaveBeenCalledWith('tracker.agentStats', { project_id: 1, ...localActivityFilters() })
       expect(apiFetch).toHaveBeenCalledWith('/api/v1/projects/1/connections/accounts?summary_only=true')
@@ -264,14 +275,17 @@ describe('project Home active work', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('keeps the canonical newer project heading after a delayed overview', async () => {
+  it('keeps the canonical newer project heading without a domain subtitle after a delayed overview', async () => {
     const { wrapper, projects } = await mountProject()
     try {
       projects.items = [{ ...portfolioFixture(), locale: 'en', niche: null, schedule_json: null, order_index: 0,
-        name: 'Renamed canonical project', updated_at: '2026-11-11T20:00:00Z' }] as never
+        name: 'Renamed canonical project', domain: 'local.stackos', updated_at: '2026-11-11T20:00:00Z' }] as never
       await wrapper.findAll('button').find(button => button.text() === 'Refresh')!.trigger('click')
       await flushPromises()
       expect(wrapper.get('h1').text()).toContain('Renamed canonical project')
+      const heading = wrapper.get('.ui-page-header')
+      expect(heading.text()).not.toContain('local.stackos')
+      expect(heading.find('.ui-page-header__description').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 })

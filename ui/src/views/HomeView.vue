@@ -15,7 +15,7 @@ function refreshScope() {
 </script>
 
 <template>
-  <UiPageShell>
+  <UiPageShell class="home-overview">
     <HomeDashboard :refresh-scope="refreshScope" />
     <HomeConnectionsSection
       :accounts="catalog.homeAccounts"
@@ -26,3 +26,7 @@ function refreshScope() {
     />
   </UiPageShell>
 </template>
+
+<style scoped>
+.home-overview { container: dashboard / inline-size; }
+</style>

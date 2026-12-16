@@ -226,12 +226,12 @@ const preview = ref(false)
 .active-task-row__link { color: var(--text); text-decoration: none; line-height: 1.4; }
 .active-task-row__link::after { content: ''; position: absolute; inset: 0; }
 .active-task-row__link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 10px; }
-.active-task-row__project, .active-task-row__goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.active-task-row__goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .active-task-row__title { overflow-wrap: anywhere; font-size: 13.5px; font-weight: 540; letter-spacing: -.012em; }
 .active-task-row__project, .active-task-row__goal, .active-task-row__facts { color: var(--muted); font-size: 11.5px; }
-.active-task-row__project { min-width: 5ch; flex: 0 1 auto; }
+.active-task-row__project { min-width: 0; overflow-wrap: anywhere; }
 .active-task-row__goal:not(.text-warning-fg) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-.active-task-row__facts { display: flex; min-width: 0; gap: 7px; align-items: center; }
+.active-task-row__facts { display: flex; flex-wrap: wrap; min-width: 0; gap: 2px 7px; align-items: center; }
 .active-task-row__facts > :not(.active-task-row__project) { flex: none; }
 .active-task-row__facts :deep(.ui-badge) { padding: 0; background: transparent; font-size: inherit; }
 .active-task-row__execution { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; font-size: 12px; gap: 3px 6px; }

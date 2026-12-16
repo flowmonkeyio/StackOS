@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { SchemaHostSubscription } from '@/api'
 import { executionStatus } from '@/components/domain/agentSelection'
-import { UiBadge, UiDropdownMenu, UiIcon, UiIconButton, UiSkeleton } from '@/components/ui'
+import { UiBadge, UiDropdownMenu, UiIcon, UiSkeleton } from '@/components/ui'
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
 import { agentHostLogo, agentHostPresentation } from './agentHostPresentation'
 import HomeAccountEmail from './HomeAccountEmail.vue'
@@ -16,31 +16,39 @@ const props = defineProps<{
   pending: boolean
   accounts: ReturnType<typeof useHomeHostAccounts>
   picker: boolean
+  previousTime?: string | null
+  detecting?: boolean
   detail?: boolean
 }>()
 defineEmits<{ inspect: [] }>()
 const key = computed(() => props.host.host_key)
-const status = computed(() => agentHostPresentation(props.host))
+const status = computed(() => props.detecting
+  ? { label: 'Checking connection…', state: 'checking', tone: 'neutral' as const }
+  : agentHostPresentation(props.host))
 const meters = computed(() => props.reading?.meters ?? [])
+function concise(scope: string) {
+  // Only shorten the repeated window format. Raw bucket identifiers may
+  // distinguish two readings, even when the model and window are identical.
+  const label = scope.replace(/^([^·]+ · ([^·]+)) · \2 Limit Remaining \([^()]+\)$/, '$1')
+  return label === scope ? scope : label.replace(/ models(?= · )/i, '').replace(' and ', ' & ')
+}
 function scopeLabel(scope: string) {
   if (props.detail) return scope
-  // A repeated window adds no information unless the bucket distinguishes siblings.
-  const label = scope.replace(/^([^·]+ · ([^·]+)) · \2 Limit Remaining \([^()]+\)$/, '$1')
-  if (label === scope) return scope
-  const shared = meters.value.some(({ scope: other }) =>
-    other !== scope && (other === label || other.startsWith(label + ' · ')))
+  const label = concise(scope)
+  const shared = label !== scope && meters.value.some(({ scope: other }) =>
+    other !== scope && (concise(other) === label || other.startsWith(label + ' · ')))
   return shared ? scope : label
 }
 const compact = computed(() => !meters.value.length && !props.pending)
 const note = computed(() => {
-  if (status.value.state === 'connected') return ''
+  if (props.detecting || status.value.state === 'connected') return ''
   if (key.value === 'hermes' && props.host.message?.includes('Choose a profile')) return 'Choose a profile'
   return props.host.repair || props.host.message
 })
 const execution = computed(() => executionStatus(props.host))
 const caption = computed(() => {
   const plan = props.reading?.plan || (meters.value.length ? 'Plan unavailable' : '')
-  const cli = execution.value
+  const cli = !props.detecting && execution.value
   return [plan, cli, compact.value && !props.windows && !note.value ? 'No allowance reported' : ''].filter(Boolean).join(' · ')
 })
 const options = computed(() => {
@@ -87,6 +95,9 @@ function reset(at: string | null) {
   const timestamp = at ? Date.parse(at) : NaN
   return Number.isFinite(timestamp) ? pacific.format(Math.round(timestamp / 60_000) * 60_000) : null
 }
+function resetLabel(at: string | null) {
+  return at && Date.parse(at) < Date.now() ? 'Reset was' : 'Resets'
+}
 const percent = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 function share(value: number) {
   if (value > 0 && value < 0.01) return '<0.01%'
@@ -101,33 +112,45 @@ function fill(remaining: number, part: number) {
 <template>
   <article
     class="app-cell"
-    :class="{ compact, detail }"
+    :class="{ compact, detail, overview: !detail, detecting }"
   >
     <header :class="{ metered: windows && !compact }">
       <div class="identity">
-        <span class="tool-symbol">
+        <component
+          :is="detail ? 'span' : 'button'"
+          class="tool-symbol focus-ring"
+          :type="detail ? undefined : 'button'"
+          :aria-label="detail ? undefined : 'Manage ' + name"
+          :title="detail ? undefined : 'Manage ' + name + ' · ' + status.label"
+          @click="!detail && $emit('inspect')"
+        >
           <img
             :src="agentHostLogo(host)"
             alt=""
-            :width="compact && !detail ? 21 : 30"
+            :width="detail ? 30 : 18"
           >
           <span
-            v-if="!compact"
             class="availability"
             :class="status.tone"
             :title="status.label"
           />
-        </span>
+        </component>
         <div class="identity-copy">
           <h3>{{ name }}</h3>
-          <small v-if="caption">{{ caption }}</small>
+          <small
+            v-if="caption"
+            :class="{ 'sr-only': !detail }"
+          >{{ caption }}</small>
           <small v-if="compact && windows">Quota unavailable</small>
-          <small v-if="note">{{ note }}</small>
+          <small
+            v-if="note"
+            :class="{ 'sr-only': !detail }"
+          >{{ note }}</small>
         </div>
       </div>
       <div class="host-actions">
         <UiBadge
-          v-if="detail || compact || status.state !== 'connected'"
+          v-if="detail"
           :tone="status.tone"
           size="sm"
           dot
@@ -136,7 +159,7 @@ function fill(remaining: number, part: number) {
         </UiBadge>
         <span
           v-else
-          class="sr-only"
+          :class="!picker && !detecting && !compact && status.state !== 'connected' ? 'tool-status' : 'sr-only'"
         >{{ status.label }}</span>
         <UiDropdownMenu
           v-if="picker"
@@ -165,9 +188,11 @@ function fill(remaining: number, part: number) {
                 class="sr-only"
               >Switching account…</span>
               <HomeAccountEmail
+                v-if="!detail"
                 :key="email"
                 :email="accountLabel"
               />
+              <span v-else>{{ email }}</span>
               <UiIcon
                 :name="switching ? 'loader' : 'chevron-down'"
                 :size="14"
@@ -177,19 +202,15 @@ function fill(remaining: number, part: number) {
             </button>
           </template>
         </UiDropdownMenu>
-        <UiIconButton
-          v-if="!detail"
-          :aria-label="'Manage ' + name"
-          size="sm"
-          @click="$emit('inspect')"
-        >
-          <UiIcon
-            name="arrow-up-right"
-            :size="18"
-          />
-        </UiIconButton>
       </div>
     </header>
+    <p
+      v-if="previousTime"
+      class="previous"
+      role="status"
+    >
+      Previous · {{ previousTime }}
+    </p>
     <p
       v-if="accounts.errors.value[key]"
       role="alert"
@@ -206,7 +227,7 @@ function fill(remaining: number, part: number) {
       <div
         v-for="n in windows"
         :key="n"
-        class="app-meter"
+        class="app-meter waiting"
       >
         <UiSkeleton width="48%" />
         <UiSkeleton
@@ -232,7 +253,10 @@ function fill(remaining: number, part: number) {
               name="clock"
               :size="14"
             />
-            <span v-if="reset(meter.resets_at)">Resets <time :datetime="meter.resets_at!">{{ reset(meter.resets_at) }}</time></span>
+            <span v-if="reset(meter.resets_at)">
+              <span :class="{ 'reset-label': resetLabel(meter.resets_at) === 'Resets' }">{{ resetLabel(meter.resets_at) + ' ' }}</span>
+              <time :datetime="meter.resets_at!">{{ reset(meter.resets_at) }}</time>
+            </span>
             <span v-else>Reset unavailable</span>
           </span>
         </div>
@@ -244,7 +268,7 @@ function fill(remaining: number, part: number) {
             aria-valuemin="0"
             aria-valuemax="100"
             :aria-valuenow="meter.remaining_percent"
-            :aria-valuetext="share(meter.remaining_percent) + ' left'"
+            :aria-valuetext="share(meter.remaining_percent) + ' left, ' + share(100 - meter.remaining_percent) + ' used'"
             class="segments"
           >
             <i
@@ -253,7 +277,7 @@ function fill(remaining: number, part: number) {
               :style="{ '--fraction': fill(meter.remaining_percent, n) }"
             />
           </div>
-          <span>{{ share(100 - meter.remaining_percent) }} used</span>
+          <span :class="{ 'sr-only': !detail }">{{ share(100 - meter.remaining_percent) }} used</span>
         </div>
       </div>
     </div>
@@ -264,7 +288,7 @@ function fill(remaining: number, part: number) {
       This tool does not report an allowance.
     </p>
     <p
-      v-if="detail && host.message && host.message !== note && host.message !== status.label"
+      v-if="detail && !detecting && host.message && host.message !== note && host.message !== status.label"
       class="text-fg-muted"
     >
       {{ host.message }}
@@ -274,54 +298,45 @@ function fill(remaining: number, part: number) {
 
 <style scoped>
 .app-cell {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  height: 100%;
-  padding: var(--tool-inset, 14px);
-  gap: 13px;
-  border-radius: var(--radius);
-  background: var(--panel);
-  overflow-wrap: anywhere;
-  container: limit / inline-size;
-  font-size: 13px;
+  display: flex; flex-direction: column; min-width: 0; height: 100%; padding: var(--tool-pad, 8px) 10px;
+  gap: var(--tool-gap, 4px); background: var(--soft); border-radius: 14px;
+  container: limit / inline-size; overflow-wrap: anywhere; font-size: 13px;
 }
-.app-cell.compact { padding-block: 9px; border-radius: 16px; }
-.app-cell.detail { padding: 0; height: auto; gap: 20px; }
+.overview.compact { padding-block: 0; background: transparent; justify-content: center; }
+.detail { padding: 0; background: transparent; height: auto; gap: 20px; }
 header, .identity, .host-actions, .meter-heading, .reset, .meter-value { display: flex; align-items: center; gap: 8px; }
-header { justify-content: space-between; gap: 10px; }
-header.metered { min-height: var(--tool-header, 38px); }
-header.metered .identity { align-self: flex-start; }
-.identity { gap: 12px; min-width: 0; }
-h3 { font-size: 16px; letter-spacing: -.025em; font-weight: 565; line-height: 1.25; }
-small { display: block; font-size: 12px; line-height: 1.4; margin-top: 2px; color: var(--muted); }
-.tool-symbol { flex: none; position: relative; }
-img { border-radius: 6px; }
-.availability { background: var(--faint); width: 12px; height: 12px; border-radius: 50%; position: absolute; right: -4px; bottom: -3px; border: 2px solid var(--panel); }
+header { justify-content: space-between; gap: 6px; min-height: var(--tool-header, 38px); }
+.identity { position: relative; flex: none; min-width: 0; max-width: 100%; gap: 6px; }
+h3 { font-size: 14px; letter-spacing: -.025em; font-weight: 555; line-height: 1.25; }
+small, .previous { font-size: 12px; line-height: 1.35; color: var(--muted); }
+small:not(.sr-only) { display: block; }
+.previous { color: var(--amber); }
+.tool-symbol { display: flex; align-items: center; min-height: var(--tool-header, 32px); flex: none; border-radius: 6px; }
+.overview .tool-symbol::after { content: ''; position: absolute; inset: 0; border-radius: 6px; }
+.overview .tool-symbol:focus-visible::after { outline: 2px solid currentColor; }
+.overview .identity:has(.tool-symbol:hover) h3 { text-decoration: underline; text-underline-offset: 3px; }
+img { border-radius: 5px; }
+.availability { background: var(--faint); width: 9px; height: 9px; border-radius: 50%; position: absolute; left: 12px; top: calc(50% + 2px); border: 2px solid var(--soft); }
 .availability.success { background: var(--chart-green); }
 .availability.warning, .availability.danger { background: var(--orange); }
-.host-actions { flex: none; gap: 7px; }
-.account-picker { width: clamp(106px, 32cqw, 146px); }
-.host-actions button { background: var(--soft); border-radius: 99px; min-height: 32px; min-width: 32px; }
-.host-actions button:hover { background: var(--hover); }
-.account-picker button { display: flex; width: 100%; min-width: 80px; justify-content: space-between; align-items: center; gap: 5px; padding-inline: 10px; font-size: 12px; max-width: 100%; }
-.detail .account-picker { width: min(310px, 100%); }
-.detail header, .compact header, .host-actions:has(.ui-badge):has(.account-picker) { flex-wrap: wrap; }
-.detail .host-actions { max-width: 100%; }
-.compact .identity-copy { display: flex; align-items: baseline; gap: 2px 10px; flex-wrap: wrap; }
-.compact .identity h3 { font-size: 14px; }
-.compact small { margin-top: 0; }
-.app-limits { background: var(--soft); border-radius: 14px; padding-inline: clamp(12px, 2.65cqw, 18px); display: grid; flex: 1; }
-.app-meter { display: grid; align-content: center; padding-block: 12px; min-height: var(--tool-window, 74px); --fill: var(--chart-green); }
-.app-meter + .app-meter { border-top: 1px solid var(--line-strong); }
-.meter-heading { flex-wrap: wrap; justify-content: space-between; font-size: 13.5px; font-weight: 520; margin-bottom: 6px; line-height: 1.35; }
-/* A second line for a narrow reset fits the same centered row as its skeleton.
-   Longer or unfamiliar scopes can still wrap and grow naturally. */
-.app-cell:not(.detail) .app-meter { padding-block: 4px; }
-.app-cell:not(.detail) .meter-heading { row-gap: 0; line-height: 1.25; }
+.host-actions { min-width: 0; gap: 7px; }
+.account-picker { min-width: min(36px, 100%); max-width: 100%; }
+.account-picker button { display: flex; align-items: center; gap: 3px; padding-inline: 4px; border-radius: 7px; width: 100%; min-height: var(--tool-header, 32px); max-width: 100%; font-size: 12px; color: var(--muted); }
+.account-picker button:hover { background: var(--hover); }
+.tool-status { font-size: 12px; color: var(--muted); text-align: right; }
+.compact header, .detail header, .host-actions:has(.ui-badge) { flex-wrap: wrap; }
+.compact header { gap: 0 5px; }
+.overview.compact h3 { font-size: 13px; }
+.detail .identity { gap: 12px; }
+.detail h3 { font-size: 16px; }
+.detail .availability { left: 22px; top: calc(50% + 7px); width: 12px; height: 12px; border-color: var(--panel); }
+.detail .account-picker button { padding-inline: 10px; background: var(--soft); text-align: left; }
+.detail .account-picker button:hover { background: var(--hover); }
+.app-limits { display: grid; flex: 1; }
+.app-meter { display: grid; align-content: center; min-height: var(--tool-window, 74px); --fill: var(--chart-green); font-variant-numeric: tabular-nums; }
 .reset, .meter-value > span { font-size: 12px; color: var(--muted); font-weight: 440; }
 .reset { gap: 6px; }
-.meter-value { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr) minmax(76px, max-content); gap: 13px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.meter-value { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr) minmax(76px, max-content); gap: 13px; line-height: 1.25; }
 .meter-value strong { font-size: 21.5px; font-weight: 570; letter-spacing: -.035em; white-space: nowrap; }
 .meter-value em { font-style: normal; letter-spacing: -.01em; font-size: 13px; font-weight: 490; }
 .meter-value > span { text-align: right; }
@@ -331,33 +346,67 @@ img { border-radius: 6px; }
 .low { --fill: var(--orange); }
 .low strong { color: var(--accent); }
 .low:not(.empty) .segments i:first-child::before { min-width: 1px; }
+.overview .app-meter { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 1px 6px; font-size: 12px; line-height: 1.18; }
+.overview .app-meter.waiting { grid-template-columns: minmax(0, 1fr); }
+.overview .app-meter + .app-meter { margin-top: 4px; }
+.overview .reset time { white-space: nowrap; }
+.overview .meter-heading { display: contents; }
+.overview .meter-heading > span:first-child { grid-area: 1/2; text-align: right; font-weight: 500; text-wrap: balance; }
+.overview .reset { grid-column: 1 / -1; }
+.overview .reset .ui-icon { display: none; }
+.overview .meter-value { display: contents; }
+.overview .meter-value strong { grid-area: 1/1; font-size: 20px; line-height: 1.15; }
+.overview .meter-value em { font-size: 12px; }
+.overview .app-meter:only-child strong { font-size: 26px; }
+.overview .segments { grid-column: 1/-1; height: 6px; gap: 2px; }
+.host-card:first-child .overview:not(.compact) {
+  --warm: hsl(from var(--orange) h 86% 38%);
+  --muted: var(--on-orange);
+  --soft: var(--warm);
+  --hover: color-mix(in srgb, var(--warm) 75%, var(--color-bg-provider-inverse));
+  --line-strong: color-mix(in srgb, var(--on-orange) 32%, transparent);
+  --accent: var(--on-orange);
+  --amber: var(--on-orange);
+  --color-danger-fg: var(--on-orange);
+  --color-border-focus: var(--on-orange);
+  color: var(--on-orange);
+  background: radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--orange) 80%, var(--on-orange)), transparent 44%),
+    linear-gradient(155deg, var(--warm) 10%, hsl(from var(--orange) h 93% 41%));
+}
+.host-card:first-child .overview .app-meter { --fill: var(--on-orange); }
+.host-card:first-child .overview .account-picker button:not(:hover) { background: color-mix(in srgb, var(--warm) 75%, transparent); }
+.detail .app-limits { border-radius: 14px; background: var(--soft); padding-inline: clamp(12px, 2.65cqw, 18px); }
+.detail .app-meter { padding-block: 12px; }
+.detail .app-meter + .app-meter { border-top: 1px solid var(--line-strong); }
+.detail .meter-heading { flex-wrap: wrap; justify-content: space-between; font-size: 13.5px; font-weight: 520; margin-bottom: 6px; line-height: 1.35; }
 @container limit (max-width: 515px) {
-  .compact .identity-copy { display: grid; }
-  .meter-value { grid-template-columns: minmax(79px, max-content) minmax(0, 1fr) minmax(69px, max-content); gap: 9px; }
-  .meter-value strong { font-size: 19px; }
-  .meter-value em { font-size: 12px; }
-  h3 { font-size: 15px; }
-  small { font-size: 11.5px; }
-  .account-picker button { font-size: 11.5px; padding-inline: 9px; }
+  .detail .meter-value { grid-template-columns: minmax(79px, max-content) minmax(0, 1fr) minmax(69px, max-content); gap: 9px; }
+  .detail .meter-value strong { font-size: 19px; }
+  .detail h3 { font-size: 15px; }
 }
 @container limit (max-width: 383px) {
-  .host-actions { gap: 4px; }
-  .meter-value { grid-template-columns: minmax(74px, max-content) minmax(0, 1fr) minmax(64px, max-content); gap: 6px; }
-  .meter-value > span, .reset { font-size: 11px; }
-  .meter-value strong { font-size: 18px; }
-  .meter-heading { font-size: 12.5px; gap: 3px; }
-  .segments { gap: 1px; height: 16px; }
-  small { font-size: 11px; }
+  .detail .meter-value { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px; }
+  .detail .segments { order: 3; min-width: 100%; height: 14px; }
 }
-@container limit (max-width: 320px) {
-  header { flex-wrap: wrap; }
-  header.metered:not(:has(.account-picker)) { min-height: 38px; }
-  .host-actions { margin-left: auto; }
-  .account-picker { width: min(165px, 100%); }
+@container limit (max-width: 200px) {
+  .overview .identity { gap: 5px; }
+  .overview h3 { font-size: 13px; }
+  .overview .account-picker button { padding-inline: 1px; }
+  .overview.compact h3 { font-size: 12px; }
 }
-@container limit (max-width: 302px) {
-  .meter-value { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px; }
-  .segments { order: 3; min-width: 100%; height: 14px; }
-  .reset { gap: 4px; }
+@container limit (width < 172px) {
+  .overview .segments { gap: 1px; }
+  .overview .meter-value strong { font-size: 18px; }
+  .overview .reset { gap: 4px; }
+  .overview .reset:has(.reset-label) .ui-icon { display: block; }
+  .overview .reset-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+}
+@container limit (max-width: 150px) {
+  .overview h3 { font-size: 12px; }
+  .overview .app-meter:only-child strong { font-size: 22px; }
+  .overview .identity { flex: 0 1 auto; }
+  .overview .host-actions { flex: none; max-width: 36px; }
+  .overview .app-meter:not(.waiting) { grid-template-columns: minmax(0, 1fr); }
+  .overview .meter-heading > span:first-child { grid-area: 2/1; text-align: left; }
 }
 </style>

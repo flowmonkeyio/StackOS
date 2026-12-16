@@ -127,6 +127,8 @@ describe('DeliveryCapacityControl', () => {
     expect(wrapper.get('[data-popover-trigger]').text()).toBe('Task queues')
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     expect(wrapper.findAll('thead th').map(th => th.text())).toEqual(['Project', 'Running', 'Waiting', 'Run at once'])
+    expect(wrapper.findAll('tbody tr:first-child td').map(td => td.attributes('data-heading')))
+      .toEqual(wrapper.findAll('thead th').slice(1).map(th => th.text()))
     expect(wrapper.text()).toContain('Set how many tasks each project can run.')
     expect(wrapper.text()).toContain('Only Todo tasks enter the queue.')
     await input().setValue(6); await input(2).setValue(5)

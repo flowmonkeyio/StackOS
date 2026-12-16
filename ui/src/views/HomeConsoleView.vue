@@ -54,7 +54,6 @@ const projects = useProjectsStore()
 const currentProject = computed(() => projects.getById(projectId.value) ?? project.value)
 const projectName = computed(() => projects.isProjectDeleted(projectId.value) ? 'Project unavailable'
   : currentProject.value?.name)
-const description = computed(() => currentProject.value?.domain || 'Current project work')
 usePolling(overview.load, { intervalMs: 30_000 })
 function refreshScope() {
   return Promise.all([overview.load(true), setup.refresh()])
@@ -67,7 +66,6 @@ function refreshScope() {
       :key="projectId"
       :project-id="projectId"
       :project-name="projectName"
-      :description="description"
       :refresh-scope="refreshScope"
     >
       <template #reminder>
@@ -177,8 +175,9 @@ function refreshScope() {
 
 <style scoped>
 .home-console {
-  container: home-console / inline-size;
+  container: dashboard / inline-size;
 }
+.home-setup-slot { container: setup-home / inline-size; min-width: 0; }
 .home-setup-body, .setup-summary, .home-setup-action {
   display: flex;
   align-items: center;
@@ -188,8 +187,8 @@ function refreshScope() {
   min-height: 62px;
   padding: 9px 14px;
   justify-content: space-between;
-  background: var(--panel);
-  border-radius: var(--radius);
+  background: var(--soft);
+  border-radius: var(--radius-md);
 }
 .setup-summary { min-width: 0; overflow-wrap: anywhere; }
 .setup-summary > svg { flex: none; color: var(--muted); }
@@ -199,14 +198,18 @@ h2 { font-size: 14px; line-height: 1.35; font-weight: 555; }
 p { margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 p[role=alert] { color: var(--color-danger-fg); }
 .home-setup-action { gap: 6px; flex-wrap: wrap; flex: none; max-width: 100%; }
-@container home-console (max-width: 594px) {
-  .home-setup-body { min-height: 108px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
+@container setup-home (min-width: 595px) {
+  .home-setup-body { padding-block: 4px; min-height: 40px; }
+  .setup-summary > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+}
+@container setup-home (max-width: 594px) {
+  .home-setup-body { min-height: 94px; padding: 10px 12px; flex-direction: column; align-items: start; justify-content: center; gap: 8px; }
   .home-setup-action { width: 100%; justify-content: end; }
   .home-setup-action:empty { display: none; }
   .setup-summary > svg { display: none; }
   .home-setup-action :deep(.ui-button) { font-size: 12px; padding-inline: 10px; }
 }
-@container home-console (max-width: 319px) {
-  .home-setup-body { min-height: 115px; }
+@container setup-home (max-width: 319px) {
+  .home-setup-body { min-height: 108px; }
 }
 </style>

@@ -80,13 +80,18 @@ describe('HomeView', () => {
     const wrapper = await mountHome()
     vi.mocked(fetch).mockClear()
     const section = wrapper.get('.active-task-list')
-    const click = (text: string) => section.findAll('button').find(item => item.text() === text)!.trigger('click')
+    const summary = wrapper.get('[aria-label="Current work"]')
+    expect(summary.text()).toContain('1 project')
+    expect(summary.get('[aria-pressed=true]').text()).toBe('1 in progress')
+    const click = (text: string) => wrapper.findAll('button').find(item => item.text() === text)!.trigger('click')
     expect(section.get('.active-task-row__title').text()).toBe('Current')
     await click('Waiting 1')
+    expect(summary.get('[aria-pressed=true]').text()).toBe('Waiting 1')
     expect(section.get('.active-task-row__title').text()).toBe('Queued')
     await click('Stopped 1')
     expect(section.get('.active-task-row__title').text()).toBe('Paused')
     await click('All 3')
+    expect(section.findAll('.active-task-row')).toHaveLength(3)
     await click('Filter')
     await click('P2')
     await click('Show 1 task')
@@ -114,6 +119,22 @@ describe('HomeView', () => {
     expect(chart.get('tr.chosen').text()).toContain('Jan 2')
     expect(chart.get('tbody').text()).toContain('N/A')
     expect(chart.get('tfoot').text()).toContain('4')
+  })
+  it('links the current report rate and its ticket denominator to Usage without reading again', async () => {
+    const delivery = agentStatsFixture().delivery_trends
+    Object.assign(delivery.totals.first_review_acceptance, { accepted: 3, reviewed: 4, rate: 0.75 })
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.agentStatsAll')
+      ? json(agentStatsFixture({ project_id: null, ...JSON.parse(String(init?.body)).arguments, delivery_trends: delivery }))
+      : defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    const jump = wrapper.get('[aria-label="Current work"] .review-summary')
+    expect(jump.text()).toContain('75%')
+    expect(jump.text()).toContain('3 of 4 tickets')
+    expect(jump.text()).toContain('Active projects · Last 30 days')
+    vi.mocked(fetch).mockClear()
+    await jump.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('.usage-anchor h2').element)
+    expect(fetch).not.toHaveBeenCalled()
   })
   it('retries only the failed Usage read, keeps same-scope data on 503 and clears it on denial', async () => {
     let status = 503
@@ -287,8 +308,13 @@ describe('HomeView', () => {
     for (const selector of ['li[aria-label="Codex"]', '[role="dialog"]']) {
       const region = wrapper.get(selector)
       expect(region.findAll('[role="meter"]').map(node => node.attributes('aria-valuenow'))).toEqual(['0.1', '10', '0'])
-      expect(region.findAll('.segments')).toHaveLength(3)
-      expect(region.findAll('.segments').every(el => el.element.children.length === 40)).toBe(true)
+      const fills = region.findAll('.segments').map(meter => meter.findAll('i').map(segment =>
+        parseFloat(segment.element.style.getPropertyValue('--fraction'))))
+      expect(fills).toEqual([
+        [expect.closeTo(4), ...Array(39).fill(0)],
+        [...Array(4).fill(100), ...Array(36).fill(0)],
+        Array(40).fill(0),
+      ])
       expect(region.findAll('.app-meter.low')).toHaveLength(2)
       expect(region.text()).toContain('0.1% left')
       expect(region.text()).toContain('99.9% used')
@@ -312,10 +338,13 @@ describe('HomeView', () => {
     const wrapper = await mountHome()
     const list = () => wrapper.get('[aria-label="Active tasks"]')
     expect(list().findAll('a')).toHaveLength(11)
+    expect(wrapper.get('[aria-label="Current work"]').text()).toContain('11 in progress')
+    expect(wrapper.findAll('[aria-label="Task queues"]')).toHaveLength(1)
     expect(list().findAll('.ticket-meter')).toHaveLength(11)
     expect(list().findAll('.ticket-meter')[0]!.findAll('.done')).toHaveLength(2)
     const search = () => list().get<HTMLInputElement>('input[aria-label="Search tasks"]')
     await search().setValue('Quarterly project 10')
+    expect(wrapper.get('[aria-label="Current work"]').text()).toContain('11 in progress')
     expect(list().findAll('a')).toHaveLength(1)
     await list().get('a').trigger('click')
     await flushPromises()
@@ -412,6 +441,8 @@ describe('HomeView', () => {
       const claude = connections.get('li[aria-label="Claude Code"]')
       expect(claude.findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow')))
         .toEqual(['25.1', '25', '5.1', '5', '100', '0'])
+      const partial = claude.get('[role="meter"]').findAll('i')[10]!
+      expect(parseFloat(partial.element.style.getPropertyValue('--fraction'))).toBeCloseTo(4)
       expect(claude.findAll('.app-meter').map(meter => meter.classes().includes('low')))
         .toEqual([false, false, true, true, false, true])
       expect(claude.findAll('.meter-value > span').map(label => label.text())).toEqual([
@@ -560,7 +591,8 @@ describe('HomeView', () => {
     ])
     expect(service.text()).not.toContain('System details')
     const checked = connections.get('time[datetime="2091-11-18T18:48:00Z"]')
-    expect(checked.text()).toBe(new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles', timeZoneName: 'short' }).format(Date.parse(checked.attributes('datetime')!)))
+    expect(checked.text()).toContain('Nov 18, 2091')
+    expect(checked.text()).toContain(new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles', timeZoneName: 'short' }).format(Date.parse(checked.attributes('datetime')!)))
     expect(restartService).not.toHaveBeenCalled()
     expect(runDoctor).not.toHaveBeenCalled()
     expect(installOrRepair).not.toHaveBeenCalled()
