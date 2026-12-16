@@ -57,14 +57,24 @@ describe('Overview graph lifecycle and exact alternatives', () => {
       attachTo: document.body,
     })
     expect(wrapper.findAll('canvas')).toHaveLength(2)
-    expect(mocks.created.mock.calls.map(([config]) => config.type)).toEqual(['bar', 'line'])
+    expect(mocks.created.mock.calls.map(([config]) => config.type)).toEqual(['bar', 'bar'])
     const totals = mocks.created.mock.calls[0]![0],
       trend = mocks.created.mock.calls[1]![0]
     expect(totals.data.datasets.map((row: { data: unknown }) => row.data)).toEqual([
       [30, 20],
       [0, null],
     ])
-    expect(trend.data.labels).toEqual(['2026-09-01', 'Unrecorded interval', '2026-09-03'])
+    expect(trend.data.labels).toEqual(['2026-09-01', '', '2026-09-03'])
+    const label = trend.options.scales.x.ticks.callback
+    expect(label(0)).toBe(
+      new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        timeZone: 'UTC',
+      }).format(new Date('2026-09-01T00:00:00Z')),
+    )
+    expect(label(1)).toBe('')
+    expect(label(2)).not.toBe(label(0))
     expect(trend.data.datasets[0].data).toEqual([30, null, 0])
     expect(trend.data.datasets[1].spanGaps).toBe(false)
     expect(totals.options.animation).toBe(false)
@@ -121,7 +131,7 @@ describe('Overview graph lifecycle and exact alternatives', () => {
     expect(
       (mocks.updated.mock.contexts[2] as { data: { datasets: { backgroundColor: string[] }[] } })
         .data.datasets[0]!.backgroundColor,
-    ).toEqual(['dark:--color-success-fg', 'dark:--color-danger-fg'])
+    ).toEqual(['dark:--orange', 'dark:--chart-ink'])
     expect(mocks.created).toHaveBeenCalledTimes(2)
     wrapper.unmount()
     document.documentElement.dataset.theme = 'light'

@@ -8,7 +8,7 @@ const analysisSubmissions = reactive(new Map<number, AnalysisSubmission>())
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
   SchemaFinanceAccessOut,
@@ -17,36 +17,29 @@ import type {
   SchemaFinanceStatusOut,
   SchemaLocalAgentChatMessageOut,
 } from '@/api'
-import DataTable from '@/components/DataTable.vue'
+import FinanceLedger from './finance/FinanceLedger.vue'
+import FinanceSelectionLoading from './finance/FinanceSelectionLoading.vue'
+import FinanceReportActions from './finance/FinanceReportActions.vue'
+import { financeStatusMessage } from './finance/financeStatusMessage'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import FinanceFilters from '@/components/finance/FinanceFilters.vue'
 import FinanceRecordPanel from '@/components/finance/FinanceRecordPanel.vue'
 import FinanceOverview from './finance/FinanceOverview.vue'
 import { financeRecordLabel } from './finance/reportingReadiness'
+import { useFinanceReport } from './finance/useFinanceReport'
 import FinanceReports from './finance/FinanceReports.vue'
 import FinanceAnalysisReview from './finance/FinanceAnalysisReview.vue'
 import FinanceRequestDialog from './finance/FinanceRequestDialog.vue'
 import { insightsModel } from './finance/insightsViewModel'
-import {
-  UiButton,
-  UiCallout,
-  UiEmptyState,
-  UiPageShell,
-  UiSectionHeader,
-  UiSkeleton,
-} from '@/components/ui'
-import type { DataTableColumn } from '@/components/types'
+import { UiButton, UiCallout, UiEmptyState, UiPageShell, UiSidePanel } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import { callOperation } from '@/lib/operations'
 import { ApiError } from '@/lib/client'
+import { useToastsStore } from '@/stores/toasts'
 import { useStackOsCatalogStore } from '@/stores/plugins'
 import {
-  contentBlob,
-  contentText,
-  documentSummaryText,
-  formatMoney,
   newIntentId,
   object,
   refs,
@@ -60,6 +53,9 @@ const route = useRoute(),
   router = useRouter()
 const { projectId } = useProjectRouteScope(route)
 const catalog = useStackOsCatalogStore()
+const toasts = useToastsStore()
+const ledger = ref<InstanceType<typeof FinanceLedger> | null>(null)
+const selection = ref<HTMLElement | null>(null)
 const pluginDisabled = ref(false),
   enabling = ref(false)
 const section = ref('overview'),
@@ -75,11 +71,6 @@ const panelOpen = ref(false),
   recordRef = ref<string | null>(null),
   selectedRow = ref<Record<string, unknown>>({}),
   includedRefs = ref<string[]>([])
-const report = ref<SchemaFinanceContentOut | null>(null),
-  reportURL = ref(''),
-  reportText = ref(''),
-  reportLoading = ref(false)
-const reportError = ref('')
 const requests = ref<Record<string, unknown>[]>([]),
   selectedRequest = ref<Record<string, unknown> | null>(null)
 const requestOpen = ref(false)
@@ -90,7 +81,7 @@ let active = true,
   basisInitialized = false,
   scopeSequence = 0,
   querySequence = 0,
-  reportSequence = 0,
+  queueSequence = 0,
   analysisSequence = 0
 function initialQuery(): FinanceQuery {
   return {
@@ -111,42 +102,30 @@ const base = () => ({
   workspace_ref: access.value?.workspace_ref,
   access_generation: access.value?.generation,
 })
-type DisplayRow = SchemaFinanceProjectionOut['rows'][number] & {
-  id: string
-  invoice_status: string
-  receipt_status: string
-}
 const insights = computed(() => insightsModel(analysis.value, projection.value))
-const rows = computed<DisplayRow[]>(() =>
-  (projection.value?.rows ?? []).map((row) => ({
-    ...row,
-    id: text(row.record_ref),
-    invoice_status: documentSummaryText(object(row.document_summary).invoice),
-    receipt_status: documentSummaryText(object(row.document_summary).receipt),
-  })),
-)
-const columns: DataTableColumn<(typeof rows.value)[number]>[] = [
-  { key: 'date', label: 'Date', sortable: true, cellClass: 'whitespace-nowrap', format: (value) => text(value) || 'Undated' },
-  {
-    key: 'counterparty',
-    label: 'Vendor or customer',
-    format: (value) => text(value) || 'Not supplied',
-  },
-  { key: 'kind', label: 'Type', cellClass: 'whitespace-nowrap' },
-  { key: 'amount', label: 'Amount', sortable: true, cellClass: 'whitespace-nowrap', format: formatMoney },
-  { key: 'invoice_status', label: 'Invoice', cellClass: 'whitespace-nowrap' },
-  { key: 'receipt_status', label: 'Receipt', cellClass: 'whitespace-nowrap' },
-  { key: 'needs_review', label: 'Review', format: (value) => (value ? 'Needs review' : '—') },
-]
-const currentAuthority = computed(() => authorityReady.value && !loading.value)
-const pageRange = computed(() => {
-  const total = Number(projection.value?.page.total ?? 0)
-  const offset = Number(projection.value?.page.offset ?? 0)
-  return `${total ? offset + 1 : 0}–${Math.min(offset + rows.value.length, total)} of ${total} ${total === 1 ? 'record' : 'records'}`
-})
+const queryStale = ref(false)
+const currentAuthority = computed(() => authorityReady.value && !loading.value && !queryStale.value)
+const filters = ref<InstanceType<typeof FinanceFilters> | null>(null)
+const reviewOpen = ref(false)
+const queueLoading = ref(false)
+const queueError = ref('')
+const reviewError = ref('')
+const reportAccess = computed(() => access.value?.modes.includes('export') === true)
+const period = computed(() => `${query.value.start} – ${query.value.end}`)
 const reportAllowed = computed(
   () => currentAuthority.value && access.value?.modes.includes('export') === true,
 )
+const {
+  report,
+  reportURL,
+  reportText,
+  reportLoading,
+  reportError,
+  reportFormat,
+  suspendReport,
+  releaseReport,
+  loadReport,
+} = useFinanceReport(projection, reportAllowed, base, rejectAuthority)
 const pendingAnalysis = computed(() => analysisSubmissions.get(projectId.value))
 const pendingArguments = computed<Record<string, unknown> | null>(() =>
   pendingAnalysis.value ? JSON.parse(pendingAnalysis.value.payloadJson) : null,
@@ -163,13 +142,14 @@ const statusText = computed(() => {
     return pendingAnalysis.value.inFlight
       ? 'Submitting original analysis request…'
       : 'Analysis request submission is unverified'
+  if (!selectedRequest.value && queueLoading.value) return 'Checking previous requests…'
+  if (!selectedRequest.value && queueError.value) return 'Review history unavailable'
+  if (reviewError.value && !analysis.value) return 'Review status unavailable'
   const state = analysis.value?.state
   if (state === 'current') return 'Review complete'
   if (state === 'stale') return 'Previous review · data changed'
   if (state === 'run-started')
-    return selectedRequest.value?.run_plan_id
-      ? 'Review in progress'
-      : 'Preparing review'
+    return selectedRequest.value?.run_plan_id ? 'Review in progress' : 'Preparing review'
   return (
     (
       {
@@ -192,16 +172,13 @@ const statusText = computed(() => {
     )[state || ''] || (selectedRequest.value ? 'Checking review status' : 'No review requested')
   )
 })
-function releaseReport() {
-  reportSequence++
-  if (reportURL.value) URL.revokeObjectURL(reportURL.value)
-  reportURL.value = ''
-  report.value = null
-  reportText.value = ''
-  reportLoading.value = false
-  reportError.value = ''
-}
 function clearContent() {
+  queueSequence++
+  queueLoading.value = false
+  queueError.value = ''
+  reviewError.value = ''
+  reviewOpen.value = false
+  queryStale.value = false
   releaseReport()
   projection.value = null
   requests.value = []
@@ -227,79 +204,15 @@ function clearScope() {
   pluginDisabled.value = false
   enabling.value = false
 }
-function financeStatusMessage(code: string): string {
-  if (code === 'storage_owner_mismatch')
-    return "These Finance files belong to another project. Restore this project's matching files from a verified backup, then refresh. No existing records were replaced."
-  if (code === 'atomic_publication_unavailable')
-    return 'Project Finance data could not be safely initialized. Repair the local StackOS installation, then refresh. Existing files are preserved.'
-  if (
-    [
-      'migration_required',
-      'legacy_access_corrupt',
-      'legacy_history_requires_recovery',
-      'legacy_project_identity_ambiguous',
-      'legacy_root_changed',
-      'legacy_root_overlap',
-      'legacy_root_shared',
-      'legacy_mapping_changed',
-      'legacy_source_changed',
-      'migration_too_large',
-    ].includes(code)
-  )
-    return 'Existing Finance data needs a one-time migration or repair before this project can open it. Ask an agent to inspect the existing source records and project ownership, then refresh. No existing records were replaced.'
-  if (['not_configured', 'storage_missing', 'storage_metadata_missing'].includes(code))
-    return 'Project Finance data is missing. Restore a verified backup if records already exist, then refresh. No existing records were replaced.'
-  if (
-    [
-      'corrupt_workspace',
-      'storage_metadata_corrupt',
-      'publication_metadata_corrupt',
-      'storage_custody_requires_repair',
-      'storage_requires_repair',
-      'storage_not_ready',
-      'unreadable_or_invalid_workspace',
-    ].includes(code)
-  )
-    return 'Project Finance data needs repair. Preserve the existing files and repair the records or restore a verified backup, then refresh. No existing records were replaced.'
-  if (
-    [
-      'root_changed',
-      'storage_identity_mismatch',
-      'unsafe_storage_metadata',
-      'unsafe_storage_alias',
-      'unsafe_storage_lock',
-      'unsafe_or_changing_storage',
-      'storage_lock_changed',
-      'storage_changed',
-      'storage_publication_incomplete',
-      'storage_publication_conflict',
-      'storage_outcome_unknown',
-    ].includes(code)
-  )
-    return 'Project Finance storage could not be safely verified. Check the existing records and project ownership, or restore a verified backup, then refresh. No existing records were replaced.'
-  const messages: Record<string, string> = {
-    unreadable: 'Project Finance data cannot be read. Check local file permissions, then refresh.',
-    unsupported_version:
-      'Project Finance data uses an unsupported version. Use a compatible StackOS version and preserve the existing files.',
-    denied: 'Project Finance data access was denied. Check local permissions, then refresh.',
-    access_denied: 'Project Finance data access was denied. Check local permissions, then refresh.',
-    invalid_root:
-      'Project Finance storage could not be safely read. Check local permissions and preserve the existing files, then refresh.',
-    writer_busy:
-      'Project Finance data is busy. Wait for the current write or backup to finish, then refresh.',
-  }
-  return Object.prototype.hasOwnProperty.call(messages, code)
-    ? messages[code]!
-    : 'Project Finance data is unavailable. Refresh or check the local storage.'
-}
 async function loadStatus() {
   if (loading.value) return
   const sequence = ++scopeSequence,
     id = projectId.value
   querySequence++
   analysisSequence++
-  reportSequence++
-  reportLoading.value = false
+  queueSequence++
+  queueLoading.value = false
+  suspendReport()
   analysisLoading.value = false
   loading.value = true
   error.value = ''
@@ -335,12 +248,16 @@ async function loadStatus() {
         access.value.workspace_ref,
         access.value.generation,
         access.value.backend_key,
+        access.value.access_id,
+        [...access.value.modes].sort(),
       ]) !==
         canonicalJson([
           chosen.project_id,
           chosen.workspace_ref,
           chosen.generation,
           chosen.backend_key,
+          chosen.access_id,
+          [...chosen.modes].sort(),
         ])
     )
       clearContent()
@@ -392,8 +309,7 @@ async function loadQuery(value: FinanceQuery, applyApprovedDefault = false) {
   query.value = { ...value }
   loading.value = true
   error.value = ''
-  reportSequence++
-  reportLoading.value = false
+  suspendReport()
   const argumentsJson: Record<string, unknown> = { ...value, ...base(), response_mode: 'compact' }
   for (const key of [
     'currency',
@@ -429,14 +345,23 @@ async function loadQuery(value: FinanceQuery, applyApprovedDefault = false) {
         return
       }
     }
-    if (projection.value && projection.value.snapshot.sha256 !== response.data.snapshot.sha256) {
+    if (
+      projection.value &&
+      canonicalJson(snapshotRef(projection.value.snapshot)) !==
+        canonicalJson(snapshotRef(response.data.snapshot))
+    ) {
       releaseReport()
+      includedRefs.value = []
+      analysisSequence++
+      analysisLoading.value = false
       analysis.value = null
     }
+    queryStale.value = false
     projection.value = response.data
   } catch (cause) {
     if (active && sequence === querySequence && identity === JSON.stringify(base())) {
       if (rejectAuthority(cause)) return
+      queryStale.value = Boolean(projection.value)
       error.value =
         cause instanceof ApiError && [400, 422].includes(cause.status)
           ? 'Check your filters and apply them again. Use a three-letter currency code, such as USD.'
@@ -466,9 +391,20 @@ function createEntry() {
   selectedRow.value = {}
   panelOpen.value = true
 }
-function recordSaved() {
-  message.value = 'Correction saved and read back. Refreshing current source.'
-  void refresh()
+async function recordSaved() {
+  const refValue = recordRef.value
+  const identity = JSON.stringify(base())
+  // A verified write retires the previous snapshot even if its refresh fails.
+  clearContent()
+  toasts.success('Changes saved and verified')
+  const refreshed = refresh()
+  await nextTick()
+  if (document.activeElement === document.body) selection.value?.focus({ preventScroll: true })
+  if (!(await refreshed) || !active || identity !== JSON.stringify(base())) return
+  await nextTick()
+  if (document.activeElement !== document.body && document.activeElement !== selection.value) return
+  if (ledger.value) ledger.value.focusRecord(refValue)
+  else selection.value?.focus({ preventScroll: true })
 }
 function drill(dimension: string, group: Record<string, unknown>) {
   if (!currentAuthority.value) return
@@ -483,40 +419,6 @@ function drill(dimension: string, group: Record<string, unknown>) {
       : { [`${dimension}_ref`]: text(group.label) }
   section.value = 'records'
   void loadQuery({ ...query.value, ...patch, offset: 0 })
-}
-async function loadReport(format: 'markdown' | 'csv' | 'json') {
-  if (!access.value || !projection.value || !reportAllowed.value) return
-  releaseReport()
-  const sequence = reportSequence,
-    identity = JSON.stringify(base())
-  reportLoading.value = true
-  reportError.value = ''
-  try {
-    const value = await callOperation<SchemaFinanceContentOut>('finance.report.render', {
-      ...projection.value.query,
-      ...base(),
-      format,
-      report_kind: 'period',
-      expected_snapshot: snapshotRef(projection.value.snapshot),
-      response_mode: 'raw',
-    })
-    if (!active || sequence !== reportSequence || identity !== JSON.stringify(base())) return
-    report.value = value
-    if (value.state !== 'current' || !value.content_base64) {
-      reportError.value = 'This report is unavailable. Refresh Finance and try again.'
-      return
-    }
-    const blob = contentBlob(value.content_base64, value.content_type || 'text/plain')
-    reportURL.value = URL.createObjectURL(blob)
-    reportText.value = contentText(value.content_base64)
-  } catch (cause) {
-    if (active && sequence === reportSequence && identity === JSON.stringify(base())) {
-      if (rejectAuthority(cause)) return
-      reportError.value = 'Could not prepare the report. Refresh Finance and try again.'
-    }
-  } finally {
-    if (active && sequence === reportSequence) reportLoading.value = false
-  }
 }
 function rejectAuthority(cause: unknown): boolean {
   if (!(cause instanceof ApiError)) return false
@@ -535,8 +437,19 @@ function rejectAuthority(cause: unknown): boolean {
   error.value = 'Project Finance data access or source could not be verified. Refresh to retry.'
   return true
 }
+function requestInScope(request: Record<string, unknown>, id: unknown) {
+  return (
+    String(request.id) === String(id) &&
+    (request.project_id === undefined || request.project_id === projectId.value) &&
+    object(object(request.metadata_json).metadata_json).workspace_ref ===
+      access.value?.workspace_ref
+  )
+}
 async function loadRequests() {
-  if (!access.value || !currentAuthority.value) return
+  if (!access.value || !currentAuthority.value || !reportAccess.value) return
+  const queue = ++queueSequence
+  queueLoading.value = true
+  queueError.value = ''
   const sequence = analysisSequence,
     identity = JSON.stringify(base())
   try {
@@ -547,11 +460,13 @@ async function loadRequests() {
       response_mode: 'raw',
     })
     if (!active || sequence !== analysisSequence || identity !== JSON.stringify(base())) return
+    if (queue !== queueSequence) return
     const pending = analysisSubmissions.get(projectId.value)
     const payload = pending ? JSON.parse(pending.payloadJson) : null
     const verified = payload
       ? page.items.find(
           (row) =>
+            (row.project_id === undefined || row.project_id === projectId.value) &&
             row.request_key === `local-agent-chat:${payload.thread_key}:${payload.message_key}` &&
             canonicalJson(object(row.metadata_json).metadata_json) ===
               canonicalJson(payload.metadata_json),
@@ -561,11 +476,7 @@ async function loadRequests() {
       analysisSubmissions.delete(projectId.value)
       message.value = `Original analysis request ${verified.id} verified in Finance. It retains its original project, window and source.`
     }
-    requests.value = page.items.filter(
-      (row) =>
-        object(object(row.metadata_json).metadata_json).workspace_ref ===
-        access.value?.workspace_ref,
-    )
+    requests.value = page.items.filter((row) => requestInScope(row, row.id))
     const requestedId = text(route.query.analysis)
     // Contextual deep links may be older than this bounded queue page.
     // Read the actual request; never infer a tracker task from its identity.
@@ -579,26 +490,29 @@ async function loadRequests() {
         response_mode: 'raw',
       })
       if (!active || sequence !== analysisSequence || identity !== JSON.stringify(base())) return
-      if (
-        String(requested.id) === requestedId &&
-        object(object(requested.metadata_json).metadata_json).workspace_ref ===
-          access.value?.workspace_ref
-      )
-        requests.value.push(requested)
+      if (queue !== queueSequence) return
+      if (!requestInScope(requested, requestedId)) throw new Error('Mismatched Finance request')
+      requests.value.push(requested)
     }
     const requested =
       (verified && requests.value.find((row) => row.id === verified.id)) ||
       requests.value.find((row) => String(row.id) === requestedId)
     if (requested) {
-      selectedRequest.value = requested
-      void refreshAnalysis()
+      selectRequest(String(requested.id))
     }
   } catch (cause) {
-    if (active && sequence === analysisSequence && identity === JSON.stringify(base())) {
+    if (
+      active &&
+      queue === queueSequence &&
+      sequence === analysisSequence &&
+      identity === JSON.stringify(base())
+    ) {
       if (rejectAuthority(cause)) return
-      message.value =
-        'Agent queue unavailable. Retry Refresh in Finance to inspect the original request.'
+      queueError.value =
+        'Agent queue unavailable. Refresh Finance requests to inspect the original request.'
     }
+  } finally {
+    if (queue === queueSequence) queueLoading.value = false
   }
 }
 function canonicalJson(value: unknown): string {
@@ -609,6 +523,10 @@ function canonicalJson(value: unknown): string {
   )
 }
 function selectRequest(id: string) {
+  if (!reportAllowed.value || pendingAnalysis.value?.inFlight) return
+  analysisSequence++
+  analysisLoading.value = false
+  if (id !== String(selectedRequest.value?.id)) analysis.value = null
   selectedRequest.value = requests.value.find((row) => String(row.id) === id) || null
   void refreshAnalysis()
 }
@@ -667,6 +585,7 @@ async function requestAnalysis() {
   error.value = ''
   message.value = ''
   analysis.value = null
+  reviewError.value = ''
   selectedRequest.value = null
   try {
     const response = await callOperation<{ data: SchemaLocalAgentChatMessageOut }>(
@@ -699,8 +618,13 @@ async function requestAnalysis() {
         ? ({ state: 'awaiting_agent' } as SchemaFinanceContentOut)
         : null
     await router.replace({ query: { ...route.query, analysis: String(request.id) } })
-  } catch {
-    if (active && id === projectId.value && analysisSubmissions.get(id) === submission)
+  } catch (cause) {
+    if (
+      active &&
+      id === projectId.value &&
+      analysisSubmissions.get(id) === submission &&
+      !(identity === JSON.stringify(base()) && rejectAuthority(cause))
+    )
       error.value =
         'Analysis request could not be verified. Retry the retained original request or inspect Finance requests; a new request is paused until this submission is verified.'
   } finally {
@@ -712,7 +636,7 @@ async function refreshAnalysis() {
   const sequence = ++analysisSequence,
     identity = JSON.stringify(base())
   analysisLoading.value = true
-  error.value = ''
+  reviewError.value = ''
   const id = selectedRequest.value.id
   try {
     const request = await callOperation<Record<string, unknown>>('agentRequest.get', {
@@ -721,6 +645,10 @@ async function refreshAnalysis() {
       response_mode: 'raw',
     })
     if (!active || sequence !== analysisSequence || identity !== JSON.stringify(base())) return
+    if (!requestInScope(request, id)) {
+      analysis.value = null
+      throw new Error('Mismatched Finance request')
+    }
     selectedRequest.value = request
     requests.value = requests.value.map((row) =>
       String(row.id) === String(request.id) ? request : row,
@@ -734,12 +662,16 @@ async function refreshAnalysis() {
       analysis_request_id: id,
       response_mode: 'raw',
     })
-    if (active && sequence === analysisSequence && identity === JSON.stringify(base()))
-      analysis.value = value
+    if (!active || sequence !== analysisSequence || identity !== JSON.stringify(base())) return
+    if (value.request_id != null && String(value.request_id) !== String(id)) {
+      analysis.value = null
+      throw new Error('Mismatched Finance result')
+    }
+    analysis.value = value
   } catch (cause) {
     if (active && sequence === analysisSequence && identity === JSON.stringify(base())) {
       if (rejectAuthority(cause)) return
-      error.value =
+      reviewError.value =
         'Analysis result unavailable, mismatched or unsupported. Inspect its original request and current project Finance data.'
     }
   } finally {
@@ -753,35 +685,89 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <UiPageShell>
+  <UiPageShell class="finance">
     <ProjectPageHeader
       :project-id="projectId"
       title="Finance"
-      description="Expenses, income and documents stored with this project."
+      description="Expenses, income and supporting documents for this project."
     >
       <template #actions>
         <UiButton
           data-test="refresh-finance"
           variant="ghost"
+          icon-left="refresh"
           :loading="loading"
           :disabled="enabling || loading"
           @click="refresh"
         >
           Refresh
         </UiButton>
+        <template v-if="access">
+          <UiButton
+            v-if="section === 'overview'"
+            data-test="review-finance"
+            variant="primary"
+            icon-left="tasks"
+            :disabled="!projection || !currentAuthority || !reportAccess"
+            @click="reviewOpen = true"
+          >
+            Review finances
+          </UiButton>
+          <UiButton
+            v-else-if="section === 'records'"
+            variant="primary"
+            icon-left="plus"
+            :disabled="!projection || !currentAuthority || !access.modes.includes('correct')"
+            @click="createEntry"
+          >
+            New expense or income
+          </UiButton>
+          <FinanceReportActions
+            v-else
+            :allowed="reportAllowed && !!projection"
+            :busy="reportLoading"
+            :period="period"
+            :basis="query.recognition_basis"
+            @render="loadReport"
+          />
+        </template>
       </template>
     </ProjectPageHeader>
     <UiCallout
       v-if="error"
-      tone="danger"
+      variant="danger"
       role="alert"
     >
-      {{ error }}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p
+            v-if="!access && !pluginDisabled"
+            class="font-medium"
+          >
+            Finance unavailable
+          </p>
+          {{ error }}
+          <p
+            v-if="projection && !currentAuthority && !loading"
+            role="status"
+          >
+            Showing the last loaded selection. Refresh to enable actions.
+          </p>
+        </div>
+        <UiButton
+          size="sm"
+          :disabled="enabling || loading"
+          @click="refresh"
+        >
+          Retry
+        </UiButton>
+      </div>
     </UiCallout>
     <UiEmptyState
       v-if="pluginDisabled"
       data-test="finance-setup"
-      icon="database"
+      class="finance-panel"
+      icon="banknotes"
       title="Set up Finance"
       description="Track expenses and income, keep supporting documents, and review reports. Enabling Finance prepares private local storage for this project and preserves existing records."
     >
@@ -797,17 +783,7 @@ onBeforeUnmount(() => {
         </UiButton>
       </template>
     </UiEmptyState>
-    <p
-      v-if="projection && !currentAuthority"
-      role="status"
-      :class="loading ? 'sr-only' : 'text-sm text-fg-muted'"
-    >
-      {{
-        loading
-          ? 'Refreshing this selection…'
-          : 'Showing the last loaded selection. Refresh to enable actions.'
-      }}
-    </p>
+
     <p
       v-if="message"
       role="status"
@@ -815,123 +791,104 @@ onBeforeUnmount(() => {
     >
       {{ message }}
     </p>
-    <section
+    <FinanceSelectionLoading
       v-if="loading && !access"
-      class="min-h-[440px] space-y-5"
-      aria-label="Loading Finance"
-      aria-busy="true"
-    >
-      <UiSkeleton
-        width="300px"
-        height="36px"
-      />
-      <UiSkeleton
-        shape="block"
-        height="48px"
-      />
-      <UiSkeleton
-        shape="block"
-        height="280px"
-      />
-    </section>
-    <FinanceRequestDialog
-      v-if="access && currentAuthority && requestOpen"
-      :key="`${projectId}:${selectedRequest?.id ?? 'queue'}`"
-      :project-id="projectId"
-      :workspace-ref="access.workspace_ref"
-      :request-id="selectedRequest ? Number(selectedRequest.id) : null"
-      :requests="requests"
-      @close="requestOpen = false"
-      @refresh="loadRequests"
+      :section="section"
+      initial
     />
-    <UiCallout
-      v-if="pendingAnalysis"
-      variant="warning"
-      role="status"
-    >
-      <p>
-        {{ pendingAnalysis.inFlight ? 'Submitting' : 'Unverified submission for' }}
-        your review for
-        {{ text(object(pendingMetadata.query).start) }} through
-        {{ text(object(pendingMetadata.query).end) }}. Retry checks the original request before
-        creating another review.
-      </p>
-      <UiButton
-        :disabled="pendingAnalysis.inFlight || !retryAllowed"
-        @click="requestAnalysis"
-      >
-        Retry original analysis request
-      </UiButton>
-      <UiButton @click="requestOpen = true">
-        Inspect Finance requests
-      </UiButton>
-      <p
-        v-if="!retryAllowed"
-        class="text-sm"
-      >
-        The original project data identity has changed. Refresh to reconcile its persisted request
-        in Finance before retrying.
-      </p>
-    </UiCallout>
     <template v-if="access">
-      <TabBar
-        :tabs="[
-          { key: 'overview', label: 'Overview' },
-          { key: 'records', label: 'Expenses & income' },
-          { key: 'reports', label: 'Reports' },
-        ]"
-        :active-key="section"
-        aria-label="Finance views"
-        @change="section = $event"
-      />
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <TabBar
+          class="finance-tabs"
+          :tabs="[
+            { key: 'overview', label: 'Overview' },
+            { key: 'records', label: 'Expenses & income' },
+            { key: 'reports', label: 'Reports' },
+          ]"
+          :active-key="section"
+          aria-label="Finance views"
+          @change="section = $event"
+        />
+        <div
+          class="finance-state text-sm text-fg-muted"
+          role="status"
+        >
+          <template v-if="loading && projection">
+            Refreshing this selection…
+          </template>
+          <template
+            v-else-if="
+              !loading &&
+                section === 'overview' &&
+                reportAccess &&
+                (selectedRequest || queueError || queueLoading)
+            "
+          >
+            {{ statusText }}
+          </template>
+        </div>
+      </div>
       <FinanceFilters
+        ref="filters"
+        :key="access.access_id + ':' + access.generation"
         :query="query"
         :disabled="!authorityReady || loading"
         :show-search="section === 'records'"
         :filter-options="projection?.filter_options"
         @apply="loadQuery"
       />
-      <main
-        class="min-h-[440px] min-w-0 space-y-5"
+      <UiCallout
+        v-if="pendingAnalysis && reportAccess"
+        variant="warning"
+        role="status"
+      >
+        <p>
+          {{ pendingAnalysis.inFlight ? 'Submitting' : 'Unverified submission for' }} your review
+          for {{ text(object(pendingMetadata.query).start) }} through
+          {{ text(object(pendingMetadata.query).end) }}. Retry checks the original request before
+          creating another review.
+        </p>
+        <div class="flex flex-wrap gap-2 mt-2">
+          <UiButton
+            :disabled="pendingAnalysis.inFlight || !retryAllowed"
+            @click="requestAnalysis"
+          >
+            Retry original analysis request
+          </UiButton>
+          <UiButton
+            :disabled="!currentAuthority"
+            @click="requestOpen = true"
+          >
+            Inspect Finance requests
+          </UiButton>
+        </div>
+        <p
+          v-if="currentAuthority && !retryAllowed"
+          class="text-sm"
+        >
+          The original project data identity has changed. Refresh to reconcile its persisted request
+          in Finance before retrying.
+        </p>
+      </UiCallout>
+      <section
+        ref="selection"
+        tabindex="-1"
+        class="min-h-[440px] min-w-0 space-y-4"
         aria-label="Finance selected view"
         :aria-busy="loading"
       >
-        <section
-          v-if="!projection"
-          class="min-h-[440px] space-y-5"
-          data-test="finance-pending"
-        >
-          <template v-if="loading">
-            <p
-              role="status"
-              class="text-sm text-fg-muted"
-            >
-              Loading this selection…
-            </p>
-            <div
-              v-if="section === 'overview'"
-              class="grid grid-cols-1 gap-3 sm:grid-cols-3"
-            >
-              <UiSkeleton
-                v-for="n in 3"
-                :key="n"
-                shape="block"
-                height="108px"
-              />
-            </div>
-            <UiSkeleton
-              shape="block"
-              :height="section === 'overview' ? '264px' : '360px'"
-            />
-          </template>
-          <UiEmptyState
-            v-else
-            icon="search"
-            title="Selection unavailable"
-            description="Adjust your filters or refresh to try this selection again."
-          />
-        </section>
-        <template v-if="projection">
+        <FinanceSelectionLoading
+          v-if="loading && !projection"
+          :section="section"
+        />
+        <UiEmptyState
+          v-else-if="!projection"
+          class="finance-panel"
+          icon="search"
+          title="Selection unavailable"
+          description="Adjust your filters or refresh to try this selection again."
+        />
+        <template v-else>
           <UiCallout
             v-if="
               section === 'overview' &&
@@ -941,165 +898,118 @@ onBeforeUnmount(() => {
             "
             variant="warning"
           >
-            Invoice amounts are incomplete. Check missing invoice dates in Expenses &amp;
-            income.
+            Invoice amounts are incomplete. Check missing invoice dates in Expenses &amp; income.
           </UiCallout>
-          <details
-            v-if="section === 'records' && projection.undated_or_period_only.length"
-            class="text-sm"
-          >
-            <summary class="focus-ring cursor-pointer font-medium">
-              {{ projection.undated_or_period_only.length }} records need a date
-            </summary>
-            <p class="my-2 text-fg-muted">
-              Add a date to include these records in period totals.
-            </p>
-            <UiButton
-              v-for="refValue in projection.undated_or_period_only"
-              :key="refValue"
-              size="sm"
-              variant="ghost"
-              @click="inspect(refValue)"
-            >
-              {{ financeRecordLabel(projection, refValue) }}
-            </UiButton>
-          </details>
           <FinanceOverview
             v-if="section === 'overview'"
             :projection="projection"
+            :disabled="!currentAuthority"
+            :review-allowed="reportAllowed"
             @inspect="includedRefs = $event"
+            @record="inspect"
             @drill="drill"
             @records="section = 'records'"
+            @review="reviewOpen = true"
           />
-          <section
-            v-if="includedRefs.length"
-            class="space-y-2"
-          >
-            <h3 class="t-h3">
-              Included records
-            </h3>
-            <UiButton
-              v-for="refValue in includedRefs"
-              :key="refValue"
-              size="sm"
-              variant="ghost"
-              @click="
-                inspect(
-                  refValue,
-                  projection.rows.find((row) => row.record_ref === refValue),
-                )
-              "
-            >
-              {{ financeRecordLabel(projection, refValue) }}
-            </UiButton>
-          </section>
-          <section
-            v-if="section === 'records'"
-            class="space-y-3"
-          >
-            <UiSectionHeader
-              title="Expenses & income"
-              :description="`${projection.page.total} ${Number(projection.page.total) === 1 ? 'record' : 'records'}`"
-            >
-              <template #actions>
-                <UiButton
-                  variant="primary"
-                  :disabled="!currentAuthority || !access.modes.includes('correct')"
-                  @click="createEntry"
-                >
-                  New expense or income
-                </UiButton>
-              </template>
-            </UiSectionHeader>
-            <UiEmptyState
-              v-if="!rows.length"
-              icon="file"
-              title="No expenses or income in this selection"
-              description="Try another period or add your first expense or income."
-            />
-            <DataTable
-              v-else
-              :items="rows"
-              :columns="columns"
-              interactive
-              aria-label="Finance records"
-              max-height="440px"
-              :selected-id="recordRef"
-              :sort-key="query.sort"
-              :sort-dir="query.descending ? 'desc' : 'asc'"
-              @row-click="inspect(text($event.record_ref), $event)"
-              @sort="
-                (key, dir) =>
-                  loadQuery({
-                    ...query,
-                    sort: (key === 'amount' ? 'amount' : 'date') as FinanceQuery['sort'],
-                    descending: dir === 'desc',
-                    offset: 0,
-                  })
-              "
-            />
-            <div
-              v-if="Number(projection.page.total) > 0 || query.offset"
-              class="flex flex-wrap items-center justify-between gap-2"
-            >
-              <p
-                class="text-sm text-fg-muted"
-                role="status"
-              >
-                {{ pageRange }}
-              </p>
-              <div class="flex gap-2">
-                <UiButton
-                  :disabled="!currentAuthority || !query.offset"
-                  @click="
-                    loadQuery({
-                      ...query,
-                      offset: Math.max(0, (query.offset || 0) - (query.limit || 50)),
-                    })
-                  "
-                >
-                  Previous page
-                </UiButton><UiButton
-                  :disabled="!currentAuthority || !projection.page.has_more"
-                  @click="
-                    loadQuery({ ...query, offset: (query.offset || 0) + (query.limit || 50) })
-                  "
-                >
-                  Next page
-                </UiButton>
-              </div>
-            </div>
-          </section>
+          <FinanceLedger
+            v-else-if="section === 'records'"
+            ref="ledger"
+            :projection="projection"
+            :query="query"
+            :current-authority="currentAuthority"
+            :read-only="!access.modes.includes('correct')"
+            :record-ref="panelOpen ? recordRef : null"
+            @apply="loadQuery"
+            @inspect="inspect"
+            @period="filters?.openPeriod()"
+          />
           <FinanceReports
-            v-if="section === 'reports'"
+            v-else
+            :period="period"
             :report="report"
             :report-url="reportURL"
             :report-text="reportText"
             :report-error="reportError"
             :report-loading="reportLoading"
             :report-allowed="reportAllowed"
-            @render="loadReport"
-          />
-          <FinanceAnalysisReview
-            v-if="section === 'overview'"
-            v-model:analysis-kind="analysisKind"
-            :selected-request="selectedRequest"
-            :requests="requests"
-            :status-text="statusText"
-            :insights="insights"
-            :analysis="analysis"
-            :report-allowed="reportAllowed"
-            :loading="loading"
-            :analysis-loading="analysisLoading"
-            :pending-analysis="!!pendingAnalysis"
-            @request="requestAnalysis"
-            @refresh="refreshAnalysis"
-            @inspect-request="requestOpen = true"
-            @select-request="selectRequest"
-            @inspect="inspect($event)"
+            :access="reportAccess"
+            @retry="loadReport(reportFormat)"
+            @records="section = 'records'"
           />
         </template>
-      </main>
+      </section>
+      <template v-if="projection">
+        <UiSidePanel
+          :model-value="!!includedRefs.length"
+          title="Included records"
+          size="lg"
+          :description="`${includedRefs.length} ${includedRefs.length === 1 ? 'record' : 'records'}`"
+          @update:model-value="includedRefs = []"
+        >
+          <UiButton
+            v-for="refValue in includedRefs"
+            :key="refValue"
+            class="finance-included"
+            variant="ghost"
+            align="start"
+            icon-right="chevron-right"
+            :disabled="!currentAuthority"
+            @click="
+              inspect(
+                refValue,
+                projection.rows.find((row) => row.record_ref === refValue),
+              )
+            "
+          >
+            {{ financeRecordLabel(projection, refValue) }}
+          </UiButton>
+          <template #footer>
+            <UiButton @click="includedRefs = []">
+              Close
+            </UiButton>
+          </template>
+        </UiSidePanel>
+        <FinanceAnalysisReview
+          v-if="section === 'overview' && reportAccess"
+          v-model="reviewOpen"
+          v-model:analysis-kind="analysisKind"
+          :period="period"
+          :private-search="!!text(projection.query.q)"
+          :selected-request="selectedRequest"
+          :requests="requests"
+          :status-text="statusText"
+          :insights="insights"
+          :analysis="analysis"
+          :report-allowed="reportAllowed"
+          :loading="loading"
+          :analysis-loading="analysisLoading"
+          :queue-loading="queueLoading"
+          :review-error="reviewError || error"
+          :queue-error="queueError"
+          :pending-analysis="!!pendingAnalysis"
+          :retry-allowed="retryAllowed && !pendingAnalysis?.inFlight"
+          @request="requestAnalysis"
+          @refresh="refreshAnalysis"
+          @reload="loadRequests"
+          @inspect-request="requestOpen = true"
+          @select-request="selectRequest"
+          @inspect="inspect($event)"
+          @clear-search="loadQuery({ ...query, q: null, offset: 0 })"
+        />
+        <FinanceRequestDialog
+          v-if="currentAuthority && requestOpen && reportAccess"
+          :key="`${projectId}:${selectedRequest?.id ?? 'queue'}`"
+          :project-id="projectId"
+          :workspace-ref="access.workspace_ref"
+          :request-id="selectedRequest ? Number(selectedRequest.id) : null"
+          :requests="requests"
+          :queue-error="queueError"
+          :queue-loading="queueLoading"
+          @close="requestOpen = false"
+          @refresh="loadRequests"
+          @denied="rejectAuthority"
+        />
+      </template>
       <FinanceRecordPanel
         v-if="projection"
         v-model="panelOpen"
@@ -1121,3 +1031,45 @@ onBeforeUnmount(() => {
     </template>
   </UiPageShell>
 </template>
+
+<style scoped>
+.finance-panel {
+  background: var(--panel);
+  border-radius: var(--radius);
+  padding: var(--inset);
+}
+.finance-state:empty {
+  display: none;
+}
+.finance-included {
+  width: 100%;
+  min-height: 54px;
+  height: auto;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.finance-included :deep(.ui-button__label) {
+  flex: 1;
+  text-align: left;
+}
+@media (max-width: 440px) {
+  .finance-tabs {
+    width: 100%;
+  }
+  .finance-tabs :deep(.ui-tabs) {
+    width: 100%;
+  }
+  .finance-tabs :deep([role='tab']) {
+    padding-inline: 5px;
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: 13px;
+  }
+  .finance-tabs :deep([role='tab'] span) {
+    white-space: normal;
+  }
+}
+</style>

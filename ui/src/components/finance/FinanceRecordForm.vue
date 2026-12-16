@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SchemaFinancePreviewOut } from '@/api'
 import {
-  UiButton,
+  UiCallout,
   UiDescriptionList,
   UiFormField,
   UiInput,
@@ -14,29 +14,34 @@ import type { FinanceRecordDraft } from './useFinanceRecordEditor'
 defineProps<{
   recordRef: string | null
   allowed: string[]
-  authorityCurrent: boolean
-  canEdit: boolean
+  formId: string
+  error: string
   saving: boolean
   uncertain: boolean
-  previewing: boolean
-  stale: boolean
   preview: SchemaFinancePreviewOut | null
 }>()
 const draft = defineModel<FinanceRecordDraft>({ required: true })
 const emit = defineEmits<{
-  (e: 'change' | 'preview' | 'save' | 'cancel' | 'refresh'): void
+  (e: 'change' | 'preview'): void
 }>()
 </script>
 
 <template>
   <form
-    class="mt-5 space-y-4"
+    :id="formId"
+    class="space-y-4 [overflow-wrap:anywhere]"
     @submit.prevent="emit('preview')"
   >
-    <h3 class="t-h3">
-      {{ recordRef ? 'Edit transaction' : 'Transaction details' }}
-    </h3>
+    <UiCallout
+      v-if="error"
+      variant="danger"
+      role="alert"
+      tabindex="-1"
+    >
+      {{ error }}
+    </UiCallout>
     <fieldset
+      v-if="!preview"
       :disabled="saving || uncertain"
       class="space-y-4"
     >
@@ -53,7 +58,7 @@ const emit = defineEmits<{
             min="0001-01-01"
             max="9999-12-31"
             :disabled="saving || uncertain"
-            @input="(preview || previewing) && emit('change')"
+            @input="emit('change')"
             @update:model-value="emit('change')"
           />
         </UiFormField>
@@ -79,6 +84,7 @@ const emit = defineEmits<{
             v-model="draft.amount"
             inputmode="decimal"
             data-test="amount"
+            placeholder="0.00"
             @update:model-value="emit('change')"
           />
         </UiFormField>
@@ -97,7 +103,7 @@ const emit = defineEmits<{
         <summary class="focus-ring cursor-pointer text-sm">
           Additional fields
         </summary>
-        <div class="mt-3 grid grid-cols-2 gap-4">
+        <div class="mt-3 grid grid-cols-1 min-[420px]:grid-cols-2 gap-4">
           <UiFormField
             v-if="allowed.includes('amount')"
             label="Currency decimal places"
@@ -233,18 +239,23 @@ const emit = defineEmits<{
         <UiTextarea
           v-model="draft.reason"
           data-test="reason"
+          placeholder="Why should this entry be added or changed?"
           @update:model-value="emit('change')"
         />
       </UiFormField>
     </fieldset>
     <section
       v-if="preview"
-      class="space-y-2 rounded-md border border-default p-3"
+      class="space-y-4"
       aria-label="Change preview"
     >
-      <h3 class="t-h3">
-        Review before saving
-      </h3>
+      <p
+        data-stage
+        tabindex="-1"
+        class="text-sm text-fg-muted"
+      >
+        Check each change against your sources before saving.
+      </p>
       <UiDescriptionList
         :items="
           Object.entries(object(preview.diff.fields)).map(([key, value]) => ({
@@ -263,41 +274,14 @@ const emit = defineEmits<{
           }))
         "
       />
+      <div class="rounded-xl bg-bg-subtle p-4 space-y-1">
+        <h3 class="text-sm font-medium">
+          Reason
+        </h3>
+        <p class="text-sm whitespace-pre-wrap">
+          {{ draft.reason }}
+        </p>
+      </div>
     </section>
-    <div class="flex flex-wrap gap-2">
-      <UiButton
-        data-test="cancel-edit"
-        :disabled="saving || uncertain"
-        @click="emit('cancel')"
-      >
-        Cancel
-      </UiButton>
-      <UiButton
-        v-if="!preview"
-        data-test="preview-edit"
-        type="submit"
-        :loading="previewing"
-        :disabled="authorityCurrent === false || !canEdit || saving || stale"
-        variant="primary"
-      >
-        Preview changes
-      </UiButton>
-      <UiButton
-        v-else
-        data-test="save-edit"
-        :loading="saving"
-        :disabled="authorityCurrent === false || !canEdit || stale"
-        variant="primary"
-        @click="emit('save')"
-      >
-        {{ uncertain ? 'Recheck same save' : 'Save reviewed changes' }}
-      </UiButton>
-      <UiButton
-        v-if="stale"
-        @click="emit('refresh')"
-      >
-        Refresh current source
-      </UiButton>
-    </div>
   </form>
 </template>

@@ -64,6 +64,7 @@ export function useFinanceRecordEditor(
   const heldIntent = ref<Record<string, unknown> | null>(null)
   const draft = ref(emptyDraft())
   const originalDraft = ref('')
+  const changed = ref(false)
   let active = true,
     editSequence = 0
   const allowed = computed(() =>
@@ -97,6 +98,7 @@ export function useFinanceRecordEditor(
   function cancelEdit() {
     editSequence++
     editing.value = false
+    changed.value = false
     previewing.value = false
     preview.value = null
     heldIntent.value = null
@@ -134,12 +136,19 @@ export function useFinanceRecordEditor(
       attestation: '',
       reason: '',
     }
+    changed.value = false
     originalDraft.value = JSON.stringify(draft.value)
     preview.value = null
     heldIntent.value = null
     editing.value = true
   }
   function invalidateDraft() {
+    if (saving.value || uncertain.value) return
+    changed.value = true
+    error.value = ''
+    revokePreview()
+  }
+  function revokePreview() {
     editSequence++
     preview.value = null
     heldIntent.value = null
@@ -243,7 +252,17 @@ export function useFinanceRecordEditor(
     }
   }
   async function requestPreview() {
-    if (!canEdit.value || props.authorityCurrent === false) return
+    if (
+      !editing.value ||
+      !canEdit.value ||
+      props.authorityCurrent === false ||
+      previewing.value ||
+      saving.value ||
+      uncertain.value ||
+      stale.value ||
+      preview.value
+    )
+      return
     error.value = ''
     preview.value = null
     heldIntent.value = null
@@ -264,6 +283,8 @@ export function useFinanceRecordEditor(
       if (!active || sequence !== editSequence || !editing.value || !props.authorityCurrent) return
       if (
         result.data.state !== 'valid' ||
+        !result.data.preview_digest ||
+        result.data.source_snapshot.revision !== props.snapshot.revision ||
         result.data.source_snapshot.sha256 !== props.snapshot.sha256
       )
         throw new Error('Source changed. Refresh before previewing again.')
@@ -305,6 +326,8 @@ export function useFinanceRecordEditor(
         },
       )
       if (!active || sequence !== editSequence) return
+      if (result.data.request_id !== intent.request_id || result.data.reread_result !== 'verified')
+        throw new Error('Save confirmation unavailable.')
       cancelEdit()
       notice.value = 'Changes saved.'
       handlers.saved(result.data)
@@ -315,7 +338,7 @@ export function useFinanceRecordEditor(
       uncertain.value = code === 'outcome_unknown'
       stale.value = !uncertain.value
       error.value = uncertain.value
-        ? 'Save outcome is uncertain. Recheck this same save to reconcile its existing request; do not create another entry.'
+        ? 'Save outcome is uncertain. Recheck this same save before making another entry.'
         : 'Save blocked or source changed. Refresh and review current facts before another save.'
     } finally {
       if (active) saving.value = false
@@ -323,7 +346,7 @@ export function useFinanceRecordEditor(
   }
 
   function suspend() {
-    if (!saving.value && !uncertain.value) invalidateDraft()
+    if (!saving.value && !uncertain.value) revokePreview()
   }
   onBeforeUnmount(() => {
     active = false
@@ -332,6 +355,7 @@ export function useFinanceRecordEditor(
   })
   return {
     draft,
+    changed,
     editing,
     previewing,
     saving,

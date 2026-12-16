@@ -21,7 +21,10 @@ const props = defineProps<{
   disabled?: boolean
   filterOptions?: FinanceFilterOptions | null
 }>()
-const emit = defineEmits<{ (e: 'apply', changes: Partial<FinanceQuery>): void }>()
+const emit = defineEmits<{
+  (e: 'apply', changes: Partial<FinanceQuery>): void
+  (e: 'close'): void
+}>()
 const draft = ref({ ...props.query })
 const error = ref('')
 const referenceLabels: Record<string, string> = {
@@ -99,7 +102,8 @@ function apply(): void {
 
 <template>
   <form
-    class="space-y-3 p-3"
+    class="space-y-4"
+    :class="{ 'p-3': field !== 'report' }"
     aria-label="Finance filter editor"
     @submit.prevent="apply"
   >
@@ -222,14 +226,24 @@ function apply(): void {
         <code class="mt-2 block break-all">{{ query[field] }}</code>
       </details>
     </template>
-    <UiButton
-      v-if="!referenceLabels[field] || choices.length"
-      type="submit"
-      size="sm"
-      :disabled="disabled || (Boolean(referenceLabels[field]) && referenceValue === null)"
-      data-test="apply-finance-filter"
-    >
-      Apply
-    </UiButton>
+    <div class="flex flex-wrap justify-end gap-2">
+      <UiButton
+        v-if="field === 'report'"
+        variant="ghost"
+        @click="emit('close')"
+      >
+        Cancel
+      </UiButton>
+      <UiButton
+        v-if="!referenceLabels[field] || choices.length"
+        variant="primary"
+        type="submit"
+        size="sm"
+        :disabled="disabled || (Boolean(referenceLabels[field]) && referenceValue === null)"
+        data-test="apply-finance-filter"
+      >
+        {{ field === 'report' ? 'Apply options' : 'Apply' }}
+      </UiButton>
+    </div>
   </form>
 </template>

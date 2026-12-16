@@ -1,41 +1,68 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { UiAdvancedJsonPanel, UiButton, UiCallout, UiDialog, UiFactGroups, UiFormField, UiSelect } from '@/components/ui'
+import {
+  UiAdvancedJsonPanel,
+  UiButton,
+  UiCallout,
+  UiLoadingState,
+  UiSidePanel,
+  UiFactGroups,
+  UiFormField,
+  UiSelect,
+} from '@/components/ui'
 import { callOperation } from '@/lib/operations'
 import { object, text } from '@/lib/finance'
 
 const props = defineProps<{
   projectId: number
   workspaceRef: string
+  queueError?: string
+  queueLoading?: boolean
   requestId: number | null
   requests: Record<string, unknown>[]
 }>()
-const emit = defineEmits<{ close: []; refresh: [] }>()
+const emit = defineEmits<{ close: []; refresh: []; denied: [cause: unknown] }>()
 const request = ref<Record<string, unknown> | null>(null)
 const selectedId = ref<number | null>(null)
-const loading = ref(false), error = ref('')
+const loading = ref(false),
+  error = ref('')
 let generation = 0
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => {
+  generation++
+})
 
+function refresh() {
+  emit('refresh')
+  void load(selectedId.value)
+}
 async function load(id: number | null) {
   const current = ++generation
   selectedId.value = id
-  request.value = null
+  if (request.value?.id !== id) request.value = null
   error.value = ''
   loading.value = id !== null
   if (id === null) return
   try {
     const value = await callOperation<Record<string, unknown>>('agentRequest.get', {
-      project_id: props.projectId, request_id: id, response_mode: 'raw',
+      project_id: props.projectId,
+      request_id: id,
+      response_mode: 'raw',
     })
     if (current !== generation) return
-    if (Number(value.id) !== id || (value.project_id !== undefined && value.project_id !== props.projectId)
-      || object(object(value.metadata_json).metadata_json).workspace_ref !== props.workspaceRef) {
+    if (
+      Number(value.id) !== id ||
+      (value.project_id !== undefined && value.project_id !== props.projectId) ||
+      object(object(value.metadata_json).metadata_json).workspace_ref !== props.workspaceRef
+    ) {
+      request.value = null
       throw new Error('Mismatched Finance request')
     }
     request.value = value
-  } catch {
-    if (current === generation) error.value = 'This Finance request is unavailable. Retry its read or refresh Finance to reconcile the queue.'
+  } catch (cause) {
+    if (current === generation) emit('denied', cause)
+    if (current === generation)
+      error.value =
+        'This Finance request is unavailable. Retry its read or refresh Finance to reconcile the queue.'
   } finally {
     if (current === generation) loading.value = false
   }
@@ -47,14 +74,20 @@ void load(props.requestId ?? (Number(props.requests[0]?.id) || null))
 </script>
 
 <template>
-  <UiDialog
+  <UiSidePanel
     :model-value="true"
     title="Finance analysis request"
     size="lg"
-    layout="detail"
     @update:model-value="emit('close')"
   >
-    <div class="space-y-4">
+    <div class="space-y-4 [overflow-wrap:anywhere]">
+      <UiCallout
+        v-if="queueError"
+        variant="danger"
+        role="alert"
+      >
+        {{ queueError }}
+      </UiCallout>
       <UiFormField
         v-if="requests.length"
         label="Analysis request"
@@ -62,18 +95,23 @@ void load(props.requestId ?? (Number(props.requests[0]?.id) || null))
         <UiSelect
           aria-label="Analysis request"
           :model-value="String(selectedId ?? '')"
-          :options="requests.map(row => ({ value: String(row.id), label: `Request ${row.id} · ${text(row.status)}` }))"
+          :options="
+            requests.map((row) => ({
+              value: String(row.id),
+              label: `Request ${row.id} · ${text(row.status)}`,
+            }))
+          "
           @update:model-value="load(Number($event) || null)"
         />
       </UiFormField>
-      <p
+      <UiLoadingState
         v-if="loading"
-        role="status"
-      >
-        Loading request…
-      </p>
+        label="Loading request…"
+        shape="detail"
+        :inline="!!request"
+      />
       <UiCallout
-        v-else-if="error"
+        v-if="error"
         variant="danger"
         role="alert"
       >
@@ -81,7 +119,7 @@ void load(props.requestId ?? (Number(props.requests[0]?.id) || null))
           Retry request read
         </UiButton>
       </UiCallout>
-      <template v-else-if="request">
+      <template v-if="request">
         <h2
           data-test="finance-request-title"
           class="t-h2 break-words"
@@ -93,16 +131,25 @@ void load(props.requestId ?? (Number(props.requests[0]?.id) || null))
         </p>
         <UiFactGroups
           plain
-          :groups="[{ title: 'Request status', items: [
-            { label: 'Request', value: Number(request.id) },
-            { label: 'Status', value: text(request.status) },
-            { label: 'Claimed by', value: text(request.claimed_by) || 'Unclaimed' },
-            { label: 'Run', value: request.run_plan_id ? `Run plan #${request.run_plan_id}` : 'No linked run' },
-            { label: 'Updated', value: text(request.updated_at) },
-          ] }]"
+          :groups="[
+            {
+              title: 'Request status',
+              items: [
+                { label: 'Request', value: Number(request.id) },
+                { label: 'Status', value: text(request.status) },
+                { label: 'Claimed by', value: text(request.claimed_by) || 'Unclaimed' },
+                {
+                  label: 'Run',
+                  value: request.run_plan_id ? `Run plan #${request.run_plan_id}` : 'No linked run',
+                },
+                { label: 'Updated', value: text(request.updated_at) },
+              ],
+            },
+          ]"
         />
         <p class="text-sm text-fg-muted">
-          A request can exist before tracked work. Refresh analysis status in Finance to read its reviewed result. Inspection does not claim, retry or execute the request.
+          A request can exist before tracked work. Refresh analysis status in Finance to read its
+          reviewed result. Inspection does not claim, retry or execute the request.
         </p>
         <UiAdvancedJsonPanel
           title="Details"
@@ -111,14 +158,27 @@ void load(props.requestId ?? (Number(props.requests[0]?.id) || null))
         />
       </template>
       <p
-        v-else
+        v-else-if="!loading && !error && !queueLoading && !queueError"
         class="text-sm text-fg-muted"
       >
-        No verified Finance request is available in this queue page. Refresh Finance to reconcile the original submission.
+        No verified Finance request is available in this queue page. Refresh Finance to reconcile
+        the original submission.
       </p>
-      <UiButton @click="emit('refresh')">
+    </div>
+    <template #footer>
+      <UiButton
+        variant="ghost"
+        @click="emit('close')"
+      >
+        Back
+      </UiButton>
+      <UiButton
+        :loading="queueLoading || loading"
+        icon-left="refresh"
+        @click="refresh"
+      >
         Refresh Finance requests
       </UiButton>
-    </div>
-  </UiDialog>
+    </template>
+  </UiSidePanel>
 </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onBeforeUpdate, ref } from 'vue'
 import type { SchemaFinanceContentOut, SchemaFinanceRecordOut } from '@/api'
-import { UiButton } from '@/components/ui'
+import { UiButton, UiCallout, UiLoadingState, UiSidePanel } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
 import {
   canReadDocument,
@@ -39,7 +39,7 @@ const selectedAttachment = ref(''),
   originalReadFailed = ref(false)
 const originalGroups = computed(() =>
   documentGroups(props.detail.evidence, props.detail.document_summary).filter(
-    group => group.kind !== 'unidentified' || group.documents.length > 0,
+    (group) => group.kind !== 'unidentified' || group.documents.length > 0,
   ),
 )
 let active = true,
@@ -112,7 +112,7 @@ async function showOriginal(document: Record<string, unknown>) {
 let hadAuthority = props.scope.authorityCurrent !== false
 onBeforeUpdate(() => {
   const authority = props.scope.authorityCurrent !== false
-  if (!authority && hadAuthority) evidenceSequence++
+  if (!authority && hadAuthority) clearOriginal()
   hadAuthority = authority
 })
 onBeforeUnmount(() => {
@@ -124,7 +124,7 @@ defineExpose({ clear: clearOriginal })
 
 <template>
   <section
-    class="mt-5 space-y-3"
+    class="space-y-3 [overflow-wrap:anywhere]"
     aria-label="Original documents"
   >
     <h3 class="t-h3">
@@ -146,7 +146,7 @@ defineExpose({ clear: clearOriginal })
         <li
           v-for="evidence in group.documents"
           :key="text(evidence.attachment_ref)"
-          class="space-y-1"
+          class="space-y-2 rounded-xl bg-bg-surface-alt p-3"
         >
           <p class="break-words font-medium">
             {{ documentName(evidence) }}
@@ -157,7 +157,7 @@ defineExpose({ clear: clearOriginal })
           <UiButton
             size="sm"
             :disabled="scope.authorityCurrent === false || !canReadDocument(evidence)"
-            :aria-label="`${evidence.availability === 'available' ? 'Open' : 'Verify and open'} ${documentName(evidence)}`"
+            :aria-label="`${evidence.availability === 'available' ? 'Open original' : 'Verify and open original'} · ${documentName(evidence)}`"
             :data-document-ref="text(evidence.attachment_ref)"
             @click="showOriginal(evidence)"
           >
@@ -165,12 +165,27 @@ defineExpose({ clear: clearOriginal })
               evidence.availability === 'available' ? 'Open original' : 'Verify and open original'
             }}
           </UiButton>
-          <p
-            v-if="selectedAttachment === evidence.attachment_ref && originalReadFailed"
-            class="text-xs text-fg-muted"
-          >
-            Couldn’t open this document. Refresh its availability to try again.
-          </p>
+          <template v-if="selectedAttachment === evidence.attachment_ref">
+            <UiCallout
+              v-if="originalReadFailed"
+              variant="warning"
+              role="alert"
+            >
+              {{ evidenceState }}
+              <UiButton
+                size="sm"
+                @click="emit('refresh')"
+              >
+                Refresh original availability
+              </UiButton>
+            </UiCallout>
+            <UiLoadingState
+              v-else-if="!evidenceURL"
+              :label="evidenceState"
+              shape="detail"
+              size="sm"
+            />
+          </template>
           <details class="text-xs text-fg-muted">
             <summary class="focus-ring cursor-pointer">
               Source details for {{ documentName(evidence) }}
@@ -227,27 +242,13 @@ defineExpose({ clear: clearOriginal })
     <p class="text-xs text-fg-muted">
       You can ask your finance agent to attach another document.
     </p>
-    <p
-      v-if="evidenceState"
-      role="status"
-      class="break-words text-sm text-fg-muted"
+    <UiSidePanel
+      :model-value="!!evidenceURL"
+      :title="selectedOriginalName"
+      size="lg"
+      description="Verified original"
+      @update:model-value="clearOriginal"
     >
-      {{ evidenceState }}
-    </p>
-    <UiButton
-      v-if="originalReadFailed"
-      size="sm"
-      @click="emit('refresh')"
-    >
-      Refresh original availability
-    </UiButton>
-    <template v-if="evidenceURL">
-      <a
-        :href="scope.authorityCurrent === false ? undefined : evidenceURL"
-        :aria-disabled="scope.authorityCurrent === false"
-        :download="evidenceName"
-        class="focus-ring text-fg-link"
-      >Download {{ selectedOriginalName }}</a>
       <img
         v-if="evidenceType.startsWith('image/')"
         :src="evidenceURL"
@@ -261,6 +262,28 @@ defineExpose({ clear: clearOriginal })
         :title="`Verified original: ${selectedOriginalName}`"
         class="h-96 w-full border border-default"
       />
-    </template>
+      <p
+        v-else
+        class="text-sm text-fg-muted"
+      >
+        Preview unavailable. Download this verified file to open it.
+      </p>
+      <template #footer>
+        <UiButton
+          variant="ghost"
+          @click="clearOriginal"
+        >
+          Back
+        </UiButton>
+        <UiButton
+          :href="evidenceURL"
+          :download="evidenceName"
+          variant="primary"
+          class="min-w-0"
+        >
+          Download {{ selectedOriginalName }}
+        </UiButton>
+      </template>
+    </UiSidePanel>
   </section>
 </template>

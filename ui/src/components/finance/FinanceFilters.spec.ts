@@ -1,3 +1,4 @@
+import * as finance from '@/lib/finance'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DOMWrapper,
@@ -34,8 +35,11 @@ let available = 2000
 let resize: () => void
 enableAutoUnmount(afterEach)
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'] })
-  vi.setSystemTime(new Date('2026-10-14T12:00:00Z'))
+  // Freeze the business date only. The dialog's capture and form submit use a live event clock.
+  const original = finance.timeframe
+  vi.spyOn(finance, 'timeframe').mockImplementation((preset) =>
+    original(preset, new Date('2026-10-14T12:00:00Z')),
+  )
   available = 2000
   vi.stubGlobal(
     'ResizeObserver',
@@ -57,7 +61,6 @@ beforeEach(() => {
   )
 })
 afterEach(() => {
-  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
@@ -65,6 +68,7 @@ afterEach(() => {
 function render(changes: Partial<FinanceQuery> = {}, extra = {}) {
   return mount(FinanceFilters, {
     attachTo: document.body,
+    global: { stubs: { teleport: true } },
     props: { query: { ...query, ...changes }, ...extra },
   })
 }
@@ -74,7 +78,7 @@ function button(wrapper: ReturnType<typeof render>, label: string) {
   return result
 }
 async function edit(wrapper: ReturnType<typeof render>, label: string) {
-  await button(wrapper, 'Filter').trigger('click')
+  await button(wrapper, 'Filters').trigger('click')
   await button(wrapper, label).trigger('click')
 }
 function applied(wrapper: ReturnType<typeof render>): FinanceQuery {
@@ -164,8 +168,9 @@ describe('compact Finance filters', () => {
     expect(filters.get('[data-test="finance-period"]').text()).toBe('Last month')
     expect(filters.find('input').exists()).toBe(false)
     expect(filters.find('[role="dialog"]').exists()).toBe(false)
-    expect(filters.text()).not.toMatch(/UTC|basis|reference|storage/)
-    await button(filters, 'Filter').trigger('click')
+    expect(filters.text()).toContain('cash · transaction · UTC')
+    expect(filters.text()).not.toMatch(/reference|storage/)
+    await button(filters, 'Filters').trigger('click')
     expect(filters.get('[role="dialog"]').text()).toContain('Filter by')
     expect(filters.find('input').exists()).toBe(false)
     await button(filters, 'Currency').trigger('click')

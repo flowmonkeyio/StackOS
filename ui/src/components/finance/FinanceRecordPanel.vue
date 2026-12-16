@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onBeforeUpdate, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, ref, useId } from 'vue'
 import type { SchemaFinanceCommitOut, SchemaFinanceRecordOut } from '@/api'
-import { UiButton, UiCallout, UiDescriptionList, UiSidePanel } from '@/components/ui'
+import {
+  UiButton,
+  UiCallout,
+  UiConfirmDialog,
+  UiDescriptionList,
+  UiLoadingState,
+  UiSidePanel,
+  UiSkeleton,
+} from '@/components/ui'
+import TabBar from '@/components/TabBar.vue'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
-import { formatMoney, object, snapshotRef, text } from '@/lib/finance'
+import { documentSummaryText, formatMoney, object, snapshotRef, text } from '@/lib/finance'
 import FinanceRecordDocuments from './FinanceRecordDocuments.vue'
 import FinanceRecordForm from './FinanceRecordForm.vue'
 import FinanceRecordHistory from './FinanceRecordHistory.vue'
@@ -29,10 +38,15 @@ const emit = defineEmits<{
 const detail = ref<SchemaFinanceRecordOut | null>(null)
 const documents = ref<InstanceType<typeof FinanceRecordDocuments> | null>(null)
 const loading = ref(false)
+const formId = `transaction-${useId()}`
+const content = ref<HTMLElement | null>(null)
+const section = ref('details')
+const pendingDismissal = ref<'close' | 'cancel' | 'refresh' | null>(null)
 let active = true,
   loadSequence = 0
 const {
   draft,
+  changed,
   editing,
   previewing,
   saving,
@@ -53,9 +67,13 @@ const {
   suspend,
 } = useFinanceRecordEditor(props, detail, { saved: (value) => emit('saved', value), denied })
 const recordTitle = computed(() =>
-  props.recordRef
-    ? text(detail.value?.record.merchant) || 'Transaction details'
-    : 'New expense or income',
+  preview.value
+    ? 'Review before saving'
+    : editing.value && props.recordRef
+      ? 'Edit transaction'
+      : props.recordRef
+        ? text(detail.value?.record.merchant) || 'Transaction details'
+        : 'New expense or income',
 )
 const facts = computed(() => [
   {
@@ -64,22 +82,67 @@ const facts = computed(() => [
   },
   { label: 'Vendor', value: text(detail.value?.record.merchant) || 'Not supplied' },
   {
-    label: 'Amount',
-    value:
-      typeof currentAmount.value.exponent === 'number'
-        ? formatMoney(currentAmount.value)
-        : 'Amount needs confirmation',
+    label: 'Category',
+    value: text(object(detail.value?.record.category).category_ref) || 'Unclassified',
   },
   {
     label: 'Business purpose',
     value: text(detail.value?.record.business_purpose) || 'Not supplied',
   },
+  { label: 'Account', value: text(detail.value?.record.account_ref) || 'Not supplied' },
+  { label: 'Project', value: text(detail.value?.record.external_project_ref) || 'Unassigned' },
+  {
+    label: 'Treatment',
+    value: text(detail.value?.reporting?.treatment).replaceAll('_', ' ') || 'Unclassified',
+  },
+  { label: 'Invoice', value: documentSummaryText(detail.value?.document_summary?.invoice) },
+  { label: 'Receipt', value: documentSummaryText(detail.value?.document_summary?.receipt) },
 ])
-function close(value: boolean) {
+async function focusStage() {
+  await nextTick()
+  const body = content.value?.closest<HTMLElement>('.ui-sidepanel__body')
+  if (!body) return
+  body.scrollTop = 0
+  const target =
+    body.querySelector<HTMLElement>(
+      '[role=alert], [data-stage], fieldset :is(input,textarea):enabled, [role=tab][aria-selected=true]',
+    ) ?? body
+  target.focus({ preventScroll: true })
+}
+function changeSection(key: string) {
+  if (key !== 'documents') documents.value?.clear()
+  section.value = key
+}
+function edit() {
+  changeSection('details')
+  beginEdit()
+  void focusStage()
+}
+async function review() {
+  await requestPreview()
+  if (editing.value && (preview.value || error.value)) void focusStage()
+}
+async function confirmSave() {
+  await save()
+  if (editing.value && error.value) void focusStage()
+}
+function back() {
+  invalidateDraft()
+  void focusStage()
+}
+function dismiss(action: 'close' | 'cancel' | 'refresh', confirmed = false) {
   if (saving.value || uncertain.value) return
+  if (!confirmed && editing.value && changed.value) {
+    if (previewing.value) suspend()
+    pendingDismissal.value = action
+    return
+  }
+  pendingDismissal.value = null
   cancelEdit()
   documents.value?.clear()
-  emit('update:modelValue', value)
+  if (action === 'refresh') emit('refresh')
+  else if (action === 'close' || !detail.value) emit('update:modelValue', false)
+  else void focusStage()
 }
 let inspectedScope = ''
 let hadAuthority = props.authorityCurrent !== false
@@ -106,6 +169,8 @@ function synchronizeScope() {
       void inspectRecord(props.recordRef)
     return
   }
+  pendingDismissal.value = null
+  section.value = 'details'
   inspectedScope = scope
   loadSequence++
   cancelEdit()
@@ -135,6 +200,7 @@ async function inspectRecord(recordRef: string, inspectionEvent?: Event) {
     origin.closest('[role="dialog"]')?.querySelector<HTMLElement>('[data-autofocus]')?.focus()
   }
   const sequence = ++loadSequence
+  section.value = 'details'
   cancelEdit()
   documents.value?.clear()
   detail.value = null
@@ -161,9 +227,11 @@ async function inspectRecord(recordRef: string, inspectionEvent?: Event) {
 }
 
 function denied(cause: unknown) {
+  if (!(cause instanceof ApiError)) return
+  const code = text(object(cause.data).finance_code)
   if (
-    cause instanceof ApiError &&
-    ([401, 403, 404].includes(cause.status) || text(object(cause.data).finance_code))
+    [401, 403, 404].includes(cause.status) ||
+    (code && !['stale_snapshot', 'outcome_unknown'].includes(code))
   )
     emit('access-denied', cause)
 }
@@ -179,89 +247,205 @@ onBeforeUnmount(() => {
   <UiSidePanel
     :model-value="modelValue"
     :title="recordTitle"
-    size="xl"
+    size="lg"
     :hide-close="saving || uncertain"
     :static-backdrop="saving || uncertain"
-    @update:model-value="close"
+    @update:model-value="dismiss('close')"
   >
-    <p
-      v-if="loading || authorityCurrent === false"
-      class="text-sm text-fg-muted"
-      role="status"
+    <div
+      ref="content"
+      class="transaction space-y-5 [overflow-wrap:anywhere]"
     >
-      {{ loading ? 'Loading transaction…' : 'Checking that this transaction is up to date…' }}
-    </p>
-    <UiCallout
-      v-if="error"
-      variant="danger"
-      role="alert"
-    >
-      {{ error }}
-    </UiCallout>
-    <UiCallout
-      v-if="notice"
-      variant="success"
-      role="status"
-    >
-      {{ notice }}
-    </UiCallout>
-    <FinanceRecordForm
-      v-if="editing"
-      :key="inspectedScope"
-      v-model="draft"
-      :record-ref="recordRef"
-      :allowed="allowed"
-      :authority-current="authorityCurrent"
-      :can-edit="canEdit"
-      :saving="saving"
-      :uncertain="uncertain"
-      :previewing="previewing"
-      :stale="stale"
-      :preview="preview"
-      @change="invalidateDraft"
-      @preview="requestPreview"
-      @save="save"
-      @cancel="cancelEdit"
-      @refresh="emit('refresh')"
-    />
-    <template v-if="detail">
-      <div
-        v-if="!editing"
-        data-test="transaction-facts"
+      <UiLoadingState
+        v-if="loading"
+        label="Loading transaction…"
       >
-        <UiDescriptionList :items="facts" />
-      </div>
-      <div
-        v-if="canEdit && !editing"
-        class="mt-4 flex justify-end"
-      >
-        <UiButton
-          data-test="edit-record"
-          variant="primary"
-          :disabled="authorityCurrent === false"
-          @click="beginEdit"
-        >
-          Edit transaction
-        </UiButton>
-      </div>
-      <FinanceRecordDocuments
-        ref="documents"
-        :detail="detail"
-        :scope="props"
-        :open="modelValue"
-        @refresh="emit('refresh')"
-        @access-denied="denied"
-      />
-      <FinanceRecordHistory
-        :detail="detail"
-        @inspect="inspectRecord"
-      />
+        <UiSkeleton
+          width="65%"
+          :height="36"
+        />
+        <UiSkeleton
+          width="38%"
+          :height="30"
+        />
+        <UiSkeleton :lines="5" />
+      </UiLoadingState>
       <p
-        v-if="!canEdit"
-        class="mt-3 text-sm text-fg-muted"
+        v-else-if="authorityCurrent === false"
+        class="text-sm text-fg-muted"
+        role="status"
       >
-        This record is read-only here. Ask your finance agent if it needs a correction.
+        Checking that this transaction is up to date…
       </p>
+      <UiCallout
+        v-if="notice"
+        variant="success"
+        role="status"
+      >
+        {{ notice }}
+      </UiCallout>
+      <FinanceRecordForm
+        v-if="editing"
+        :key="inspectedScope"
+        v-model="draft"
+        :form-id="formId"
+        :record-ref="recordRef"
+        :allowed="allowed"
+        :error="error"
+        :saving="saving"
+        :uncertain="uncertain"
+        :preview="preview"
+        @change="invalidateDraft"
+        @preview="review"
+      />
+      <UiCallout
+        v-else-if="error"
+        variant="danger"
+        role="alert"
+      >
+        {{ error }}
+      </UiCallout>
+      <template v-else-if="detail">
+        <TabBar
+          class="transaction-tabs"
+          :tabs="[
+            { key: 'details', label: 'Details' },
+            { key: 'documents', label: 'Documents' },
+            { key: 'history', label: 'History' },
+          ]"
+          :active-key="section"
+          aria-label="Transaction sections"
+          @change="changeSection"
+        />
+        <div
+          v-show="section === 'details'"
+          data-test="transaction-facts"
+          class="space-y-4"
+        >
+          <div class="transaction-amount">
+            <p class="text-sm text-fg-muted">
+              Amount
+            </p>
+            <p
+              v-if="typeof currentAmount.exponent === 'number'"
+              class="tabular-nums text-2xl font-medium"
+            >
+              {{ formatMoney(currentAmount) }}
+            </p>
+            <div v-else>
+              <p class="text-fg-strong">
+                Amount needs confirmation
+              </p>
+              <p class="text-sm text-fg-muted tabular-nums">
+                {{ formatMoney(currentAmount) }}
+              </p>
+            </div>
+          </div>
+          <UiDescriptionList :items="facts" />
+          <p
+            v-if="!canEdit"
+            class="text-sm text-fg-muted"
+          >
+            This record is read-only here. Ask your finance agent if it needs a correction.
+          </p>
+        </div>
+        <div v-show="section === 'documents'">
+          <FinanceRecordDocuments
+            ref="documents"
+            :detail="detail"
+            :scope="props"
+            :open="modelValue"
+            @refresh="emit('refresh')"
+            @access-denied="denied"
+          />
+        </div>
+        <div v-show="section === 'history'">
+          <FinanceRecordHistory
+            :detail="detail"
+            :visible="section === 'history'"
+            @inspect="inspectRecord"
+          />
+        </div>
+      </template>
+    </div>
+    <template #footer>
+      <template v-if="editing">
+        <UiButton
+          data-test="cancel-edit"
+          variant="ghost"
+          :disabled="saving || uncertain"
+          @click="preview && !stale ? back() : dismiss('cancel')"
+        >
+          {{ preview && !stale ? 'Back to edit' : 'Cancel' }}
+        </UiButton>
+        <UiButton
+          v-if="!preview"
+          data-test="preview-edit"
+          type="submit"
+          :form="formId"
+          :loading="previewing"
+          :disabled="authorityCurrent === false || !canEdit || saving || stale"
+          variant="primary"
+        >
+          Preview changes
+        </UiButton>
+        <UiButton
+          v-else
+          data-test="save-edit"
+          :loading="saving"
+          :disabled="authorityCurrent === false || !canEdit || stale"
+          variant="primary"
+          @click="confirmSave"
+        >
+          {{ uncertain ? 'Recheck same save' : 'Save reviewed changes' }}
+        </UiButton>
+      </template>
+      <UiButton
+        v-else
+        variant="ghost"
+        @click="dismiss('close')"
+      >
+        Close
+      </UiButton>
+      <UiButton
+        v-if="stale || (error && !detail && !editing)"
+        @click="dismiss('refresh')"
+      >
+        Refresh current source
+      </UiButton>
+      <UiButton
+        v-else-if="canEdit && !editing && detail"
+        data-test="edit-record"
+        variant="primary"
+        :disabled="authorityCurrent === false"
+        @click="edit"
+      >
+        Edit transaction
+      </UiButton>
     </template>
   </UiSidePanel>
+  <UiConfirmDialog
+    :model-value="!!pendingDismissal"
+    title="Discard unsaved changes?"
+    description="Your draft will be lost. The original record will stay as it is."
+    cancel-label="Keep editing"
+    confirm-label="Discard changes"
+    tone="danger"
+    @update:model-value="pendingDismissal = null"
+    @confirm="pendingDismissal && dismiss(pendingDismissal, true)"
+  />
 </template>
+
+<style scoped>
+.transaction-amount {
+  border-radius: 15px;
+  padding: 18px;
+  background: var(--soft);
+}
+@media (max-width: 450px) {
+  .transaction-tabs :deep([role='tab']) {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+}
+</style>

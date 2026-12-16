@@ -1,43 +1,36 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, onUpdated, ref } from 'vue'
-import {
-  BarController,
-  BarElement,
-  CategoryScale,
-  Chart,
-  LinearScale,
-  LineController,
-  LineElement,
-  PointElement,
-  Tooltip,
-} from 'chart.js'
+import { BarController, BarElement, CategoryScale, Chart, LinearScale, Tooltip } from 'chart.js'
 import DataTable from '@/components/DataTable.vue'
 import type { DataTableColumn } from '@/components/types'
-import { UiButton, UiFormField, UiSelect } from '@/components/ui'
+import { UiButton, UiSelect } from '@/components/ui'
+import TabBar from '@/components/TabBar.vue'
 import { formatMoney } from '@/lib/finance'
 import { drawingScale, type OverviewCurrency, type TotalRow } from './overviewViewModel'
 
-Chart.register(
-  BarController,
-  BarElement,
-  CategoryScale,
-  LinearScale,
-  LineController,
-  LineElement,
-  PointElement,
-  Tooltip,
-)
-const props = defineProps<{ currencies: OverviewCurrency[] }>()
+Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip)
+const props = defineProps<{
+  currencies: OverviewCurrency[]
+  currency?: string
+  disabled?: boolean
+}>()
 const emit = defineEmits<{ inspect: [recordRefs: string[]] }>()
 const chosenCurrency = ref('')
+const dayLabel = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+})
+const mode = ref('trend')
 const selected = computed(
   () =>
-    props.currencies.find((row) => row.currency === chosenCurrency.value) || props.currencies[0],
+    props.currencies.find((row) => row.currency === (props.currency || chosenCurrency.value)) ||
+    props.currencies[0],
 )
 const totalsCanvas = ref<HTMLCanvasElement | null>(null),
   trendCanvas = ref<HTMLCanvasElement | null>(null)
 let totalsChart: Chart<'bar'> | null = null,
-  trendChart: Chart<'line'> | null = null
+  trendChart: Chart<'bar'> | null = null
 let observer: MutationObserver | null = null,
   signature = '',
   active = true
@@ -49,6 +42,7 @@ const trendScale = computed(() =>
 )
 const hasTotals = computed(() => selected.value?.totals.some((row) => row.current || row.prior))
 const hasTrend = computed(() => selected.value?.trend.some((row) => row.income || row.expenses))
+const showTrend = computed(() => hasTrend.value && (mode.value === 'trend' || !hasTotals.value))
 const totalColumns = computed<DataTableColumn<TotalRow>[]>(() => {
   const columns: DataTableColumn<TotalRow>[] = [
     { key: 'label', label: 'Metric' },
@@ -65,6 +59,23 @@ const totalColumns = computed<DataTableColumn<TotalRow>[]>(() => {
 })
 function stateLabel(value: unknown): string {
   return value === 'complete' ? 'Complete' : value === 'partial' ? 'Partial total' : 'Not available'
+}
+function chartStripe(fill: string, stripe: string) {
+  if (typeof OffscreenCanvas === 'undefined') return fill
+  const canvas = new OffscreenCanvas(8, 8)
+  const context = canvas.getContext('2d')
+  if (!context) return fill
+  context.fillStyle = fill
+  context.fillRect(0, 0, 8, 8)
+  context.strokeStyle = stripe
+  context.globalAlpha = 0.35
+  context.lineWidth = 2
+  for (const x of [-8, 0, 8]) {
+    context.moveTo(x, 8)
+    context.lineTo(x + 8, 0)
+  }
+  context.stroke()
+  return context.createPattern(canvas, 'repeat') ?? fill
 }
 function paint() {
   if (!active) return
@@ -84,12 +95,18 @@ function paint() {
     totalsCanvas.value || trendCanvas.value || document.documentElement,
   )
   const token = (key: string) => style.getPropertyValue(`--color-${key}`).trim()
-  const incomeColor = token('success-fg'),
-    expenseColor = token('danger-fg')
+  const incomeColor = style.getPropertyValue('--orange').trim()
+  const expenseColor = style.getPropertyValue('--chart-ink').trim()
+  const patterned = chartStripe(incomeColor, style.getPropertyValue('--on-orange').trim())
   const totalColors = group.totals.map((row) => (row.id === 'revenue' ? incomeColor : expenseColor))
   const axes = {
     x: {
-      ticks: { color: token('fg-muted'), font: { family: style.fontFamily } },
+      ticks: {
+        color: token('fg-muted'),
+        font: { family: style.fontFamily },
+        maxTicksLimit: 5,
+        maxRotation: 0,
+      },
       grid: { display: false },
     },
     y: {
@@ -103,7 +120,8 @@ function paint() {
       {
         label: `Current · ${group.currentWindow}`,
         data: group.totals.map((row) => totalScale.value.value(row.current)),
-        backgroundColor: totalColors,
+        backgroundColor: [patterned, expenseColor],
+        borderRadius: 6,
         borderColor: totalColors,
         borderWidth: 1,
       },
@@ -112,7 +130,8 @@ function paint() {
             {
               label: `Prior · ${group.priorWindow}`,
               data: group.totals.map((row) => totalScale.value.value(row.prior)),
-              backgroundColor: token('bg-surface'),
+              backgroundColor: style.getPropertyValue('--soft').trim(),
+              borderRadius: 6,
               borderColor: totalColors,
               borderWidth: 2,
             },
@@ -121,6 +140,13 @@ function paint() {
     ]
     const data = { labels: group.totals.map((row) => row.label), datasets }
     const options = {
+      onClick: (_event: unknown, hits: { index: number; datasetIndex: number }[]) => {
+        const hit = hits[0]
+        if (!hit || props.disabled) return
+        const row = group.totals[hit.index]
+        const records = hit.datasetIndex === 0 ? row?.currentRefs : row?.priorRefs
+        if (records?.length) emit('inspect', records)
+      },
       responsive: true,
       maintainAspectRatio: false,
       animation: false as const,
@@ -148,15 +174,14 @@ function paint() {
   }
   if (trendCanvas.value) {
     const data = {
-      labels: group.trendPoints.map((row) => row?.date || 'Unrecorded interval'),
+      labels: group.trendPoints.map((row) => row?.date ?? ''),
       datasets: [
         {
           label: 'Income contribution',
           data: group.trendPoints.map((row) => trendScale.value.value(row?.income ?? null)),
           borderColor: incomeColor,
-          backgroundColor: incomeColor,
-          pointStyle: 'circle' as const,
-          borderWidth: 2,
+          backgroundColor: patterned,
+          borderRadius: 5,
           spanGaps: false,
         },
         {
@@ -164,18 +189,34 @@ function paint() {
           data: group.trendPoints.map((row) => trendScale.value.value(row?.expenses ?? null)),
           borderColor: expenseColor,
           backgroundColor: expenseColor,
-          pointStyle: 'rect' as const,
-          borderDash: [5, 4],
-          borderWidth: 2,
+          borderRadius: 5,
           spanGaps: false,
         },
       ],
     }
     const options = {
+      onClick: (_event: unknown, hits: { index: number }[]) => {
+        const records = hits[0] && group.trendPoints[hits[0].index]?.includedRefs
+        if (!props.disabled && records?.length) emit('inspect', records)
+      },
       responsive: true,
       maintainAspectRatio: false,
       animation: false as const,
-      scales: axes,
+      scales: {
+        ...axes,
+        x: {
+          ...axes.x,
+          ticks: {
+            ...axes.x.ticks,
+            callback: (value: string | number) => {
+              const date = group.trendPoints[Number(value)]?.date
+              if (!date) return ''
+              const instant = new Date(date + 'T00:00:00Z')
+              return Number.isFinite(instant.getTime()) ? dayLabel.format(instant) : date
+            },
+          },
+        },
+      },
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -192,7 +233,7 @@ function paint() {
       trendChart.data = data
       trendChart.options = options
       trendChart.update('none')
-    } else trendChart = new Chart(trendCanvas.value, { type: 'line', data, options })
+    } else trendChart = new Chart(trendCanvas.value, { type: 'bar', data, options })
   } else {
     trendChart?.destroy()
     trendChart = null
@@ -218,64 +259,59 @@ onBeforeUnmount(() => {
 <template>
   <section
     v-if="selected"
-    class="min-w-0 space-y-5"
+    class="finance-graphs"
     aria-label="Overview finance graphs"
   >
-    <UiFormField
-      v-if="currencies.length > 1"
-      label="Graph currency"
-      help="Currencies are shown separately; amounts are never converted or combined."
-    >
+    <div class="flex flex-wrap items-center justify-between gap-2 min-h-9">
+      <h2>Income versus expenses · {{ selected.currency }}</h2>
       <UiSelect
+        v-if="!currency && currencies.length > 1"
+        aria-label="Graph currency"
+        size="sm"
         :model-value="selected.currency"
         :options="currencies.map((row) => ({ value: row.currency, label: row.currency }))"
         @update:model-value="chosenCurrency = String($event)"
       />
-    </UiFormField>
-    <section
-      class="min-w-0 space-y-2"
-      aria-label="Income versus expenses"
-    >
-      <h3 class="t-h3">
-        Income versus expenses · {{ selected.currency }}
-      </h3>
-      <p class="text-sm text-fg-muted">
-        Current: {{ selected.currentWindow }}
-      </p>
-      <p
-        v-if="selected.compared"
-        class="text-sm text-fg-muted"
-      >
-        Prior: {{ selected.priorWindow
-        }}<template v-if="selected.clamped">
+      <TabBar
+        v-if="hasTrend && hasTotals"
+        :tabs="[
+          { key: 'trend', label: 'Trend' },
+          { key: 'totals', label: selected.compared ? 'Compare' : 'Totals' },
+        ]"
+        :active-key="mode"
+        aria-label="Finance graph"
+        @change="mode = $event"
+      />
+    </div>
+    <p class="plot-caption">
+      Current: {{ selected.currentWindow }}
+      <template v-if="selected.compared">
+        · Prior: {{ selected.priorWindow }}
+        <template v-if="selected.clamped">
           · Previous-year date was clamped to the supported calendar day.
         </template>
-      </p>
+      </template>
+    </p>
+    <div
+      v-if="hasTrend || hasTotals"
+      class="plot"
+    >
+      <div class="plot-legend">
+        <strong>{{
+          showTrend ? 'Contributions' : selected.compared ? 'Period comparison' : 'Totals'
+        }}</strong>
+        <span><i />Income</span><span><i />Expenses</span>
+      </div>
       <p
-        v-if="
-          selected.coverage !== 'complete' ||
-            selected.totals.some(
-              (row) =>
-                row.currentState !== 'complete' ||
-                (selected.compared && row.priorState !== 'complete'),
-            )
-        "
-        class="text-xs text-fg-muted"
+        v-if="selected.compared && !showTrend"
+        class="text-sm text-fg-muted"
       >
-        Some totals are incomplete. Unavailable income is not zero.
-      </p>
-      <p
-        v-if="selected.compared"
-        class="text-xs text-fg-muted"
-      >
-        Current: solid bars<template v-if="selected.compared">
-          · Prior: outlined bars
-        </template>.
-        Negative totals preserve net refunds.
+        Current: solid bars · Prior: outlined bars
       </p>
       <div
         v-if="hasTotals"
-        class="relative h-56 min-w-0 w-full"
+        v-show="!showTrend"
+        class="chart-frame"
       >
         <canvas
           ref="totalsCanvas"
@@ -283,21 +319,62 @@ onBeforeUnmount(() => {
           :aria-label="`Income versus expenses in ${selected.currency}, current ${selected.currentWindow}${selected.compared ? ', prior ' + selected.priorWindow : ''}. Exact values and changes in the table below.`"
         />
       </div>
-      <p
-        v-else
-        class="text-sm text-fg-muted"
+      <div
+        v-if="hasTrend"
+        v-show="showTrend"
+        class="chart-frame"
       >
-        Totals cannot be plotted with the current amount and precision evidence. Exact source
-        availability is shown below.
+        <canvas
+          ref="trendCanvas"
+          role="img"
+          :aria-label="`Current income and expense contributions in ${selected.currency}, ${selected.currentWindow}. Missing dates are gaps. Exact daily values in the table below.`"
+        />
+      </div>
+      <p class="text-xs text-fg-muted">
+        {{ showTrend ? trendScale.description : totalScale.description }}
+        <template v-if="showTrend">
+          Missing dates appear as gaps.
+        </template>
       </p>
-      <p
-        v-if="totalScale.belowScaleCount"
-        role="status"
-        class="text-xs text-fg-muted"
-      >
-        {{ totalScale.belowScaleCount }} nonzero amount(s) are below drawing precision. Inspect
-        their exact values in the table.
-      </p>
+    </div>
+    <p
+      v-if="!hasTrend"
+      class="text-sm text-fg-muted"
+    >
+      No supported dated contributions can be plotted in this currency and window.
+    </p>
+    <p
+      v-if="
+        selected.coverage !== 'complete' ||
+          selected.totals.some(
+            (row) =>
+              row.currentState !== 'complete' || (selected.compared && row.priorState !== 'complete'),
+          )
+      "
+      class="text-sm text-fg-muted"
+    >
+      Some totals are incomplete. Unavailable income is not zero.
+    </p>
+    <p
+      v-if="totalScale.belowScaleCount"
+      role="status"
+      class="text-sm text-fg-muted"
+    >
+      {{ totalScale.belowScaleCount }} nonzero amount(s) are below drawing precision. Inspect their
+      exact values in the table.
+    </p>
+    <p
+      v-if="trendScale.belowScaleCount"
+      role="status"
+      class="text-sm text-fg-muted"
+    >
+      {{ trendScale.belowScaleCount }} nonzero contribution(s) are below drawing precision. Inspect
+      their exact values below.
+    </p>
+    <details class="space-y-3">
+      <summary class="focus-ring cursor-pointer py-1 text-sm font-medium">
+        Exact values and included records
+      </summary>
       <DataTable
         :items="selected.totals"
         :columns="totalColumns"
@@ -310,6 +387,7 @@ onBeforeUnmount(() => {
         >
           <UiButton
             v-if="row.currentRefs.length"
+            :disabled="disabled"
             size="sm"
             variant="ghost"
             @click="emit('inspect', row.currentRefs)"
@@ -318,6 +396,7 @@ onBeforeUnmount(() => {
           </UiButton>
           <UiButton
             v-if="selected.compared && row.priorRefs.length"
+            :disabled="disabled"
             size="sm"
             variant="ghost"
             @click="emit('inspect', row.priorRefs)"
@@ -326,44 +405,7 @@ onBeforeUnmount(() => {
           </UiButton>
         </template>
       </div>
-    </section>
-    <section
-      class="min-w-0 space-y-2"
-      aria-label="Current income and expense trend"
-    >
-      <h3 class="t-h3">
-        Income and expense trend · {{ selected.currency }}
-      </h3>
-      <p class="text-sm text-fg-muted">
-        {{ selected.currentWindow }} · Missing dates appear as gaps.
-      </p>
-      <p class="text-xs text-fg-muted">
-        Income: solid line · Expenses: dashed line
-      </p>
-      <div
-        v-if="hasTrend"
-        class="relative h-56 min-w-0 w-full"
-      >
-        <canvas
-          ref="trendCanvas"
-          role="img"
-          :aria-label="`Current income and expense contributions in ${selected.currency}, ${selected.currentWindow}. Missing dates are gaps. Exact daily values in the table below.`"
-        />
-      </div>
-      <p
-        v-else
-        class="text-sm text-fg-muted"
-      >
-        No supported dated contributions can be plotted in this currency and window.
-      </p>
-      <p
-        v-if="trendScale.belowScaleCount"
-        role="status"
-        class="text-xs text-fg-muted"
-      >
-        {{ trendScale.belowScaleCount }} nonzero contribution(s) are below drawing precision.
-        Inspect their exact values below.
-      </p>
+
       <DataTable
         :items="selected.trend"
         :columns="[
@@ -374,9 +416,79 @@ onBeforeUnmount(() => {
         aria-label="Exact current finance trend"
         empty-message="No recorded dates in this currency and window."
         max-height="220px"
-        interactive
+        :interactive="!disabled"
         @row-click="emit('inspect', $event.includedRefs)"
       />
-    </section>
+    </details>
   </section>
 </template>
+
+<style scoped>
+.finance-graphs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.finance-graphs h2 {
+  font-size: 19px;
+  font-weight: 550;
+  letter-spacing: -0.025em;
+}
+.finance-graphs :deep(.ui-tabs) {
+  background: var(--soft);
+  padding: 3px;
+}
+.finance-graphs :deep([role='tab']) {
+  min-height: 30px;
+  font-size: 13px;
+  padding-block: 4px;
+}
+.plot-caption {
+  color: var(--muted);
+  font-size: 13px;
+  margin: -7px 0 6px;
+}
+.plot {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 275px;
+  padding: 16px;
+  gap: 12px;
+  background: var(--soft);
+  border-radius: 15px;
+}
+.plot-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 10px;
+}
+.plot-legend strong {
+  font-size: 14px;
+  font-weight: 550;
+  margin-right: auto;
+}
+.plot-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.plot-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--chart-ink);
+}
+.plot-legend span:first-of-type i {
+  background: var(--pattern), var(--orange);
+}
+.chart-frame {
+  position: relative;
+  width: 100%;
+  height: 192px;
+  min-width: 0;
+}
+</style>
