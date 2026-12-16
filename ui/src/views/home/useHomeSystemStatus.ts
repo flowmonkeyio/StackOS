@@ -28,6 +28,8 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
   let disposed = false
   if (app) onBeforeUnmount(() => { disposed = true })
   const health = ref<HealthState>((app && retained.get(app)) || { kind: 'loading' })
+  const checking = ref(false)
+  let request = 0
   const systemBusy = ref<SystemAction | null>(null)
 
   const statusTone = computed<'success' | 'warning' | 'danger' | 'neutral'>(() => {
@@ -57,18 +59,24 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
 
   async function loadHealth(): Promise<void> {
     if (disposed) return
+    const current = ++request
+    checking.value = true
     try {
       const data = await apiFetch<SchemaHealthResponse>('/api/v1/health')
-      if (disposed) return
+      if (disposed || request !== current) return
       health.value = { kind: 'ok', data }
       if (app) retained.set(app, health.value)
     } catch {
-      if (disposed) return
+      if (disposed || request !== current) return
       health.value = { kind: 'down' }
+      if (app) retained.delete(app)
+    } finally {
+      if (request === current) checking.value = false
     }
   }
 
   async function runSystemAction(action: SystemAction): Promise<void> {
+    if (systemBusy.value || disposed) return
     systemBusy.value = action
     try {
       if (action === 'restart') {
@@ -85,6 +93,8 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
         await loadHealth()
         await options.onRepairComplete?.()
       }
+    } catch {
+      toasts.error('Service action failed', 'Check the local service and try again.')
     } finally {
       systemBusy.value = null
     }
@@ -97,6 +107,7 @@ export function useHomeSystemStatus(options: UseHomeSystemStatusOptions = {}) {
 
   return {
     health,
+    checking,
     systemBusy,
     statusTone,
     statusLabel,

@@ -141,9 +141,9 @@ export function useAgentStats(projectId?: Ref<number>) {
     }
   }
 
-  async function setVisibility(value: boolean | null): Promise<void> {
+  async function setVisibility(value: boolean | null, dates: Partial<AgentStatsFilters> = {}): Promise<void> {
     visibility.value = value
-    await load()
+    await setFilters(dates)
   }
   async function setFilters(value: Partial<AgentStatsFilters>): Promise<void> {
     filters.value = { ...filters.value, ...value }

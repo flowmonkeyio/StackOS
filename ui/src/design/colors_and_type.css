@@ -131,6 +131,7 @@
   --chart-blue: #4981d5;
   --chart-violet: #8974c1;
   --chart-green: #2da97d;
+  --chart-tickets: #10616a;
   --token-output: #99632f;
   --chart-gold: #cc892f;
   --project-menu: #fff;
@@ -177,6 +178,7 @@
   --chart-blue: #71a9f6;
   --chart-violet: #bba8f7;
   --chart-green: #52d5a9;
+  --chart-tickets: #65cac4;
   --token-output: #f6bc68;
   --chart-gold: #fbbc59;
   --project-menu: #252622;
@@ -240,6 +242,9 @@
   --color-neutral-fg: var(--muted);
   --color-neutral-border: var(--line-strong);
 
+  --service-ink: radial-gradient(ellipse at 60% 0%, #45453b, transparent 55%), #22221b;
+  --on-service: #fff;
+  --on-service-muted: #d1d2c6;
   --color-chart-work: var(--chart-violet);
 
   --sb-bg: var(--panel);

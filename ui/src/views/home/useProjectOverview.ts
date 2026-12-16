@@ -35,8 +35,8 @@ export function useProjectOverview(projectId: Ref<number>) {
     return request.promise
   }
 
-  function readConnections(id: number): Promise<SchemaAuthStatusOut> {
-    if (connectionsRead?.id === id) return connectionsRead.promise
+  function readConnections(id: number, afterChange: boolean): Promise<SchemaAuthStatusOut> {
+    if (!afterChange && connectionsRead?.id === id) return connectionsRead.promise
     const request = { id, promise: apiFetch<SchemaAuthStatusOut>(`/api/v1/projects/${id}/connections/accounts?summary_only=true`) }
     connectionsRead = request
     request.promise = request.promise.finally(() => {
@@ -45,7 +45,7 @@ export function useProjectOverview(projectId: Ref<number>) {
     return request.promise
   }
 
-  async function load(revalidateMetadata = false): Promise<void> {
+  async function load(revalidateMetadata = false, afterChange = false): Promise<void> {
     if (retired) return
     const request = ++generation
     const id = projectId.value
@@ -81,8 +81,11 @@ export function useProjectOverview(projectId: Ref<number>) {
     await Promise.all([
       read(
         'connections',
-        readConnections(id),
+        readConnections(id, afterChange),
         (data) => {
+          if ((data.project_id != null && data.project_id !== id) || !Array.isArray(data.accounts)) {
+            throw new Error('Invalid project account summary.')
+          }
           accounts.value = data.accounts
           connectionsLoaded.value = true
         },

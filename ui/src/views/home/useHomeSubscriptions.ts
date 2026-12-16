@@ -1,68 +1,101 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-
+import type { SchemaDesiredAccount, SchemaHostSubscriptionsOut } from '@/api'
+import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
-
-interface HostSubscription {
-  plan: string | null
-  meters: { scope: string; remaining_percent: number; resets_at: string | null }[]
-}
-
-interface SubscriptionSnapshot {
-  checked_at: string
-  readings: Record<string, HostSubscription | null>
-  selections?: Record<string, { account_ref: string | null; revision: number }>
-}
 
 export interface HomeSubscriptions {
   loading: boolean
   failed: boolean
   checked_at: string | null
-  readings: SubscriptionSnapshot['readings']
+  readings: SchemaHostSubscriptionsOut['readings']
+  pendingWindows?: Record<string, number>
+}
+
+function matches(expected: SchemaDesiredAccount, current?: SchemaDesiredAccount) {
+  return expected.account_ref === current?.account_ref && expected.revision === current.revision
 }
 
 export const useHomeSubscriptions = defineStore('home-subscriptions', () => {
   const subscriptions = ref<HomeSubscriptions>({ loading: true, failed: false, checked_at: null, readings: {} })
   let inFlight: Promise<void> | undefined
   let generation = 0
-  const identities = new Map<string, { account_ref: string | null; revision: number }>()
+  let selections: SchemaHostSubscriptionsOut['selections'] = {}
+  const identities = new Map<string, SchemaDesiredAccount>()
 
-  function accountChanged(host: string, identity: { account_ref: string | null; revision: number }) {
-    identities.set(host, identity)
+  function retire() {
     generation++
     inFlight = undefined
-    subscriptions.value.readings = { ...subscriptions.value.readings, [host]: null }
-    subscriptions.value.checked_at = null
+    selections = {}
+    identities.clear()
+    subscriptions.value = { loading: false, failed: true, checked_at: null, readings: {} }
+  }
+
+  function invalidateHost(host: string) {
+    generation++
+    inFlight = undefined
+    delete selections[host]
+    const state = subscriptions.value
+    state.pendingWindows ??= {}
+    state.pendingWindows[host] ??= state.readings[host]?.meters.length ?? 0
+    state.readings[host] = null
+  }
+
+  // Account inventory and signed-in tool readings arrive independently.
+  // A different selection (even a new revision of the same account) must
+  // never borrow the last plan or budget. Siblings retain their own facts.
+  function reconcile(host: string, identity: SchemaDesiredAccount) {
+    const previous = identities.get(host)
+    identities.set(host, identity)
+    const observed = selections[host]
+    const unverified = !observed && subscriptions.value.checked_at && subscriptions.value.readings[host]
+    if (unverified || (observed ? !matches(identity, observed) : previous && !matches(identity, previous))) {
+      invalidateHost(host)
+      return true
+    }
+    return false
+  }
+
+  function accountChanged(host: string, identity: SchemaDesiredAccount) {
+    identities.set(host, identity)
+    invalidateHost(host)
     return load(true)
   }
 
   function load(force = false): Promise<void> {
     if (inFlight) return inFlight
     const last = subscriptions.value.checked_at
-    if (!force && last && Date.now() - Date.parse(last) < 60_000) return Promise.resolve()
+    if (!force && !subscriptions.value.failed && last && Date.now() - Date.parse(last) < 60_000) return Promise.resolve()
     subscriptions.value.loading = true
     const entered = generation
-    inFlight = callOperation<SubscriptionSnapshot>('hostMcp.subscriptions', {})
-      .then(({ checked_at, readings, selections }) => {
+    inFlight = callOperation<SchemaHostSubscriptionsOut>('hostMcp.subscriptions', {})
+      .then(snapshot => {
         if (entered !== generation) return
+        const { checked_at, readings } = snapshot
         if (!readings || !Number.isFinite(Date.parse(checked_at))) {
           throw new Error('Invalid subscription snapshot')
         }
         const fenced = { ...readings }
+        selections = { ...snapshot.selections }
         for (const [host, identity] of identities) {
-          const reading = fenced[host]
-          const selected = selections?.[host]
-          if (reading && (selected?.account_ref !== identity.account_ref || selected?.revision !== identity.revision)) fenced[host] = null
+          if (fenced[host] && !matches(identity, selections[host])) fenced[host] = null
         }
         subscriptions.value = { loading: false, failed: false, checked_at, readings: fenced }
       })
-      .catch(() => {
+      .catch(cause => {
         if (entered !== generation) return
-        subscriptions.value = { loading: false, failed: true, checked_at: null, readings: {} }
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) retire()
+        else subscriptions.value.failed = true
       })
-      .finally(() => { if (entered === generation) inFlight = undefined })
+      .finally(() => {
+        if (entered === generation) {
+          inFlight = undefined
+          subscriptions.value.loading = false
+          delete subscriptions.value.pendingWindows
+        }
+      })
     return inFlight
   }
 
-  return { subscriptions, load, accountChanged }
+  return { subscriptions, load, accountChanged, reconcile, retire }
 })

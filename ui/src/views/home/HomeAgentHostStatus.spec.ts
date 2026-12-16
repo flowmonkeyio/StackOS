@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import HomeAgentHostStatus from './HomeAgentHostStatus.vue'
 import { useHomeSubscriptions } from './useHomeSubscriptions'
 import { useToastsStore } from '@/stores/toasts'
-import { UiScoreMeter } from '@/components/ui'
 import type { DesktopAgentExecutionCapabilities } from '@/lib/desktop'
 
 const originalFetch = globalThis.fetch
@@ -68,7 +67,7 @@ describe('native account picker', () => {
       { scope: 'Claude and GPT models · Weekly', remaining_percent: 25, resets_at: '2099-01-02T00:00:00Z' },
     ] }
     globalThis.fetch = vi.fn(async url => String(url).includes('subscriptions')
-      ? json({ checked_at: new Date().toISOString(), readings: { antigravity: reading, codex: { plan: 'ChatGPT Pro', meters: [] } } })
+      ? json({ checked_at: new Date().toISOString(), selections: { codex: { account_ref: null, revision: 0 } }, readings: { antigravity: reading, codex: { plan: 'ChatGPT Pro', meters: [] } } })
       : String(url).includes('adoptAccount') ? json({ data: a }) : json(emptyInventory())) as typeof fetch
     const store = useHomeSubscriptions()
     await store.load(true)
@@ -80,8 +79,9 @@ describe('native account picker', () => {
       expect(card().text()).toContain('Connected')
       expect(card().text()).toContain('Antigravity Starter Quota')
       expect(card().text()).not.toContain('Plan unavailable')
-      expect(card().findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow'))).toEqual(['100', '75'])
-      expect(wrapper.findAllComponents(UiScoreMeter).map(meter => meter.props('tone'))).toEqual(['danger', 'warning'])
+      expect(card().findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow'))).toEqual(['0', '25'])
+      expect(card().findAll('.app-meter').map(meter => meter.classes().includes('low'))).toEqual([true, false])
+      expect(card().findAll('.meter-value > span').map(meter => meter.text())).toEqual(['100% used', '75% used'])
       expect(card().findAll('time').map(time => time.attributes('datetime'))).toEqual(['2099-01-01T00:00:00Z', '2099-01-02T00:00:00Z'])
       expect(card().find('[aria-haspopup="menu"]').exists()).toBe(false)
       reading = { ...(reading as object), plan: null }
@@ -89,20 +89,21 @@ describe('native account picker', () => {
       await wrapper.setProps({ subscriptions: store.subscriptions })
       expect(card().text()).toContain('Plan unavailable')
       expect(card().text()).not.toContain('Antigravity Starter Quota')
-      expect(card().findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow'))).toEqual(['100', '75'])
+      expect(card().findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow'))).toEqual(['0', '25'])
       reading = null
       await store.load(true)
       await wrapper.setProps({ subscriptions: store.subscriptions })
       expect(card().text()).toContain('Connected')
       expect(card().text()).toContain('Quota unavailable')
-      expect(card().get('.host-resets').text()).toBe('N/A')
+      expect(card().find('[role="meter"]').exists()).toBe(false)
       expect(wrapper.get('li[aria-label="Codex"]').text()).toContain('ChatGPT Pro')
       reading = { plan: null, meters: [{ scope: 'Gemini Models · Weekly', remaining_percent: 100, resets_at: null }] }
       await store.load(true)
       await wrapper.setProps({ subscriptions: store.subscriptions, state: detection([]) })
       expect(card().text()).toContain('Not detected')
-      expect(card().get('[role="meter"]').attributes('aria-valuenow')).toBe('0')
-      expect(wrapper.findComponent(UiScoreMeter).props('tone')).toBe('success')
+      expect(card().get('[role="meter"]').attributes('aria-valuenow')).toBe('100')
+      expect(card().find('.app-meter.low').exists()).toBe(false)
+      expect(card().text()).toContain('0% used')
     } finally { wrapper.unmount() }
   })
 
@@ -120,7 +121,7 @@ describe('native account picker', () => {
       if (host) {
         const name = host === 'grok' ? 'Grok Build' : host === 'codex' ? 'Codex' : 'Claude Code'
         await wrapper.get(`[aria-label="${name} account: Choose account"]`).trigger('click')
-        expect(wrapper.get('[role="menu"]').text()).toContain('Add account')
+        expect(new DOMWrapper(document.body).get('[role="menu"]').text()).toContain('Add account')
       }
     } finally { wrapper.unmount() }
   })
@@ -463,7 +464,7 @@ describe('native account picker', () => {
     try {
       await flushPromises()
       await wrapper.get(`[aria-label="${name} account: first@example.com"]`).trigger('click')
-      await wrapper.findAll('[role="menuitem"]').find(item => item.text().includes(b.email))!.trigger('click')
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text().includes(b.email))!.trigger('click')
       const pending = wrapper.get<HTMLButtonElement>(`[aria-label="${name} account: first@example.com"]`)
       expect(pending.element.disabled).toBe(true)
       expect(pending.attributes('aria-busy')).toBe('true')
@@ -518,12 +519,12 @@ describe('native account picker', () => {
       expect(wrapper.get('li[aria-label="Antigravity"]').find('[aria-haspopup="menu"]').exists()).toBe(false)
       const trigger = wrapper.get('button[aria-label="Codex account: first@example.com"]')
       await trigger.trigger('click')
-      expect(wrapper.get('[role="menu"]').text()).toContain('Current')
+      expect(new DOMWrapper(document.body).get('[role="menu"]').text()).toContain('Current')
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
       await flushPromises()
       expect(wrapper.get('button[aria-label="Codex account: second-long-account-email@example.com"]').attributes('title')).toBe(b.email)
-      expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+      expect(new DOMWrapper(document.body).find('[role="menu"]').exists()).toBe(false)
       expect(store.subscriptions.readings.codex?.plan).toBe('B plan')
       finishOldRead(json({ checked_at: new Date().toISOString(), readings: { codex: { plan: 'Stale A plan', meters: [] } }, selections: { codex: { account_ref: 'a', revision: 0 } } }))
       await heldRead
@@ -541,7 +542,7 @@ describe('native account picker', () => {
     try {
       await flushPromises()
       await wrapper.get(`[aria-label="${name} account: first@example.com"]`).trigger('click')
-      await wrapper.findAll('[role="menuitem"]').find(item => item.text().includes(b.email))!.trigger('click')
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text().includes(b.email))!.trigger('click')
       await flushPromises()
       expect(wrapper.find(`[aria-label="${name} account: first@example.com"]`).exists()).toBe(true)
       expect(wrapper.get('[role="alert"]').text()).toContain('Native activation failed')
@@ -565,7 +566,7 @@ describe('native account picker', () => {
       await flushPromises()
       expect(wrapper.find('[aria-label="Codex account: first@example.com"]').exists()).toBe(true)
       await wrapper.get('[aria-label="Codex account: first@example.com"]').trigger('click')
-      await wrapper.findAll('[role="menuitem"]').find(item => item.text() === 'Add account')!.trigger('click')
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text() === 'Add account')!.trigger('click')
       await flushPromises()
       expect(document.body.textContent).toContain('Complete sign-in in the native browser')
       const cancel = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Cancel')!
@@ -591,7 +592,7 @@ describe('native account picker', () => {
       await flushPromises()
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
       await wrapper.get('[aria-label="Codex account: Choose account"]').trigger('click')
-      await wrapper.findAll('[role="menuitem"]').find(item => item.text() === 'Add account')!.trigger('click')
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text() === 'Add account')!.trigger('click')
       await flushPromises()
       await vi.advanceTimersByTimeAsync(2000); await flushPromises()
       expect(document.body.textContent).toContain('Account added.')
@@ -611,8 +612,8 @@ describe('native account picker', () => {
       await flushPromises()
       expect(wrapper.find('[aria-label="Codex account: Choose account"]').exists()).toBe(true)
       await wrapper.get('[aria-label="Codex account: Choose account"]').trigger('click')
-      expect(wrapper.get('[role="menu"]').text()).toContain(a.email)
-      expect(wrapper.get('[role="menu"]').text()).not.toContain('Current')
+      expect(new DOMWrapper(document.body).get('[role="menu"]').text()).toContain(a.email)
+      expect(new DOMWrapper(document.body).get('[role="menu"]').text()).not.toContain('Current')
     } finally { wrapper.unmount() }
   })
 })

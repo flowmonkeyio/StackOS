@@ -14,7 +14,10 @@ function source(relativePath: string): string {
 
 describe('desktop screen composition contract', () => {
   it('composes project Home from active work, retained Usage and connected tools', () => {
-    const text = source('views/HomeConsoleView.vue')
+    const route = source('views/HomeConsoleView.vue')
+    expect(route).toContain('<HomeDashboard')
+    expect(route).toContain(':project-id="projectId"')
+    const text = route + source('views/home/HomeDashboard.vue')
 
     expect(text).toContain('<ActiveTaskList')
     expect(text).not.toContain('Latest action calls')
@@ -26,9 +29,14 @@ describe('desktop screen composition contract', () => {
     expect(text).not.toContain('AttentionItemRow')
   })
 
-  it('preserves Local service before the shared active list and Usage', () => {
-    const home = source('views/HomeView.vue')
-    expect(home.indexOf('<HomeSystemStatusCard')).toBeLessThan(home.indexOf('<ActiveTaskList'))
+  it('leads with tools, groups Local service and delivery activity beside work, then shows Usage and accounts', () => {
+    const route = source('views/HomeView.vue')
+    expect(route.indexOf('<HomeDashboard')).toBeGreaterThan(-1)
+    expect(route.indexOf('<HomeDashboard')).toBeLessThan(route.indexOf('<HomeConnectionsSection'))
+    const home = source('views/home/HomeDashboard.vue') + route
+    expect(home.indexOf('<HomeAgentHostStatus')).toBeGreaterThan(-1)
+    expect(home.indexOf('<HomeAgentHostStatus')).toBeLessThan(home.indexOf('<ActiveTaskList'))
+    expect(home).toMatch(/<ActiveTaskList[\s\S]*<DeliveryActivity[\s\S]*<HomeSystemStatusCard[\s\S]*<\/ActiveTaskList>/)
     expect(home.indexOf('<ActiveTaskList')).toBeLessThan(home.indexOf('<AgentActivitySection'))
     expect(home.indexOf('<AgentActivitySection')).toBeLessThan(home.indexOf('<HomeConnectionsSection'))
     expect(home).toContain('Project visibility')

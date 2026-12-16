@@ -21,6 +21,7 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
   const hosts = ref<Inventory['hosts']>({})
   const errors = ref<Record<string, string>>({})
   const inventoryError = ref('')
+  const inventoryLoading = ref(false)
   const busy = ref<Record<string, boolean>>({})
   const switching = ref<Record<string, boolean>>({})
   const nativeCurrent = ref<Record<string, string>>({})
@@ -77,10 +78,26 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     if (changed) schedule()
   }
 
+  function retire() {
+    inventoryGeneration++
+    hosts.value = {}
+    nativeCurrent.value = {}
+    adopted.clear()
+    attempted.clear()
+    errors.value = {}
+    enrollment.value = null
+    clearTimeout(timer)
+    for (const host of accountHosts) generations.set(host, generation(host) + 1)
+    busy.value = {}
+    switching.value = {}
+    quotas.retire()
+  }
+
   async function load(retry = false) {
     if (disposed) return
     if (loading) return loading
     if (retry) attempted.clear()
+    inventoryLoading.value = true
     const entered = selectionGeneration
     const inventoryEntered = inventoryGeneration
     const valid = () => !disposed && entered === selectionGeneration && inventoryEntered === inventoryGeneration
@@ -89,6 +106,11 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
       if (!result?.hosts) throw new Error('Invalid account inventory')
       inventoryError.value = ''
       hosts.value = result.hosts
+      let replaced = false
+      for (const [host, state] of Object.entries(result.hosts)) {
+        if (quotas.reconcile(host, state.desired)) replaced = true
+      }
+      if (replaced) void quotas.load(true)
       await Promise.all([...accountHosts].map(async host => {
         const state = hosts.value[host]
         if (!canAdopt(host) || !state || state.desired.account_ref !== null || state.pending_enrollment || adopted.has(host) || attempted.has(host) || busy.value[host]) return
@@ -111,9 +133,11 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
       }))
       if (!valid()) return
       restoreEnrollment()
-    }).catch(() => {
-      if (valid()) inventoryError.value = 'Accounts unavailable. Try Refresh.'
-    }).finally(() => { loading = undefined })
+    }).catch(cause => {
+      if (!valid()) return
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) retire()
+      inventoryError.value = 'Accounts unavailable. Try Refresh.'
+    }).finally(() => { loading = undefined; inventoryLoading.value = false })
     return loading
   }
 
@@ -134,7 +158,11 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     busy.value[host] = true
     errors.value[host] = ''
     try { await fn(current) } catch (error) {
-      if (current()) errors.value[host] = formatApiError(error, 'Account action could not complete.')
+      if (!current()) return
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        retire()
+        inventoryError.value = 'Accounts unavailable. Try Refresh.'
+      } else errors.value[host] = formatApiError(error, 'Account action could not complete.')
     } finally { if (current()) busy.value[host] = false }
   }
 
@@ -226,5 +254,5 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     })
   }
   onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
-  return { hosts, errors, inventoryError, busy, switching, enrollment, load, reconcileAvailability, select, add, complete, cancel, currentRef }
+  return { hosts, errors, inventoryError, inventoryLoading, busy, switching, enrollment, load, retire, reconcileAvailability, select, add, complete, cancel, currentRef }
 }

@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted } from 'vue'
-import { UiBadge, UiButton, UiCallout, UiDialog, UiDropdownMenu, UiIcon, UiScoreMeter, UiSkeleton } from '@/components/ui'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, ref } from 'vue'
+import { UiButton, UiDialog, UiIcon, UiIconButton, UiSidePanel, UiSkeleton } from '@/components/ui'
 import { accountHosts, useHomeHostAccounts } from './useHomeHostAccounts'
-import HomeAccountEmail from './HomeAccountEmail.vue'
-import { executionAvailable, executionStatus } from '@/components/domain/agentSelection'
+import HomeToolCard from './HomeToolCard.vue'
+import { executionAvailable } from '@/components/domain/agentSelection'
 
-import { agentHostLabel, agentHostLogo, agentHostPresentation } from './agentHostPresentation'
+import { agentHostLabel, agentHostPresentation } from './agentHostPresentation'
 import type { HostStatusState } from './useHomeAgentHostStatuses'
 import type { HomeSubscriptions } from './useHomeSubscriptions'
 
-const props = defineProps<{ state: HostStatusState; summary: string; subscriptions: HomeSubscriptions }>()
+const props = defineProps<{ project?: boolean; state: HostStatusState; summary: string; subscriptions: HomeSubscriptions }>()
 const emit = defineEmits<{ refresh: [] }>()
 function hostAvailable(key: string) {
   const host = props.state.items.find(item => item.host_key === key)
@@ -22,7 +22,13 @@ let disposed = false
 function loadDetectedAccounts() {
   accounts.reconcileAvailability()
   const state = props.state
-  if (disposed || state.kind !== 'loaded' || state === loadedState || loadingAccounts) return
+  if (disposed || state === loadedState) return
+  if (state.kind === 'error' && state.denied) {
+    loadedState = state
+    accounts.retire()
+    return
+  }
+  if (state.kind !== 'loaded' || loadingAccounts) return
   loadingAccounts = true
   loadedState = state
   void accounts.load(true).then(() => {
@@ -40,195 +46,359 @@ function refresh() {
 onMounted(loadDetectedAccounts)
 onBeforeUpdate(loadDetectedAccounts)
 onBeforeUnmount(() => { disposed = true })
-function email(host: string) {
-  const state = accounts.hosts.value[host]
-  const current = state?.accounts.find(account => account.account_ref === accounts.currentRef(host))
-  return current?.email || 'Choose account'
-}
-function accountItems(host: string) {
-  const state = accounts.hosts.value[host]
-  return [
-    ...(state?.accounts ?? []).map(account => ({
-      key: account.account_ref, label: account.email,
-      shortcut: account.account_ref === accounts.currentRef(host) ? 'Current' : undefined,
-      disabled: accounts.busy.value[host],
-      onSelect: () => { void accounts.select(host, account.account_ref) },
-    })),
-    { key: 'add', label: 'Add account', disabled: accounts.busy.value[host] || !!accounts.enrollment.value,
-      onSelect: () => { void accounts.add(host) } },
-  ]
-}
 
-type Meter = NonNullable<HomeSubscriptions['readings'][string]>['meters'][number]
 const resetFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-const percentFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
-const quotaHosts: Record<string, string> = {
-  codex: 'Codex', 'claude-code': 'Claude Code', antigravity: 'Antigravity', grok: 'Grok Build',
+const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles', timeZoneName: 'short' })
+const checkedTime = computed(() => {
+  const time = props.subscriptions.checked_at
+  return time && Number.isFinite(Date.parse(time)) ? clock.format(Date.parse(time)) : null
+})
+// Reserve the usual one- and two-window shapes while the *first* probe runs.
+// The returned snapshot alone determines the actual windows and percentages.
+const tools: Record<string, { name: string; windows: number }> = {
+  codex: { name: 'Codex', windows: 1 }, grok: { name: 'Grok Build', windows: 1 },
+  'claude-code': { name: 'Claude Code', windows: 2 }, antigravity: { name: 'Antigravity', windows: 2 },
 }
-
-function resetLines(meters: Meter[]) {
-  const resets = meters.map(meter => {
-    const ms = meter.resets_at ? Date.parse(meter.resets_at) : NaN
-    const minute = Number.isFinite(ms) ? Math.round(ms / 60_000) * 60_000 : null
-    return { scope: meter.scope, minute, at: meter.resets_at, text: minute === null ? null : resetFormat.format(minute) }
-  })
-  if (resets.length && resets.every(reset => reset.minute === resets[0]!.minute)) {
-    return [{ ...resets[0]!, scope: '' }]
-  }
-  return resets
-}
-
 const cards = computed(() => {
   const hosts = new Map(props.state.items.map(host => [host.host_key, host]))
   const readings = props.subscriptions.readings
-  // A failed inventory read still leaves any independent subscription result usable.
-  if (props.state.kind === 'error') {
+  if (props.state.kind === 'error' && !props.state.denied) {
     for (const [key, reading] of Object.entries(readings)) {
-      if (!hosts.has(key) && quotaHosts[key] && reading) hosts.set(key, { host_key: key, status_label: 'Status unavailable' })
+      if (!hosts.has(key) && tools[key] && reading) hosts.set(key, { host_key: key, status_label: 'Status unavailable' })
     }
   }
   return [...hosts.values()].map(host => {
     const key = host.host_key
-    const name = quotaHosts[key] ?? agentHostLabel(host)
-    const reading = quotaHosts[key] ? readings[key] : null
-    const meters = reading?.meters ?? []
-    const status = agentHostPresentation(host)
-    const waiting = !!quotaHosts[key] && props.subscriptions.loading && !reading
-    const quotaStatus = waiting ? 'Checking quota…' : 'Quota unavailable'
-    let detail = host.repair || host.message
-    if (status.state === 'connected') detail = undefined
-    if (key === 'hermes' && status.state === 'available' && host.message?.includes('Choose a profile')) {
-      detail = 'Choose a profile'
-    }
-    const plan = reading?.plan || (meters.length ? 'Plan unavailable' : undefined)
+    const tool = tools[key]
+    const reading = tool ? readings[key] : null
+    const previous = props.subscriptions.pendingWindows?.[key]
+    const windows = previous || tool?.windows || 0
+    const pending = !!tool && props.subscriptions.loading && !reading
+      && (previous !== undefined ? previous > 0 : !props.subscriptions.checked_at)
     return {
-      key, name, logo: agentHostLogo(host), status, message: host.message,
-      execution: executionStatus(host),
-      primary: plan || detail || (quotaHosts[key] ? quotaStatus : status.state === 'connected' ? 'MCP connected' : status.detail),
-      note: plan && detail ? detail : (reading?.plan && !meters.length ? quotaStatus : undefined),
-      meters: meters.map(({ scope, remaining_percent }) => ({
-        scope, usedPercent: Number((100 - remaining_percent).toFixed(1)),
-      })),
-      resets: resetLines(meters), showResetPlaceholder: !meters.length && !waiting,
+      host, name: tool?.name ?? agentHostLabel(host), reading, pending, windows,
+      picker: accountHosts.has(key) && hostAvailable(key) && !!accounts.hosts.value[key],
     }
-  })
+  }).sort((a, b) =>
+    (a.pending ? a.windows : a.reading?.meters.length || Infinity) -
+    (b.pending ? b.windows : b.reading?.meters.length || Infinity))
 })
-
-function meterTone(used: number) {
-  if (used >= 95) return 'danger'
-  if (used >= 75) return 'warning'
-  return 'success'
-}
+const connected = computed(() => props.state.items.filter(item => agentHostPresentation(item).state === 'connected').length)
+const pending = computed(() => props.state.kind === 'loading' || props.subscriptions.loading || accounts.inventoryLoading.value)
+const warning = computed(() => [
+  props.state.kind === 'error' ? props.state.message + (props.state.items.length ? ' Previously checked connections are shown.' : '') : '',
+  props.subscriptions.failed && !(props.state.kind === 'error' && props.state.denied) ? 'Couldn’t refresh subscription quotas.' + (checkedTime.value ? ' Showing previous readings.' : '') : '',
+  accounts.inventoryError.value,
+].filter(Boolean).join(' '))
+const manage = ref(false)
+const selected = ref<string | null>(null)
+const inspected = computed(() => cards.value.find(card => card.host.host_key === selected.value))
+function inspect(host: string) { selected.value = host }
+onBeforeUpdate(() => {
+  if (selected.value && !inspected.value) selected.value = null
+})
 </script>
 
 <template>
-  <section class="host-section border-t border-subtle pt-3" aria-label="AI tool connections">
-    <div class="mb-3 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <h3 class="text-sm font-semibold text-fg-strong">AI tool connections</h3>
-        <p class="text-xs text-fg-muted">{{ summary }}</p>
+  <section
+    class="host-section"
+    aria-label="AI tool connections"
+  >
+    <div class="allow-head">
+      <div class="allow-title">
+        <h2>AI tool connections</h2>
+        <small
+          v-if="project"
+          class="text-fg-muted"
+        >On this device</small>
+        <span
+          v-if="state.items.length"
+          class="connected-count"
+          :title="summary"
+        >
+          <i :class="{ online: connected }" />{{ connected }} connected
+        </span>
       </div>
-      <UiButton variant="ghost" size="sm" icon-left="refresh"
-        :loading="state.kind === 'loading' || subscriptions.loading" @click="refresh">
-        Refresh
-      </UiButton>
+      <div class="allow-controls">
+        <small role="status">
+          <span v-if="pending">{{ checkedTime ? 'Refreshing…' : 'Checking tools…' }}</span>
+          <template v-else-if="checkedTime">Checked <time :datetime="subscriptions.checked_at!">{{ checkedTime }}</time></template>
+          <span v-else>Last check unavailable</span>
+          <span class="zone">Resets in Pacific time</span>
+        </small>
+        <UiIconButton
+          aria-label="Refresh AI tools"
+          :loading="pending"
+          @click="refresh"
+        >
+          <UiIcon name="refresh" />
+          <span class="sr-only">Refresh</span>
+        </UiIconButton>
+        <UiButton
+          variant="primary"
+          icon-left="settings"
+          @click="manage = true"
+        >
+          Manage tools
+        </UiButton>
+      </div>
     </div>
-
-    <UiCallout v-if="state.kind === 'error'" tone="warning" density="compact" class="mb-2">
-      {{ state.message }}
-      <span v-if="state.items.length"> Previously checked connections are shown.</span>
-    </UiCallout>
-    <UiCallout v-if="subscriptions.failed" tone="warning" density="compact" class="mb-2">
-      Couldn’t refresh subscription quotas.
-    </UiCallout>
-    <UiCallout v-if="accounts.inventoryError.value" tone="warning" density="compact" class="mb-2">
-      {{ accounts.inventoryError.value }}
-    </UiCallout>
-    <ul v-if="state.kind === 'loading' && !cards.length" class="host-grid" aria-hidden="true">
-      <li v-for="slot in 6" :key="slot" class="min-h-32 rounded-md border border-subtle bg-bg-surface-alt p-3">
-        <UiSkeleton shape="line" width="70%" />
-        <UiSkeleton shape="line" width="45%" class="mt-2" />
+    <p
+      v-if="warning"
+      role="alert"
+      class="warning"
+    >
+      {{ warning }}
+      <UiButton
+        size="sm"
+        :disabled="pending"
+        @click="refresh"
+      >
+        Retry
+      </UiButton>
+    </p>
+    <ul
+      v-if="state.kind === 'loading' && !cards.length"
+      class="host-grid"
+      aria-hidden="true"
+    >
+      <li
+        v-for="slot in 6"
+        :key="slot"
+        class="placeholder"
+        :class="{ large: slot === 3 || slot === 4, compact: slot > 4 }"
+      >
+        <UiSkeleton width="48%" />
+        <UiSkeleton
+          v-if="slot <= 4"
+          width="90%"
+          height="32px"
+        />
       </li>
     </ul>
-    <ul v-else-if="cards.length" class="host-grid">
-      <li v-for="card in cards" :key="card.key" :aria-label="card.name"
-        class="host-card min-w-0 rounded-lg border border-subtle bg-bg-surface-alt p-3">
-        <div class="host-header min-h-12 min-w-0 items-center gap-x-3 gap-y-1">
-          <img :src="card.logo" alt="" class="row-span-2 h-12 w-12 shrink-0 rounded-md object-contain">
-          <div class="flex min-w-0 flex-1 items-center gap-1">
-            <h4 class="min-w-0 flex-1 text-xs font-semibold leading-tight text-fg-strong" :class="{ 'whitespace-nowrap': accountHosts.has(card.key) }">{{ card.name }}</h4>
-            <UiBadge :tone="card.status.tone" size="sm" class="shrink-0" :title="card.message">{{ card.status.label }}</UiBadge>
-          </div>
-            <UiDropdownMenu v-if="accountHosts.has(card.key) && hostAvailable(card.key)" :items="accountItems(card.key)" :aria-label="card.name + ' accounts'" class="account-picker col-start-2 w-full min-w-0">
-              <template #trigger="{ open, toggle }">
-                <button type="button" data-dropdown-trigger class="focus-ring flex w-full min-w-0 items-center gap-1 text-left text-xs text-fg-muted"
-                  aria-haspopup="menu" :aria-expanded="open" :aria-label="card.name + ' account: ' + email(card.key)"
-                  :aria-busy="accounts.switching.value[card.key] || undefined"
-                  :title="email(card.key)" :disabled="accounts.busy.value[card.key]" @click="toggle">
-                  <span v-if="accounts.switching.value[card.key]" role="status" class="truncate">Switching account…</span>
-                  <HomeAccountEmail v-else :key="email(card.key)" :email="email(card.key)" />
-                  <UiIcon :name="accounts.switching.value[card.key] ? 'loader' : 'chevron-down'"
-                    class="h-3 w-3 shrink-0" :class="{ 'animate-spin': accounts.switching.value[card.key] }" aria-hidden="true" />
-                </button>
-              </template>
-            </UiDropdownMenu>
-        </div>
-        <div class="pt-2 text-xs text-fg-muted">
-          <p :title="card.message">{{ card.primary }}</p>
-          <p v-if="card.execution">{{ card.execution }}</p>
-          <p v-if="accounts.errors.value[card.key]" role="alert" class="text-danger-fg">{{ accounts.errors.value[card.key] }}</p>
-        </div>
-        <div class="space-y-2 pt-3">
-          <div v-for="meter in card.meters" :key="meter.scope">
-            <div class="mb-1 flex items-baseline justify-between gap-x-1 text-xs">
-              <span>{{ meter.scope }}</span>
-              <span class="shrink-0 tabular-nums">{{ percentFormat.format(meter.usedPercent) }}%</span>
-            </div>
-            <UiScoreMeter variant="linear" :value="meter.usedPercent" :tone="meterTone(meter.usedPercent)"
-              :label="card.name + ' ' + meter.scope + ' quota used (%)'" no-label />
-          </div>
-          <p v-if="card.note" class="text-2xs text-fg-muted">{{ card.note }}</p>
-        </div>
-        <div class="host-resets mt-3 border-t border-subtle pt-1.5 text-2xs text-fg-muted">
-          <p v-if="card.showResetPlaceholder" title="No quota reset date">N/A</p>
-          <p v-for="reset in card.resets" :key="reset.scope">
-            <span v-if="reset.scope">{{ reset.scope }} · </span>
-            <template v-if="reset.text && reset.at">Resets <time :datetime="reset.at">{{ reset.text }}</time></template>
-            <template v-else>Reset unavailable</template>
-          </p>
-        </div>
+    <ul
+      v-else-if="cards.length"
+      class="host-grid"
+    >
+      <li
+        v-for="card in cards"
+        :key="card.host.host_key"
+        :aria-label="card.name"
+        class="host-card"
+      >
+        <HomeToolCard
+          v-bind="card"
+          :accounts="accounts"
+          @inspect="inspect(card.host.host_key)"
+        />
       </li>
     </ul>
-    <UiDialog :model-value="!!accounts.enrollment.value" title="Add account" size="sm" static-backdrop
-      @update:model-value="value => { if (!value) void accounts.cancel() }">
+    <p
+      v-else-if="!warning"
+      class="text-fg-muted"
+    >
+      No AI tools reported by this installation.
+    </p>
+    <UiSidePanel
+      v-model="manage"
+      title="AI tool connections"
+      :description="summary"
+    >
+      <div class="grid gap-2">
+        <button
+          v-for="card in cards"
+          :key="card.host.host_key"
+          class="focus-ring flex items-center justify-between gap-2 rounded-lg bg-bg-surface-alt p-4 text-left"
+          type="button"
+          @click="inspect(card.host.host_key)"
+        >
+          <strong class="grow">{{ card.name }}</strong>
+          {{ agentHostPresentation(card.host).label }}
+          <UiIcon name="chevron-right" />
+        </button>
+        <p
+          v-if="warning"
+          role="alert"
+        >
+          {{ warning }}
+        </p>
+      </div>
+      <template #footer>
+        <UiButton
+          icon-left="refresh"
+          :loading="pending"
+          @click="refresh"
+        >
+          Refresh status
+        </UiButton>
+      </template>
+    </UiSidePanel>
+    <UiSidePanel
+      :model-value="!!inspected"
+      title="Tool details"
+      :description="(checkedTime ? 'Checked ' + checkedTime + ' · ' : '') + 'Resets in Pacific time'"
+      @close="selected = null"
+    >
+      <HomeToolCard
+        v-if="inspected"
+        v-bind="inspected"
+        :accounts="accounts"
+        detail
+      />
+      <p
+        v-if="warning"
+        role="alert"
+        class="warning mt-3"
+      >
+        {{ warning }}
+      </p>
+      <template #footer>
+        <UiButton
+          v-if="manage"
+          @click="selected = null"
+        >
+          All tools
+        </UiButton>
+        <UiButton
+          variant="primary"
+          icon-left="refresh"
+          :loading="pending"
+          @click="refresh"
+        >
+          Refresh status
+        </UiButton>
+      </template>
+    </UiSidePanel>
+    <UiDialog
+      :model-value="!!accounts.enrollment.value"
+      title="Add account"
+      size="sm"
+      static-backdrop
+      @update:model-value="value => { if (!value) void accounts.cancel() }"
+    >
       <template v-if="accounts.enrollment.value">
         <template v-if="accounts.enrollment.value.value.status === 'pending'">
-          <p v-if="!hostAvailable(accounts.enrollment.value.host)">Sign-in checks paused because this tool is unavailable. Restore the tool and Refresh to continue, or Cancel.</p>
-          <p v-else>Complete sign-in in the native browser or tool window. This account will be added after the tool confirms its identity.</p>
-          <p class="mt-2 text-xs text-fg-muted">Sign-in expires <time :datetime="accounts.enrollment.value.value.expires_at">{{ resetFormat.format(new Date(accounts.enrollment.value.value.expires_at)) }}</time>.</p>
+          <p v-if="!hostAvailable(accounts.enrollment.value.host)">
+            Sign-in checks paused because this tool is unavailable. Restore the tool and Refresh to continue, or Cancel.
+          </p>
+          <p v-else>
+            Complete sign-in in the native browser or tool window. This account will be added after the tool confirms its identity.
+          </p>
+          <p class="mt-2 text-xs text-fg-muted">
+            Sign-in expires <time :datetime="accounts.enrollment.value.value.expires_at">{{ resetFormat.format(new Date(accounts.enrollment.value.value.expires_at)) }}</time>.
+          </p>
         </template>
-        <p v-else-if="accounts.enrollment.value.value.status === 'enrolled'">Account added. Choose it from the account menu to switch.</p>
-        <p v-else-if="accounts.enrollment.value.value.status === 'duplicate'">This account is already saved.</p>
-        <p v-else-if="accounts.enrollment.value.value.cleanup_pending">Sign-in {{ accounts.enrollment.value.value.status }}.</p>
-        <p v-else>Sign-in {{ accounts.enrollment.value.value.status }}. You can close this window and try again.</p>
-        <p v-if="accounts.enrollment.value.value.cleanup_pending" role="status" class="mt-2">Native sign-in cleanup is still pending. Restore the tool and retry cleanup before starting another sign-in.</p>
-        <p v-if="accounts.errors.value[accounts.enrollment.value.host]" role="alert" class="mt-2 text-danger-fg">{{ accounts.errors.value[accounts.enrollment.value.host] }}</p>
+        <p v-else-if="accounts.enrollment.value.value.status === 'enrolled'">
+          Account added. Choose it from the account menu to switch.
+        </p>
+        <p v-else-if="accounts.enrollment.value.value.status === 'duplicate'">
+          This account is already saved.
+        </p>
+        <p v-else-if="accounts.enrollment.value.value.cleanup_pending">
+          Sign-in {{ accounts.enrollment.value.value.status }}.
+        </p>
+        <p v-else>
+          Sign-in {{ accounts.enrollment.value.value.status }}. You can close this window and try again.
+        </p>
+        <p
+          v-if="accounts.enrollment.value.value.cleanup_pending"
+          role="status"
+          class="mt-2"
+        >
+          Native sign-in cleanup is still pending. Restore the tool and retry cleanup before starting another sign-in.
+        </p>
+        <p
+          v-if="accounts.errors.value[accounts.enrollment.value.host]"
+          role="alert"
+          class="mt-2 text-danger-fg"
+        >
+          {{ accounts.errors.value[accounts.enrollment.value.host] }}
+        </p>
       </template>
       <template #footer>
-        <UiButton v-if="accounts.enrollment.value?.value.status === 'pending' && !hostAvailable(accounts.enrollment.value.host)" variant="secondary" :loading="state.kind === 'loading'" @click="refresh">Refresh</UiButton>
-        <UiButton v-if="accounts.enrollment.value?.value.status === 'pending' && hostAvailable(accounts.enrollment.value.host)" variant="secondary" :loading="accounts.busy.value[accounts.enrollment.value.host]" @click="accounts.complete()">Check sign-in</UiButton>
-        <UiButton variant="ghost" :disabled="!!accounts.enrollment.value && accounts.busy.value[accounts.enrollment.value.host]" @click="accounts.cancel()">{{ accounts.enrollment.value?.value.cleanup_pending ? 'Retry cleanup' : accounts.enrollment.value?.value.status === 'pending' ? 'Cancel' : 'Close' }}</UiButton>
+        <UiButton
+          v-if="accounts.enrollment.value?.value.status === 'pending' && !hostAvailable(accounts.enrollment.value.host)"
+          variant="secondary"
+          :loading="state.kind === 'loading'"
+          @click="refresh"
+        >
+          Refresh
+        </UiButton>
+        <UiButton
+          v-if="accounts.enrollment.value?.value.status === 'pending' && hostAvailable(accounts.enrollment.value.host)"
+          variant="secondary"
+          :loading="accounts.busy.value[accounts.enrollment.value.host]"
+          @click="accounts.complete()"
+        >
+          Check sign-in
+        </UiButton>
+        <UiButton
+          variant="ghost"
+          :disabled="!!accounts.enrollment.value && accounts.busy.value[accounts.enrollment.value.host]"
+          @click="accounts.cancel()"
+        >
+          {{ accounts.enrollment.value?.value.cleanup_pending ? 'Retry cleanup' : accounts.enrollment.value?.value.status === 'pending' ? 'Cancel' : 'Close' }}
+        </UiButton>
       </template>
     </UiDialog>
   </section>
 </template>
 
 <style scoped>
-.host-section { container-type: inline-size; }
-.host-header { display: grid; grid-template-columns: 3rem minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.host-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; list-style: none; padding: 0; margin: 0; }
-.host-card { display: grid; grid-row: span 4; grid-template-rows: subgrid; row-gap: 0; overflow-wrap: anywhere; }
-@container (min-width: 31rem) { .host-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@container (min-width: 46rem) { .host-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@container (min-width: 92rem) { .host-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+.host-section { display: grid; gap: 14px; container: allowances / inline-size; }
+.allow-head, .allow-title, .allow-controls, .warning { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.allow-head, .warning { justify-content: space-between; row-gap: 8px; }
+.allow-title h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025em; }
+.connected-count { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
+.connected-count i { border-radius: 100%; width: 6px; height: 6px; background: var(--faint); }
+.connected-count i.online { background: var(--chart-green); }
+.allow-controls { gap: 8px; }
+.allow-controls .ui-button--icon { background: var(--panel); width: 35px; height: 35px; }
+.allow-controls .ui-button[data-variant=primary] { min-height: 35px; padding-inline: 14px; font-size: 13px; }
+.allow-controls small { color: var(--muted); font-size: 12px; margin-right: 4px; }
+.zone::before { content: ' · '; }
+.host-grid {
+  --tool-header: 38px;
+  --tool-window: 74px;
+  --tool-inset: clamp(14px, 1.28cqw, 20px);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(11px, 1.05cqw, 16px) var(--space); }
+.placeholder { display: grid; align-content: center; padding: 14px; gap: 20px; height: calc(2 * var(--tool-inset) + var(--tool-header) + 13px + var(--tool-window)); background: var(--panel); border-radius: var(--radius); }
+.placeholder.large { height: calc(2 * var(--tool-inset) + var(--tool-header) + 13px + 2 * var(--tool-window)); }
+.placeholder.compact { height: 54px; }
+/* The same header and row geometry carries through detection, native account
+   discovery and the first quota probe. Narrow labels use an extra line. */
+@container allowances (min-width: 1090px) {
+  .host-grid { --tool-header: 39px; --tool-window: 76px; }
+  .placeholder.compact { height: 50px; }
+}
+@container allowances (708px <= width <= 836px) or (max-width: 411px) {
+  .host-grid { --tool-header: 52px; }
+}
+@container allowances (max-width: 348px) {
+  .host-grid { --tool-header: 83px; }
+  .placeholder.large:nth-child(4) { --tool-header: 38px; }
+  .placeholder.compact { height: 99px; }
+}
+@container allowances (max-width: 330px) {
+  .host-grid { --tool-window: 90px; }
+}
+.warning { color: var(--amber); font-size: 13px; }
+@container allowances (max-width: 805px) {
+  .zone { display: block; font-size: 11px; }
+  .zone::before { content: none; }
+}
+@container allowances (max-width: 707px) {
+  .host-grid { grid-template-columns: minmax(0, 1fr); }
+  .allow-title { justify-content: space-between; width: 100%; }
+  .allow-controls { width: 100%; }
+  .allow-controls small { flex: 1; }
+}
+@container allowances (max-width: 455px) {
+  .allow-title { gap: 4px 8px; }
+  .allow-title h2 { font-size: 17px; }
+  .connected-count { font-size: 11.5px; }
+  .allow-controls { gap: 5px; }
+  .allow-controls small { margin: 0; font-size: 11.5px; }
+  .allow-controls .ui-button[data-variant=primary] { padding-inline: 10px; font-size: 12px; }
+}
 </style>

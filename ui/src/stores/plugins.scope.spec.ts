@@ -29,6 +29,19 @@ function consumer(id: number) {
 beforeEach(() => setActivePinia(createPinia()))
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); globalThis.fetch = originalFetch })
 
+it('reads the updated Home directory after an account edit even while the old summary is pending', async () => {
+  const store = useStackOsCatalogStore()
+  const pending = deferred<Response>()
+  globalThis.fetch = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(json({ ...auth(null), accounts: [] }))
+  const prior = store.refreshHomeAccounts()
+  const update = store.refreshHomeAccounts(true)
+  pending.resolve(json(auth(null)))
+  await Promise.all([prior, update])
+  expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+  expect(store.homeAccountsLoaded).toBe(true)
+  expect(store.homeAccounts).toEqual([])
+})
+
 it('keeps accepted Home account summaries during refresh, coalesces reads, and clears denied data', async () => {
   const store = useStackOsCatalogStore()
   globalThis.fetch = vi.fn(async () => json({ project_id: null, accounts: [], providers: [] })) as typeof fetch

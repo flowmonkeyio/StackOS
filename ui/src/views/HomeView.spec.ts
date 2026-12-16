@@ -3,8 +3,9 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
+import { DeliveryMetricCoverageOutStatus, TaskDeliveryStateOutStatus } from '@/api'
 import HomeView from './HomeView.vue'
-import { activeTasksFixture } from './home/activeTaskFixtures'
+import { activeTaskFixture, activeTasksFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import { localActivityFilters } from '@/lib/agentActivity'
 
@@ -12,6 +13,108 @@ const ORIG_FETCH = globalThis.fetch
 enableAutoUnmount(afterEach)
 
 describe('HomeView', () => {
+  it('retires the tool inspector and in-flight readings when host access is withdrawn', async () => {
+    let denied = false
+    let finish!: (result: Response) => void
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      if (denied && url.includes('hostMcp.status')) return json({ detail: 'Host access lost' }, 403)
+      if (denied && url.includes('hostMcp.subscriptions')) return new Promise(resolve => { finish = resolve })
+      return defaultFetch(url, init)
+    }) as typeof fetch
+    const wrapper = await mountHome()
+    const tools = wrapper.get('[aria-label="AI tool connections"]')
+    await tools.get('[aria-label="Manage Codex"]').trigger('click')
+    expect(tools.get('[role="dialog"]').text()).toContain('ChatGPT Pro')
+    denied = true
+    await tools.get('[aria-label="Refresh AI tools"]').trigger('click')
+    await flushPromises()
+    expect(tools.find('[role="dialog"]').exists()).toBe(false)
+    expect(tools.text()).not.toContain('ChatGPT Pro')
+    expect(tools.text()).toContain('Host access lost')
+    finish(await defaultFetch('/api/v1/operations/hostMcp.subscriptions/call'))
+    await flushPromises()
+    expect(tools.text()).not.toContain('ChatGPT Pro')
+    denied = false
+    await tools.findAll('button').find(item => item.text() === 'Retry')!.trigger('click')
+    await flushPromises()
+    expect(tools.text()).toContain('ChatGPT Pro')
+    expect(tools.find('[role="dialog"]').exists()).toBe(false)
+  })
+  it('commits global reporting dates and visibility in one read without disturbing current tasks', async () => {
+    globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    const task = wrapper.get('.active-task-row').element
+    vi.mocked(fetch).mockClear()
+    await wrapper.get('.date-button').trigger('click')
+    const dialog = wrapper.get('[role="dialog"]')
+    await dialog.findAll('button').find(item => item.text() === 'Archived')!.trigger('click')
+    const [from, through] = dialog.findAll('input[placeholder="MM/DD/YYYY"]')
+    await from!.setValue('07/09/2026')
+    await through!.setValue('07/01/2026')
+    expect(dialog.get('[role="alert"]').text()).toContain('ordered date range')
+    expect(dialog.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(fetch).not.toHaveBeenCalled()
+    await through!.setValue('07/22/2026')
+    ;(dialog.get('button[type="submit"]').element as HTMLButtonElement).click()
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(fetch).toHaveBeenCalledOnce()
+    const [url, init] = vi.mocked(fetch).mock.calls[0]!
+    expect(url).toContain('tracker.agentStatsAll')
+    expect(JSON.parse(String(init?.body)).arguments).toMatchObject({ is_active: false, start_date: '2026-07-09', end_date: '2026-07-22' })
+    expect(wrapper.get('.date-button').text()).toContain('Archived projects')
+    expect(wrapper.get('.date-button').text()).toContain('Jul 9')
+    expect(wrapper.get('.active-task-row').element).toBe(task)
+  })
+  it('distinguishes stopped, waiting and live work and filters only the accepted rows', async () => {
+    const rows = [
+      activeTaskFixture({ id: 11, key: 'running', title: 'Current', delivery: null, priority_key: 'p2' }),
+      activeTaskFixture({ id: 12, key: 'queued', title: 'Queued', priority_key: 'p1' }),
+      activeTaskFixture({ id: 13, key: 'paused', title: 'Paused', priority_key: 'p3', delivery: {
+        status: TaskDeliveryStateOutStatus.stopped, reason: 'Need review', stop_context: null, ticketKey: 'child',
+      } }),
+    ]
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.activeTasksAll')
+      ? json(activeTasksFixture(null, rows)) : defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    vi.mocked(fetch).mockClear()
+    const section = wrapper.get('.active-task-list')
+    const click = (text: string) => section.findAll('button').find(item => item.text() === text)!.trigger('click')
+    expect(section.get('.active-task-row__title').text()).toBe('Current')
+    await click('Waiting 1')
+    expect(section.get('.active-task-row__title').text()).toBe('Queued')
+    await click('Stopped 1')
+    expect(section.get('.active-task-row__title').text()).toBe('Paused')
+    await click('All 3')
+    await click('Filter')
+    await click('P2')
+    await click('Show 1 task')
+    expect(section.findAll('.active-task-row')).toHaveLength(1)
+    await section.get('input[type="search"]').setValue('missing')
+    expect(section.text()).toContain('No matching tasks.')
+    await click('Clear filters')
+    expect(section.findAll('.active-task-row')).toHaveLength(3)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('drills into actual daily stops and completions, preserving unavailable versus zero', async () => {
+    const delivery = agentStatsFixture().delivery_trends
+    delivery.daily = ['2026-01-01', '2026-01-02'].map(date => ({ date, ...structuredClone(delivery.totals) }))
+    delivery.daily[0]!.stops.coverage.status = DeliveryMetricCoverageOutStatus.unavailable
+    delivery.daily[1]!.completed_tasks.total = delivery.totals.completed_tasks.total = 4
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.agentStatsAll')
+      ? json(agentStatsFixture({ project_id: null, ...JSON.parse(String(init?.body)).arguments, delivery_trends: delivery }))
+      : defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    const chart = wrapper.get('[aria-label="Delivery activity"]')
+    const bars = chart.findAll('.bar-pair')
+    expect(bars[0]!.attributes('aria-label')).toContain('0 completed, N/A stops')
+    expect(bars[1]!.attributes('aria-label')).toContain('4 completed, 0 stops')
+    await bars[1]!.trigger('click')
+    expect(chart.get('tr.chosen').text()).toContain('Jan 2')
+    expect(chart.get('tbody').text()).toContain('N/A')
+    expect(chart.get('tfoot').text()).toContain('4')
+  })
   it('retries only the failed Usage read, keeps same-scope data on 503 and clears it on denial', async () => {
     let status = 503
     globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.agentStatsAll') && status !== 200
@@ -121,7 +224,8 @@ describe('HomeView', () => {
       '/api/v1/operations/backup.status/call', expect.anything(),
     )
     const service = wrapper.get('[aria-label="System status"]')
-    expect(service.findAll('button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
+    await service.get('button[aria-haspopup="dialog"]').trigger('click')
+    expect(service.findAll('.ui-sidepanel__body button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
       'Restart',
       'Refresh',
       'Run doctor',
@@ -173,12 +277,72 @@ describe('HomeView', () => {
   })
 
 
+  it('shows every allowance window in Pacific time and the same values in the inspector', async () => {
+    const periods = ['2026-01-02T00:30:00Z', '2026-07-02T00:30:00Z', null]
+    globalThis.fetch = vi.fn(async (input, init) => String(input).includes('hostMcp.subscriptions')
+      ? json({ checked_at: '2026-01-01T18:30:00Z', readings: { codex: { plan: 'Test', meters: [0.1, 10, 0].map((remaining_percent, i) => ({
+          remaining_percent, resets_at: periods[i], scope: 'Model ' + i,
+        })) } } }) : defaultFetch(String(input), init)) as typeof fetch
+    const wrapper = await mountHome()
+    for (const selector of ['li[aria-label="Codex"]', '[role="dialog"]']) {
+      const region = wrapper.get(selector)
+      expect(region.findAll('[role="meter"]').map(node => node.attributes('aria-valuenow'))).toEqual(['0.1', '10', '0'])
+      expect(region.findAll('.segments')).toHaveLength(3)
+      expect(region.findAll('.segments').every(el => el.element.children.length === 40)).toBe(true)
+      expect(region.findAll('.app-meter.low')).toHaveLength(2)
+      expect(region.text()).toContain('0.1% left')
+      expect(region.text()).toContain('99.9% used')
+      expect(region.text()).toMatch(/Jan 1,? 4:30 PM/)
+      expect(region.text()).toMatch(/Jul 1,? 5:30 PM/)
+      expect(region.text()).toContain('Reset unavailable')
+      if (selector.startsWith('li')) await region.get('[aria-label="Manage Codex"]').trigger('click')
+    }
+  })
+
+  it('reads both pages without a row limit and restores the exact filtered graph origin', async () => {
+    const records = Array.from({ length: 11 }, (_, i) => activeTaskFixture({
+      id: i + 1, title: 'Quarterly project ' + i, key: 'project-' + i, delivery: null,
+    }))
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (!String(input).includes('tracker.activeTasksAll')) return defaultFetch(String(input), init)
+      return JSON.parse(String(init?.body)).arguments.after_id
+        ? json(activeTasksFixture(null, records.slice(7)))
+        : json({ ...activeTasksFixture(null, records.slice(0, 7)), next_cursor: 7 })
+    }) as typeof fetch
+    const wrapper = await mountHome()
+    const list = () => wrapper.get('[aria-label="Active tasks"]')
+    expect(list().findAll('a')).toHaveLength(11)
+    expect(list().findAll('.ticket-meter')).toHaveLength(11)
+    expect(list().findAll('.ticket-meter')[0]!.findAll('.done')).toHaveLength(2)
+    const search = () => list().get<HTMLInputElement>('input[aria-label="Search tasks"]')
+    await search().setValue('Quarterly project 10')
+    expect(list().findAll('a')).toHaveLength(1)
+    await list().get('a').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$route.fullPath).toBe('/projects/1/tasks?view=graph&task=project-10')
+    wrapper.vm.$router.back()
+    await flushPromises()
+    expect(search().element.value).toBe('Quarterly project 10')
+    expect(list().findAll('a')).toHaveLength(1)
+    expect(document.activeElement).toBe(list().get('a').element)
+    await list().get('.task-preview').trigger('click')
+    await list().findAll('a').find(item => item.text() === 'Open graph')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.$route.fullPath).toBe('/projects/1/tasks?view=graph&task=project-10')
+    wrapper.vm.$router.back()
+    await flushPromises()
+    expect(search().element.value).toBe('Quarterly project 10')
+    expect(document.activeElement).toBe(list().get('.task-preview').element)
+    await list().findAll('button').find(button => button.text() === 'Clear filters')!.trigger('click')
+    expect(list().findAll('a')).toHaveLength(11)
+  })
+
   it('orders sections and keeps lifetime work independent of Usage date and project visibility', async () => {
     globalThis.fetch = vi.fn(async (input, init) => defaultFetch(String(input), init)) as typeof fetch
     const wrapper = await mountHome()
     try {
       expect(wrapper.findAll('[aria-label="System status"], [aria-label="Active tasks"], [aria-label="Agent activity"], [aria-label="Connected tools"]').map(node => node.attributes('aria-label')))
-        .toEqual(['System status', 'Active tasks', 'Agent activity', 'Connected tools'])
+        .toEqual(['Active tasks', 'System status', 'Agent activity', 'Connected tools'])
       const active = wrapper.get('[aria-label="Active tasks"]')
       const before = active.text()
       const calls = () => vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes('tracker.activeTasksAll')).length
@@ -246,20 +410,17 @@ describe('HomeView', () => {
       expect(codex.find('[role="meter"]').exists()).toBe(false)
       expect(connections.text()).not.toContain('Wrong host plan')
       const claude = connections.get('li[aria-label="Claude Code"]')
-      const meters = claude.findAllComponents({ name: 'UiScoreMeter' })
-      const expectedMeters = [
-        [74.9, 'success'], [75, 'warning'], [94.9, 'warning'], [95, 'danger'],
-        [0, 'success'], [100, 'danger'],
-      ] as const
-      for (const [index, [value, tone]] of expectedMeters.entries()) {
-        expect(meters[index]!.props()).toMatchObject({ value, tone })
-      }
-      expect(claude.findAll('.tabular-nums').map(label => label.text())).toEqual([
-        '74.9%', '75%', '94.9%', '95%', '0%', '100%',
+      expect(claude.findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow')))
+        .toEqual(['25.1', '25', '5.1', '5', '100', '0'])
+      expect(claude.findAll('.app-meter').map(meter => meter.classes().includes('low')))
+        .toEqual([false, false, true, true, false, true])
+      expect(claude.findAll('.meter-value > span').map(label => label.text())).toEqual([
+        '74.9% used', '75% used', '94.9% used', '95% used', '0% used', '100% used',
       ])
-      expect(claude.text()).toContain('First · Resets')
-      expect(claude.text()).toContain('Second · Resets')
-      expect(claude.text()).toContain('Third · Reset unavailable')
+      expect(claude.findAll('.meter-heading').map(el => el.text())).toMatchObject([
+        expect.stringMatching(/First.*Resets/), expect.stringMatching(/Second.*Resets/),
+        ...['Third','Fourth','Fifth','Sixth'].map(label => expect.stringMatching(new RegExp(label + '.*Reset unavailable'))),
+      ])
       expect(claude.findAll('time').map(time => time.attributes('datetime'))).toEqual([
         '2091-11-19T12:00:00Z', '2091-11-20T18:00:00Z',
       ])
@@ -358,7 +519,7 @@ describe('HomeView', () => {
     await vi.waitFor(() => expect(wrapper.text()).toContain('AI tool connections'))
     expect(hostStatuses).toHaveBeenCalledTimes(1)
     expect(hostStatuses).toHaveBeenCalledWith({ includeModels: false })
-    expect(wrapper.text()).toContain(
+    expect(wrapper.get('.connected-count').attributes('title')).toEqual(
       '1 connected · 3 available · 1 needs attention · 1 not detected',
     )
     expect(wrapper.text()).toContain('Connected')
@@ -367,7 +528,7 @@ describe('HomeView', () => {
     expect(wrapper.text()).toContain('Available')
     const connections = wrapper.get('[aria-label="AI tool connections"]')
     expect(connections.findAll('ul > li')).toHaveLength(6)
-    expect(connections.findAll('h4').map(heading => heading.text())).toEqual([
+    expect(connections.findAll('h3').map(heading => heading.text())).toEqual([
       'Codex', 'Claude Code', 'Claude Desktop', 'Antigravity', 'Hermes', 'Grok Build',
     ])
     expect(connections.findAll('img').map(image => image.attributes('src'))).toEqual([
@@ -379,25 +540,27 @@ describe('HomeView', () => {
     expect(claude.text()).toContain('Install the Claude Code CLI')
     expect(claude.text()).toContain('Claude Max')
     expect(claude.text()).toContain('86%')
-    expect(claude.findAll('time')).toHaveLength(1)
-    expect(claude.get('[aria-label="Claude Code Fable quota used (%)"]').attributes('aria-valuenow')).toBe('86')
+    expect(claude.findAll('time')).toHaveLength(2)
+    expect(claude.get('[aria-label="Claude Code Fable allowance remaining"]').attributes('aria-valuenow')).toBe('14')
     expect(connections.get('li[aria-label="Claude Desktop"]').text()).toContain('Restart needed')
     expect(connections.get('li[aria-label="Hermes"]').text()).toContain('Choose a profile')
     for (const name of ['Claude Desktop', 'Antigravity', 'Hermes']) {
       const card = connections.get(`li[aria-label="${name}"]`)
       expect(card.find('[role="meter"]').exists()).toBe(false)
-      expect(card.get('.host-resets').text()).toBe('N/A')
+      expect(card.find('time').exists()).toBe(false)
+      expect(card.get('.app-cell').classes()).toContain('compact')
     }
     const service = wrapper.get('[aria-label="System status"]')
-    expect(service.findAll('button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
+    await service.get('button[aria-haspopup="dialog"]').trigger('click')
+    expect(service.findAll('.ui-sidepanel__body button').filter(button => !button.attributes('aria-haspopup')).map((button) => button.text())).toEqual([
       'Restart',
       'Refresh',
       'Run doctor',
       'Install or repair',
     ])
     expect(service.text()).not.toContain('System details')
-    const checked = service.get('time[datetime="2091-11-18T18:48:00Z"]')
-    expect(checked.text()).toBe(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(Date.parse(checked.attributes('datetime')!)))
+    const checked = connections.get('time[datetime="2091-11-18T18:48:00Z"]')
+    expect(checked.text()).toBe(new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles', timeZoneName: 'short' }).format(Date.parse(checked.attributes('datetime')!)))
     expect(restartService).not.toHaveBeenCalled()
     expect(runDoctor).not.toHaveBeenCalled()
     expect(installOrRepair).not.toHaveBeenCalled()
@@ -414,6 +577,7 @@ async function mountHome() {
   const wrapper = mount(
     { template: '<RouterView />' },
     {
+      attachTo: document.body,
       global: {
         plugins: [router, createPinia()],
         stubs: { teleport: true, TicketStatusChart: true, AgentActivityChart: true, DeliveryTrendChart: true },

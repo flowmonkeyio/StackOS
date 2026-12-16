@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onBeforeUpdate, ref, useId } from 'vue'
 import type { SchemaDeliveryCapacityOut, SchemaProjectDeliveryCapacityOut, SchemaWriteEnvelopeDeliveryCapacityOut } from '@/api'
 import { UiButton, UiIcon, UiIconButton, UiInput, UiPopover } from '@/components/ui'
 import { usePolling } from '@/composables/usePolling'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { useToastsStore } from '@/stores/toasts'
 
@@ -46,6 +46,15 @@ function accept(result: SchemaDeliveryCapacityOut, resetDrafts = false): void {
     if (!edited.has(row.project_id)) drafts.value[row.project_id] = row.configured_limit
   }
 }
+function retireIfDenied(cause: unknown): boolean {
+  if (!(cause instanceof ApiError) || ![401, 403, 404].includes(cause.status)) return false
+  capacity.value = null
+  drafts.value = {}
+  edited.clear()
+  saveError.value = null
+  readError.value = formatApiError(cause, 'Task queues are unavailable.')
+  return true
+}
 async function load(): Promise<void> {
   if (!open.value || saving.value || disposed || readingRevision === revision) return
   const current = revision
@@ -56,7 +65,7 @@ async function load(): Promise<void> {
       scope === undefined ? {} : { project_id: scope })
     if (!disposed && current === revision) accept(result)
   } catch (cause) {
-    if (!disposed && current === revision) readError.value = formatApiError(cause, 'Task queues could not be loaded.')
+    if (!disposed && current === revision && !retireIfDenied(cause)) readError.value = formatApiError(cause, 'Task queues could not be loaded.')
   } finally {
     if (readingRevision === current) {
       readingRevision = null
@@ -124,7 +133,7 @@ async function save(): Promise<void> {
     open.value = false
     toasts.success('Task queues saved')
   } catch (cause) {
-    if (!disposed && current === revision) saveError.value = `Save could not be confirmed. ${formatApiError(cause)} Your draft is still here.`
+    if (!disposed && current === revision && !retireIfDenied(cause)) saveError.value = `Save could not be confirmed. ${formatApiError(cause)} Your draft is still here.`
   } finally {
     if (!disposed && current === revision) saving.value = false
   }

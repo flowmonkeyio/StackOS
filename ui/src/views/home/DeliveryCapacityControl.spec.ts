@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import type { SchemaDeliveryCapacityOut, SchemaProjectDeliveryCapacityOut } from '@/api'
+import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { useToastsStore } from '@/stores/toasts'
 import DeliveryCapacityControl from './DeliveryCapacityControl.vue'
@@ -31,6 +32,21 @@ const input = (id = 1) => wrapper.get(`input[aria-label="Run at once for Project
 const refresh = () => (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
 
 describe('DeliveryCapacityControl', () => {
+  it.each(['read', 'save'])('retires queue data and drafts after a denied %s', async kind => {
+    await setup(1)
+    await open()
+    await input().setValue(6)
+    vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Access expired', 403, {}))
+    if (kind === 'read') await refresh()
+    else await save()
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Project 1')
+    expect(wrapper.get('[role="alert"]').text()).toContain('Counts unavailable')
+    await refresh()
+    expect((input().element as HTMLInputElement).value).toBe('3')
+  })
+
   it('reads only while open through mount, parent refresh, timer and visibility triggers', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)

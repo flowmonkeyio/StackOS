@@ -36,6 +36,15 @@ it('retains Home credentials for transient failure, clears denied data, and fenc
     expect(vi.mocked(fetch)).toHaveBeenCalledOnce()
     resolve(json(accepted))
     await Promise.all([pending, joined])
+    let finish!: (value: Response) => void
+    globalThis.fetch = vi.fn().mockReturnValueOnce(new Promise<Response>(yes => { finish = yes }))
+      .mockResolvedValueOnce(json({ ...accepted, accounts: [] }))
+    const prior = state.load()
+    const update = state.load(false, true)
+    finish(json(accepted))
+    await Promise.all([prior, update])
+    expect(state.accounts.value).toEqual([])
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2)
     globalThis.fetch = vi.fn(async () => json({ detail: 'Permission revoked' }, 403)) as typeof fetch
     await state.load()
     expect(state.accounts.value).toEqual([])

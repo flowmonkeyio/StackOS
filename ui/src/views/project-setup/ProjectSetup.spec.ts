@@ -122,7 +122,7 @@ describe('Home project setup', () => {
     const router = await home()
     await button('Set up project').trigger('click'); await flushPromises()
     expect(wrapper!.text()).toContain('catalog-model (Recommended)')
-    expect(wrapper!.text()).not.toContain('Desktop app')
+    expect(wrapper!.get('[role="dialog"]').text()).not.toContain('Desktop app')
     const start = button('Start setup')
     await Promise.all([start.trigger('click'), start.trigger('click')]); await flushPromises()
     expect(vi.mocked(callOperation).mock.calls.filter(([name]) => name === 'projectSetup.start')).toHaveLength(1)
@@ -210,7 +210,7 @@ describe('Home project setup', () => {
     await button('Set up project').trigger('click'); await flushPromises()
     vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Selected model needs authentication', 409, { detail: 'Selected model needs authentication', data: { next_action: 'repair_agent_auth' } }, 'request-fixture'))
     await button('Start setup').trigger('click'); await flushPromises()
-    expect(wrapper!.get('[role="alert"]').text()).toContain('Selected model needs authentication')
+    expect(wrapper!.get('[role="dialog"] [role="alert"]').text()).toContain('Selected model needs authentication')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('repair_agent_auth')
     expect(wrapper!.get('[role="alert"]').text()).not.toContain('request-fixture')
     state = { ...state, work: workFixture({ busy: false, can_answer: true }), current_attempt: attemptFixture({ status: SetupAttemptStatus.needs_input, question: { question_id: 'q1', revision: 1, prompt: 'What do you want to accomplish?', workflow_keys: [], response_channel: SetupQuestionResponse_channel.managed_ui, answer_state: SetupQuestionAnswer_state.pending } }) }

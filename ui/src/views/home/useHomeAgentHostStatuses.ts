@@ -2,7 +2,7 @@ import { computed, getCurrentInstance, onBeforeUnmount, ref, type App } from 'vu
 
 import { desktop } from '@/lib/desktop'
 import { callOperation } from '@/lib/operations'
-import { formatApiError } from '@/lib/client'
+import { ApiError, formatApiError } from '@/lib/client'
 import type {
   DesktopDoctorResult,
   DesktopHostStatusesResult,
@@ -15,7 +15,7 @@ export type HostStatusState =
   | { kind: 'idle'; items: DesktopMcpHostStatus[] }
   | { kind: 'loading'; items: DesktopMcpHostStatus[] }
   | { kind: 'loaded'; items: DesktopMcpHostStatus[] }
-  | { kind: 'error'; items: DesktopMcpHostStatus[]; message: string }
+  | { kind: 'error'; items: DesktopMcpHostStatus[]; message: string; denied?: boolean }
 
 const retainedConnections = new WeakMap<App, DesktopMcpHostStatus[]>()
 const retainedModels = new WeakMap<App, DesktopMcpHostStatus[]>()
@@ -46,8 +46,14 @@ export function useHomeAgentHostStatuses(isShell: boolean, includeModels = true)
       if (current === request) applyHostStatuses(result)
     } catch (err) {
       if (disposed || current !== request) return
+      const denied = err instanceof ApiError && [401, 403, 404].includes(err.status)
+      if (denied) {
+        if (app) retained.delete(app)
+        hostStatuses.value.items = []
+      }
       hostStatuses.value = {
         kind: 'error',
+        ...(denied && { denied }),
         items: hostStatuses.value.items,
         message: formatApiError(err, 'AI tool connection status is unavailable.'),
       }

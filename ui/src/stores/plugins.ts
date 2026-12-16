@@ -43,20 +43,29 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
   const homeAccountsLoading = ref(false)
   const homeAccountsError = ref<string | null>(null)
   let homeAccountsRead: Promise<void> | null = null
-  function refreshHomeAccounts(): Promise<void> {
-    if (homeAccountsRead) return homeAccountsRead
+  let homeSequence = 0
+  function refreshHomeAccounts(afterChange = false): Promise<void> {
+    if (homeAccountsRead && !afterChange) return homeAccountsRead
+    const request = ++homeSequence
     homeAccountsLoading.value = true
     homeAccountsRead = apiFetch<SchemaAuthStatusOut>('/api/v1/auth/accounts?summary_only=true').then(status => {
+      if (request !== homeSequence) return
+      if (status.project_id != null || !Array.isArray(status.accounts)) throw new Error('Invalid global account summary.')
       homeAccounts.value = status.accounts
       homeAccountsLoaded.value = true
       homeAccountsError.value = null
     }).catch(cause => {
+      if (request !== homeSequence) return
       if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
         homeAccounts.value = []
         homeAccountsLoaded.value = false
       }
       homeAccountsError.value = formatApiError(cause, 'Could not refresh connected tools.')
-    }).finally(() => { homeAccountsRead = null; homeAccountsLoading.value = false })
+    }).finally(() => {
+      if (request !== homeSequence) return
+      homeAccountsRead = null
+      homeAccountsLoading.value = false
+    })
     return homeAccountsRead
   }
   const authStatus = ref<SchemaAuthStatusOut | null>(null)

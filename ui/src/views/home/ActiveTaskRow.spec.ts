@@ -63,7 +63,10 @@ describe('continuous Home task rows', () => {
       }
       const link = wrapper.get('a')
       expect(link.attributes('title')).toBeUndefined()
-      expect(link.attributes('aria-label')).toBe(`Open task graph: ${task.project.name} · ${task.title} · ${task.goal}`)
+      expect(link.attributes('aria-label')).toBeUndefined()
+      expect(link.text()).toContain('Open task graph')
+      expect(link.text()).toContain(task.title)
+      expect(link.text()).toContain(task.goal)
       expect(wrapper.get('.active-task-row__project').attributes('title')).toBe(task.project.name)
       expect(wrapper.get('.active-task-row__title').attributes('title')).toBe(task.title)
       expect(wrapper.get('.active-task-row__goal').attributes('title')).toBe(task.goal)
@@ -98,7 +101,7 @@ describe('continuous Home task rows', () => {
       expect(wrapper.text()).toContain('Live')
       expect(wrapper.text()).toContain('2/7')
       expect(wrapper.text()).toContain('exact-recorded-model')
-      expect(wrapper.get('a').attributes('aria-label')).toContain('Recorded task goal')
+      expect(wrapper.get('a').text()).toContain('Recorded task goal')
       feed.value = { status: 'reconnecting', receivedAt: Date.now() }
       await wrapper.vm.$nextTick()
       expect(wrapper.find('.usage-live-indicator--live').exists()).toBe(false)
@@ -120,6 +123,8 @@ describe('continuous Home task rows', () => {
       expect(wrapper.find('.agent-usage-summary').exists()).toBe(false)
       expect(wrapper.text()).toContain('Assigned: Manual owner')
       expect(wrapper.text()).not.toContain('active-work')
+      await wrapper.setProps({ task: activeTaskFixture({ delivery: null, agent_stats: null, owner: null }) })
+      expect(wrapper.get('.active-task-row__execution').text()).toBe('Unassigned')
     } finally { wrapper.unmount() }
   })
 })
