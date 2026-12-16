@@ -295,8 +295,7 @@ body {
   color: var(--on-button);
 }
 
-/* Ready before either local request. Both startup phases and recovery
- * share one frame, without implying a measured percentage. */
+/* Recovery after a failed entry or local service request. */
 .console-launch {
   min-height: 100dvh;
   display: grid;
@@ -322,29 +321,6 @@ body {
 
 .console-launch__panel p {
   color: var(--muted);
-}
-
-.console-launch__progress {
-  height: 10px;
-  background: var(--line-strong);
-  border-radius: var(--radius-full);
-  overflow: hidden;
-}
-
-.console-launch__progress::before {
-  content: '';
-  display: block;
-  width: 36%;
-  height: 100%;
-  margin: auto;
-  background: var(--pattern), var(--orange);
-  border-radius: inherit;
-  animation: console-check 1.45s var(--easing-standard) infinite alternate;
-}
-
-@keyframes console-check {
-  from { transform: translateX(-89%); }
-  to { transform: translateX(89%); }
 }
 
 /* Thin, quiet scrollbars everywhere */

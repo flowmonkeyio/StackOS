@@ -97,10 +97,21 @@ function getSplashLogo() {
   return splashLogoDataUri;
 }
 
-// The console stylesheet and saved theme are unavailable until the service starts.
-// Keep the two data documents aligned with .console-launch in colors_and_type.css.
-function launchDocument(content) {
-  const logo = getSplashLogo();
+// Before the service starts, include the same local artwork the console bundles.
+function launchDocument(content, loading = false) {
+  let artwork = "";
+  let recoveryLogo = "";
+  if (loading) {
+    try {
+      artwork = fs.readFileSync(path.join(__dirname, "launch.css"), "utf8");
+    } catch {
+      // A missing presentation asset must not interrupt service startup.
+      artwork = ".launch-mark { display: none; } .track { height: 4px; background: var(--track); } .fill { height: 100%; background: var(--orange); }";
+    }
+  } else {
+    const logo = getSplashLogo();
+    recoveryLogo = logo ? `<img src="${logo}" alt="StackOS" width="45" height="45">` : "<strong>StackOS</strong>";
+  }
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -161,16 +172,7 @@ function launchDocument(content) {
     }
     h2 { font-size: 15px; font-weight: 560; margin-bottom: 6px; }
     p { color: var(--muted); }
-    .track {
-      height: 10px;
-      border-radius: 999px;
-      background: var(--track);
-      overflow: hidden;
-    }
     .fill {
-      height: 100%;
-      background: repeating-linear-gradient(135deg, #fff4 0 1px, transparent 1px 5px), var(--orange);
-      border-radius: inherit;
       transform-origin: left;
       animation: reveal 180ms ease-out;
     }
@@ -194,12 +196,13 @@ function launchDocument(content) {
     @media (prefers-reduced-motion: reduce) {
       .fill { animation: none; }
     }
+    ${artwork}
   </style>
 </head>
 <body>
-  <main>
-    <section class="panel" aria-label="StackOS">
-      ${logo ? `<img src="${logo}" alt="StackOS" width="45" height="45">` : "<strong>StackOS</strong>"}
+  <main${loading ? ' class="launch-screen launch-arrival"' : ""}>
+    <section class="panel${loading ? " launch-content" : ""}" aria-label="StackOS">
+      ${recoveryLogo}
       ${content}
     </section>
   </main>
@@ -212,12 +215,15 @@ function loadingHtml({ phase, progress, from = 0 }) {
   const target = Math.max(5, clamp(progress));
   const safePhase = escapeHtml(phase);
   return launchDocument(`
-    <h1 data-loading-phase aria-live="polite">${safePhase}</h1>
-    <div class="track" data-loading-track role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${target}" aria-label="${safePhase}">
+    <div class="launch-mark" aria-hidden="true">
+      <i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i><i class="launch-stone"></i>
+    </div>
+    <h1>StackOS</h1>
+    <p class="launch-phase" data-loading-phase aria-live="polite" role="status">${safePhase}</p>
+    <div class="track launch-track" data-loading-track role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${target}" aria-label="${safePhase}">
       <div class="fill" data-loading-fill style="width:${target}%;--start:${Math.min(1, clamp(from) / target)}"></div>
     </div>
-    <p>Preparing your local projects and checking the service.</p>
-  `);
+  `, true);
 }
 async function updateLoadingPage(phase, progress) {
   if (!loadingPageActive || !mainWindow || mainWindow.isDestroyed()) {
