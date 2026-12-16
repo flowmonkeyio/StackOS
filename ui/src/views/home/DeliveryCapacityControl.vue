@@ -383,7 +383,7 @@ async function save(): Promise<void> {
 
 <style scoped>
 .queue-body { max-height: calc(100dvh - 120px); overflow-y: auto; }
-.queue-table-scroll { max-height: min(420px, calc(100dvh - 280px)); overflow-y: auto; }
+.queue-table-scroll { position: relative; max-height: min(420px, calc(100dvh - 280px)); overflow-y: auto; }
 .queue-table th, .queue-table td { padding-top: 8px; padding-bottom: 8px; }
 .queue-table thead { position: sticky; top: 0; background: var(--color-bg-surface); z-index: 1; }
 .queue-table thead tr { border-bottom: 1px solid var(--color-border-default); }
