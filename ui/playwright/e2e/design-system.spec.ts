@@ -54,6 +54,45 @@ for (const theme of ['light', 'dark']) {
   })
 }
 
+test('an expanded project menu keeps both ends reachable without extending the Work page', async ({ page, daemon }) => {
+  const project = await createProject(daemon, { name: 'Rail project', slug: 'rail-project', domain: 'rail.test' })
+  const base = '/projects/' + project.id
+  const rows = Array.from({ length: 24 }, (_, index) => ({
+    id: index + 1, slug: 'page-' + index, name: 'Plugin ' + String(index + 1).padStart(2, '0'),
+    enabled_for_project: true, manifest_json: { ui: { page: { sections: ['workflows'] } } },
+  }))
+  await page.route(url => url.pathname === '/api/v1/plugins' && url.searchParams.get('project_id') === String(project.id)
+    && url.searchParams.get('compact') === 'true', route => route.fulfill({ json: rows }))
+  await page.goto(base + '/tasks')
+  const rail = page.getByRole('complementary', { name: 'Current project' })
+  const toggle = rail.getByRole('button', { name: 'Enabled plugins' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const last = rail.getByRole('link', { name: 'Plugin 24' })
+  await expect(last).toBeAttached()
+  for (const [width, height] of [[960, 608], [1140, 865], [1600, 900], [1920, 1080]] as const) {
+    await fits(page, width, height)
+    await last.focus()
+    await expect(last).toBeInViewport({ ratio: 0.99 })
+    await expect(rail.getByRole('button', { name: /Switch project/ })).toBeInViewport({ ratio: 0.99 })
+    await expect(rail.getByRole('link', { name: 'Projects', exact: true })).toBeInViewport({ ratio: 0.99 })
+    await expect(rail.getByRole('button', { name: 'Local service' })).toBeInViewport({ ratio: 0.99 })
+    await rail.getByRole('link', { name: 'Home', exact: true }).focus()
+    await expect(rail.getByRole('link', { name: 'Home', exact: true })).toBeInViewport({ ratio: 0.99 })
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1)
+  }
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await rail.getByRole('link', { name: 'Home', exact: true }).click()
+  await expect(page).toHaveURL(daemon.origin + base)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await fits(page, 390, 844)
+  await page.getByRole('button', { name: 'Project pages', exact: true }).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByRole('button', { name: 'Enabled plugins' })).toHaveAttribute('aria-expanded', 'false')
+  await drawer.getByRole('searchbox').fill('Plugin 24')
+  await expect(drawer.getByRole('link', { name: 'Plugin 24' })).toBeVisible()
+})
+
 test('app navigation reaches the workspace and the full Projects catalog', async ({ page, daemon }) => {
   const project = await createProject(daemon, { name: 'Protocol Project', slug: 'protocol-project', domain: 'protocol.test' })
   await page.goto('/projects/' + project.id)

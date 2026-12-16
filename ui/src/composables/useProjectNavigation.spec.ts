@@ -477,9 +477,7 @@ async function setupNavigation(
     }),
     { global: { plugins: [pinia, router] } },
   )
-  // This harness exercises visible plugin links. Cold collapsed startup is
-  // covered through App alongside the actual disclosure and retry controls.
-  navigation.requestPluginLinks(true)
+  // Exercise the actual desktop default without manually opening the list.
   await flushPromises()
 
   return { pinia, router, projects, catalog, navigation, wrapper, originalPush, originalReplace }

@@ -95,6 +95,17 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     authError.value = null
   })
   let pendingPlugins: { projectId: number; promise: Promise<boolean> } | null = null
+  // A direct Finance visit can be the first reader of installed manifests.
+  // Join that status read without waiting for the rest of the report.
+  let initialStatus: { projectId: number; read: Promise<unknown> } | null = null
+  function deferPluginDiscovery(projectId: number, read: Promise<unknown>) {
+    if (pluginProjectId.value === projectId) return
+    initialStatus = { projectId, read }
+    const release = () => {
+      if (initialStatus?.read === read) initialStatus = null
+    }
+    void read.then(release, release)
+  }
   // A project can stay selected while a single plugin loses access. Its next
   // authorization must not revive readers that belonged to the old one.
   const pluginScopes = shallowReactive(new Map<string, { id: number; scopeId: string }>())
@@ -186,6 +197,13 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     pluginError.value = null
     pluginErrorStatus.value = null
     try {
+      // Cold account inventory initializes the same metadata. Navigation
+      // still gets its own scoped result, even if the first read failed.
+      const status = initialStatus?.projectId === projectId ? initialStatus.read : null
+      if (firstAccountsRead || status) {
+        await Promise.allSettled([firstAccountsRead, status])
+        if (!request.isCurrent()) return false
+      }
       const pluginQuery = `?project_id=${projectId}`
       const compactQuery = `${pluginQuery}&compact=true`
       const pluginRows = await apiFetch<SchemaPluginOut[]>(`/api/v1/plugins${compactQuery}`)
@@ -650,6 +668,7 @@ export const useStackOsCatalogStore = defineStore('stackosCatalog', () => {
     pluginProjectId,
     connectionProjectId,
     enabledPlugins,
+    deferPluginDiscovery,
     refreshPlugins,
     capturePluginScope,
     pluginScopeId,

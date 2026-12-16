@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUpdated, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { UiIcon, UiLoadingState } from '@/components/ui'
 import { hasIcon } from '@/components/ui/icons'
@@ -29,16 +29,37 @@ const groups = computed(() => {
 function isItemActive(item: StackOsNavItem) {
   return isStackOsNavItemActive(item, route.path, route.query)
 }
+const links = ref<HTMLElement>()
+let selected: HTMLElement | null = null
+function revealSelection() {
+  if (props.compact || !links.value) return
+  const active = links.value.querySelector<HTMLElement>('a[aria-current="page"]')
+  if (active === selected) return
+  selected = active
+  if (!active) return
+  // Only move the navigation scroller. A deep link must not scroll the page.
+  const plugins = active.closest<HTMLElement>('#enabled-plugins')
+  const panel = plugins && plugins.scrollHeight > plugins.clientHeight ? plugins : links.value.parentElement
+  if (!panel || panel.scrollHeight <= panel.clientHeight) return
+  const bounds = panel.getBoundingClientRect()
+  const row = active.getBoundingClientRect()
+  if (row.top < bounds.top) panel.scrollTop += row.top - bounds.top
+  else if (row.bottom > bounds.bottom) panel.scrollTop += row.bottom - bounds.bottom
+}
+onMounted(revealSelection)
+onUpdated(revealSelection)
 </script>
 
 <template>
   <div
+    ref="links"
     class="project-links"
     :class="{ compact }"
   >
     <section
       v-for="section in groups"
       :key="section.key"
+      :class="{ 'plugin-group': section.key === 'domains' }"
       :aria-label="section.key === 'domains' ? 'Enabled plugins' : (section.label || 'Project') + ' navigation'"
     >
       <button
@@ -140,8 +161,17 @@ a.selected .ui-icon { color: inherit; }
 @media (max-width: 1200px) {
   a, .plugin-trigger { font-size: 13px; gap: 9px; padding: 8px 11px; }
 }
-@media (min-width: 941px) and (max-height: 750px) {
+@media (min-width: 941px) and (max-height: 940px) {
   section + section { margin-top: 6px; padding-top: 6px; }
   a, h2, .plugin-trigger { min-height: 32px; padding-block: 5px; }
+}
+/* With room for several plugin rows, keep the core links and disclosure
+   stationary. On short desktops the containing navigation scrolls as one. */
+@media (min-width: 941px) and (min-height: 760px) {
+  .project-links:not(.compact), .project-links:not(.compact) .plugin-group {
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .plugin-trigger { flex: none; }
+  #enabled-plugins { overflow-y: auto; scrollbar-width: thin; }
 }
 </style>

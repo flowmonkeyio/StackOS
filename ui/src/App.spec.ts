@@ -23,10 +23,11 @@ describe('App', () => {
 
   afterEach(() => {
     globalThis.fetch = ORIG_FETCH
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
-  async function tools(mountFeed = false) {
+  async function tools(mountFeed = false, firstCatalog?: Promise<Response>) {
     const projects = useProjectsStore()
     projects.items = [projectFixture(1, 'Primary')]
     projects.catalogComplete = true
@@ -51,6 +52,7 @@ describe('App', () => {
       if (input.includes('/plugins?')) return json([])
       throw new Error('Unexpected request ' + input)
     })
+    if (firstCatalog) reads.mockImplementationOnce(() => firstCatalog)
     globalThis.fetch = reads as typeof fetch
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     await flushPromises()
@@ -100,13 +102,14 @@ describe('App', () => {
   })
 
   it('retires pending plugin links across committed switches even when the rail is collapsed', async () => {
-    const { wrapper, router, reads } = await tools()
+    let finish!: (response: Response) => void
+    const { wrapper, router, reads } = await tools(false, new Promise(resolve => { finish = resolve }))
     try {
-      let finish!: (response: Response) => void
-      reads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
       const expand = wrapper.get('button[aria-controls="enabled-plugins"]')
+      expect(expand.attributes('aria-expanded')).toBe('true')
+      expect(wrapper.text()).toContain('Loading enabled plugins')
       await expand.trigger('click')
-      await expand.trigger('click')
+      expect(expand.attributes('aria-expanded')).toBe('false')
       await router.push('/projects/2/tasks')
       finish(json([plugin()]))
       await flushPromises()
@@ -159,7 +162,8 @@ describe('App', () => {
   it('opens a matching task with the keyboard without changing the rail or leaving a duplicate history visit', async () => {
     const { wrapper, router, reads, dialog } = await tools()
     try {
-      expect(reads).not.toHaveBeenCalled()
+      expect(reads).toHaveBeenCalledOnce()
+      expect(reads.mock.calls[0]![0]).toContain('/plugins?project_id=1&compact=true')
       window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'k' }))
       await flushPromises()
       const field = dialog().get('input[type=search]')
@@ -167,7 +171,7 @@ describe('App', () => {
       expect(document.getElementById(dialog().attributes('aria-labelledby')!)?.textContent).toBe('Search StackOS')
       await field.setValue('active-work')
       expect(dialog().get('[role=option]').text()).toContain('Prepare delivery')
-      expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('false')
+      expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('true')
       await field.trigger('keydown', { key: 'Enter' })
       await flushPromises()
       expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks?view=graph&task=active-work')
@@ -176,11 +180,14 @@ describe('App', () => {
       await flushPromises()
       expect(router.currentRoute.value.fullPath).toBe('/projects/1/tasks')
       await router.push('/projects/2/tasks')
-      expect(reads.mock.calls.filter(([url]) => url.includes('/plugins?'))).toHaveLength(1)
+      await flushPromises()
+      expect(reads.mock.calls.filter(([url]) => url.includes('/plugins?')).map(([url]) => url))
+        .toEqual([expect.stringContaining('project_id=1'), expect.stringContaining('project_id=2')])
     } finally { wrapper.unmount() }
   })
 
   it('shows stopped work, keeps the drawer independent, and reads health when switching from Help', async () => {
+    vi.stubGlobal('innerWidth', 390)
     const { wrapper, router, reads, dialog } = await tools()
     try {
       await wrapper.get('[aria-label="Needs attention"]').trigger('click')
@@ -206,7 +213,7 @@ describe('App', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('leaves cold plugin reads to the page until the operator requests enabled links', async () => {
+  it('loads enabled links on desktop and retries a denied initial read into a real empty list', async () => {
     const projects = useProjectsStore()
     projects.items = [projectFixture(1, 'StackOS Local')]
     const router = createRouter({
@@ -214,15 +221,14 @@ describe('App', () => {
       routes: [{ path: '/projects/:id/finance', component: { template: '<div />' } }],
     })
     await router.push('/projects/1/finance')
+    let finish!: (response: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const wrapper = mount(App, { global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
     await flushPromises()
     try {
-      expect(fetch).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledOnce()
       const expand = wrapper.get('[aria-controls="enabled-plugins"]')
-      expect(expand.attributes('aria-expanded')).toBe('false')
-      let finish!: (response: Response) => void
-      vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-      await expand.trigger('click')
+      expect(expand.attributes('aria-expanded')).toBe('true')
       expect(wrapper.text()).toContain('Loading enabled plugins')
       finish(new Response(JSON.stringify({ detail: 'Denied' }), { status: 403, headers: { 'Content-Type': 'application/json' } }))
       await flushPromises()
@@ -231,6 +237,58 @@ describe('App', () => {
       await flushPromises()
       expect(wrapper.get('#enabled-plugins').text()).toContain('No enabled plugin pages')
       expect(fetch).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it('waits for a desktop rail or mobile search, and retains the desktop choice after resizing', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    const { wrapper, router, reads, dialog } = await tools()
+    const resize = async (width: number) => {
+      vi.stubGlobal('innerWidth', width)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+    }
+    try {
+      expect(reads).not.toHaveBeenCalled()
+      await wrapper.get('.mobile-toggle').trigger('click')
+      expect(dialog().get('[aria-controls="mobile-enabled-plugins"]').attributes('aria-expanded')).toBe('false')
+      expect(reads).not.toHaveBeenCalled()
+      reads.mockResolvedValueOnce(json([plugin()]))
+      await dialog().get('input[type=search]').setValue('Engineering')
+      await flushPromises()
+      expect(dialog().find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(true)
+      router.back()
+      await flushPromises()
+      await resize(960)
+      const toggle = wrapper.get('[aria-controls="enabled-plugins"]')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      expect(reads).toHaveBeenCalledOnce()
+      await toggle.trigger('click')
+      await resize(390)
+      await router.push('/projects/2/tasks')
+      await resize(1140)
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(reads).toHaveBeenCalledOnce()
+      await toggle.trigger('click')
+      await flushPromises()
+      expect(reads).toHaveBeenCalledTimes(2)
+      expect(reads.mock.calls[1]![0]).toContain('project_id=2')
+    } finally { wrapper.unmount() }
+  })
+
+  it('starts one visible read when a global route receives its first selected project late', async () => {
+    const projects = useProjectsStore()
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/accounts', component: { template: '<div />' } }] })
+    await router.push('/accounts')
+    const wrapper = mount(App, { global: { plugins: [router], stubs: { DesktopUpdatePrompt: true } } })
+    try {
+      expect(fetch).not.toHaveBeenCalled()
+      vi.mocked(fetch).mockResolvedValueOnce(json([plugin()]))
+      projects.items = [projectFixture(1, 'First')]
+      projects.setActiveProjectId(1)
+      await flushPromises()
+      expect(wrapper.find('a[href="/projects/1/plugins/engineering"]').exists()).toBe(true)
+      expect(fetch).toHaveBeenCalledOnce()
     } finally { wrapper.unmount() }
   })
 

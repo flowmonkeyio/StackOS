@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { isNavigationFailure, useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 
@@ -42,6 +42,7 @@ export function useProjectNavigation() {
   const { routeProjectId, isProjectRoute, scopeKey: routeViewKey } =
     useProjectRouteScope(route)
   const navigationProjectId = computed(() => {
+    if (route.name === 'auth-error') return null
     const id = isProjectRoute.value ? routeProjectId.value : activeProject.value?.id ?? null
     return id !== null && projects.isProjectDeleted(id) ? null : id
   })
@@ -58,9 +59,11 @@ export function useProjectNavigation() {
       pluginProjectId.value === projectId ? enabledPlugins.value : []
     return buildProjectNavSections(projectId, scopedPlugins)
   })
-  // Only a visible plugin list or page search needs this inventory. On cold
-  // launch the destination owns its prerequisites, including Finance setup.
-  const pluginsExpanded = ref(false)
+  // The desktop disclosure survives navigation and resizing. Project pages
+  // has its own disclosure and asks for the same inventory only on demand.
+  const desktop = ref(window.innerWidth > 940)
+  const desktopExpanded = ref(true)
+  const pluginsExpanded = computed(() => desktop.value && desktopExpanded.value)
   const pluginRead = ref<{ id: number } | null>(null)
   const requestedScope = ref<number | null>(null)
   const pluginError = computed(() => navigationProjectId.value !== null
@@ -74,6 +77,10 @@ export function useProjectNavigation() {
     pluginRead.value = { id: projectId }
     const pending = pluginRead.value
     try {
+      // Let the committed destination begin its own discovery first.
+      await nextTick()
+      if (pending !== pluginRead.value || projectId !== navigationProjectId.value) return false
+      if (!retry && pluginProjectId.value === projectId) return true
       return await catalog.refreshPlugins(projectId, { silent: true })
     } finally {
       if (pluginRead.value === pending) pluginRead.value = null
@@ -84,11 +91,13 @@ export function useProjectNavigation() {
     if (projectId !== null) void refreshNavigationCatalog(projectId, retry)
   }
   function requestPluginLinks(expanded: boolean, retry = false) {
-    pluginsExpanded.value = expanded
-    if (expanded) loadPluginLinks(retry)
+    desktopExpanded.value = expanded
+    if (pluginsExpanded.value) loadPluginLinks(retry)
   }
 
+  let synchronizedProject: number | null = null
   function synchronizeCatalog(projectId: number | null) {
+    synchronizedProject = projectId
     catalog.retainPluginProject(projectId)
     if (requestedScope.value !== projectId) {
       requestedScope.value = null
@@ -103,13 +112,23 @@ export function useProjectNavigation() {
       projects.setActiveProjectId(projectId)
       if (projects.loading || projects.nextCursor !== null) void projects.ensureProject(projectId)
     }
-    const navigationId = to.path.startsWith('/projects/')
-      ? projectId
-      : projects.activeProjectId
-    void synchronizeCatalog(navigationId !== null && !projects.isProjectDeleted(navigationId) ? navigationId : null)
+    void synchronizeCatalog(navigationProjectId.value)
   }
 
-  onMounted(() => synchronizeSuccessfulRoute(route))
+  function resizeNavigation() {
+    const visible = window.innerWidth > 940
+    if (visible === desktop.value) return
+    desktop.value = visible
+    if (pluginsExpanded.value) loadPluginLinks()
+  }
+  onMounted(() => {
+    synchronizeSuccessfulRoute(route)
+    window.addEventListener('resize', resizeNavigation)
+  })
+  onBeforeUpdate(() => {
+    // A direct global page can mount before the project list picks a fallback.
+    if (navigationProjectId.value !== synchronizedProject) void synchronizeCatalog(navigationProjectId.value)
+  })
   // Observe native entry points before component leave guards can await.
   // A global beforeEach hook runs after those guards and misses that interval.
   // Delegate unchanged so Vue Router still owns guards, cancellation and history.
@@ -139,6 +158,8 @@ export function useProjectNavigation() {
   })
   onBeforeUnmount(() => {
     selectionIntent++
+    pluginRead.value = null
+    window.removeEventListener('resize', resizeNavigation)
     removeHistoryIntent()
     if (router.push === pushWithIntent) router.push = originalPush
     if (router.replace === replaceWithIntent) router.replace = originalReplace

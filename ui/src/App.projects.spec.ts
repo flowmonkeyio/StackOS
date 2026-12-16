@@ -28,6 +28,7 @@ async function setup() {
     return json({ data: rows.find(row => row.id === args.project_id) })
   })
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (/^\/api\/v1\/plugins\?project_id=[123]&compact=true$/.test(input)) return json([])
     if (input.startsWith('/api/v1/projects?')) return json({ items: rows, next_cursor: null, total_estimate: 3 })
     if (input.endsWith('/project.portfolio/call')) return reads()
     if (input.endsWith('/project.move/call')) return move(JSON.parse(String(init?.body)).arguments)
@@ -111,6 +112,7 @@ it('hydrates the routed project past the initial 50, then refuses an overlapping
   }))
   let overlap = false
   const reads = vi.fn(async (path: string) => {
+    if (path === '/api/v1/plugins?project_id=51&compact=true') return json([])
     if (!path.includes('/api/v1/projects?')) throw new Error('Unexpected read ' + path)
     return path.includes('after=50')
       ? json({ items: [rows[overlap ? 48 : 50]], total_estimate: 51, next_cursor: null })
@@ -127,7 +129,11 @@ it('hydrates the routed project past the initial 50, then refuses an overlapping
   const app = mount(App, { attachTo: document.body, global: { plugins: [pinia, router], stubs: { DesktopUpdatePrompt: true } } })
   await flushPromises()
   expect(app.get('.project-choose').text()).toContain('Named 51')
-  expect(reads).toHaveBeenCalledTimes(2)
+  expect(reads.mock.calls.map(([url]) => url).sort()).toEqual([
+    '/api/v1/plugins?project_id=51&compact=true',
+    '/api/v1/projects?limit=50',
+    '/api/v1/projects?limit=50&after=50',
+  ])
   overlap = true
   await app.get('.project-choose').trigger('click')
   await flushPromises()

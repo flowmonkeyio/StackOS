@@ -65,17 +65,11 @@ const compactSections = computed(() => [
   ...projectNavSections.value, { key: 'app', label: 'App', items: appPages },
 ])
 const isDirectory = computed(() => route.path === '/' && route.query.view === 'projects')
-const rail = ref<HTMLElement>()
 const main = ref<HTMLElement>()
-const tall = ref(false)
-let observer: ResizeObserver | undefined
 function skipToContent() {
   // A fragment visit would refocus main when returning from a dialog.
   main.value?.focus({ preventScroll: true })
   main.value?.scrollIntoView?.({ block: 'start', behavior: 'instant' })
-}
-function measure() {
-  tall.value = Boolean(rail.value && rail.value.offsetHeight + 32 > window.innerHeight)
 }
 function closeTool() {
   tool.value = null
@@ -145,18 +139,10 @@ function shortcut(event: KeyboardEvent) {
 
 onMounted(() => {
   applyTheme()
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(measure)
-    if (rail.value) observer.observe(rail.value)
-  }
-  measure()
-  window.addEventListener('resize', measure)
   window.addEventListener('keydown', shortcut)
 })
 onBeforeUnmount(() => {
   removeAfterEach()
-  observer?.disconnect()
-  window.removeEventListener('resize', measure)
   window.removeEventListener('keydown', shortcut)
 })
 const isAuthErrorRoute = computed(() => route.name === 'auth-error')
@@ -261,9 +247,7 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
     <div class="workspace">
       <aside
         id="cs-sidebar"
-        ref="rail"
         class="rail z-dropdown"
-        :class="{ 'rail-tall': tall }"
         aria-label="Current project"
       >
         <div class="project-box">

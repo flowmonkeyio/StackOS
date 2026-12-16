@@ -222,10 +222,12 @@ async function loadStatus() {
   authorityReady.value = false
   pluginDisabled.value = false
   try {
-    const response = await callOperation<{ data: SchemaFinanceStatusOut }>('finance.status', {
+    const status = callOperation<{ data: SchemaFinanceStatusOut }>('finance.status', {
       project_id: id,
       response_mode: 'compact',
     })
+    catalog.deferPluginDiscovery(id, status)
+    const response = await status
     if (!active || sequence !== scopeSequence || id !== projectId.value) return
     if (
       response.data.project_id !== id ||
