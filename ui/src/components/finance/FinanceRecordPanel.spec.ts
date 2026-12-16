@@ -171,6 +171,71 @@ describe('reviewed save and private originals', () => {
       panel.unmount()
     },
   )
+  it.each(['writer_busy', 'commit_failed', 'intent_conflict'])(
+    'recovers the draft from an initial %s without dropping a previous unconfirmed intent',
+    async (code) => {
+      const rejection = new ApiError('Rejected', 409, {
+        detail: 'Rejected',
+        data: { finance_code: code },
+      })
+      let writes = 0
+      vi.mocked(callOperation).mockImplementation(async (name, args) => {
+        if (name === 'finance.record.get') return { data: detail }
+        if (name === 'finance.record.preview')
+          return {
+            data: {
+              state: 'valid',
+              preview_digest: 'b'.repeat(64),
+              source_snapshot: snapshot,
+              diff: { fields: args.fields },
+            },
+          }
+        ++writes
+        if (writes === 1 || writes === 3) throw rejection
+        if (writes === 2) throw new ApiError('Gateway error', 502, 'Gateway error')
+        return { data: { request_id: args.request_id, reread_result: 'verified' } }
+      })
+      const panel = mount(FinanceRecordPanel, {
+        props,
+        attachTo: document.body,
+        global: { stubs: { teleport: true } },
+      })
+      await flushPromises()
+      await panel.get('[data-test="edit-record"]').trigger('click')
+      await panel.get('[data-test="date"]').setValue('2026-09-01')
+      await panel.get('[data-test="reason"]').setValue('Keep the source facts')
+      const preview = async () => {
+        await panel.get('form').trigger('submit')
+        await flushPromises()
+      }
+      const save = async () => {
+        await panel.get('[data-test="save-edit"]').trigger('click')
+        await flushPromises()
+      }
+      await preview()
+      await save()
+      expect(panel.get('[data-test="cancel-edit"]').attributes('disabled')).toBeUndefined()
+      expect(panel.get<HTMLTextAreaElement>('[data-test="reason"]').element.value).toBe(
+        'Keep the source facts',
+      )
+      expect(panel.find('[data-test="save-edit"]').exists()).toBe(false)
+      expect(panel.get('[role=alert]').text()).toMatch(/preview/i)
+      await preview()
+      await save()
+      await save()
+      expect(panel.get('[data-test="cancel-edit"]').attributes('disabled')).toBeDefined()
+      expect(panel.get('[data-test="save-edit"]').text()).toBe('Recheck same save')
+      await save()
+      const commits = vi
+        .mocked(callOperation)
+        .mock.calls.filter(([name]) => name === 'finance.record.commit')
+      expect(commits[0]![1].request_id).not.toBe(commits[1]![1].request_id)
+      expect(commits[2]).toEqual(commits[1])
+      expect(commits[3]).toEqual(commits[1])
+      expect(panel.emitted('saved')).toHaveLength(1)
+      panel.unmount()
+    },
+  )
   it('keeps provider records protected even if a field is presented as editable', async () => {
     vi.mocked(callOperation).mockResolvedValue({
       data: { ...detail, collection: 'billing_versions' },

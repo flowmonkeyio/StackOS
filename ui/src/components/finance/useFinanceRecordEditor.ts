@@ -64,6 +64,17 @@ const previewRemedies: Record<string, string> = {
     'Check the reporting treatment, transaction and component identities, and source references.',
   unsupported_field: 'Check the editable details for this record.',
 }
+const rejectedSaves = new Map([
+  ['writer_busy', 'Another change is being saved. Preview again when it finishes.'],
+  [
+    'commit_failed',
+    'The save failed before the record changed. Check your draft and preview it again.',
+  ],
+  [
+    'intent_conflict',
+    'This request was used for a different change. Check your draft and preview it again.',
+  ],
+])
 function errorCode(cause: unknown) {
   return cause instanceof ApiError ? text(object(cause.data).finance_code) : ''
 }
@@ -371,16 +382,21 @@ export function useFinanceRecordEditor(
     } catch (e) {
       if (!active || sequence !== editSequence) return
       const code = errorCode(e)
+      const rejection = rejectedSaves.get(code)
+      // A refused retry cannot establish the outcome of an earlier interrupted save.
+      if (!uncertain.value && rejection && e instanceof ApiError && e.status === 409) {
+        revokePreview()
+        error.value = rejection
+        return
+      }
       if (
         e instanceof ApiError &&
         ([401, 403, 404].includes(e.status) ||
-          (code &&
-            !staleSource(code) &&
-            !['outcome_unknown', 'commit_failed', 'writer_busy', 'intent_conflict'].includes(code)))
+          (code && !staleSource(code) && code !== 'outcome_unknown' && !rejection))
       )
         handlers.denied(e)
       // An HTTP failure alone cannot establish whether the write was applied.
-      stale.value = staleSource(code)
+      stale.value = !uncertain.value && staleSource(code)
       uncertain.value = !stale.value
       error.value = uncertain.value
         ? 'Save outcome is uncertain. Recheck this same save before making another entry.'

@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type {
   SchemaFinanceAccessOut,
+  SchemaFinanceCommitOut,
   SchemaFinanceContentOut,
   SchemaFinanceProjectionOut,
   SchemaFinanceStatusOut,
@@ -400,7 +401,7 @@ function createEntry() {
   selectedRow.value = {}
   panelOpen.value = true
 }
-async function recordSaved() {
+async function recordSaved(receipt: SchemaFinanceCommitOut) {
   const refValue = recordRef.value
   const identity = JSON.stringify(base())
   const position = ledger.value?.scrollPosition()
@@ -414,7 +415,7 @@ async function recordSaved() {
   if (!(await refreshed) || !active || identity !== JSON.stringify(base())) return
   await nextTick()
   if (document.activeElement !== document.body && document.activeElement !== selection.value) return
-  if (ledger.value) ledger.value.focusRecord(refValue, position)
+  if (ledger.value) ledger.value.focusRecord(refValue, refs(receipt.changed_refs), position)
   else selection.value?.focus({ preventScroll: true })
 }
 function drill(dimension: string, group: Record<string, unknown>) {

@@ -2444,7 +2444,7 @@ describe('Finance access and loading in the console', () => {
     wrapper.unmount()
   })
 
-  it.each(['still present', 'retired'])(
+  it.each(['still present', 'superseded', 'retired'])(
     'returns focus after a verified edit if the inspected record is %s',
     async (state) => {
       const original = vi.mocked(callOperation).getMockImplementation()!
@@ -2464,23 +2464,29 @@ describe('Finance access and loading in the console', () => {
       vi.mocked(callOperation).mockImplementation(async (name, args) => {
         if (name === 'finance.query') {
           const result = projection(args)
-          if (state === 'retired') result.rows[0]!.record_ref = 'receipt:replacement'
+          if (state !== 'still present') result.rows[0]!.record_ref = 'receipt:replacement'
           return { data: result }
         }
         return original(name, args)
       })
-      panel.vm.$emit('saved')
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      panel.vm.$emit('saved', {
+        changed_refs: [
+          'correction:one',
+          state === 'superseded' ? 'receipt:replacement' : 'receipt:outside',
+          'decision:one',
+        ],
+        reread_result: 'verified',
+      })
       await wrapper.vm.$nextTick()
       expect(frame.element.style.minHeight).toBe('920px')
       expect(wrapper.text()).not.toContain('Synthetic vendor')
       await flushPromises()
       expect(frame.element.style.minHeight).toBe('')
-      if (state === 'still present') {
-        const currentTable = wrapper.get('table[aria-label="Finance records"]').element
-          .parentElement!
-        expect(currentTable.scrollTop).toBe(205)
-        expect(currentTable.scrollLeft).toBe(32)
-      }
+      const currentTable = wrapper.get('table[aria-label="Finance records"]').element.parentElement!
+      expect(currentTable.scrollTop).toBe(205)
+      expect(currentTable.scrollLeft).toBe(32)
+      expect(focus).toHaveBeenLastCalledWith({ preventScroll: true })
       expect(document.activeElement).toBe(
         wrapper.get(
           state === 'retired' ? '.ledger h2' : 'table[aria-label="Finance records"] tbody tr',

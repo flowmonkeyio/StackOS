@@ -73,23 +73,32 @@ function scrollPosition() {
   const frame = tableFrame()
   return frame ? { scrollTop: frame.scrollTop, scrollLeft: frame.scrollLeft } : undefined
 }
-function focusRecord(recordRef: string | null, position?: ReturnType<typeof scrollPosition>) {
-  // DataTable renders a responsive row and a compact card for the same identity.
-  if (recordRef) {
+function focusRecord(
+  recordRef: string | null,
+  changed: string[],
+  position?: ReturnType<typeof scrollPosition>,
+) {
+  const frame = tableFrame()
+  if (frame && position) Object.assign(frame, position)
+
+  // A correction replaces the original ID. The verified receipt may also
+  // reference decisions and sources, so only select an unambiguous ledger row.
+  const replacements = rows.value.filter((row) => changed.includes(row.id))
+  const target = rows.value.some((row) => row.id === recordRef)
+    ? recordRef
+    : replacements.length === 1
+      ? replacements[0]?.id
+      : null
+  if (target) {
     for (const cell of ledger.value?.querySelectorAll<HTMLElement>('[data-record]') ?? []) {
-      if (cell.dataset.record !== recordRef) continue
+      if (cell.dataset.record !== target) continue
       const opener = cell.closest<HTMLElement>('tr[tabindex], article[tabindex]')
       if (!opener) continue
-      const frame = tableFrame()
-      if (frame && position) Object.assign(frame, position)
       opener.focus({ preventScroll: true })
-      if (document.activeElement === opener) {
-        opener.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-        return
-      }
+      if (document.activeElement === opener) return
     }
   }
-  ledger.value?.querySelector('h2')?.focus()
+  ledger.value?.querySelector('h2')?.focus({ preventScroll: true })
 }
 defineExpose({ focusRecord, scrollPosition })
 </script>
