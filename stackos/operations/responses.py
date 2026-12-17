@@ -740,7 +740,7 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
         )
         return out
     if operation_name.startswith("runPlan."):
-        return _compact_run_plan(data)
+        return _compact_run_plan(data, validation=operation_name == "runPlan.validate")
     if operation_name == "workflowTemplate.list":
         return _compact_workflow_template_list(data)
     if operation_name == "workflowTemplate.describe":

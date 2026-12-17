@@ -458,6 +458,7 @@ def _compact_missing_item(item: ReadinessMissingItemOut) -> ReadinessMissingItem
         action_ref=item.action_ref,
         action_refs=list(item.action_refs),
         workflow_key=item.workflow_key,
+        source_ref=item.source_ref,
         provider_key=item.provider_key,
         credential_refs=list(item.credential_refs),
         budget_kind=item.budget_kind,

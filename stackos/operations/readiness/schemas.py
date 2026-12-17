@@ -49,6 +49,7 @@ class ReadinessMissingItemOut(BaseModel):
     action_ref: str | None = None
     action_refs: list[str] = Field(default_factory=list)
     workflow_key: str | None = None
+    source_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     provider_key: str | None = None
     credential_refs: list[str] = Field(default_factory=list)
     budget_kind: str | None = None

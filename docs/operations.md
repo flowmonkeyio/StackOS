@@ -1966,6 +1966,16 @@ branch. Missing credential rows include provider setup guidance from
 `config.setup`, including the local connection URL and safe vendor registration,
 API-key, billing, docs, confidence, and fallback fields when known.
 
+Workflow readiness checks the enabled extension's
+`selected_context_json.<section>.*_ref` fields for exact
+`urn:stackos:project:<project_id>:resource:<record_id>` and
+`urn:stackos:project:<project_id>:artifact:<artifact_id>` values. Missing
+and out-of-project records set `context_status=missing` and appear under
+`missing[].source_ref` in compact and raw results. Inspect the selection with
+`workflowExtension.get` in raw mode. The check reads only IDs in the scoped
+project. Verify source contents, currency and approval separately, including
+when `context_status=not_evaluated`.
+
 ## Execution Context Refs
 
 Use execution contexts when several provider actions share the same project,

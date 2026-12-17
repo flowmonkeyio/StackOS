@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from .conftest import MCPClient
 
 
@@ -109,6 +111,54 @@ def test_run_plan_controller_can_call_step_grant_tool(
     )
 
     assert out["data"]["resource_key"] == "learning"
+
+
+@pytest.mark.parametrize("alias", ["mcp_tool_grants", "tool_grants", "step_tools"])
+def test_validation_projects_only_the_declared_browser_step_grants(
+    mcp_client: MCPClient, seeded_project: dict, alias: str
+) -> None:
+    pid = seeded_project["data"]["id"]
+    tools = ["browser.session.list", "browser.profile.list"]
+    grants = {
+        alias: {"inspect": tools}
+        if alias == "step_tools"
+        else [{"step_id": "inspect", "tools": tools}]
+    }
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "ops.conditional-browser",
+        "title": "Selective browser access",
+        "grants": grants,
+        "steps": [
+            {"id": "prepare", "title": "Prepare browser checks"},
+            {"id": "inspect", "title": "List profiles", "depends_on": ["prepare"]},
+        ],
+    }
+    args = {"project_id": pid, "run_plan_json": plan}
+    call = mcp_client.call_tool_structured
+    raw = call("runPlan.validate", {**args, "response_mode": "raw"})["plan"]
+    validation = call("runPlan.validate", {**args, "response_mode": "compact"})
+    compact = validation["data"]["plan"]
+    assert raw["grant_snapshot_json"] == grants
+    assert all("allowed_tools" not in step for step in raw["steps"])
+    assert "grant_snapshot_json" not in compact
+    proposed = {step["id"]: step.get("allowed_tools") for step in compact["steps"]}
+    assert proposed == {"prepare": [], "inspect": sorted(tools)}
+
+    plan_id = call("runPlan.create", args)["data"]["id"]
+    started = call("runPlan.start", {"project_id": pid, "run_plan_id": plan_id})
+    token = started["data"]["run_token"]
+    step = {"run_plan_id": plan_id, "run_token": token, "step_id": "prepare"}
+    listing = {"project_id": pid, "run_token": token, "response_mode": "raw"}
+    assert call("runPlan.claimStep", step)["data"]["allowed_tools"] == proposed["prepare"]
+    denied = mcp_client.call_tool_error("browser.profile.list", listing)
+    assert denied["code"] == -32007
+    assert "not granted" in denied["data"]["detail"]
+    call("runPlan.recordStep", {**step, "status": "success"})
+    claimed = call("runPlan.claimStep", {**step, "step_id": "inspect"})
+    assert claimed["data"]["allowed_tools"] == proposed["inspect"]
+    profiles = call("browser.profile.list", listing)
+    assert profiles.get("data", profiles)["items"] == []
 
 
 def test_run_plan_controller_can_call_browser_step_grant_tool(

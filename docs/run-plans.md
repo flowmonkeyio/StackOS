@@ -345,11 +345,17 @@ are acceptable. The `warnings` array tells the agent where a valid plan may
 still fail during execution because a step names work contracts but lacks the
 MCP grants needed by `runPlan.claimStep` and later tool calls.
 
+In a compact validation result, compare each step's planned work with
+`plan.steps[].allowed_tools`. An empty list means the step has no proposed
+MCP tool grants. Check `plan.grant_snapshot_json` in the raw result for
+argument restrictions. A browser requirement in a step's instructions grants
+no access. Verify the active step's actual grants before calling a tool.
+
 For provider/setup readiness, call `readiness.check` with the selected
 `workflow_key` or concrete `action_ref` before asking for broad credential
 status. This is intentionally separate from run-plan structural validation:
-`readiness.check(workflow_key=...)` tells the agent which scoped providers,
-budgets, or connectors are missing, while still allowing `runPlan.create` when
+`readiness.check(workflow_key=...)` identifies missing selected project
+sources, providers, budgets, or connectors, while still allowing `runPlan.create` when
 the workflow can be planned before credentials are connected.
 
 Workflow readiness reports `structurally_ready`, `context_status`,

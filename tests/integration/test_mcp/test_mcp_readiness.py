@@ -8,8 +8,9 @@ import pytest
 from sqlmodel import Session, select
 
 from stackos.auth_providers import AuthRepository
-from stackos.db.models import Credential, CredentialScope
+from stackos.db.models import Artifact, Credential, CredentialScope, ResourceRecord
 from stackos.operations.auth_handlers import AccountTestInput
+from stackos.repositories.resources import ResourceRepository
 
 from .conftest import MCPClient
 
@@ -367,6 +368,93 @@ def test_readiness_check_reports_scoped_action_missing_setup(
         "https://platform.openai.com/api-keys"
     )
     assert readiness["next_steps"][0]["arguments"]["provider_key"] == "openai-images"
+
+
+@pytest.mark.parametrize("mode", ["compact", "raw"])
+def test_workflow_readiness_checks_only_selected_project_sources(
+    mcp_client: MCPClient, seeded_project: dict, mode: str
+) -> None:
+    project = seeded_project["data"]["id"]
+    call = mcp_client.call_tool_structured
+    other = call(
+        "project.create",
+        {"slug": "other-project", "name": "Other", "domain": "other.example", "locale": "en-US"},
+    )["data"]["id"]
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        resource = ResourceRepository(session).get_resource(key="learning", plugin_slug="core")
+        for owner, rid, aid in [(project, 10, 11), (other, 20, 21)]:
+            session.add(
+                ResourceRecord(
+                    id=rid,
+                    project_id=owner,
+                    resource_id=resource.id,
+                    data_json={"body": "private-body"},
+                )
+            )
+            session.add(
+                Artifact(
+                    id=aid,
+                    project_id=owner,
+                    kind="document",
+                    uri="file:///private-body",
+                    status="draft",
+                )
+            )
+        session.commit()
+
+    scope = {"project_id": project, "workflow_key": "branding.content-production"}
+    own = f"urn:stackos:project:{project}"
+    foreign = f"urn:stackos:project:{other}"
+    selected = {
+        "project_guidance": {
+            "profile_ref": f"{own}:resource:10",
+            "guide_ref": f"{own}:artifact:11",
+        },
+        "unrelated": {
+            "text": f"{own}:resource:500",
+            "link_ref": "https://invalid.example/opaque",
+            "opaque_ref": "resource:example",
+            "nested": {"another_ref": f"{own}:artifact:501"},
+        },
+    }
+
+    def check(enabled: bool) -> dict:
+        saved = call(
+            "workflowExtension.upsert",
+            {**scope, "enabled": enabled, "selected_context_json": selected},
+        )
+        assert saved["ok"]
+        result = call("readiness.check", {**scope, "response_mode": mode})
+        result = result.get("data", result)
+        assert result["structurally_ready"] and result["required_providers_ready"]
+        assert not result["execution_ready"]
+        assert "private-body" not in str(result)
+        return result
+
+    present = check(True)
+    assert present["context_status"] == "not_evaluated" and not present["missing"]
+    selected["additional"] = {
+        "profile_ref": f"{own}:resource:20",
+        "guide_ref": f"{own}:artifact:21",
+        "missing_ref": f"{own}:resource:99",
+        "foreign_ref": f"{foreign}:artifact:11",
+    }
+    disabled = check(False)
+    assert disabled["context_status"] == "not_evaluated" and not disabled["missing"]
+    missing = check(True)
+    assert missing["context_status"] == "missing"
+    assert any(
+        "approval" in warning and "not evaluated" in warning for warning in missing["warnings"]
+    )
+    assert sorted(item["source_ref"] for item in missing["missing"]) == sorted(
+        selected["additional"].values()
+    )
+    assert {item["next_tool"] for item in missing["missing"]} == {"workflowExtension.get"}
+    next_steps = {item["tool"]: item["arguments"] for item in missing["next_steps"]}
+    assert set(next_steps) == {"workflowExtension.get", "runPlan.validate"}
+    assert next_steps["workflowExtension.get"] == {**scope, "response_mode": "raw"}
+    fetched = call("workflowExtension.get", next_steps["workflowExtension.get"])
+    assert fetched["extension"]["selected_context_json"] == selected
 
 
 def test_readiness_check_keeps_engineering_workflow_usable_without_provider_noise(

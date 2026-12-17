@@ -43,6 +43,11 @@ def operation_specs() -> list[OperationSpec]:
                     "Only blocking missing items at the top level, with optional and "
                     "unselected route gaps retained on their action/route details."
                 ),
+                (
+                    "For an enabled workflow extension, unavailable selected resource or "
+                    "artifact URNs appear as missing[].source_ref. Review current sources "
+                    "and approval separately."
+                ),
                 "Required and optional choose-one route groups when providers are alternatives.",
                 (
                     "For a usable workflow inspect prerequisites and context, then run "

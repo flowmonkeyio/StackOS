@@ -9,6 +9,7 @@ from stackos.actions import ActionRepository
 from stackos.mcp.context import MCPContext
 from stackos.repositories.base import NotFoundError
 from stackos.repositories.plugins import PluginRepository
+from stackos.repositories.resources import missing_project_source_refs
 from stackos.workflows import WorkflowTemplateLoader
 from stackos.workflows.template_schema import ActionContractSpec, AuthRequirementSpec
 
@@ -106,12 +107,6 @@ def _workflow_readiness(
     context_status: Literal["ready", "not_evaluated", "missing"] = (
         "not_evaluated" if loaded.spec.context_requirements or workflow.prerequisites else "ready"
     )
-    if context_status == "not_evaluated":
-        warnings.append(
-            "Workflow context prerequisites were not evaluated. Readiness here covers the "
-            "template contract and provider routes; inspect the listed prerequisites and "
-            "selected project context before claiming execution readiness."
-        )
     scope = {
         "project_id": project_id,
         **inp.model_dump(include={"source", "repo_root"}, exclude_none=True),
@@ -162,13 +157,56 @@ def _workflow_readiness(
         next_steps.append(
             ReadinessNextStepOut(
                 tool="connection.list",
-                reason=(
-                    "Only the listed workflow action dependencies are missing; inspect or repair "
-                    "those providers before executing affected run-plan steps."
-                ),
+                reason="Inspect or repair the listed providers before executing affected steps.",
                 arguments={"project_id": project_id},
                 ui_url=_connections_url(project_id),
             )
+        )
+    extension = loaded.project_extension
+    if extension and extension.enabled:
+        source_gaps = missing_project_source_refs(
+            ctx.session,
+            project_id=project_id,
+            refs=(
+                value
+                for section in extension.selected_context_json.values()
+                if isinstance(section, dict)
+                for key, value in section.items()
+                if key.endswith("_ref") and isinstance(value, str)
+            ),
+        )
+        if source_gaps:
+            context_status = "missing"
+            missing.extend(
+                ReadinessMissingItemOut(
+                    kind="context",
+                    code="selected_source_missing",
+                    message="Selected source is unavailable in this project.",
+                    source_ref=ref,
+                    workflow_key=loaded.spec.key,
+                    next_tool="workflowExtension.get",
+                )
+                for ref in source_gaps
+            )
+            next_steps.append(
+                ReadinessNextStepOut(
+                    tool="workflowExtension.get",
+                    reason=(
+                        "Inspect selected_context_json. Resolve missing references with the "
+                        "project owner and verify current sources and approval before use."
+                    ),
+                    arguments={
+                        "project_id": project_id,
+                        "workflow_key": loaded.spec.key,
+                        "response_mode": "raw",
+                    },
+                )
+            )
+    if context_status != "ready":
+        warnings.append(
+            "For selected resource and artifact URNs, readiness checks only whether records "
+            "exist in this project. Source approval and remaining context prerequisites were "
+            "not evaluated. Review them before claiming execution readiness."
         )
     if mode == "compact":
         missing = [_compact_missing_item(item) for item in missing]

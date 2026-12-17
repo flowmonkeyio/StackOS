@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
+from collections.abc import Iterable
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +45,34 @@ from stackos.repositories.base import (
 
 ARTIFACT_ACTIVE_STATUSES = frozenset({"draft", "approved"})
 ARTIFACT_STATUSES = frozenset({"draft", "approved", "superseded", "archived"})
+
+
+def missing_project_source_refs(
+    session: Session, *, project_id: int, refs: Iterable[str]
+) -> list[str]:
+    """Check exact record and artifact URNs without syncing catalogs or reading bodies."""
+    missing: set[str] = set()
+    selected: dict[str, dict[int, str]] = {"resource": {}, "artifact": {}}
+    for ref in refs:
+        match = re.fullmatch(
+            r"urn:stackos:project:([1-9][0-9]*):(resource|artifact):([1-9][0-9]*)", ref
+        )
+        if not match:
+            continue
+        owner, kind, raw_id = match.groups()
+        missing.add(ref)
+        if owner == str(project_id) and len(raw_id) <= 19 and int(raw_id) < 2**63:
+            selected[kind][int(raw_id)] = ref
+
+    for kind, model in (("resource", ResourceRecord), ("artifact", Artifact)):
+        ids = selected[kind]
+        if not ids:
+            continue
+        existing = session.exec(
+            select(model.id).where(model.project_id == project_id, col(model.id).in_(ids))
+        )
+        missing.difference_update(ids[_required_id(row_id)] for row_id in existing)
+    return sorted(missing)
 
 
 def _utcnow() -> datetime:
@@ -1155,4 +1185,5 @@ __all__ = [
     "ResourceQueryOut",
     "ResourceRecordOut",
     "ResourceRepository",
+    "missing_project_source_refs",
 ]

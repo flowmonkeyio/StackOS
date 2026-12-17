@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import copy
+from collections import defaultdict
 from typing import Any
 
 from stackos.operations.response_fields import _compact_mapping, _compact_value
 from stackos.repositories.run_plan_views import bounded_step_payload
+from stackos.workflows.run_plan_grants import parse_run_plan_mcp_tool_grants
 
 
 def _project_step_contract(step: dict[str, Any], out: dict[str, Any]) -> None:
@@ -157,7 +159,7 @@ def _compact_run_plan_steps(steps: list[Any]) -> list[dict[str, Any]]:
     return [_compact_run_plan_step(step) for step in steps if isinstance(step, dict)]
 
 
-def _compact_run_plan(data: dict[str, Any]) -> dict[str, Any]:
+def _compact_run_plan(data: dict[str, Any], *, validation: bool = False) -> dict[str, Any]:
     out = _compact_mapping(data)
     if data.get("step_id") is not None and data.get("run_plan_id") is not None:
         _project_step_contract(data, out)
@@ -180,6 +182,12 @@ def _compact_run_plan(data: dict[str, Any]) -> dict[str, Any]:
             out["step_count"] = len(steps)
             out["plan"]["step_count"] = len(steps)
             out["plan"]["steps"] = _compact_run_plan_steps(steps)
+            if validation:
+                by_step: dict[str, set[str]] = defaultdict(set)
+                for grant in parse_run_plan_mcp_tool_grants(plan.get("grant_snapshot_json")):
+                    by_step[grant.step_id].add(grant.tool_name)
+                for step in out["plan"]["steps"]:
+                    step["allowed_tools"] = sorted(by_step[step["id"]])
             if running:
                 out["running_step_ids"] = [step.get("step_id") for step in running]
     run = data.get("run")

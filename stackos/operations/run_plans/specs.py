@@ -77,6 +77,11 @@ def operation_specs() -> list[OperationSpec]:
             ),
             returns=(
                 "valid=true with the normalized plan when validation passes.",
+                (
+                    "Compact plan.steps[].allowed_tools lists proposed step grants, including "
+                    "[] for none. Inspect raw plan.grant_snapshot_json for argument restrictions. "
+                    "Only a running step can use its granted tools."
+                ),
                 "Structured validation issues with paths and machine-readable codes.",
             ),
             examples=(
