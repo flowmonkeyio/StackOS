@@ -340,6 +340,12 @@ def test_browser_session_discovery_compact_keeps_health_without_native_context()
     ]
     assert compact["total_estimate"] == 1
 
+    selected = shape_operation_response(
+        _spec("browser.session.status", mutating=False), item, response_mode="compact"
+    )["data"]
+    assert selected["healthy"] is False and selected["repair"] == item["repair"]
+    assert "native_cli" not in selected and "metadata_json" not in selected
+
 
 def test_action_operations_use_surface_response_defaults() -> None:
     specs = {spec.name: spec for spec in action_operation_specs()}

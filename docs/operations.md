@@ -1273,9 +1273,11 @@ The browser operation surface owns runtime status, profile create/list, and
 session start/list/status/stop. The same registry supplies MCP, generic REST,
 CLI and Operations UI discovery. A usable row provides `cli_argv` with
 `stackos.browser --session <full-ref>`. Append a command from `--help` in
-the agent terminal. Selected healthy start/status responses identify the
-worker generation in `native_cli.instance_id`. This is an opaque identifier,
-never an executable, filesystem path or credential. Lists omit that context.
+the agent terminal. Compact `browser.session.start` and `browser.session.status`
+preserve `healthy` and `repair` while omitting metadata and native worker
+context. Raw healthy start/status responses identify the worker generation
+in `native_cli.instance_id`. This is an opaque identifier, never an executable,
+filesystem path or credential. Lists omit that context.
 
 An empty compact `browser.session.list` includes a `next_action` hint for
 saved profile lookup and authorized start. Listing never creates a profile

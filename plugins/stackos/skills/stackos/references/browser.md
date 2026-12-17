@@ -1,8 +1,9 @@
 # StackOS browser cookbook
 
-Use the installed `stackos.browser` command in the host terminal. It drives
-a visible persistent Chromium profile with Playwright. Use the same StackOS
-lifecycle, command prefix and tab selection in every harness.
+For StackOS browser work, including “continue”, use StackOS-managed Playwright
+Chromium. The installed `stackos.browser` command in the host terminal drives
+its visible persistent profile. Use the same lifecycle, command prefix and
+tab selection in every harness.
 
 ## Select the managed session
 
@@ -18,10 +19,12 @@ before resuming through the managed session.
    a known ref. Reuse the authorized, healthy session for the intended profile.
 2. **No sessions.** Use `browser.profile.list` if the saved profile is unknown.
    With authorization, call `browser.session.start` using its `profile_ref` and
-   a stable `session_key`. If both lists are empty, start with approved stable
-   keys such as `{"profile_key":"site-review","session_key":"main"}`. Start
-   creates a missing profile and opens the visible browser. If a specific
-   existing profile is required but missing, stop and resolve its identity.
+   a stable `session_key`. If a required profile is missing or ambiguous,
+   stop and resolve its identity. For authorized fresh work, including when
+   both lists are empty, choose stable keys such as
+   `{"profile_key":"site-review","session_key":"main"}` and call
+   `browser.session.start`. Naming the keys needs no extra approval.
+   Start creates a missing profile and opens the visible browser.
 3. **Stopped.** Start again with the same keys to retain site storage. For a
    busy or unhealthy owner, inspect status and follow the repair hint. Never
    take over a busy profile. Separate tasks can share an authorized session
@@ -32,8 +35,11 @@ before resuming through the managed session.
 
 ## Verify access before acting
 
-Confirm the returned project, profile, full `session_ref` and health. Use the
-returned `cli_argv` prefix. Below, `browser_session` holds that exact ref.
+Confirm the returned project, profile and full `session_ref`. If an older
+host omits `healthy` or `repair`, call read-only `browser.session.status` with
+that ref and `response_mode=raw`. Never repeat start for more detail. Proceed
+only with `status=running` and `healthy=true`. Use the returned `cli_argv`
+prefix. Below, `browser_session` holds that exact ref.
 Run this command on its own and check its exit status and output.
 
 ```bash

@@ -255,8 +255,9 @@ def operation_specs():
         ),
         (
             "browser.session.start",
-            "Start or reuse visible Playwright with a saved profile_ref or stable profile_key "
-            "and session_key. A new profile_key creates a profile. Keep session_ref and cli_argv.",
+            "Start or reuse managed Playwright Chromium with a saved profile_ref or stable "
+            "profile_key and session_key. Start creates missing profiles by key. "
+            "Keep session_ref and cli_argv.",
             BrowserSessionStartInput,
             WriteEnvelope[BrowserSessionOut],
             _browser_session_start,
@@ -265,8 +266,8 @@ def operation_specs():
         (
             "browser.session.list",
             "List sessions and health. Reuse an authorized healthy session_ref. "
-            "If empty, use browser.session.start "
-            "with an approved profile and session_key. Follow repair hints for a busy profile.",
+            "If empty and authorized, use browser.session.start with stable keys. "
+            "Follow repair hints for a busy profile.",
             BrowserSessionListInput,
             Page[BrowserSessionOut],
             _browser_session_list,
@@ -274,7 +275,8 @@ def operation_specs():
         ),
         (
             "browser.session.status",
-            "Check a known session_ref and get its native CLI context without listing sessions.",
+            "Check health and repair guidance for a known session_ref. "
+            "Use raw mode for native CLI context.",
             BrowserSessionRefInput,
             BrowserSessionOut,
             _browser_session_status,

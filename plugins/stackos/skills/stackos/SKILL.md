@@ -336,10 +336,11 @@ Use direct browser tools outside workflow steps. For a step grant, follow
 browser name and outer `run_id` so StackOS verifies the grant. A denied
 workflow request must stay denied.
 
-Stay in the requested StackOS browser, including on “continue”. Never switch
-to ordinary Chrome, another signed-in profile or desktop control. If blocked,
-report the failed step and what remains pending. Read the
-[browser cookbook](references/browser.md) for page work.
+For StackOS browser work, “Chromium” means StackOS-managed Playwright Chromium.
+Keep that route on “continue”. Never switch to ordinary Chrome, another
+signed-in profile or desktop control. If blocked, report the failed step and
+what remains pending. Read the [browser cookbook](references/browser.md)
+for page work.
 
 1. Use `browser.session.list` or check a known `session_ref` with
    `browser.session.status`. Reuse only the intended healthy, authorized session.
@@ -347,17 +348,22 @@ report the failed step and what remains pending. Read the
    session per profile. Use `browser.runtime.status` for launch or setup failures.
 2. **Empty list or stopped session.** Saved profiles can still exist. Find the
    intended one with `browser.profile.list` if needed. When authorized, call
-   `browser.session.start` with its `profile_ref` or an approved stable
-   `profile_key`, plus a stable `session_key`. Start creates a missing profile.
+   `browser.session.start` with its `profile_ref` and a stable `session_key`.
    Reopen stopped sessions with their original keys. If a required profile
    is missing or ambiguous, stop and resolve its identity.
-3. Keep the full `session_ref`. In the host terminal append `tabs` to the
-   returned `cli_argv` (`stackos.browser --session <full-ref>`). Run it alone
+   For authorized fresh work, choose stable
+   `profile_key` and `session_key` values yourself and call `browser.session.start`.
+   It creates the profile. Naming the keys needs no separate approval.
+3. Keep the full `session_ref`. Require a running session with `healthy=true`.
+   If an older host omits `healthy` or `repair`, read `browser.session.status`
+   with `response_mode=raw`. Never repeat start for details.
+4. In the host terminal append `tabs` to the returned `cli_argv`
+   (`stackos.browser --session <full-ref>`). Run it alone
    and require exit zero and valid output. Playwright may display Chrome for
    Testing. Neither the app name nor local `--help` proves access. For
    `EPERM` or `EACCES` reaching the local daemon, seek normal host approval
    only for the same authorized read-only `tabs` check. Stop on denial.
-4. Pin page commands to an owned tab with `--tab-id <id>`. Verify the intended
+5. Pin page commands to an owned tab with `--tab-id <id>`. Verify the intended
    URL, page and any required account with a fresh pinned snapshot before
    claiming access or taking action. For missing or wrong login, pause for the
    operator to sign in there, then verify again. After uncertain results,

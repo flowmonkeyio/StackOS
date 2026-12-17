@@ -45,7 +45,8 @@ and verify the expected site and account. Site policies can require login again.
 
 ## Client Flow
 
-Browser work uses StackOS lifecycle and the returned native CLI. Computer Use
+For StackOS browser work, “Chromium” means StackOS-managed Playwright Chromium.
+Keep the managed session and native CLI on “continue”. Computer Use
 and native desktop control will not be enabled: do not request access, wait for
 it or plan it as a verification prerequisite. Retain the required outcome proof,
 normal app authentication and any explicitly scoped operator/manual exception.
@@ -66,15 +67,20 @@ than transfer the remaining verification to the operator.
    the intended authorized healthy session. Empty results can coexist with
    saved profiles. Find one with `browser.profile.list` if needed. When
    authorized, use `browser.session.start` with a saved `profile_ref` or
-   stable `profile_key`, plus a stable `session_key`. Start creates a missing
-   profile by key. Reopen a stopped session with the original keys.
-2. Use the returned `cli_argv` in the host terminal. Run `tabs` alone and
+   stable `profile_key`, plus a stable `session_key`. For fresh work the agent
+   chooses these keys without extra approval. Start creates a missing profile
+   by key. Reopen a stopped session with the original keys. Stop if a required
+   existing profile is missing or ambiguous.
+2. Require a running session with `healthy=true`. If an older host omits
+   `healthy` or `repair`, read `browser.session.status` with `response_mode=raw`
+   and the full `session_ref`. Never repeat start to retrieve details.
+3. Use the returned `cli_argv` in the host terminal. Run `tabs` alone and
    verify exit zero and the result before proceeding. Playwright may display
    Chrome for Testing. The app name and local `--help` cannot establish access.
-3. Confirm the intended URL, page and required account with a fresh snapshot
+4. Confirm the intended URL, page and required account with a fresh snapshot
    pinned to an owned tab before claiming access or acting. Use `--tab-id <id>`
-   for each page command. Recheck after navigation or a lost tab. Keep this
-   route on “continue”. Never substitute a signed-in Chrome window. See the
+   for each page command. Recheck after navigation or a lost tab. Never
+   substitute a signed-in Chrome window. See the
    [browser cookbook](../plugins/stackos/skills/stackos/references/browser.md).
 
 The browser opens visibly. For authenticated work, let the operator complete

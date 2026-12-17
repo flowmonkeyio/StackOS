@@ -1908,6 +1908,8 @@ def test_antigravity_public_names_use_canonical_dispatch(
 def test_bridge_native_browser_status_exposes_handoff_without_relay(
     mcp_client: MCPClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, saved_profile: bool
 ) -> None:
+    from dataclasses import replace
+
     import stackos.operations.browser as browser_ops
     from stackos.browser.runtime import BrowserRuntime, NativeSessionState
 
@@ -1965,9 +1967,15 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     profile = (
         {"profile_ref": profiles[0]["profile_ref"]} if saved_profile else {"profile_key": "proof"}
     )
-    started = browser("session.start", **profile, session_key="main")
+    metadata = {"private": "session fixture"}
+    started = browser("session.start", **profile, session_key="main", metadata_json=metadata)
     session_ref = started["session_ref"]
-    assert started["cli_argv"] == ["stackos.browser", "--session", session_ref]
+    current = browser("session.status", session_ref=session_ref)
+    for row in (started, current):
+        assert row["cli_argv"] == ["stackos.browser", "--session", session_ref]
+        assert row["cli_argv_count"] == 3
+        assert row["healthy"] is True and row["repair"] is None
+        assert "native_cli" not in row and "metadata_json" not in row
     profiles = browser("profile.list", response_mode="raw")["items"]
     assert len(profiles) == 1 and profiles[0]["profile_ref"] == started["profile_ref"]
     listed = browser("session.list")
@@ -1976,10 +1984,23 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     assert listed["items"][0]["cli_argv"] == ["stackos.browser", "--session", session_ref]
     selected = browser("session.status", session_ref=session_ref, response_mode="raw")
     assert selected["provider"] == "playwright"
+    assert selected["metadata_json"] == metadata
     assert selected["native_cli"] == {"instance_id": "verified-generation"}
     assert selected["cli_argv"] == ["stackos.browser", "--session", session_ref]
     assert "native_cli" not in listed["items"][0]
     assert "browser.cli.run" not in _AGENT_VISIBLE_TOOL_ORDER
+
+    for status, owned, repair in (
+        ("failed", True, "The browser is busy."),
+        ("stale", False, "Check the current profile owner."),
+    ):
+        states[session_ref] = replace(
+            states[session_ref], status=status, owned=owned, healthy=False, repair=repair
+        )
+        observed = browser("session.status", session_ref=session_ref)
+        assert observed["status"] == status and observed["repair"] == repair
+        assert observed["healthy"] is (False if owned else None)
+        assert "native_cli" not in observed and "metadata_json" not in observed
 
 
 def test_bound_workflow_schema_examples_execute_after_project_injection(

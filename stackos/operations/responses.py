@@ -343,8 +343,8 @@ def _compact_page(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any
     if spec.name == "browser.session.list" and items == [] and payload.get("total_estimate") == 0:
         out["next_action"] = (
             "Use browser.profile.list to find a saved profile if needed. If authorized, call "
-            "browser.session.start with its profile_ref or an approved profile_key and a stable "
-            "session_key. A new profile_key creates the profile."
+            "browser.session.start with a saved profile_ref or a new profile_key, plus a stable "
+            "session_key. For fresh work choose both keys. Start creates a missing profile."
         )
     if spec.name == "communicationContext.query":
         # The history owner already bounds pages and selects only requested public fields.
@@ -643,6 +643,8 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
     }:
         # Already bounded read models; every field supports the next call.
         return copy.deepcopy(data)
+    if operation_name in {"browser.session.start", "browser.session.status"}:
+        return _compact_with_fields(data, "healthy", "repair")
     if operation_name == "browser.session.list":
         return {
             key: copy.deepcopy(value)
