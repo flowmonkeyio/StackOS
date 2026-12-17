@@ -658,7 +658,7 @@ class TrackerCreateTicketInput(MCPInput):
         description=(
             "Optional workflow run-plan id. When supplied with step_id, StackOS attaches "
             "the ticket under the mirrored workflow step but does not add dependency edges; "
-            "pass dependency_keys or dependencies_json to bridge execution order."
+            "pass dependency_keys for one ticket or dependencies_json with tickets_json."
         ),
     )
     step_id: str | None = Field(
@@ -681,7 +681,13 @@ class TrackerCreateTicketInput(MCPInput):
     priority_key: str = "p2"
     lane_key: str = "implementation"
     parent_ticket_key: str | None = None
-    dependency_keys: list[str] | None = None
+    dependency_keys: list[str] | None = Field(
+        default=None,
+        description=(
+            "Prerequisite ticket keys for one ticket. For a list, put dependency_keys "
+            "on each applicable tickets_json item or use top-level dependencies_json."
+        ),
+    )
     blocker_reason: str | None = None
     outcome: str | None = None
     effort: str | None = None
@@ -703,11 +709,33 @@ class TrackerCreateTicketInput(MCPInput):
             "and single-ticket key/title fields are ignored."
         ),
     )
-    dependencies_json: list[dict[str, Any]] | None = None
+    dependencies_json: list[dict[str, Any]] | None = Field(
+        default=None,
+        description=(
+            "Only with tickets_json. Each edge names a list ticket_key and its "
+            "depends_on_ticket_key. Use dependency_keys for a single ticket."
+        ),
+    )
     dry_run: bool = Field(
         default=False,
-        description="When tickets_json is provided, validate and normalize without writing.",
+        description="Validate one ticket or a ticket list without changing tracker state.",
     )
+
+    @model_validator(mode="after")
+    def validate_dependency_fields(self) -> TrackerCreateTicketInput:
+        if self.tickets_json is None:
+            if self.dependencies_json is not None:
+                raise ValueError(
+                    "dependencies_json requires tickets_json. Use dependency_keys for one ticket."
+                )
+        elif self.dependency_keys is not None or any(
+            item.get("dependencies_json") is not None for item in self.tickets_json
+        ):
+            raise ValueError(
+                "With tickets_json, put dependency_keys on each ticket or pass "
+                "dependencies_json at the top level."
+            )
+        return self
 
 
 class TrackerUpdateTaskInput(MCPInput):

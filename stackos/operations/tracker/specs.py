@@ -943,19 +943,20 @@ def operation_specs() -> list[OperationSpec]:
         ),
         _write_spec(
             name="tracker.createTicket",
-            summary="Create one executable ticket or validate/create a ticket list under a task.",
+            summary="Preview or create one ticket or a ticket list under a task.",
             input_model=TrackerCreateTicketInput,
             handler=tracker_create_ticket,
             purpose=(
                 "Use this to split a task into clear executable units and dependencies. "
-                "Pass tickets_json with dry_run=true to draft/review a list before "
-                "creating tickets. For workflow execution, pass run_plan_id and step_id "
+                "Set dry_run=true to validate one ticket or a tickets_json list without "
+                "changing tracker state. For workflow execution, pass run_plan_id and step_id "
                 "so StackOS attaches the work to the mirrored workflow step without "
                 "requiring generated tracker keys. Pass both fields together or omit "
-                "both; if only one is known, fetch tracker.brief, tracker.get, or "
-                "runPlan.get before retrying. Attachment does not add dependency edges; "
-                "pass dependency_keys or dependencies_json to bridge workflow execution "
-                "order. Workflow-backed tasks use the run-plan step tickets as the "
+                "both. If only one is known, fetch tracker.brief, tracker.get, or "
+                "runPlan.get before retrying. Attachment does not add dependency edges. "
+                "Pass dependency_keys on the single ticket or on each applicable list item. "
+                "Only lists accept top-level dependencies_json. "
+                "Workflow-backed tasks use the run-plan step tickets as the "
                 "single execution spine, so child tickets must attach to one step and "
                 "the graph should have exactly one root workflow step ticket."
             ),
@@ -985,6 +986,17 @@ def operation_specs() -> list[OperationSpec]:
                         "key": "fix-media-handoff",
                         "title": "Forward source media in the canonical handoff",
                         "dependency_keys": ["workflow-42-deliver"],
+                    },
+                ),
+                OperationExample(
+                    title="Preview a single ticket with a prerequisite",
+                    arguments={
+                        "project_id": 1,
+                        "task_key": "core-tracker",
+                        "key": "core-tracker-ui",
+                        "title": "Expose tracker UI",
+                        "dependency_keys": ["core-tracker-schema"],
+                        "dry_run": True,
                     },
                 ),
             ),

@@ -5,8 +5,9 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
+from stackos.db.models import TaskTrackerLane
 from tests.integration.test_repositories.test_agent_statistics import _receipt, _repaired
 from tests.integration.test_repositories.test_tracker import (
     _seed_ticket_create_state,
@@ -14,6 +15,142 @@ from tests.integration.test_repositories.test_tracker import (
 )
 
 from .conftest import MCPClient
+
+
+@pytest.mark.parametrize("mode", ["compact", "raw", "ack"])
+@pytest.mark.parametrize("single", [True, False])
+def test_ticket_create_preview_then_apply_preserves_dependencies(
+    mcp_client: MCPClient, seeded_project: dict, mode: str, single: bool
+) -> None:
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    with Session(engine) as session:
+        _seed_ticket_create_state(session, project_id)
+    before = _ticket_create_state(engine, project_id)
+    args = {"project_id": project_id, "task_key": "atomic", "response_mode": mode}
+    ticket = {"key": "candidate", "title": "Candidate"}
+    if single:
+        preview = mcp_client.call_tool_structured(
+            "tracker.createTicket", {**args, **ticket, "dry_run": True}
+        )
+        assert _ticket_create_state(engine, project_id) == before
+        assert (preview.get("refs") or preview["data"])["dry_run"] is True
+    for dependency in ("missing", "existing"):
+        payload = (
+            {**args, **ticket, "dependency_keys": [dependency]}
+            if single
+            else {
+                **args,
+                "tickets_json": [ticket],
+                "dependencies_json": [
+                    {"ticket_key": "candidate", "depends_on_ticket_key": dependency}
+                ],
+            }
+        )
+        preview = mcp_client.call_tool_structured(
+            "tracker.createTicket", {**payload, "dry_run": True}
+        )
+        assert _ticket_create_state(engine, project_id) == before
+        data = preview.get("refs") or preview["data"]
+        assert data["dry_run"] is True
+        assert data["valid"] is (dependency == "existing")
+        if dependency == "missing":
+            assert data["errors"][0]["field"] == "dependency_keys"
+            assert "missing" in data["errors"][0]["message"]
+
+    created = mcp_client.call_tool_structured("tracker.createTicket", payload)
+    assert (created.get("refs") or created["data"])["dry_run"] is False
+    after = _ticket_create_state(engine, project_id)
+    existing, candidate = after["TrackerTicket"]
+    assert candidate["key"] == "candidate"
+    (edge,) = after["TrackerTicketDependency"]
+    assert (edge["ticket_id"], edge["depends_on_ticket_id"]) == (candidate["id"], existing["id"])
+    assert after["TaskTracker"][0]["rev"] > before["TaskTracker"][0]["rev"]
+
+
+@pytest.mark.parametrize("mode", ["compact", "raw", "ack"])
+def test_ticket_create_rejects_misplaced_dependencies(
+    mcp_client: MCPClient, seeded_project: dict, mode: str
+) -> None:
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    with Session(engine) as session:
+        _seed_ticket_create_state(session, project_id)
+    before = _ticket_create_state(engine, project_id)
+    ticket = {"key": "candidate", "title": "Candidate"}
+    edges = [{"ticket_key": "candidate", "depends_on_ticket_key": "existing"}]
+    for fields in (
+        {**ticket, "dependencies_json": edges},
+        {"tickets_json": [ticket], "dependency_keys": ["existing"]},
+        {"tickets_json": [{**ticket, "dependencies_json": edges}]},
+    ):
+        for dry_run in (True, False):
+            error = mcp_client.call_tool_error(
+                "tracker.createTicket",
+                {
+                    "project_id": project_id,
+                    "task_key": "atomic",
+                    "dry_run": dry_run,
+                    "response_mode": mode,
+                    **fields,
+                },
+            )
+            assert _ticket_create_state(engine, project_id) == before
+            assert error["code"] == -32602
+            message = error["data"]["errors"][0]["msg"]
+            assert "dependency_keys" in message and "dependencies_json" in message
+
+
+def test_ticket_create_preview_does_not_initialize_tracker(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    before = _ticket_create_state(engine, project_id)
+    assert not before["TaskTracker"]
+    ticket = {"key": "candidate", "title": "Candidate"}
+    preview = mcp_client.call_tool_structured(
+        "tracker.createTicket",
+        {"project_id": project_id, "task_key": "missing", **ticket, "dry_run": True},
+    )
+    assert preview["data"]["dry_run"] is True
+    assert preview["data"]["valid"] is False
+    assert _ticket_create_state(engine, project_id) == before
+    request = {"project_id": project_id, "step_id": "deliver", "dry_run": True}
+    error = mcp_client.call_tool_error(
+        "tracker.createTicket",
+        {**request, **ticket, "run_plan_id": 999, "idempotency_key": "missing-plan"},
+    )
+    assert _ticket_create_state(engine, project_id) == before
+    assert "run plan not found" in error["data"]["detail"]
+
+
+def test_ticket_create_preview_does_not_repair_workflow_lane(
+    mcp_client: MCPClient, seeded_project: dict
+) -> None:
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    ticket = {"key": "candidate", "title": "Candidate"}
+    plan = mcp_client.call_tool_structured(
+        "runPlan.create", {"project_id": project_id, "run_plan_json": _workflow_step_plan_json()}
+    )
+    request = {
+        "project_id": project_id,
+        "run_plan_id": plan["data"]["id"],
+        "step_id": "deliver",
+        "dry_run": True,
+    }
+    backlog = select(TaskTrackerLane).where(TaskTrackerLane.key == "backlog")
+    with Session(engine) as session:
+        session.delete(session.exec(backlog).one())
+        session.commit()
+    before = _ticket_create_state(engine, project_id)
+    for fields in ({"tickets_json": [ticket]}, ticket):
+        preview = mcp_client.call_tool_structured("tracker.createTicket", {**request, **fields})
+        with Session(engine) as session:
+            assert session.exec(backlog).first() is None
+        assert _ticket_create_state(engine, project_id) == before
+        assert preview["data"]["dry_run"] is preview["data"]["valid"] is True
 
 
 @pytest.mark.parametrize("mode", ["raw", "compact", "ack"])
@@ -533,6 +670,9 @@ def test_tracker_operations_are_registered(mcp_client: MCPClient) -> None:
     )
     assert "does not add dependency edges" in create_props["run_plan_id"]["description"]
     assert "Attachment is containment/linkage only" in create_props["step_id"]["description"]
+    assert "one ticket or a ticket list" in create_props["dry_run"]["description"]
+    assert "tickets_json" in create_props["dependencies_json"]["description"]
+    assert "dependencies_json" in create_props["dependency_keys"]["description"]
     assert {"updates_json", "dry_run"} <= set(update_props)
     assert {"task_key", "run_plan_id", "reason"} <= set(reject_props)
     assert {"task_key", "run_plan_id", "run_id", "step_id", "reason"} <= set(reopen_props)

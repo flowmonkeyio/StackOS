@@ -2106,8 +2106,9 @@ only one value is known, fetch `tracker.brief`, `tracker.get`, or `runPlan.get`
 first to recover the workflow handoff instead of retrying a partial
 `tracker.createTicket` call. Passing `run_plan_id` and `step_id` attaches the
 ticket under the mirrored workflow step but does not add dependency edges.
-Agents must still add `dependency_keys` or `dependencies_json` so
-workflow-backed tickets are dependency-bridged into the workflow spine.
+Set `dependency_keys` on the single ticket or on each applicable list item
+to connect the children to the workflow steps. Lists also accept top-level
+`dependencies_json` for these edges.
 
 Dependency rows use two readiness meanings:
 
@@ -2763,12 +2764,18 @@ POST /api/v1/operations/tracker.reopen/call
 Ticket list creation and review reuse the same operation names. Do not add
 parallel tracker endpoints for list behavior.
 
-1. Draft and validate a list without writing by calling `tracker.createTicket`
-   with `tickets_json` and `dry_run=true`.
+1. Call `tracker.createTicket` with `dry_run=true` to validate a single
+   `key` and `title` or a `tickets_json` list. Previews leave tracker state
+   unchanged, including workflow attachments and tracker lanes. For one
+   ticket, set `dependency_keys` to its prerequisite keys. For a list,
+   put `dependency_keys` on individual tickets or declare edges in top-level
+   `dependencies_json`, each with a list `ticket_key` and its
+   `depends_on_ticket_key`. Misplaced dependency fields reject the request
+   before creation.
 2. Review the returned `results`, `errors`, and `warnings`. Use `tracker.get`
    with `task_key`, `ticket_keys`, `ticket_ids`, `block_state`, or
    `dependency_ticket_key` when the review needs existing tracker state.
-3. Create the same list by calling `tracker.createTicket` again with
+3. Create the same ticket or list by calling `tracker.createTicket` again with
    `dry_run=false` or without `dry_run`.
    Validate the exact final semantic payload; any semantic edit after preview
    requires revalidation. Only dry-run and reviewed idempotency/response controls

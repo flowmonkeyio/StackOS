@@ -10,7 +10,7 @@ from stackos import task_delivery
 from stackos.artifacts import redact_secret_text
 from stackos.db.models import RunPlan, RunPlanStatus
 from stackos.mcp.context import MCPContext
-from stackos.mcp.contract import WriteEnvelope
+from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.tracker.schemas import (
     TrackerConfigureDeliveryInput,
@@ -186,6 +186,7 @@ def _workflow_step_context(
         project_id=inp.project_id,
         run_plan_id=inp.run_plan_id,
         step_id=step_id,
+        dry_run=inp.dry_run,
     )
     if inp.task_key is not None and inp.task_key != context["task_key"]:
         raise ValidationError(
@@ -288,14 +289,22 @@ async def tracker_create_ticket(
 ) -> WriteEnvelope[TrackerMutationOut]:
     repo = TrackerRepository(ctx.session)
     workflow_context = _workflow_step_context(repo, inp)
-    if inp.tickets_json is not None:
-        tickets_json = (
-            [_workflow_ticket_json(item, workflow_context) for item in inp.tickets_json]
-            if workflow_context is not None
-            else inp.tickets_json
+    task_key = workflow_context["task_key"] if workflow_context else inp.task_key
+    tickets_json = inp.tickets_json
+    if tickets_json is None and inp.dry_run:
+        if inp.key is None or inp.title is None:
+            raise ValidationError("key and title are required for a single ticket preview")
+        # Validate single tickets through the same read-only path as a one-item list.
+        ticket = inp.model_dump(
+            exclude_none=True,
+            exclude={*MCPInput.model_fields, "project_id", "task_key", "step_id", "dry_run"},
         )
+        tickets_json = [ticket]
+    if tickets_json is not None:
+        if workflow_context is not None:
+            tickets_json = [_workflow_ticket_json(item, workflow_context) for item in tickets_json]
         ticket_list_json = {
-            "task_key": workflow_context["task_key"] if workflow_context else inp.task_key,
+            "task_key": task_key,
             "tickets": tickets_json,
             "dependencies": inp.dependencies_json or [],
             "created_by": inp.created_by,
@@ -319,7 +328,6 @@ async def tracker_create_ticket(
             run_id=ctx.run_id,
             project_id=env.project_id,
         )
-    task_key = workflow_context["task_key"] if workflow_context else inp.task_key
     parent_ticket_key = (
         workflow_context["parent_ticket_key"] if workflow_context else inp.parent_ticket_key
     )

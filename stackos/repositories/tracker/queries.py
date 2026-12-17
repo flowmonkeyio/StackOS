@@ -1718,8 +1718,13 @@ class TrackerQueryMixin:
         project_id: int,
         run_plan_id: int,
         step_id: str,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
-        tracker = self.ensure_tracker(project_id=project_id)
+        tracker = (
+            self._tracker_or_none(project_id=project_id)
+            if dry_run
+            else self.ensure_tracker(project_id=project_id)
+        )
         plan = self._s.get(RunPlan, run_plan_id)
         if plan is None or plan.project_id != project_id:
             raise NotFoundError(
@@ -1738,8 +1743,7 @@ class TrackerQueryMixin:
                 data={"run_plan_id": run_plan_id, "step_id": step_id},
             )
         task_key = f"workflow-{run_plan_id}"
-        task = self._task_by_key(tracker.id, task_key, missing_ok=True)
-        if task is None:
+        if tracker is None or self._task_by_key(tracker.id, task_key, missing_ok=True) is None:
             raise NotFoundError(
                 "workflow tracker task not found; create the run plan first",
                 data={"run_plan_id": run_plan_id, "task_key": task_key},
@@ -1751,7 +1755,7 @@ class TrackerQueryMixin:
                 data={"run_plan_id": run_plan_id, "step_id": step_id},
             )
         return {
-            "task_key": task.key,
+            "task_key": task_key,
             "parent_ticket_key": ticket.key,
             "run_plan_id": plan.id,
             "run_plan_key": plan.key,

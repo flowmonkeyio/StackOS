@@ -1894,10 +1894,12 @@ index for common core operations, not a replacement for registry discovery.
 - `workflowTemplate.save`
 - `workflowTemplate.fork`
 
-Tracker list workflows reuse existing tracker operations. Use
-`tracker.createTicket` with `tickets_json` and `dry_run=true` for draft review,
-call the same operation without dry-run to create the list, use `tracker.get`
-filters for review, and use `tracker.updateTicket` with `updates_json` for
+Use `tracker.createTicket` with `dry_run=true` to validate one ticket or a
+`tickets_json` list without changing tracker state. Specify `dependency_keys`
+on the single ticket or on each applicable list item. Only lists accept
+top-level `dependencies_json`. After review, omit `dry_run` to create the
+ticket or list. Use `tracker.get` filters for review and
+`tracker.updateTicket` with `updates_json` for
 atomic per-ticket patches. Do not add separate list-specific tracker endpoints.
 Terminal child-ticket updates can roll up a parent task's terminal status, but
 ticket evidence is not copied into the task; compact tracker mutation responses
