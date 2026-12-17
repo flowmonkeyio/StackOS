@@ -13,13 +13,15 @@ or `.stackos/*` unless the user explicitly asks for checked-in hints.
 
 ## Start once per bridge session
 
-Reuse an established session. For read-only binding diagnostics use
-`workspace.resolve`. It does not register a session or switch project scope.
-Start before project work. If intent is unknown, clarify it before startup.
+Reuse an established session. Clarify unknown intent before startup. The bridge
+uses the selected workspace even if the shell's `cwd` is another worktree.
+On a mismatch, use `workspace.resolve` with `{}` for read-only diagnostics.
+Verify the intended project and source checkout separately. Stop affected calls
+until resolved. Never override the binding with a path, ID or global fallback.
 
 | Intent | First successful `workspace.startSession` | Subsequent calls |
 | --- | --- | --- |
-| Chosen folder | Omit `project_id` to create or reuse its binding. | Omit injected fields. The bridge supplies the bound ID and refuses scope changes. |
+| Chosen folder | Call with `{}` before project work to create or reuse its binding. | Omit injected fields. The bridge supplies the bound ID and refuses scope changes. |
 | Existing named workspace | Pass its `workspace_alias` on first startup. | The named binding is protected even across diagnostic alias reads. |
 | Global chat or recurring task | Pass `{"global_session":true,"project_id":42}` with the chosen existing ID, or omit the ID and use `project.list` to choose one. | Pass the positive existing ID on **every** scoped call. No second startup is needed after selection. |
 
@@ -109,16 +111,16 @@ context compaction, recover current guidance and durable state in order.
    read the Product Contract in `docs/product-direction.md` before design.
 2. For setup or execution request `workflowTemplate.describe` with
    `response_mode=raw` directly. Inspect the effective workflow, its project
-   extension and declared resources. Resolve agents, installed skill requirements and
-   main-agent skill presets together with `agentPreset.resolveForWorkflow`
-   against the final effective template, after any authorized overlay change.
-   For all contracts request `include_contracts=true` once. Apply each
-   `project_adaptation_ref` from `project_adaptations`. For selection, changed
-   roles or an oversized reply use compact resolution without this flag.
-   Follow `preset_recovery` for incomplete roles via
-   `agentPreset.describe` or `skillPreset.describe` with the selected key and
-   `response_mode=raw`. Use `skillPreset.resolveForWorkflow` separately only
-   for a standalone packet.
+   extension and declared resources. After any authorized overlay changes,
+   use compact `agentPreset.resolveForWorkflow` to select agents, installed skill
+   requirements and main-agent skill presets. For one contract use the exact
+   key with `agentPreset.describe` or `skillPreset.describe` and `response_mode=raw`.
+   For the full team request `include_contracts=true` once to deduplicate
+   `project_adaptations`. Apply each `project_adaptation_ref`. Check
+   `unresolved_requirements`, `unresolved_skill_preset_requirements` and
+   `preset_truncated`. On overflow return to compact selection without the
+   bundle flag. Follow `preset_recovery` for incomplete roles. Use
+   `skillPreset.resolveForWorkflow` separately only for a standalone packet.
 3. Load the project-local orchestrator and applicable agent adaptations.
    Assemble the current run, step, operator request and occurrence-specific
    context. A materialized role file is only part of that context.
@@ -190,6 +192,24 @@ guide the main agent and do not create installed skills or subagents.
 
 ### Run and recover steps
 
+Before creating a plan, check the selected workflow. These bound `toolbox.call`
+examples use engineering. Substitute the selected key and actual inputs.
+
+- `{"tool_name":"readiness.check","arguments":{"workflow_key":"engineering.tracked-delivery"}}`
+  Read `context_status` separately from provider readiness. Compare
+  `missing[].source_ref` with `selected_context_json` in raw `workflowExtension.get`.
+  Resolve missing or foreign references with the source owner. Check project
+  scope first. For `urn:stackos:project:<id>:resource:<record_id>` use
+  `resource.get` with `record_id`. For `urn:stackos:project:<id>:artifact:<artifact_id>`
+  use `artifact.get` with `artifact_id`. Verify content, currency and approval
+  separately, including when context is `not_evaluated`.
+- `{"tool_name":"runPlan.validate","arguments":{"workflow_key":"engineering.tracked-delivery","inputs_json":{"goal":"Review the proposed change"},"enforce_required_inputs":true,"response_mode":"compact"}}`
+  Compare required tools, including any browser calls, with each proposed
+  `plan.steps[].allowed_tools` (`[]` means none). Inspect raw
+  `plan.grant_snapshot_json` for restrictions or missing detail. Validation
+  grants no access. At execution check the running step's actual `allowed_tools`.
+  Keep denied work unresolved. Never bypass a denial with an unscoped call.
+
 Create or resolve the workflow-backed plan before adding its tracker tasks
 or tickets. `runPlan.create` applies enabled extension defaults and the effective
 template. Start an authorized plan with `runPlan.start` once. Reuse its
@@ -199,7 +219,7 @@ template. Start an authorized plan with `runPlan.start` once. Reuse its
   `toolbox.call` requests and on grant-aware `toolbox.describe`. The bridge
   refreshes grants and injects the run token. Direct daemon execution uses
   the `run_token` from `runPlan.start` and explicit project scope.
-- For an authorized claim in a bound workspace, an example `toolbox.call` is
+- Claim an authorized, eligible pending step once. For a plan with a `review` step use
   `{"tool_name":"runPlan.claimStep","run_id":7,"arguments":{"run_plan_id":3,"step_id":"review","response_mode":"compact"}}`.
   Use the compact claim's instructions, success criteria, expected outputs,
   approvals, input/context, direct dependency handoffs, allowed tools and
@@ -208,17 +228,22 @@ template. Start an authorized plan with `runPlan.start` once. Reuse its
 - Retrieve only missing details. For a truncated step contract, approval or
   dependency result, read the indicated step with
   `{"tool_name":"runPlan.getStep","arguments":{"run_plan_id":3,"step_id":"review","response_mode":"raw"}}`.
-  Follow `input_context_recovery` to raw `runPlan.get` when plan inputs or
-  selected context exceed the bounded step view. Never reclaim just for detail.
+  Use this targeted read if a full plan is oversized. Follow `input_context_recovery`
+  to raw `runPlan.get` for omitted inputs or context. Never reclaim just for detail.
 - For `run_context_unavailable` inspect `context_issue`, the diagnostic ID
   and any suggested read. For historical `run.get` or `runPlan.get`, put
   the target ID **inside** `arguments` and omit outer execution authority.
   Verify project, plan, status and active grants before continuing. Avoid
   creating a new plan to bypass stale state or a failed lookup.
-- After executing the granted work, verify results against the frozen output
-  contract and use `runPlan.recordStep`. Success enforces lifecycle, approvals,
-  transitive step dependencies and frozen schemas. Claim and record refresh
-  audit liveness. Skip periodic `run.heartbeat` unless explicitly required.
+- After the work, verify approvals, transitive dependencies and the frozen
+  schemas in `expected_outputs_json`. Put each required key directly in
+  `result_json`. Use `outputs` only if declared. A review requiring a string
+  `summary` could return
+  `{"tool_name":"runPlan.recordStep","run_id":7,"arguments":{"run_plan_id":3,"step_id":"review","status":"success","result_json":{"summary":"All three records match."}}}`.
+  After rejection or uncertainty read `runPlan.getStep` first. Correct a rejected
+  result only after confirming the same step is still running and unrecorded.
+  Never replay an uncertain or completed write. Claim and record refresh audit
+  liveness. Skip periodic `run.heartbeat` unless explicitly required.
 
 Record an operator decision already made through project-scoped
 `runPlan.update` with the exact plan, approval key, status, `decided_by` and
@@ -377,10 +402,22 @@ generic artifact operations only when authorized.
 
 ## Tracker ownership
 
-Use compact `tracker.brief` for navigation. For assignment, execution or
-review, request `tracker.brief` with `ticket_key` and `response_mode=raw`
-directly to get the full criteria, constraints and evidence. `tracker.why`
-and `tracker.execute` read the same brief.
+For pages and field reads keep `projection=full` and `include_graph=false`.
+Use these bound `toolbox.call` examples with your actual keys.
+
+| Need | Call |
+| --- | --- |
+| Task index | `{"tool_name":"tracker.get","arguments":{"task_index_only":true,"include_graph":false,"page_size":20}}` |
+| Tickets in one task | `{"tool_name":"tracker.get","arguments":{"task_key":"workflow-1","include_graph":false,"page_size":20}}` |
+| One field on one ticket | `{"tool_name":"tracker.get","arguments":{"task_key":"workflow-1","ticket_keys":["work-1"],"include_graph":false,"detail_field":"completion_evidence_json"}}` |
+| Assignment, execution or review | `{"tool_name":"tracker.brief","arguments":{"ticket_key":"work-1","response_mode":"raw"}}` |
+
+Use `page_size` 1–50. Pass `page.next_cursor` as `page_cursor` on the same
+query until complete. For a single field omit paging and pass `next_offset_bytes`
+as `detail_offset_bytes` with `sha256` as `detail_sha256` until complete.
+Restart on revision changes. Use compact
+`tracker.brief` for navigation. `tracker.why` and `tracker.execute` read the
+same brief. Use `ticket_key`, never `ticket_id`.
 
 For independent tasks use `tracker.updateTask`. When tickets exist, prefer
 `tracker.updateTicket` and let StackOS aggregate status. Ticket evidence
@@ -397,17 +434,34 @@ marks the mirror `in-progress`. A record projects `complete`, `failed`,
 `skipped` or `blocked`. Never patch workflow task or mirror-ticket lifecycle
 directly. `tracker.linkRunPlan` records provenance only.
 
-Attach discovery, design, delivery, verification and closeout child tickets
-under that task from the start with `run_plan_id` and `step_id`. These remain
-tracker-owned, including status and evidence updates. Keep the first generated
-mirror as the single root. Use `activates` from an active parent to its first
-executable child and `blocks` for completion prerequisites. After connecting
-the graph, call `tracker.get` with `run_plan_id` and `include_graph=true`.
-Repair warnings hiding required work or affecting completion. Record unrelated
-cleanup separately and continue.
+Attach ordinary children to their workflow step from the start. The tracker
+owns their status and evidence. To insert a child between existing mirrors,
+hold dispatch through both writes and readback. Substitute actual IDs and keys.
 
-A blocked step leaves the plan started. Repair the blocker and reclaim the
-same step. For a recoverable lifecycle fault inspect `runPlan.get` or
+1. Check the plan before editing, then repeat this read after both writes.
+   `{"tool_name":"tracker.get","arguments":{"run_plan_id":1,"include_graph":true,"response_mode":"compact"}}`
+   Check `scope_complete`, truncation and warnings. If compact omits tickets,
+   page the entire task at one revision. Verify the first generated mirror is
+   the sole root and all original prerequisites remain. Resolve warnings
+   hiding required work or affecting completion.
+2. Preview with `tickets_json` even for one child. Older packages may write
+   a single ticket sent outside the list despite `dry_run=true`.
+   `{"tool_name":"tracker.createTicket","arguments":{"run_plan_id":1,"step_id":"verify-delivery","tickets_json":[{"key":"work-1","title":"Implement the approved change","dependency_keys":["workflow-1-verify-delivery"]}],"dry_run":true}}`
+   Require both `dry_run=true` and `valid=true`. When authorized, change only
+   `dry_run` to `false` and confirm the child exists before the next preview.
+3. Preview adding the child to the existing review mirror's prerequisites.
+   `dependencies_json[].ticket_key` can only name a ticket in the submitted list.
+   `{"tool_name":"tracker.updateTicket","arguments":{"ticket_key":"workflow-1-review-delivery","patch_json":{"add_dependency_keys":["work-1"]},"dry_run":true}}`
+   Again require `dry_run=true` and `valid=true`. Apply separately with
+   `dry_run=false` when authorized. Verify both writes. A partial edit leaves
+   the graph unfinished. Inspect uncertain results before any further write.
+4. Repeat the overview, then inspect `dependencies[].dependency_type`.
+   `{"tool_name":"tracker.get","arguments":{"run_plan_id":1,"include_graph":true,"ticket_keys":["workflow-1-verify-delivery","work-1","workflow-1-review-delivery"],"response_mode":"raw"}}`
+   The verification mirror `activates` the child. Both the mirror and the child
+   must have `blocks` edges to review. This subset cannot prove plan-wide roots.
+
+A blocked step leaves the plan started. Repair the blocker and explicitly
+reclaim the same `step_id`. For a recoverable lifecycle fault inspect `runPlan.get` or
 `runPlan.checkConsistency`. Use `runPlan.recover` only when diagnostics or
 history establish system-recoverable failed, aborted or live work. For normal
 operator-requested follow-up after closeout, use `tracker.reopen` with
