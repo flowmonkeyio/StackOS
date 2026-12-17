@@ -283,6 +283,12 @@ def validate_step_expected_outputs(
                 "issues": issues[:_MAX_ISSUES],
                 "required_output_keys": sorted(required_output_keys),
                 "next_operations": ["runPlan.getStep", "runPlan.recordStep"],
+                "repair": (
+                    "Read runPlan.getStep for this run_plan_id and step_id. Check "
+                    "expected_outputs_json and place each required key directly in result_json "
+                    "with its declared shape. Avoid an undeclared outputs wrapper. Correct only "
+                    "the rejected result while the step is running."
+                ),
             },
         )
 

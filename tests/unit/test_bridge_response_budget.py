@@ -12,7 +12,7 @@ from stackos.mcp.bridge.protocol import BRIDGE_MAX_RESPONSE_BYTES, bounded_stdio
 
 READ_CATALOG = {
     name: {"annotations": {"readOnlyHint": True}}
-    for name in ("tracker.get", "action.list", "agentPreset.resolveForWorkflow")
+    for name in ("tracker.get", "runPlan.get", "action.list", "agentPreset.resolveForWorkflow")
 }
 
 
@@ -40,6 +40,33 @@ def test_final_wire_boundary_counts_unicode_escape_and_newline():
     assert repair["actual_bytes"] == len(large.encode()) + 1
     assert repair["execution_may_have_occurred"] is False
     assert "detail_field" in repair["hint"]
+    assert "next_offset_bytes as detail_offset_bytes" in repair["hint"]
+    assert "sha256 as detail_sha256" in repair["hint"]
+
+
+def test_oversized_plan_recovery_keeps_record_outcome_uncertain():
+    large = json.dumps({"jsonrpc": "2.0", "id": 8, "result": {"data": "x" * 600_000}})
+    for name in ("runPlan.get", "runPlan.recordStep"):
+        request = {
+            "method": "tools/call",
+            "id": 8,
+            "params": {
+                "name": "toolbox.call",
+                "arguments": {"tool_name": name, "arguments": {"run_plan_id": 42}},
+            },
+        }
+        reply = bounded_stdio_response(large, request_payload=request, tool_catalog=READ_CATALOG)
+        repair = json.loads(reply)["result"]["structuredContent"]
+        assert repair["correlation"] == {"run_plan_id": 42}
+        assert repair["auto_retry"] is False
+        if name == "runPlan.get":
+            assert not repair["execution_may_have_occurred"]
+            assert all(
+                term in repair["hint"] for term in ("runPlan.getStep", "run_plan_id", "step_id")
+            )
+        else:
+            assert repair["execution_may_have_occurred"]
+            assert "durable receipts" in repair["hint"]
 
 
 def test_oversized_action_inventory_suggests_supported_filters_without_replaying():

@@ -221,6 +221,14 @@ when the step should terminally fail the run plan. `runPlan.recordStep(success)`
 enforces lifecycle, approvals, transitive run-plan step dependencies, and the
 step's frozen required output keys and JSON schemas before changing state.
 Invalid output packets leave the step running with repair paths.
+After a rejection, inspect `runPlan.getStep` by `run_plan_id` and `step_id`.
+Claim an eligible pending step or explicitly reclaim a blocked step by ID
+after resolving its blocker. For a running step, match `expected_outputs_json`
+directly in `result_json`. A required `report` object belongs at
+`result_json.report`. Use `outputs` as a field when the contract declares it.
+Keep the active `run_id` beside `arguments` in `toolbox.call`. If the outcome
+is uncertain, inspect the stored result before considering another write.
+
 Recording `success` or `skipped` also rejects linked action calls that are still
 running, returning their action-call IDs and `actionCall.get` polling context
 without changing the step, grants, or tracker state. Poll until their stored

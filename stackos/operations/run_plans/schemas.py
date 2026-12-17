@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from stackos.db.models import (
     ApprovalRequestStatus,
@@ -225,11 +225,25 @@ class RunPlanRecordStepInput(MCPInput):
         },
     )
 
-    run_plan_id: int
+    run_plan_id: int = Field(
+        description="Target plan ID in arguments. Pass the active run_id beside arguments "
+        "in toolbox.call so the bridge can resolve the existing grant."
+    )
     project_id: int | None = None
-    step_id: str
-    status: RunPlanStepStatus
-    result_json: dict[str, Any] | None = None
+    step_id: str = Field(
+        description="Exact running step. After rejection read runPlan.getStep. Use "
+        "runPlan.claimStep for an eligible pending step or explicitly reclaim a blocked "
+        "step by step_id after repairing its blocker. Never replay an uncertain write."
+    )
+    status: RunPlanStepStatus = Field(description="Use success, failed, skipped or blocked.")
+    result_json: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "On success place each required key from expected_outputs_json directly in "
+            "result_json and satisfy its schema. Do not wrap the keys in outputs. "
+            "Use outputs itself when the step declares that key."
+        ),
+    )
     error: str | None = None
 
 

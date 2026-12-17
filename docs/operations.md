@@ -983,14 +983,19 @@ truncated. References provide guidance only.
 
 ### Reading a workflow's role contracts
 
+Select roles with `agentPreset.resolveForWorkflow` in compact mode. For a
+single agent use `agentPreset.describe` with its exact preset `key` and
+`response_mode=raw` in the same project and source context. Check
+`preset_truncated` and follow `preset_recovery` for missing content.
+
 When the whole team is needed, call `agentPreset.resolveForWorkflow` once
 with `{"workflow_key":"engineering.tracked-delivery","include_contracts":true}`.
 This explicit request returns complete resolved agent and main-skill contracts
 even in compact mode. Join each row's `project_adaptation_ref` to
 `project_adaptations` in that same response. Equal adaptations appear once.
-Check both unresolved lists before dispatch. For a single role or a packet
-that still exceeds the transport limit, omit `include_contracts` and use
-compact `preset_recovery` to describe only the missing roles in raw mode.
+Check `unresolved_requirements` and `unresolved_skill_preset_requirements`
+before dispatch. If the bundle exceeds the transport limit, return to compact
+selection and recover only the missing roles.
 
 ### Errors and write receipts
 
@@ -1015,6 +1020,9 @@ before any response bytes are written. The same bridge remains usable. Its
 failure. A mutation may already have run: inspect existing durable receipts and
 retained intent/idempotency/run identifiers before deciding whether to retry.
 The bridge never replays the request and never logs the withheld payload.
+For an oversized `runPlan.get`, retrieve the relevant step with
+`runPlan.getStep` using the same `run_plan_id` and exact `step_id`.
+Check step completeness before relying on its result.
 For tracker reads use explicit pages or exact field chunks documented in
 [bounded tracker reads](task-tracker.md#bounded-agent-inventory-and-exact-detail).
 REST/UI complete snapshots are unaffected by the stdio wire budget.

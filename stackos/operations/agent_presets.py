@@ -57,11 +57,14 @@ class AgentPresetDescribeInput(MCPInput):
 
     model_config = ConfigDict(
         extra="forbid",
-        json_schema_extra={"example": {"key": "stackos.sdlc.planning"}},
+        json_schema_extra={"example": {"key": "stackos.sdlc.planning", "response_mode": "raw"}},
     )
 
     project_id: int | None = None
-    key: str
+    key: str = Field(
+        description="One exact preset key from compact resolution. Use response_mode=raw "
+        "for the full role contract with the same project and source."
+    )
     repo_root: str | None = None
     plugin_slug: str | None = None
     source: str | None = None
@@ -72,7 +75,12 @@ class AgentPresetResolveForWorkflowInput(MCPInput):
 
     model_config = ConfigDict(
         extra="forbid",
-        json_schema_extra={"example": {"workflow_key": "core.project-memory-review"}},
+        json_schema_extra={
+            "examples": [
+                {"workflow_key": "engineering.tracked-delivery", "response_mode": "compact"},
+                {"workflow_key": "engineering.tracked-delivery", "include_contracts": True},
+            ]
+        },
     )
 
     project_id: int | None = None
@@ -84,8 +92,15 @@ class AgentPresetResolveForWorkflowInput(MCPInput):
     include_contracts: bool = Field(
         default=False,
         strict=True,
-        description="Return complete resolved agent and skill contracts once. Look up each "
-        "project_adaptation_ref in project_adaptations. Default compact is for discovery.",
+        description=(
+            "Use response_mode=compact to select roles. For one role call agentPreset.describe "
+            "with its exact key and response_mode=raw. For all contracts use "
+            "include_contracts=true to deduplicate adaptations. Raw resolution without this "
+            "flag may exceed the wire budget. Resolve project_adaptation_ref "
+            "in project_adaptations. Check unresolved_requirements, "
+            "unresolved_skill_preset_requirements and preset_truncated. Follow preset_recovery "
+            "for incomplete roles."
+        ),
     )
 
 
@@ -488,7 +503,7 @@ def operation_specs() -> list[OperationSpec]:
             examples=(
                 OperationExample(
                     title="Describe planning agent",
-                    arguments={"key": "stackos.sdlc.planning"},
+                    arguments={"key": "stackos.sdlc.planning", "response_mode": "raw"},
                 ),
             ),
             mutating=False,

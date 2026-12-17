@@ -623,6 +623,48 @@ def test_tracker_pages_and_detail_chunks_cross_canonical_mcp_surface(mcp_client,
         assert 0 < detail["returned_bytes"] <= 4
 
 
+def test_tracker_guides_scoped_detail_and_existing_ticket_edge_repairs(mcp_client, seeded_project):
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    with Session(engine) as session:
+        _seed_ticket_create_state(session, project_id)
+    before = _ticket_create_state(engine, project_id)
+    args = {"project_id": project_id, "task_key": "atomic"}
+    for request, terms in (
+        ({"page_size": 51}, ["50"]),
+        ({"page_size": 10, "projection": "ui"}, ["projection=full", "include_graph=false"]),
+        ({"projection": "ui", "run_plan_id": 1}, ["projection=full"]),
+        ({"projection": "ui", "task_key": None}, ["task_index_only=true", "include_graph=false"]),
+        ({"page_size": 10, "task_key": None}, ["task_key", "task_index_only=true"]),
+        ({"page_size": 10, "task_index_only": True, "run_plan_id": 1}, ["task_index_only=false"]),
+        ({"detail_field": "context_json"}, ["task_key", "ticket_keys"]),
+        ({"ticket_keys": ["existing"], "detail_field": "graph"}, ["completion_evidence_json"]),
+    ):
+        error = mcp_client.call_tool_error(
+            "tracker.get", {**args, "include_graph": False, **request}
+        )
+        assert error["code"] == -32602
+        assert all(term in str(error["data"]) for term in terms)
+    wrong_brief = mcp_client.call_tool_error(
+        "tracker.brief", {"project_id": project_id, "ticket_id": before["TrackerTicket"][0]["id"]}
+    )
+    assert wrong_brief["code"] == -32602
+    assert "ticket_key" in str(wrong_brief["data"])
+    for dry_run in (True, False):
+        out = mcp_client.call_tool_structured(
+            "tracker.createTicket",
+            {
+                **args,
+                "tickets_json": [{"key": "new", "title": "New"}],
+                "dependencies_json": [{"ticket_key": "existing", "depends_on_ticket_key": "new"}],
+                "dry_run": dry_run,
+            },
+        )
+        message = out["data"]["errors"][0]["message"]
+        assert "tracker.updateTicket" in message and "patch_json.add_dependency_keys" in message
+        assert _ticket_create_state(engine, project_id) == before
+
+
 def _workflow_two_step_plan_json() -> dict:
     return {
         "schema_version": "stackos.run-plan.v1",

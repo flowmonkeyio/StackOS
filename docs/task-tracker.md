@@ -2110,6 +2110,15 @@ Set `dependency_keys` on the single ticket or on each applicable list item
 to connect the children to the workflow steps. Lists also accept top-level
 `dependencies_json` for these edges.
 
+Each `dependencies_json` edge must target a ticket in the submitted list.
+To insert a child between two existing steps, first preview and create the
+child with the upstream step ticket in its `dependency_keys`. Then use
+`tracker.updateTicket` on the downstream step ticket with
+`patch_json={"add_dependency_keys":["work-1"]}`, substituting the actual
+child key. Preview that patch with `dry_run=true` before applying it.
+These are separate writes. Verify the graph and existing prerequisites
+before dispatch.
+
 Dependency rows use two readiness meanings:
 
 - `activates`: the child is ready while its attached parent workflow step is
@@ -2977,6 +2986,15 @@ confirm the operator asked for task/dependency tracking without invoking a workf
 
 ### Bounded agent inventory and exact detail
 
+For a workflow overview, use `tracker.get` with `run_plan_id`,
+`include_graph=true` and no page or detail options. Check `scope_complete`,
+warnings and truncation. To inspect `dependencies[].dependency_type`, use
+`response_mode=raw` with the relevant `ticket_keys`. A filtered graph cannot
+establish the plan-wide root count.
+
+For pages and field reads keep the default `projection="full"`. Page sizes
+range from 1 to 50.
+
 For project inventory, call `tracker.get` with `task_index_only=true`,
 `include_graph=false`, `page_size=20` and `response_mode="compact"`. For a task's
 ticket inventory, supply its exact `task_key` instead of `task_index_only`.
@@ -3028,7 +3046,9 @@ as a single frozen history. Invalid UTF-8 offsets reject without skipping bytes.
 These reads create no exports, files or artifacts and retain normal project and
 grant checks.
 
-Use `tracker.brief` before working a ticket. Agent tracker reads such as
+Use `tracker.brief` with the exact `ticket_key` and `response_mode=raw`
+before working a ticket. A numeric `ticket_id` cannot select a brief.
+Agent tracker reads such as
 `tracker.status`, `tracker.next`, `tracker.blockers`, `tracker.brief`,
 `tracker.why`, `tracker.execute`, `tracker.verify`, `tracker.history`,
 `tracker.changed`, and `tracker.search` default to compact response mode: keys,

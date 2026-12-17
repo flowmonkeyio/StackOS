@@ -286,7 +286,12 @@ def normalize_internal_dependency_declarations(
                     index=index,
                     key=ticket_key,
                     field="dependencies",
-                    message="dependency ticket_key must refer to a list ticket",
+                    message=(
+                        "dependency ticket_key must refer to a list ticket. For an existing "
+                        "downstream ticket, create the prerequisite first, then preview "
+                        "tracker.updateTicket on the downstream ticket with "
+                        "patch_json.add_dependency_keys and dry_run=true."
+                    ),
                 )
             )
             continue

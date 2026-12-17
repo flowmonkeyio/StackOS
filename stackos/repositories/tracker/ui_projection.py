@@ -187,7 +187,10 @@ def ui_snapshot(
         raise ValidationError("Metric task demand is outside the selected scope")
     # A project index never hydrates the ticket archive. A graph is explicitly selected.
     if not task_index_only and task_key is None:
-        raise ValidationError("UI ticket/graph projection requires a selected task_key")
+        raise ValidationError(
+            "UI ticket/graph projection requires a selected task_key. For task discovery "
+            "use task_index_only=true and include_graph=false."
+        )
     ticket_fields = [
         getattr(TrackerTicket, name)
         for name in TrackerTicketSummaryOut.model_fields

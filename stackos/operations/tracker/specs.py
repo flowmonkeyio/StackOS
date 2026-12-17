@@ -679,16 +679,20 @@ def operation_specs() -> list[OperationSpec]:
                 "without primary context/evidence. Supply metric_demand with up to 200 exact "
                 "task/ticket keys including any caller overscan; empty demand computes no metrics. "
                 "Unrequested metrics are null, not zero or Live. Use task_index_only with "
-                "include_graph=false for discovery; selected graph reads require task_key. "
+                "include_graph=false for discovery. UI graphs require task_key. "
+                "For a full-projection workflow graph use run_plan_id and include_graph=true "
+                "without paging. Inspect scope_complete and warnings. Read selected ticket_keys "
+                "in raw mode for dependency types. "
                 "Full/default and raw agent inspection retain complete primary contracts. "
-                "For agent inventory use page_size=20, include_graph=false, projection=full; "
+                "For inventory use page_size=20 (1-50), include_graph=false, projection=full. "
                 "task_index_only pages tasks, or task_key pages that task's tickets. Follow "
                 "page.next_cursor with the same query; a changed revision requires restarting. "
                 "scope_complete describes this response, not accumulated pages. Compact usage "
                 "retains totals/coverage and omits samples with exact usage_detail read hints. "
-                "For an oversized record select task_key plus task_index_only=true, or one "
-                "ticket_keys entry, and detail_field naming a top-level field. Reassemble "
-                "content_part UTF-8 bytes using next_offset_bytes/detail_sha256; verify total/hash."
+                "For an oversized record use exact task_key plus either task_index_only=true "
+                "or one ticket_keys entry, and detail_field naming a top-level field. Reassemble "
+                "content_part UTF-8 bytes. Pass next_offset_bytes as detail_offset_bytes and "
+                "sha256 as detail_sha256. Verify the final byte count and hash."
             ),
             examples=(
                 OperationExample(
@@ -772,17 +776,21 @@ def operation_specs() -> list[OperationSpec]:
             output_model=TrackerBriefOut | dict[str, Any],
             handler=tracker_brief,
             purpose=(
-                "Use this before doing ticket work. It is the agent-friendly "
-                "bounded context packet."
+                "Use ticket_key from tracker.get. Select response_mode=raw for complete "
+                "assignment and evidence before working the ticket."
             ),
             examples=(
                 OperationExample(
-                    title="Read one ticket before execution",
+                    title="Inspect a ticket and its dependencies",
                     arguments={
                         "project_id": 1,
                         "ticket_key": "workflow-7-deliver",
                         "response_mode": "compact",
                     },
+                ),
+                OperationExample(
+                    title="Read a complete ticket before execution",
+                    arguments={"project_id": 1, "ticket_key": "work-1", "response_mode": "raw"},
                 ),
             ),
         ),
@@ -955,7 +963,9 @@ def operation_specs() -> list[OperationSpec]:
                 "both. If only one is known, fetch tracker.brief, tracker.get, or "
                 "runPlan.get before retrying. Attachment does not add dependency edges. "
                 "Pass dependency_keys on the single ticket or on each applicable list item. "
-                "Only lists accept top-level dependencies_json. "
+                "Only lists accept top-level dependencies_json. To add a new prerequisite to "
+                "an existing ticket, create it first and then preview tracker.updateTicket "
+                "with patch_json.add_dependency_keys on the existing ticket. "
                 "Workflow-backed tasks use the run-plan step tickets as the "
                 "single execution spine, so child tickets must attach to one step and "
                 "the graph should have exactly one root workflow step ticket."

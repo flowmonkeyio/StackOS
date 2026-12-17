@@ -378,6 +378,23 @@ class TrackerGetInput(MCPInput):
         extra="forbid",
         json_schema_extra={
             "examples": [
+                {
+                    "project_id": 1,
+                    "run_plan_id": 1,
+                    "include_graph": True,
+                    "response_mode": "compact",
+                },
+                {
+                    "project_id": 1,
+                    "run_plan_id": 1,
+                    "ticket_keys": [
+                        "workflow-1-verify-delivery",
+                        "work-1",
+                        "workflow-1-review-delivery",
+                    ],
+                    "include_graph": True,
+                    "response_mode": "raw",
+                },
                 {"project_id": 1, "include_graph": False, "task_index_only": True, "page_size": 20},
                 {
                     "project_id": 1,
@@ -389,9 +406,16 @@ class TrackerGetInput(MCPInput):
                 },
                 {
                     "project_id": 1,
-                    "task_key": "telegram-comms",
-                    "ticket_keys": ["telegram-ingress", "telegram-reply"],
+                    "task_key": "workflow-1",
                     "include_graph": False,
+                    "page_size": 20,
+                },
+                {
+                    "project_id": 1,
+                    "task_key": "workflow-1",
+                    "ticket_keys": ["work-1"],
+                    "include_graph": False,
+                    "detail_field": "completion_evidence_json",
                 },
             ]
         },
@@ -407,30 +431,69 @@ class TrackerGetInput(MCPInput):
             "views such as open-work portfolios."
         ),
     )
-    task_key: str | None = None
-    ticket_keys: list[str] | None = None
+    task_key: str | None = Field(
+        default=None, description="Exact task key. Required for ticket pages and field reads."
+    )
+    ticket_keys: list[str] | None = Field(
+        default=None,
+        description="Filter by ticket keys. For one execution brief use tracker.brief "
+        "with ticket_key and response_mode=raw.",
+    )
     ticket_ids: list[int] | None = None
     block_state: Literal["blocked", "open"] | None = None
     dependency_ticket_key: str | None = None
     workflow_key: str | None = None
     run_plan_id: int | None = None
     assignee: str | None = None
-    include_graph: bool = True
+    include_graph: bool = Field(
+        default=True,
+        description=(
+            "For a workflow overview use run_plan_id and check scope_complete and warnings. "
+            "Use response_mode=raw with selected ticket_keys for dependencies[].dependency_type. "
+            "A subset cannot prove plan-wide roots. Set false for pages, indexes and detail."
+        ),
+    )
     task_index_only: bool = Field(
         default=False,
         description=(
-            "Return every matching task with whole-task agent_stats and an aggregate ticket "
-            "summary while skipping "
-            "ticket, dependency, link, and graph hydration. Pair with include_graph=false. "
-            "This is intended for operator task indexes before one focused graph is loaded."
+            "Return matching tasks with whole-task agent_stats and ticket summaries. "
+            "Use include_graph=false and omit run_plan_id and ticket filters."
         ),
     )
-    projection: Literal["full", "ui"] = "full"
+    projection: Literal["full", "ui"] = Field(
+        default="full",
+        description=(
+            "Keep the default full projection for pages, detail and workflow graphs. "
+            "For UI use task_index_only=true and include_graph=false or an exact task_key."
+        ),
+    )
     metric_demand: TrackerMetricDemand | None = None
 
-    page_size: int | None = Field(default=None, ge=1, le=50)
-    page_cursor: str | None = Field(default=None, max_length=2048)
-    detail_field: str | None = Field(default=None, min_length=1, max_length=100)
+    page_size: int | None = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description=(
+            "1-50 rows with include_graph=false and projection=full. Use task_index_only=true "
+            "for tasks or one exact task_key for its tickets. Omit detail_field."
+        ),
+    )
+    page_cursor: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Pass page.next_cursor with the same query and page_size until complete.",
+    )
+    detail_field: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description=(
+            "One top-level field such as completion_evidence_json. Use projection=full, "
+            "include_graph=false, exact task_key and either one ticket_keys entry or "
+            "task_index_only=true for the task. Omit paging. Continue with next_offset_bytes "
+            "as detail_offset_bytes and sha256 as detail_sha256 until complete."
+        ),
+    )
     detail_offset_bytes: int = Field(default=0, ge=0)
     detail_max_bytes: int = Field(default=8192, ge=4, le=16384)
     detail_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -462,7 +525,9 @@ class TrackerGetInput(MCPInput):
         unsupported = [key for key, value in ticket_filters.items() if value]
         if unsupported:
             raise ValueError(
-                "task_index_only does not support ticket-scoped filters: " + ", ".join(unsupported)
+                "task_index_only does not support ticket-scoped filters: "
+                + ", ".join(unsupported)
+                + ". Omit those filters or use projection=full with task_index_only=false."
             )
         return self
 
@@ -494,12 +559,15 @@ class TrackerTicketInput(MCPInput):
                 "project_id": 1,
                 "ticket_key": "slack-ingress",
                 "response_mode": "compact",
-            }
+            },
+            "examples": [{"project_id": 1, "ticket_key": "work-1", "response_mode": "raw"}],
         },
     )
 
     project_id: int
-    ticket_key: str
+    ticket_key: str = Field(
+        description="Exact ticket key from tracker.get. A numeric ticket_id is unsupported."
+    )
     response_mode: TrackerResponseMode = Field(
         default="compact",
         description=(
@@ -621,6 +689,19 @@ class TrackerCreateTicketInput(MCPInput):
             "examples": [
                 {
                     "project_id": 1,
+                    "run_plan_id": 1,
+                    "step_id": "verify-delivery",
+                    "tickets_json": [
+                        {
+                            "key": "work-1",
+                            "title": "Implement the approved change",
+                            "dependency_keys": ["workflow-1-verify-delivery"],
+                        }
+                    ],
+                    "dry_run": True,
+                },
+                {
+                    "project_id": 1,
                     "task_key": "telegram-comms",
                     "key": "telegram-ingress",
                     "title": "Wire Telegram ingress",
@@ -713,7 +794,9 @@ class TrackerCreateTicketInput(MCPInput):
         default=None,
         description=(
             "Only with tickets_json. Each edge names a list ticket_key and its "
-            "depends_on_ticket_key. Use dependency_keys for a single ticket."
+            "depends_on_ticket_key. For an existing downstream ticket, create the child first, "
+            "then preview tracker.updateTicket with patch_json.add_dependency_keys. "
+            "Use dependency_keys for a single ticket."
         ),
     )
     dry_run: bool = Field(
@@ -917,6 +1000,12 @@ class TrackerUpdateTicketInput(MCPInput):
             "examples": [
                 {
                     "project_id": 1,
+                    "ticket_key": "workflow-1-review-delivery",
+                    "patch_json": {"add_dependency_keys": ["work-1"]},
+                    "dry_run": True,
+                },
+                {
+                    "project_id": 1,
                     "ticket_key": "telegram-ingress",
                     "patch_json": {"status": "complete", "outcome": "verified"},
                 },
@@ -971,6 +1060,8 @@ class TrackerUpdateTicketInput(MCPInput):
         json_schema_extra=TICKET_CORRECTION_PATCH_SCHEMA,
         description=TRACKER_PATCH_DESCRIPTION
         + (
+            " To add an existing ticket's prerequisite while preserving its other edges, "
+            "use add_dependency_keys after the prerequisite exists. Preview with dry_run=true."
             " Ticket context_json.correction may explicitly admit work_intent "
             "(evidence_only or source_repair), with the full candidate_commit_sha "
             "and positive integer target_attempt. Merge existing context/evidence. "

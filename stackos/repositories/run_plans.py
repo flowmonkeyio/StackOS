@@ -888,13 +888,33 @@ class RunPlanRepository:
         if plan.status != RunPlanStatus.STARTED:
             raise ConflictError(
                 "run plan must be started before recording steps",
-                data={"run_plan_id": run_plan_id, "status": plan.status.value},
+                data={
+                    "run_plan_id": run_plan_id,
+                    "step_id": step_id,
+                    "status": plan.status.value,
+                    "repair": "Read runPlan.getStep and verify the plan has started.",
+                },
             )
         step = self._fetch_step(run_plan_id, step_id)
         if step.status != RunPlanStepStatus.RUNNING:
+            repair = "Read runPlan.getStep with run_plan_id and step_id. "
+            if step.status == RunPlanStepStatus.PENDING:
+                repair += "If eligible, use runPlan.claimStep with run_id beside arguments."
+            elif step.status == RunPlanStepStatus.BLOCKED:
+                repair += (
+                    "After resolving the blocker, explicitly reclaim the eligible step "
+                    "by step_id with runPlan.claimStep and run_id beside arguments."
+                )
+            else:
+                repair += "Inspect the recorded outcome. Do not replay the write."
             raise ConflictError(
                 "run plan step must be running before recording a terminal result",
-                data={"step_id": step_id, "status": step.status.value},
+                data={
+                    "run_plan_id": run_plan_id,
+                    "step_id": step_id,
+                    "status": step.status.value,
+                    "repair": repair,
+                },
             )
         if status not in {
             RunPlanStepStatus.SUCCESS,

@@ -347,7 +347,8 @@ class TrackerQueryMixin:
                 )
             ):
                 raise ValidationError(
-                    "UI discovery uses task scope; filter its complete lightweight facts"
+                    "UI discovery uses task scope. For run_plan_id or ticket filters use "
+                    "projection=full, task_index_only=false and omit metric_demand."
                 )
             if task_index_only and include_graph:
                 raise ValidationError("task_index_only requires include_graph=false")

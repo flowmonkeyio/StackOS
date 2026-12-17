@@ -39,8 +39,8 @@ def validate_bounded_scope(args: dict[str, Any]) -> None:
         or args.get("metric_demand") is not None
     ):
         raise ValidationError(
-            "Bounded reads require projection=full and include_graph=false; "
-            "UI/graph reads remain complete"
+            "Bounded reads require projection=full and include_graph=false. Omit metric_demand. "
+            "For a workflow graph use run_plan_id without paging or detail fields."
         )
     if page and detail:
         raise ValidationError("Use either page_size or detail_field")
@@ -54,16 +54,22 @@ def validate_bounded_scope(args: dict[str, Any]) -> None:
             args.get(key)
             for key in ("statuses", "ticket_keys", "ticket_ids", "run_plan_id", "assignee")
         ):
-            raise ValidationError("task_index_only does not support ticket-scoped filters")
+            raise ValidationError(
+                "task_index_only does not support ticket-scoped filters. Omit them or "
+                "use task_index_only=false with an exact task_key for ticket pages."
+            )
     elif not args.get("task_key"):
-        raise ValidationError("Ticket pages/detail require one exact task_key")
+        raise ValidationError(
+            "Ticket pages/detail require one exact task_key. Find it with task_index_only=true, "
+            "include_graph=false and page_size=20. For ticket detail add one ticket_keys entry."
+        )
     if detail:
         if not args.get("task_key") or (
             not args.get("task_index_only") and len(args.get("ticket_keys") or []) != 1
         ):
             raise ValidationError(
-                "detail_field requires task_key and task_index_only=true, "
-                "or exactly one ticket_keys entry"
+                "detail_field requires an exact task_key and either task_index_only=true "
+                "for a task or exactly one ticket_keys entry for a ticket."
             )
         if not 4 <= args.get("detail_max_bytes", 8192) <= 16384:
             raise ValidationError("detail_max_bytes must be between 4 and 16384")
@@ -271,7 +277,11 @@ def _detail(repo: Any, tracker: Any, args: dict[str, Any]) -> TrackerDetailPageO
     record = records[0].model_dump(mode="json")
     field = args["detail_field"]
     if field not in record:
-        raise ValidationError("detail_field must name one existing top-level record field")
+        raise ValidationError(
+            "detail_field must name one existing top-level record field such as "
+            "completion_evidence_json or context_json. For a full ticket use tracker.brief "
+            "with ticket_key and response_mode=raw."
+        )
     return TrackerDetailPageOut(
         project_id=args["project_id"],
         tracker_id=tracker.id,

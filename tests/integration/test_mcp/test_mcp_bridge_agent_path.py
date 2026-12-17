@@ -2003,6 +2003,131 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
         assert "native_cli" not in observed and "metadata_json" not in observed
 
 
+@pytest.mark.parametrize("global_session", [False, True])
+def test_bridge_tracker_and_preset_examples_follow_workspace_scope(
+    mcp_client: MCPClient, tmp_path: Path, global_session: bool
+) -> None:
+    if global_session:
+        proxy, client = _bridge(mcp_client)
+        project = {"project_id": _create_project(mcp_client, "workflow-examples")}
+    else:
+        _create_project(mcp_client, "other-project")
+        proxy, client = _scoped_bridge(mcp_client, cwd=str(tmp_path / "workflow-examples"))
+        project = {}
+    _initialize(proxy, client)
+    _tool_call(proxy, client, "workspace.startSession", {"global_session": True} if project else {})
+    names = [
+        "tracker.get",
+        "tracker.brief",
+        "tracker.createTicket",
+        "tracker.updateTicket",
+        "agentPreset.resolveForWorkflow",
+        "agentPreset.describe",
+    ]
+    described = _structured(_tool_call(proxy, client, "toolbox.describe", {"tool_names": names}))
+    schemas = {item["name"]: item["inputSchema"] for item in described["described_tools"]}
+    examples = {}
+    for name in names:
+        schema = schemas[name]
+        examples[name] = schema.get("examples") or [schema["example"]]
+        for sample in examples[name]:
+            if name.startswith("tracker."):
+                assert ("project_id" in sample) == global_session
+            assert "run_token" not in sample
+
+    def call(name, args):
+        result = _toolbox_call(proxy, client, name, args)
+        assert not result["result"]["isError"], result
+        return _operation_data(_structured(result))
+
+    read = schemas["tracker.get"]["properties"]
+    assert "include_graph=false" in read["page_size"]["description"]
+    assert "task_key" in read["detail_field"]["description"]
+    assert "ticket_keys" in read["detail_field"]["description"]
+    assert "ticket_id" in schemas["tracker.brief"]["properties"]["ticket_key"]["description"]
+    plan = call(
+        "runPlan.create",
+        {
+            **project,
+            "run_plan_json": {
+                "schema_version": "stackos.run-plan.v1",
+                "key": "workflow.examples",
+                "title": "Workflow examples",
+                "steps": [
+                    {"id": "verify-delivery", "title": "Verify"},
+                    {"id": "review-delivery", "title": "Review", "depends_on": ["verify-delivery"]},
+                ],
+            },
+        },
+    )
+    create = next(
+        item
+        for item in examples["tracker.createTicket"]
+        if item.get("tickets_json") and item.get("run_plan_id") == plan["id"]
+    )
+    child_key = create["tickets_json"][0]["key"]
+    patch = next(
+        item
+        for item in examples["tracker.updateTicket"]
+        if item.get("patch_json", {}).get("add_dependency_keys") == [child_key]
+    )
+    for name, args in (("tracker.createTicket", create), ("tracker.updateTicket", patch)):
+        assert args["dry_run"] is True
+        assert call(name, args)["valid"] is True
+        assert call(name, {**args, "dry_run": False})["dry_run"] is False
+    reads = examples["tracker.get"]
+    overview = next(
+        item for item in reads if item.get("run_plan_id") and item.get("response_mode") == "compact"
+    )
+    assert call("tracker.get", overview)["scope_complete"] is True
+    graph = call(
+        "tracker.get",
+        next(
+            item for item in reads if item.get("run_plan_id") and item.get("response_mode") == "raw"
+        ),
+    )
+    edges = {
+        (row["ticket_key"], row["depends_on_ticket_key"]): row["dependency_type"]
+        for row in graph["dependencies"]
+    }
+    parent = create["tickets_json"][0]["dependency_keys"][0]
+    assert edges[child_key, parent] == "activates"
+    assert edges[patch["ticket_key"], child_key] == "blocks"
+    assert edges[patch["ticket_key"], parent] == "blocks"
+    for index in (True, False):
+        page = next(
+            item
+            for item in reads
+            if item.get("page_size") and bool(item.get("task_index_only")) == index
+        )
+        assert call("tracker.get", page)["page"]["entity_kind"] == ("tasks" if index else "tickets")
+    detail = next(item for item in reads if item.get("detail_field") and item.get("ticket_keys"))
+    assert call("tracker.get", detail)["ticket_key"] == child_key
+    brief = next(item for item in examples["tracker.brief"] if item.get("response_mode") == "raw")
+    assert call("tracker.brief", brief)["ticket"]["key"] == child_key
+
+    resolve = "agentPreset.resolveForWorkflow"
+    guidance = schemas[resolve]["properties"]["include_contracts"]["description"]
+    assert all(key in guidance for key in ("compact", "agentPreset.describe", "response_mode=raw"))
+    assert "include_contracts=true" in guidance and "unresolved" in guidance
+    selection = next(item for item in examples[resolve] if item.get("response_mode") == "compact")
+    bundle = next(item for item in examples[resolve] if item.get("include_contracts"))
+    assert selection["workflow_key"] == bundle["workflow_key"]
+    selected = call(resolve, {**project, **selection})
+    role = next(
+        item for item in examples["agentPreset.describe"] if item.get("response_mode") == "raw"
+    )
+    assert role["key"] in {row["preset"]["key"] for row in selected["required_agents"]}
+    assert (
+        call("agentPreset.describe", {**project, **role})["preset"]["summary"]["key"] == role["key"]
+    )
+    contracts = call(resolve, {**project, **bundle})
+    assert not contracts["unresolved_requirements"]
+    assert not contracts["unresolved_skill_preset_requirements"]
+    for row in contracts["required_agents"]:
+        assert row["project_adaptation_ref"] in contracts["project_adaptations"]
+
+
 def test_bound_workflow_schema_examples_execute_after_project_injection(
     mcp_client: MCPClient, tmp_path: Path
 ) -> None:
@@ -3408,7 +3533,16 @@ def test_bridge_allows_started_run_plan_controller_tools(mcp_client: MCPClient) 
                     "schema_version": "stackos.run-plan.v1",
                     "key": "bridge.review.run",
                     "title": "Bridge review",
-                    "steps": [{"id": "review", "title": "Review"}],
+                    "steps": [
+                        {
+                            "id": "review",
+                            "title": "Review",
+                            "expected_outputs": {
+                                "summary": {"type": "string", "required": True},
+                                "outputs": {"type": "object", "required": False},
+                            },
+                        }
+                    ],
                 },
             },
             request_id="run-plan-create",
@@ -3457,10 +3591,32 @@ def test_bridge_allows_started_run_plan_controller_tools(mcp_client: MCPClient) 
             proxy,
             client,
             "toolbox.describe",
-            {"project_id": project_id, "run_id": run_id, "tool_names": ["runPlan.claimStep"]},
+            {
+                "project_id": project_id,
+                "run_id": run_id,
+                "tool_names": ["runPlan.claimStep", "runPlan.recordStep"],
+            },
             request_id="describe-run-plan",
         )
     )
+    step = {"project_id": project_id, "run_plan_id": run_plan_id, "step_id": "review"}
+
+    def control(name, **fields):
+        return _tool_call(
+            proxy,
+            client,
+            "toolbox.call",
+            {"run_id": run_id, "tool_name": name, "arguments": {**step, **fields}},
+        )
+
+    def reject_record(result):
+        rejected = control("runPlan.recordStep", status="success", result_json=result)
+        assert rejected["result"]["isError"]
+        return _structured(rejected)["data"]
+
+    pending = reject_record({"summary": "premature"})
+    assert pending["status"] == "pending"
+    assert "runPlan.getStep" in pending["repair"] and "runPlan.claimStep" in pending["repair"]
     cross_plan = _tool_call(
         proxy,
         client,
@@ -3472,44 +3628,32 @@ def test_bridge_allows_started_run_plan_controller_tools(mcp_client: MCPClient) 
         },
         request_id="claim-run-plan-cross",
     )
-    claimed = _structured(
-        _tool_call(
-            proxy,
-            client,
-            "toolbox.call",
-            {
-                "run_id": run_id,
-                "tool_name": "runPlan.claimStep",
-                "arguments": {
-                    "project_id": project_id,
-                    "run_plan_id": run_plan_id,
-                    "step_id": "review",
-                },
-            },
-            request_id="claim-run-plan",
-        )
-    )
+    claimed = _structured(control("runPlan.claimStep"))
+    invalid = reject_record({"outputs": {"summary": "wrong level"}})
+    assert invalid["required_output_keys"] == ["summary"]
+    assert "runPlan.getStep" in invalid["repair"] and "result_json" in invalid["repair"]
+    current = _operation_data(_structured(_toolbox_call(proxy, client, "runPlan.getStep", step)))
+    assert current["status"] == "running" and not current.get("result_json")
+    paused = control("runPlan.recordStep", status="blocked", error="fixture pending")
+    assert not paused["result"]["isError"]
+    blocked = reject_record({"summary": "still blocked"})
+    assert blocked["status"] == "blocked"
+    assert "blocker" in blocked["repair"] and "step_id" in blocked["repair"]
+    assert _structured(control("runPlan.claimStep"))["data"]["status"] == "running"
     completed = _structured(
-        _tool_call(
-            proxy,
-            client,
-            "toolbox.call",
-            {
-                "run_id": run_id,
-                "tool_name": "runPlan.recordStep",
-                "arguments": {
-                    "project_id": project_id,
-                    "run_plan_id": run_plan_id,
-                    "step_id": "review",
-                    "status": "success",
-                    "result_json": {"summary": "ok"},
-                },
-            },
-            request_id="record-run-plan",
+        control(
+            "runPlan.recordStep",
+            status="success",
+            result_json={"summary": "ok", "outputs": {"actual": "declared key"}},
         )
     )
 
-    assert [tool["name"] for tool in described["described_tools"]] == ["runPlan.claimStep"]
+    schemas = {item["name"]: item["inputSchema"] for item in described["described_tools"]}
+    assert set(schemas) == {"runPlan.claimStep", "runPlan.recordStep"}
+    record = schemas["runPlan.recordStep"]
+    assert "expected_outputs_json" in record["properties"]["result_json"]["description"]
+    assert "run_id" in record["properties"]["run_plan_id"]["description"]
+    assert "run_id" not in record["example"] and "run_token" not in record["example"]
     assert cross_plan["result"]["isError"] is True
     assert cross_plan["result"]["structuredContent"]["code"] == -32007
     assert claimed["data"]["status"] == "running"

@@ -86,10 +86,16 @@ def bounded_stdio_response(
         repair["tool_name"] = tool_name
     if tool_name == "tracker.get":
         repair["hint"] = (
-            "Use response_mode=compact and page_size with task_index_only=true or an exact "
-            "task_key, include_graph=false. Follow page.next_cursor. For one oversized field "
-            "use detail_field, detail_max_bytes (4..16384), then "
-            "detail_offset_bytes/detail_sha256; do not treat a partial read as complete."
+            "Use response_mode=compact, projection=full, include_graph=false and page_size=20 "
+            "(1..50) with task_index_only=true or an exact task_key. Follow page.next_cursor. "
+            "For one detail_field omit paging and use task_key plus task_index_only=true or "
+            "one ticket_keys entry. Set detail_max_bytes (4..16384) and continue with "
+            "next_offset_bytes as detail_offset_bytes and sha256 as detail_sha256 until complete."
+        )
+    elif tool_name == "runPlan.get":
+        repair["hint"] = (
+            "For one step use runPlan.getStep with the same run_plan_id and the exact step_id. "
+            "Check truncation before relying on the result. A step covers only part of the plan."
         )
     elif tool_name == "projectSetup.get":
         repair["hint"] = (

@@ -483,8 +483,8 @@ def operation_specs() -> list[OperationSpec]:
             handler=run_plan_claim_step,
             surfaces=_surfaces("runPlan.claimStep", "run-plans claim-step"),
             purpose=(
-                "Use this after runPlan.start to move one approved pending step into running "
-                "state and activate its frozen tool grants."
+                "After runPlan.start claim an eligible pending step to activate its frozen "
+                "tool grants. Reclaim a blocked step by step_id after its blocker is repaired."
             ),
             when_to_use=(
                 "The next step is ready. Inspect an existing claim with runPlan.getStep.",
@@ -535,7 +535,9 @@ def operation_specs() -> list[OperationSpec]:
                 "Pass run_plan_id, step_id, and status success, failed, skipped, or blocked.",
                 "Before success or skipped, poll linked background actions with actionCall.get "
                 "until their stored status is terminal.",
-                "Keep result_json concise and free of secrets.",
+                "Keep result_json concise and free of secrets. Place declared output keys directly "
+                "in result_json. After rejection read runPlan.getStep and check status and "
+                "expected_outputs_json before correcting the result.",
             ),
             returns=(
                 "A WriteEnvelope containing the updated run plan.",
