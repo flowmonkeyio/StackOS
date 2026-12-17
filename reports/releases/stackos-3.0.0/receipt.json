@@ -1,0 +1,274 @@
+{
+  "version": "3.0.0",
+  "tag": "v3.0.0",
+  "platform": "mac-arm64",
+  "scope": {
+    "console_plans": [
+      1189,
+      1208
+    ],
+    "publication_plan": 1214,
+    "publication_run": 1198,
+    "authority": "Operator requested version 3 deployment, signing and notarization. Public desktop distribution only."
+  },
+  "source": {
+    "build_commit": "c40be51aece96c6cf6f9ff1de3e4a27a8aad899d",
+    "build_and_tag_tree": "3a0b314cb27651eef739174cd772cfda848d12f4",
+    "remote_annotated_tag": "a8660f58569ed620e5f7ec70c3b722f1188be9fc",
+    "remote_tag_peeled_commit": "c40be51aece96c6cf6f9ff1de3e4a27a8aad899d",
+    "accepted_ancestry": {
+      "public_2.1.52": "d96455c44c667c24b705de0a2dcf58ba8859a092",
+      "published_main": "71f640559d7d389919ddcc6e8d900235b00f5ad5",
+      "base": "59d47a8bce0d7bd37672d4e92dfffdeebfe99e69",
+      "console_1189": "8837c7726ae2c8df20ac8676674a49f5e227bd36",
+      "service_sidebar_1208": "ac26270ea35f908ccafc0f91415329fd2aaf9a03",
+      "accessibility_1208": "261ac277ec2966140526eb02c4a78b32841eb1cd",
+      "usage_and_project_switcher": "92fb61d3a4ee3891690bdae6fe846512bef22f17",
+      "installed_ui": "c696abfa9df94a76f2670d46754ac0c9b83f15b5",
+      "meter_fix_1214": "c40be51aece96c6cf6f9ff1de3e4a27a8aad899d"
+    },
+    "excluded": [
+      "Uncommitted engineering/preset files and tests outside the reviewed commit",
+      "Untracked local work, previews and paused site redesign",
+      "Server/online work and unrelated branches"
+    ],
+    "github_release": {
+      "url": "https://github.com/flowmonkeyio/StackOS/releases/tag/v3.0.0",
+      "tagName": "v3.0.0",
+      "publishedAt": "2026-12-17T08:24:42Z",
+      "isDraft": false,
+      "isPrerelease": false
+    }
+  },
+  "build": {
+    "buildId": "20261217T075012Z",
+    "builtAt": "2026-12-17T07:50:12Z",
+    "name": "stackos",
+    "version": "3.0.0",
+    "method": "scripts/desktop-release.py build",
+    "exit_code": 0,
+    "update_url": "https://stackos.flowmonkey.io/StackOS/",
+    "minimum_macos": "14.0.0",
+    "minimum_darwin": "23.0.0"
+  },
+  "validation": {
+    "python": {
+      "tests": 9950,
+      "skipped": 4,
+      "failures": 0,
+      "errors": 0,
+      "passed": 9946,
+      "junit_sha256": "112fd075225688847a1d41e7ee1912000005f942ab2b34c74fff1e4939cf3f50"
+    },
+    "chromium": {
+      "startTime": "2026-12-17T07:18:49.080Z",
+      "duration": 484018.50800000003,
+      "expected": 42,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "signoff_exit_code": 0,
+    "ui": {
+      "passed_files": 196,
+      "failed_files": 0,
+      "build": "passed",
+      "tracked_assets_reproduced": 93,
+      "focused_regressions_passed": 166
+    },
+    "desktop_checks": "make desktop-doctor passed",
+    "apple_preflight": "passed",
+    "release_dry_run": "passed",
+    "notarization": [
+      {
+        "name": "stackos-3.0.0-mac-arm64.dmg",
+        "createdDate": "2026-12-17T08:06:59.740Z",
+        "status": "Accepted",
+        "id": "3c2490e5-0dfa-4b71-b4e2-c82d82ed8aea"
+      },
+      {
+        "name": "StackOS.zip",
+        "createdDate": "2026-12-17T07:54:16.288Z",
+        "status": "Accepted",
+        "id": "1ca6f015-141b-4a5b-8006-09e36f01d8f7"
+      }
+    ],
+    "apple_checks": 16,
+    "apple_targets": [
+      "app",
+      "dmg",
+      "mounted_app",
+      "zip_app"
+    ],
+    "apple_assessment": "Developer ID team TSHN26FR48. Signatures, Gatekeeper and stapled tickets verified.",
+    "payload": {
+      "arch": "arm64",
+      "build": {
+        "buildId": "20261217T075012Z",
+        "builtAt": "2026-12-17T07:50:12Z",
+        "name": "stackos",
+        "version": "3.0.0"
+      },
+      "cli_sha256": "997f313fa462d918d4d672463804379560bb5f11ed9e5d0cbfdfc558ec2a1d32",
+      "console_assets": 93,
+      "desktop_files": 11,
+      "icon_sha256": "de66d62e2e2315e480c374d599a29c4c60c799a84fdff254602e8d497caee418",
+      "macOS": "14.0.0",
+      "shell_asar_sha256": "f213e62c8fe32786e1a0b989eb93cfe4f39699609235d46d042abeb2c0fe6708",
+      "source_index_sha256": "9522207cbc9307ebea83cecd3abb37764dd6d5cbc92a94221be47ac5fc7eda6f",
+      "stackos_files": 744,
+      "ui_index_sha256": "33a4cde7778f99749a53f24033e196643494999d0ad860af19dfd4399ab0054f",
+      "update_url": "https://stackos.flowmonkey.io/StackOS/",
+      "version": "3.0.0"
+    },
+    "independent_review": {
+      "candidate": "c40be51aece96c6cf6f9ff1de3e4a27a8aad899d",
+      "artifacts_sha256": "eda33ce3abee43e31906b68130e247822807fbcba7dffee7277c92290f07cc75",
+      "disposition": "approve",
+      "scope": "Source and packaging review before staging, contingent on exact HTTPS readback and feed-last promotion.",
+      "checks": [
+        "All six file lengths and SHA-256 hashes verified independently",
+        "Exact ZIP and DMG blockmaps regenerated on disposable copies",
+        "Update metadata, Darwin 23 floor, app macOS 14 floor and signing identity checked",
+        "Reviewed both Apple acceptances, signatures, Gatekeeper, stapling and loopback download"
+      ],
+      "blockmap_counts": {
+        "zip": 11550,
+        "dmg": 11908
+      },
+      "installed_upgrade_performed": false
+    },
+    "loopback": {
+      "old_version": "2.1.52",
+      "electron": "45.7.0",
+      "verified_zip_sha256": "2dddb8df723bfd094f8c0c8373aa92a174edcff5118e3e83e45e755a47dd5878",
+      "prompt": "Download update through Install update and restart",
+      "bad_feed": "404 with readable error, installation unavailable",
+      "unchanged_on_error": [
+        "database",
+        "authentication file",
+        "encryption seed"
+      ]
+    },
+    "packaged_browser": "Passed isolated browser provisioning, daemon reconnect and profile reopen"
+  },
+  "artifacts": [
+    {
+      "name": "latest-mac.yml",
+      "bytes": 538,
+      "sha256": "1b3e4b5b81b9dd07258381ff2e9469e7e3de1d22059b39420a814d9593134ff8"
+    },
+    {
+      "name": "stackos-3.0.0-mac-arm64.dmg",
+      "bytes": 248212317,
+      "sha256": "35b61539aadc18f929def30f09e00448db73342742f96bf745c09e171ab2e6fe"
+    },
+    {
+      "name": "stackos-3.0.0-mac-arm64.dmg.blockmap",
+      "bytes": 259351,
+      "sha256": "8ad7d100cc01d64716ae82380ad4b609fca1790c6c5a60c99f4a50f6d58bac59"
+    },
+    {
+      "name": "stackos-3.0.0-mac-arm64.zip",
+      "bytes": 239487043,
+      "sha256": "2dddb8df723bfd094f8c0c8373aa92a174edcff5118e3e83e45e755a47dd5878"
+    },
+    {
+      "name": "stackos-3.0.0-mac-arm64.zip.blockmap",
+      "bytes": 252257,
+      "sha256": "0e7e0bf65453003c41db421388744af513c535bbe506b9dd4ce03317545bfe86"
+    },
+    {
+      "name": "stackos-latest-mac-arm64.dmg",
+      "bytes": 248212317,
+      "sha256": "35b61539aadc18f929def30f09e00448db73342742f96bf745c09e171ab2e6fe"
+    }
+  ],
+  "evidence": {
+    "artifacts": "eda33ce3abee43e31906b68130e247822807fbcba7dffee7277c92290f07cc75",
+    "source": "ffa07c06b89d2325f26e497e137ba5221ce931e4a0cc909caaeea19e272bc54c",
+    "signed-packages": "1edb821127b81653c81ab1af402cb9ff82e5d0b836c74ce66a83a0e39e1fa519",
+    "loopback-update": "225dcf19721376f73975ef45d7b1cfe871ad88f38d63628f4d12996da0eceb92",
+    "prior-signer": "7c16fc67bdb06a6f86b3b44b0c96b0f54a29f8de05b1912621ccd1ce436436da"
+  },
+  "publication": {
+    "actions": [
+      {
+        "id": 19523,
+        "operation": "utils.ftp.directory.list",
+        "completed_at": "2026-12-17T08:18:52.563373",
+        "receipt_sha256": "3216a30f555d5ffe2c33248014768ddbb8938242cbfbce49e53508547221b385"
+      },
+      {
+        "id": 19524,
+        "operation": "utils.ftp.file.upload",
+        "completed_at": "2026-12-17T08:21:43.821637",
+        "receipt_sha256": "54b89287920ceac0fa3e8bfb19ef3f3ba3f5404f7bd1b93a3f2f7aa24a461298",
+        "bytes": 736423823
+      },
+      {
+        "id": 19525,
+        "operation": "utils.ftp.path.rename",
+        "completed_at": "2026-12-17T08:23:39.669666",
+        "receipt_sha256": "a1f1331cb0de8c0118f97c647763ace0bb8fc7a6f5ef94994e97c6a9411ab294",
+        "target": "/StackOS/stackos-latest-mac-arm64.dmg"
+      },
+      {
+        "id": 19526,
+        "operation": "utils.ftp.path.rename",
+        "completed_at": "2026-12-17T08:24:17.788099",
+        "receipt_sha256": "df406a316a9263679d63efbb88370bb5573b3976b85ec5978c8f73ba7f348778",
+        "target": "/StackOS/latest-mac.yml"
+      }
+    ],
+    "checks": {
+      "baseline": {
+        "verified_at": "2026-12-17T07:23:54.716821+00:00",
+        "proof_sha256": "7efd93d255bab2af322a4236a9dd2131592e2ab676168f79b0ef395a22e40145",
+        "full_reads": 1,
+        "availability_checks": 5
+      },
+      "stage": {
+        "verified_at": "2026-12-17T08:23:09.180392+00:00",
+        "proof_sha256": "0ff9952e50467c29d3e004d18f77db962896ea84e546ab506ede92f42e26acb5",
+        "full_reads": 8,
+        "availability_checks": 0
+      },
+      "installer": {
+        "verified_at": "2026-12-17T08:24:08.129542+00:00",
+        "proof_sha256": "83d18c817f21cd7820c77184b9ec0d5081f56778e16839a6d2438447f3b2905b",
+        "full_reads": 2,
+        "availability_checks": 0
+      },
+      "live": {
+        "verified_at": "2026-12-17T08:25:10.085502+00:00",
+        "proof_sha256": "b22d6a27b8ca83b5b99bac56ca0208e946e88a3b13fbb81de41593869e140421",
+        "full_reads": 6,
+        "availability_checks": 4
+      }
+    },
+    "public_urls": {
+      "installer": "https://stackos.flowmonkey.io/StackOS/stackos-latest-mac-arm64.dmg",
+      "feed": "https://stackos.flowmonkey.io/StackOS/latest-mac.yml"
+    },
+    "live_updater": {
+      "url": "https://stackos.flowmonkey.io/StackOS/",
+      "proof_sha256": "ba33c0dc09a513d17f1872222b7827fbd2d5c987e72ccb3465d21c02b0f17275",
+      "download_sha256": "2dddb8df723bfd094f8c0c8373aa92a174edcff5118e3e83e45e755a47dd5878",
+      "ready_to_install": true,
+      "install_started": false
+    }
+  },
+  "installed": {
+    "activation": "No local replacement or shared service restart during publication.",
+    "installed_relaunch_tested": false,
+    "prior_local_preview": "20261216T234243Z"
+  },
+  "rollback": {
+    "baseline": "2.1.52",
+    "previous_versioned_artifacts": "HTTP 200",
+    "previous_installer_sha256": "4261e92a947402ac8adad71a9a2167c883e499373495fdb6414905850174e522",
+    "previous_feed_sha256": "786a8be4d0c912e93a38f5d961bd9488d72cdf7beb50ed64110d02afbe18101f",
+    "performed": false
+  }
+}
