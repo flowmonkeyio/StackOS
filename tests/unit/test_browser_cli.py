@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+from urllib.error import URLError
 
 import pytest
 import typer
@@ -73,6 +75,33 @@ def test_help_is_local(selection, capsys):
     assert capsys.readouterr().out.strip() == HELP.strip()
     request.assert_not_called()
     execute.assert_not_called()
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EACCES])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_daemon_permission_denial_before_worker_dispatch(
+    code, wrapped, tmp_path, monkeypatch, capsys
+):
+    from stackos.config import Settings
+
+    settings = Settings(state_dir=tmp_path, data_dir=tmp_path, host="127.0.0.1", port=5189)
+    settings.token_path.write_text("synthetic-token")
+    monkeypatch.setattr(browser_cli, "get_settings", lambda: settings)
+    denied = PermissionError(code, "fixture denial")
+    request = Mock(side_effect=URLError(denied) if wrapped else denied)
+    execute = AsyncMock()
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    monkeypatch.setattr(ipc, "request", execute)
+
+    assert browser_cli.main([*PREFIX, "tabs"]) == 1
+    request.assert_called_once()
+    assert request.call_args.args[0].full_url.endswith("/browser.session.status/call")
+    execute.assert_not_called()
+    result = capsys.readouterr()
+    assert not result.out and "synthetic-token" not in result.err
+    assert errno.errorcode[code] in result.err and "127.0.0.1:5189" in result.err
+    assert "permission" in result.err.lower() and "is StackOS running" not in result.err
+    assert "approval" in result.err and "tabs" in result.err
 
 
 @pytest.mark.parametrize("command", ["--help", "tabs"])
@@ -170,6 +199,17 @@ def test_lost_response_is_not_replayed_and_daemon_exit_propagates(selection, cap
     request.side_effect = typer.Exit(9)
     assert browser_cli.main([*PREFIX, "tabs"]) == 9
     execute.assert_awaited_once()
+
+
+def test_permission_hint_never_recommends_approving_a_page_action(selection, capsys):
+    from stackos.cli_transport import DaemonAPIError
+
+    request, execute, _ = selection
+    request.side_effect = DaemonAPIError(None, "fixture", local_permission_denied=True)
+    assert browser_cli.main([*PREFIX, "click", "@e1"]) == 1
+    assert "approval" not in capsys.readouterr().err
+    request.assert_called_once()
+    execute.assert_not_called()
 
 
 @pytest.mark.parametrize(

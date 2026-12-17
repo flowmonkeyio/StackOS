@@ -8,7 +8,6 @@ after a handoff. The session ref selects the work inside that profile.
 
 ```sh
 stackos.browser --session browser-session:project-1:default:main tabs
-stackos.browser --session browser-session:project-1:default:main --help
 ```
 
 ## Installation and upgrade
@@ -63,14 +62,20 @@ and normal app authentication when assigned, remains agent-owned. If a required
 boundary cannot be exercised, keep its precise missing evidence blocked rather
 than transfer the remaining verification to the operator.
 
-1. Use `browser.session.list` to discover project sessions. Select the intended
-   session or call `browser.session.start` with stable `profile_key` and
-   `session_key` values to create/reuse it.
-2. Use the selected row's `cli_argv` in the host terminal. Read the
-   [browser cookbook](../plugins/stackos/skills/stackos/references/browser.md)
-   and append `--help` for supported commands.
-3. Confirm the target page in `tabs`. Use `--tab-id <id>` for each page
-   command. A missing tab fails. Inspect captures before preserving them.
+1. Use `browser.session.list` to discover project sessions and reuse only
+   the intended authorized healthy session. Empty results can coexist with
+   saved profiles. Find one with `browser.profile.list` if needed. When
+   authorized, use `browser.session.start` with a saved `profile_ref` or
+   stable `profile_key`, plus a stable `session_key`. Start creates a missing
+   profile by key. Reopen a stopped session with the original keys.
+2. Use the returned `cli_argv` in the host terminal. Run `tabs` alone and
+   verify exit zero and the result before proceeding. Playwright may display
+   Chrome for Testing. The app name and local `--help` cannot establish access.
+3. Confirm the intended URL, page and required account with a fresh snapshot
+   pinned to an owned tab before claiming access or acting. Use `--tab-id <id>`
+   for each page command. Recheck after navigation or a lost tab. Keep this
+   route on “continue”. Never substitute a signed-in Chrome window. See the
+   [browser cookbook](../plugins/stackos/skills/stackos/references/browser.md).
 
 The browser opens visibly. For authenticated work, let the operator complete
 login/MFA in the selected profile, then keep reusing its `profile_key`. Different
@@ -90,6 +95,13 @@ ticket-owned tabs; stop a shared session only within the agreed ownership and
 handoff, after other users' browser work is quiescent.
 
 ## Continuity and failure handling
+
+If standalone `tabs` reports `EPERM` or `EACCES` accessing the local daemon,
+the shell may restrict loopback even while MCP works. For authorized work
+use normal host approval only for the same read-only check. If denied or
+unavailable, stop and report the pending work. Avoid policy changes and
+daemon restarts on this evidence. Diagnose refusal, timeout, HTTP errors and
+worker failures separately. Verify uncertain outcomes before any repeat.
 
 Profile and session metadata live in the project database. One detached
 worker runs a persistent Chromium context for the selected profile. A daemon

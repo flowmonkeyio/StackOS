@@ -255,8 +255,8 @@ def operation_specs():
         ),
         (
             "browser.session.start",
-            "Start or reuse a healthy visible Playwright session by profile and session_key. "
-            "Keep its stable session_ref and cli_argv.",
+            "Start or reuse visible Playwright with a saved profile_ref or stable profile_key "
+            "and session_key. A new profile_key creates a profile. Keep session_ref and cli_argv.",
             BrowserSessionStartInput,
             WriteEnvelope[BrowserSessionOut],
             _browser_session_start,
@@ -264,8 +264,9 @@ def operation_specs():
         ),
         (
             "browser.session.list",
-            "Find a session_ref and check project session health. Reuse a healthy session. "
-            "Follow repair hints for a busy profile.",
+            "List sessions and health. Reuse an authorized healthy session_ref. "
+            "If empty, use browser.session.start "
+            "with an approved profile and session_key. Follow repair hints for a busy profile.",
             BrowserSessionListInput,
             Page[BrowserSessionOut],
             _browser_session_list,

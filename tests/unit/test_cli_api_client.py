@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import errno
 import io
 import json
 from typing import Any
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -86,10 +88,11 @@ def test_capability_probe_only_tolerates_missing_operation(status, monkeypatch, 
     if status == 404:
         assert _api_request("POST", "/missing", settings=settings, allow_not_found=True) is None
     else:
-        with pytest.raises(typer.Exit):
+        with pytest.raises(cli_api_client.DaemonAPIError) as caught:
             _api_request(
                 "POST", "/missing", settings=settings, allow_not_found=True, allow_unavailable=True
             )
+        assert caught.value.status_code == status and not caught.value.local_permission_denied
 
 
 def test_capability_network_failure_can_inspect_quiescence(monkeypatch, tmp_path):
@@ -105,3 +108,36 @@ def test_capability_network_failure_can_inspect_quiescence(monkeypatch, tmp_path
     assert _api_request("POST", "/missing", settings=settings, allow_unavailable=True) is None
     with pytest.raises(typer.Exit):
         _api_request("POST", "/missing", settings=settings)
+
+
+@pytest.mark.parametrize(
+    ("reason", "denied"),
+    [
+        (PermissionError(errno.EACCES, "denied"), True),
+        (ConnectionRefusedError(errno.ECONNREFUSED, "refused"), False),
+        (TimeoutError("timed out"), False),
+        ("EPERM", False),
+    ],
+)
+def test_daemon_transport_preserves_quiet_and_probe_contracts(
+    reason, denied, monkeypatch, tmp_path, capsys
+):
+    from stackos.config import Settings
+
+    settings = Settings(state_dir=tmp_path)
+    settings.token_path.write_text("synthetic-token")
+    request = Mock(side_effect=URLError(reason))
+    monkeypatch.setattr("urllib.request.urlopen", request)
+
+    with pytest.raises(cli_api_client.DaemonAPIError) as caught:
+        _api_request("POST", "/write", settings=settings, quiet_errors=True)
+    request.assert_called_once()
+    error = caught.value
+    assert error.status_code is None and error.local_permission_denied is denied
+    assert "tabs" not in error.payload and "approval" not in error.payload
+    if denied:
+        assert "Verify" in error.payload and "is StackOS running" not in error.payload
+    else:
+        assert str(reason) in error.payload and "is StackOS running" in error.payload
+    assert _api_request("GET", "/probe", settings=settings, allow_unavailable=True) is None
+    assert not capsys.readouterr().err

@@ -1277,6 +1277,12 @@ the agent terminal. Selected healthy start/status responses identify the
 worker generation in `native_cli.instance_id`. This is an opaque identifier,
 never an executable, filesystem path or credential. Lists omit that context.
 
+An empty compact `browser.session.list` includes a `next_action` hint for
+saved profile lookup and authorized start. Listing never creates a profile
+or launches a browser. Raw pages retain `items`, `next_cursor` and
+`total_estimate`. A new `profile_key` on `browser.session.start` creates the
+profile. Pass a saved `profile_ref` to require that profile to exist.
+
 The CLI confirms the selected binding through authenticated session status
 and sends page commands to the local Playwright worker. Page actions are
 outside the operation dispatch and audit surface. Save authorized evidence

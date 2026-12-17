@@ -6,6 +6,7 @@ the full command tree or loads its daemon and provider dependencies.
 
 from __future__ import annotations
 
+import errno
 import json
 from typing import Any
 
@@ -17,10 +18,13 @@ from stackos.config import Settings
 class DaemonAPIError(typer.Exit):
     """Retain daemon repair data for lifecycle callers that render their own copy."""
 
-    def __init__(self, status_code: int | None, payload: Any):
+    def __init__(
+        self, status_code: int | None, payload: Any, *, local_permission_denied: bool = False
+    ):
         super().__init__(code=1)
         self.status_code = status_code
         self.payload = payload
+        self.local_permission_denied = local_permission_denied
 
 
 def _read_daemon_token(settings: Settings) -> str:
@@ -76,16 +80,28 @@ def daemon_request(
         if not quiet_errors:
             typer.echo(_format_daemon_api_error(exc.code, payload), err=True)
         raise DaemonAPIError(exc.code, payload) from None
-    except (OSError, TimeoutError, URLError) as exc:
+    except OSError as exc:
         if allow_unavailable:
             return None
-        message = (
-            f"daemon API request failed: {exc}; is StackOS running on "
-            f"{settings.host}:{settings.port}?"
-        )
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        code = reason.errno if isinstance(reason, OSError) else None
+        if code is not None and code in (errno.EPERM, errno.EACCES):
+            message = (
+                "Permission denied accessing the local StackOS daemon at "
+                f"{settings.host}:{settings.port} ({errno.errorcode[code]}). "
+                "The host may restrict loopback connections. "
+                "Verify any attempted change before repeating it."
+            )
+            error = DaemonAPIError(None, message, local_permission_denied=True)
+        else:
+            message = (
+                f"daemon API request failed: {exc}; is StackOS running on "
+                f"{settings.host}:{settings.port}?"
+            )
+            error = DaemonAPIError(None, message)
         if not quiet_errors:
             typer.echo(message, err=True)
-        raise DaemonAPIError(None, message) from None
+        raise error from None
     if not raw:
         return None
     return json.loads(raw)

@@ -1904,8 +1904,9 @@ def test_antigravity_public_names_use_canonical_dispatch(
     assert denied_write["result"]["isError"] is True
 
 
+@pytest.mark.parametrize("saved_profile", [False, True])
 def test_bridge_native_browser_status_exposes_handoff_without_relay(
-    mcp_client: MCPClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    mcp_client: MCPClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, saved_profile: bool
 ) -> None:
     import stackos.operations.browser as browser_ops
     from stackos.browser.runtime import BrowserRuntime, NativeSessionState
@@ -1939,30 +1940,41 @@ def test_bridge_native_browser_status_exposes_handoff_without_relay(
     _initialize(proxy, client)
     _tool_call(proxy, client, "workspace.startSession", {})
     _operation_data(_structured(_tool_call(proxy, client, "workspace.startSession")))
-    started = _operation_data(
-        _structured(
-            _tool_call(
-                proxy,
-                client,
-                "browser.session.start",
-                {"profile_key": "proof", "session_key": "main"},
-            )
-        )
+
+    def browser(name: str, **arguments: Any) -> dict[str, Any]:
+        reply = _tool_call(proxy, client, f"browser.{name}", arguments)
+        assert not reply["result"].get("isError"), reply
+        return _operation_data(_structured(reply))
+
+    if saved_profile:
+        browser("profile.create", profile_key="proof", metadata_json={"private": "fixture"})
+    profiles = browser("profile.list", response_mode="raw")["items"]
+    assert len(profiles) == int(saved_profile)
+    empty = browser("session.list")
+    assert empty["items"] == [] and empty["count"] == empty["total_estimate"] == 0
+    assert browser("session.list", response_mode="raw") == {
+        "items": [],
+        "next_cursor": None,
+        "total_estimate": 0,
+    }
+    assert not states and browser("profile.list", response_mode="raw")["items"] == profiles
+    hint = empty["next_action"]
+    assert "browser.profile.list" in hint and "browser.session.start" in hint
+    assert "profile_key" in hint and "session_key" in hint and "authorized" in hint
+    assert "proof" not in hint and "fixture" not in hint
+    profile = (
+        {"profile_ref": profiles[0]["profile_ref"]} if saved_profile else {"profile_key": "proof"}
     )
+    started = browser("session.start", **profile, session_key="main")
     session_ref = started["session_ref"]
     assert started["cli_argv"] == ["stackos.browser", "--session", session_ref]
-    listed = _operation_data(_structured(_tool_call(proxy, client, "browser.session.list")))
+    profiles = browser("profile.list", response_mode="raw")["items"]
+    assert len(profiles) == 1 and profiles[0]["profile_ref"] == started["profile_ref"]
+    listed = browser("session.list")
+    assert "next_action" not in listed and listed["count"] == 1
+    assert listed["items"][0]["healthy"] is True
     assert listed["items"][0]["cli_argv"] == ["stackos.browser", "--session", session_ref]
-    selected = _operation_data(
-        _structured(
-            _tool_call(
-                proxy,
-                client,
-                "browser.session.status",
-                {"session_ref": session_ref, "response_mode": "raw"},
-            )
-        )
-    )
+    selected = browser("session.status", session_ref=session_ref, response_mode="raw")
     assert selected["provider"] == "playwright"
     assert selected["native_cli"] == {"instance_id": "verified-generation"}
     assert selected["cli_argv"] == ["stackos.browser", "--session", session_ref]

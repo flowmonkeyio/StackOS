@@ -120,11 +120,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     import typer
 
+    from stackos.cli_transport import DaemonAPIError
+
     try:
         result = _run(project_id, session_ref, command)
         if result:
             print(result, end="" if result.endswith("\n") else "\n")
     except typer.Exit as exc:
+        if command == ["tabs"] and isinstance(exc, DaemonAPIError) and exc.local_permission_denied:
+            print(
+                "If authorized, request normal host approval only for this same read-only "
+                "tabs command. Stop if denied.",
+                file=sys.stderr,
+            )
         return exc.exit_code
     except (OSError, ValueError) as exc:
         print(f"Browser command failed: {exc}", file=sys.stderr)

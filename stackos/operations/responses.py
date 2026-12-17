@@ -340,6 +340,12 @@ def _compact_page(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any
             out[key] = (
                 copy.deepcopy(payload[key]) if key == "next_calls" else _compact_value(payload[key])
             )
+    if spec.name == "browser.session.list" and items == [] and payload.get("total_estimate") == 0:
+        out["next_action"] = (
+            "Use browser.profile.list to find a saved profile if needed. If authorized, call "
+            "browser.session.start with its profile_ref or an approved profile_key and a stable "
+            "session_key. A new profile_key creates the profile."
+        )
     if spec.name == "communicationContext.query":
         # The history owner already bounds pages and selects only requested public fields.
         for key in ("history_source", "notes", "filters"):

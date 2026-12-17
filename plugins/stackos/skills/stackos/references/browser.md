@@ -4,35 +4,70 @@ Use the installed `stackos.browser` command in the host terminal. It drives
 a visible persistent Chromium profile with Playwright. Use the same StackOS
 lifecycle, command prefix and tab selection in every harness.
 
-## Select the session once
+## Select the managed session
 
-1. Reuse an authorized healthy session when you already have its ref and
-   `cli_argv`. Otherwise use `browser.session.list` for this project.
-   `browser.profile.list` locates saved profiles when the browser is closed.
-2. For a stopped session, use `browser.session.start` with its stable
-   `profile_key` and `session_key`. Let the operator sign in when the site
-   requires it. Keep the same profile for login reuse. Never copy cookies.
-3. If a different live owner has that profile, reuse it only within its
-   authority. Separate work uses separate tabs. For an isolated browser use
-   a different permitted profile. Do not stop a busy owner to take its profile.
-4. On installation trouble inspect `browser.runtime.status`. Desktop setup
-   downloads Chromium in the background. After a failed download, retry
-   through Install or Repair or `stackos install-browser`. Keep the profile.
+Keep the project, account and granted scope on “continue” and after handoff.
+Use granted browser operations through `toolbox.call` with outer `run_id` in
+a workflow step. Use direct lifecycle tools outside a step. Never substitute
+ordinary Chrome, desktop control or another signed-in profile. Stop on a
+denied grant. Report the blocked step and leave dependent work pending.
+If an earlier attempt used a different browser, verify any prior effects
+before resuming through the managed session.
 
-Use the returned `cli_argv`. Examples below use `browser_session` for the
-full selected ref and `browser_tab` for a verified, ticket-owned tab ID.
+1. Check `browser.session.list` in this project or `browser.session.status` for
+   a known ref. Reuse the authorized, healthy session for the intended profile.
+2. **No sessions.** Use `browser.profile.list` if the saved profile is unknown.
+   With authorization, call `browser.session.start` using its `profile_ref` and
+   a stable `session_key`. If both lists are empty, start with approved stable
+   keys such as `{"profile_key":"site-review","session_key":"main"}`. Start
+   creates a missing profile and opens the visible browser. If a specific
+   existing profile is required but missing, stop and resolve its identity.
+3. **Stopped.** Start again with the same keys to retain site storage. For a
+   busy or unhealthy owner, inspect status and follow the repair hint. Never
+   take over a busy profile. Separate tasks can share an authorized session
+   using different tabs. Isolation requires a separately permitted profile.
+4. **Launch failed.** Inspect `browser.runtime.status`. Desktop setup downloads
+   Chromium in the background. For a failed download follow authorized repair
+   guidance through Install or Repair or `stackos install-browser`. Keep the profile.
+
+## Verify access before acting
+
+Confirm the returned project, profile, full `session_ref` and health. Use the
+returned `cli_argv` prefix. Below, `browser_session` holds that exact ref.
+Run this command on its own and check its exit status and output.
 
 ```bash
-stackos.browser --session "$browser_session" --help
 stackos.browser --session "$browser_session" tabs
-stackos.browser --session "$browser_session" url --tab-id "$browser_tab"
 ```
 
-`tabs` lists numeric IDs and URLs. The star marks the selected tab.
-`newtab https://example.org --json` returns the new tab ID and URL.
-`tab ID` brings a window forward. For background work pin page commands
-with a trailing `--tab-id ID`. A closed or unknown ID fails. Check `tabs`
-and verify the URL again. Do not silently redirect work to the selected tab.
+Playwright's managed Chromium may appear as Chrome for Testing. A window,
+app name, successful start or local `--help` cannot prove page access.
+Never combine the check with help or another command that could hide failure.
+
+- If `tabs` reports `EPERM` or `EACCES` reaching the local daemon, the terminal
+  can be restricted even when MCP works. Where permitted, request normal host
+  approval for that same standalone read-only command only. Stop if denied or
+  unavailable. Never relax policy, switch tools or restart on that evidence.
+- For refusal or timeout check daemon and session health. Keep HTTP errors and
+  worker failures separate. If a write, page command or chain lost its reply,
+  inspect current state and receipts before any repeat. Leave an unverified
+  outcome pending.
+
+After successful `tabs`, choose the owned numeric ID and URL. The star shows
+selection only. If needed and authorized, `newtab https://example.org --json`
+opens a new tab and returns its ID and URL. Set `browser_tab` to the owned ID.
+Pin every page command. Check each result before proceeding.
+
+```bash
+stackos.browser --session "$browser_session" url --tab-id "$browser_tab"
+stackos.browser --session "$browser_session" snapshot --tab-id "$browser_tab"
+```
+
+Confirm the expected site, page and required account before claiming access
+or acting. For a missing or wrong login, pause for the operator to complete
+sign-in or MFA there. Never copy cookies. On login, navigation or a closed
+tab, recheck `tabs`, URL and a fresh pinned snapshot. Never assume a stale
+ID or the selected tab is safe.
 
 ## Inspect, act and verify
 
