@@ -233,7 +233,7 @@ track with the app icon, a recovery message and Retry at the original URL.
 
 - ❌ Marketing hero sections with oversized type or background gradients.
 - ❌ Cards inside cards. Panels inside cards is fine. Cards inside panels is fine.
-- Avoid decorative gradients and glass backgrounds. Preserve active ink, the first allowance tile and the chart patterns.
+- Avoid decorative gradients and glass backgrounds. Preserve active ink, neutral tool cards and the chart patterns.
 - ❌ Emoji as status indicators.
 - ❌ Hand-rolled icon SVG when `UiIcon` / Heroicons ships one.
 - ❌ Two primary buttons in one cluster.

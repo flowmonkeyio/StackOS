@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { SchemaHostSubscription } from '@/api'
 import { executionStatus } from '@/components/domain/agentSelection'
 import { UiBadge, UiDropdownMenu, UiIcon, UiSkeleton } from '@/components/ui'
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
 import { agentHostLogo, agentHostPresentation } from './agentHostPresentation'
+import AllowanceLiquid from './AllowanceLiquid.vue'
 import HomeAccountEmail from './HomeAccountEmail.vue'
 import type { useHomeHostAccounts } from './useHomeHostAccounts'
 
@@ -26,6 +27,7 @@ const status = computed(() => props.detecting
   ? { label: 'Checking connection…', state: 'checking', tone: 'neutral' as const }
   : agentHostPresentation(props.host))
 const meters = computed(() => props.reading?.meters ?? [])
+const hoveredMeter = ref<number | null>(null)
 function concise(scope: string) {
   // Only shorten the repeated window format. Raw bucket identifiers may
   // distinguish two readings, even when the model and window are identical.
@@ -242,6 +244,9 @@ function share(value: number) {
         :key="index"
         class="app-meter"
         :class="{ low: meter.remaining_percent < 10 }"
+        @pointerenter="hoveredMeter = $event.pointerType === 'touch' ? null : index"
+        @pointerleave="hoveredMeter = null"
+        @pointercancel="hoveredMeter = null"
       >
         <div class="meter-heading">
           <span :title="meter.scope">{{ scopeLabel(meter.scope) }}</span>
@@ -267,22 +272,12 @@ function share(value: number) {
             :aria-valuenow="meter.remaining_percent"
             :aria-valuetext="share(meter.remaining_percent) + ' left, ' + share(100 - meter.remaining_percent) + ' used'"
             class="level"
-            :style="{
-              '--remaining': meter.remaining_percent + '%',
-              '--wave': Math.min(1, Math.max(0.16, meter.remaining_percent / 16)),
-            }"
           >
-            <svg
-              v-if="meter.remaining_percent > 0"
-              viewBox="0 0 100 100"
-              aria-hidden="true"
-            >
-              <path
-                class="crest"
-                d="M0 0 C34 -17 63 17 100 0 V110 H0Z"
-              />
-              <path d="M0 9 C34 -8 63 26 100 9 V110 H0Z" />
-            </svg>
+            <AllowanceLiquid
+              :identity="key + '/' + meter.scope"
+              :remaining="meter.remaining_percent"
+              :hovered="hoveredMeter === index"
+            />
           </div>
           <span :class="{ 'sr-only': !detail }">{{ share(100 - meter.remaining_percent) }} used</span>
         </div>
@@ -362,20 +357,8 @@ img { border-radius: 5px; }
   content: ''; position: absolute; inset: 0; border-radius: inherit;
   border: 1px solid color-mix(in srgb, var(--text) 22%, transparent);
 }
-.level svg {
-  display: block; width: 100%; height: 100%; overflow: visible; fill: currentColor;
-  /* Flatten the wave near zero so a tiny reading stays distinct from a low one. */
-  transform-origin: top;
-  transform: translateY(min(calc(100% - var(--remaining)), calc(100% - 1.5px))) scaleY(var(--wave));
-  transition: transform 240ms ease-out;
-}
-.level .crest { fill: color-mix(in srgb, currentColor 58%, white); }
-.level[aria-valuenow="100"] { background: color-mix(in srgb, currentColor 58%, white); }
 .low strong { color: var(--amber); }
 .low .level { color: color-mix(in srgb, var(--amber) 78%, var(--orange)); }
-@media (prefers-reduced-motion: reduce) {
-  .level svg { transition: none; }
-}
 .overview .app-meter:only-child { --level-size: 41px; }
 .overview .app-meter:only-child strong { font-size: 26px; }
 .overview .app-meter + .app-meter { margin-top: 4px; }

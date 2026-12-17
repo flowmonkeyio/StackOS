@@ -353,9 +353,7 @@ describe('HomeView', () => {
     for (const selector of ['li[aria-label="Codex"]', '[role="dialog"]']) {
       const region = wrapper.get(selector)
       expect(region.findAll('[role="meter"]').map(node => node.attributes('aria-valuenow'))).toEqual(['0.1', '10', '0'])
-      const levels = region.findAll<HTMLElement>('[role="meter"]')
-      expect(levels.map(level => level.element.style.getPropertyValue('--remaining'))).toEqual(['0.1%', '10%', '0%'])
-      expect(levels.map(level => level.find('svg').exists())).toEqual([true, true, false])
+      expect(region.findAll('[role="meter"] canvas[aria-hidden="true"]')).toHaveLength(3)
       expect(region.findAll('.app-meter.low')).toHaveLength(2)
       expect(region.text()).toContain('0.1% left')
       expect(region.text()).toContain('99.9% used')
@@ -484,7 +482,7 @@ describe('HomeView', () => {
       const claude = connections.get('li[aria-label="Claude Code"]')
       expect(claude.findAll('[role="meter"]').map(meter => meter.attributes('aria-valuenow')))
         .toEqual(['25.1', '25', '5.1', '5', '100', '0'])
-      expect(claude.get<HTMLElement>('[role="meter"]').element.style.getPropertyValue('--remaining')).toBe('25.1%')
+      expect(claude.get('[role="meter"]').attributes('aria-valuetext')).toBe('25.1% left, 74.9% used')
       expect(claude.findAll('.app-meter').map(meter => meter.classes().includes('low')))
         .toEqual([false, false, true, true, false, true])
       expect(claude.findAll('.meter-value > span').map(label => label.text())).toEqual([

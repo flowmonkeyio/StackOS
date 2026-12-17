@@ -363,7 +363,7 @@ Use the 4px spacing scale for local groups. Reach for `gap-2` between related co
 | Up to 940px | App pages take a second row. The chooser stays visible alongside **Project pages**, which opens the navigation drawer. |
 | Up to 550px | App groups use 45px. The App label disappears at 450px and the brand name at 360px. |
 
-Above 940px, the [dashboard header](../views/home/HomeDashboard.vue) and project chooser both use `--project-chooser-height` as their 58px minimum. Use `--rail-gap` below both, 14px normally and 9px on short desktop windows. This aligns the first row with the navigation panel. Let a wrapped header grow naturally.
+Above 940px, center the title and controls in the [dashboard header](../views/home/HomeDashboard.vue) on the same horizontal axis as the project chooser. Both use `--project-chooser-height` as their 58px minimum. Use `--rail-gap` below both, 14px normally and 9px on short desktop windows. Let longer headings wrap.
 
 Measure the [dashboard grid](../views/home/ActiveTaskList.vue) after navigation and gutters. Keep the columns stable as task counts and filters change.
 
@@ -424,7 +424,7 @@ Pair a `rounded-lg` surface with a `rounded-md` inset. Use `rounded-sm` on a tex
 
 **Ticket progress.** [`TicketProgress`](../components/domain/TicketProgress.vue) pairs a tabular completed/total fraction with a continuous 6px bar on Overview, Home and Work. An empty track represents zero completed tickets out of a positive total. Omit the track for zero total. Keep missing counts distinct from measured zero.
 
-**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) pairs a square liquid meter with each balance, scope and Pacific reset on the dashboard and in tool details. Leave zero empty, keep a visible edge for tiny positive readings and fill the well at 100%. Move the surface only when the reading changes and respect reduced motion. Preserve the full scope and both remaining and used values in the meter’s accessible text.
+**Tool allowances.** [`HomeToolCard`](../views/home/HomeToolCard.vue) pairs each balance with its scope and Pacific reset. [`AllowanceLiquid`](../views/home/AllowanceLiquid.vue) draws a distinct wave for each tool and model. Keep zero empty and tiny positive readings visible. Hovering a row sends a short ripple and bubbles through its meter. Keep the surface still at rest and with reduced motion. Preserve the full scope and exact remaining and used percentages in the accessible text.
 
 Dashboard tracks are 6px tall with 2px gaps, narrowing to 1px gaps below 172px of tile content. Use the larger single-window figure when only one balance is present. Below 188px, use 22px for a single balance and 18px for multiple balances. A host without meters keeps a compact status row. The inspector shows the full scope, used percentage and a larger 18px track. At 383px or less the track moves below the values and becomes 14px tall.
 

@@ -249,7 +249,9 @@ async function refresh() {
 .home-project-header :deep(.ui-page-header__layout) { align-items: center; }
 .home-project-header :deep(.ui-page-header__layout > div:first-child) { flex-basis: max-content; }
 @media (min-width: 941px) {
-  .home-project-header { min-height: var(--project-chooser-height); margin-block-end: var(--rail-gap); padding-bottom: 0; }
+  .home-project-header { margin-block-end: var(--rail-gap); padding-bottom: 0; }
+  .home-project-header :deep(.ui-page-header__layout) { min-height: var(--project-chooser-height); }
+  .home-project-header :deep(.ui-page-header__actions) { padding-top: 0; }
 }
 .projects-jump { height: 36px; width: 36px; display: grid; place-content: center; border-radius: 50%; }
 .projects-jump:hover { background: var(--hover); }
