@@ -1,0 +1,658 @@
+{
+  "html_sha256": "de66bf05c71592085d0b95383ec3fee7f00c344632bae3c03a7ffd00c54fa5f7",
+  "basis": "Isolated browser concept. Layout, accessibility, sampled controls, flow checks and pointer traces refer to the HTML fingerprint above. Independent motion and visual reviews are scoped to their named capture sets.",
+  "examples": 1267,
+  "sections": {
+    "Overview": 51,
+    "Projects": 37,
+    "Patterns": 21,
+    "Pattern detail": 24,
+    "Backups": 74,
+    "Accounts": 154,
+    "Home": 35,
+    "Work": 79,
+    "Graph": 70,
+    "Automations": 32,
+    "Runs": 20,
+    "Spend": 22,
+    "Library": 31,
+    "Files": 30,
+    "Plugins": 27,
+    "Plugin domain": 52,
+    "Workflow details": 64,
+    "Configured workflow": 26,
+    "Project setup": 60,
+    "Agents": 63,
+    "Connections": 45,
+    "Bots": 18,
+    "Channels": 9,
+    "Destinations": 9,
+    "Handoff rules": 9,
+    "Connectivity": 18,
+    "Technical diagnostics": 8,
+    "Finance": 53,
+    "Expenses & income": 43,
+    "Reports": 18,
+    "Local service": 36,
+    "Components": 29
+  },
+  "rendered_by_width_and_theme": {
+    "1440-light": {
+      "examples": 1267,
+      "issues": 0
+    },
+    "390-dark": {
+      "examples": 1267,
+      "issues": 0
+    },
+    "1024-light": {
+      "examples": 1267,
+      "issues": 0
+    },
+    "320-dark": {
+      "examples": 1267,
+      "issues": 0
+    },
+    "1920-dark": {
+      "examples": 1267,
+      "issues": 0
+    },
+    "1140-dark": {
+      "examples": 1267,
+      "issues": 0
+    }
+  },
+  "accessibility": {
+    "light": {
+      "examples": 1267,
+      "prior_flagged_examples": 5,
+      "flagged_examples": 0
+    },
+    "dark": {
+      "examples": 1267,
+      "prior_flagged_examples": 42,
+      "flagged_examples": 0
+    }
+  },
+  "layout": {
+    "1440x900": {
+      "examples": 1267,
+      "overflow": 0,
+      "lost_focus": 0,
+      "nested_vertical_scroll": 0
+    },
+    "320x568": {
+      "examples": 214,
+      "overflow": 0,
+      "lost_focus": 0,
+      "nested_vertical_scroll": 0
+    },
+    "390x844": {
+      "examples": 1267,
+      "overflow": 0,
+      "lost_focus": 0,
+      "nested_vertical_scroll": 0
+    },
+    "390x844x135": {
+      "examples": 214,
+      "overflow": 0,
+      "lost_focus": 0,
+      "nested_vertical_scroll": 0
+    },
+    "844x390": {
+      "examples": 214,
+      "overflow": 0,
+      "lost_focus": 0,
+      "nested_vertical_scroll": 0
+    }
+  },
+  "control_placement": {
+    "default": {
+      "layouts": 2962,
+      "checked": 62298,
+      "needed_scroll": 9031,
+      "fixed_regions_moved": 0,
+      "unreachable_centers": 0
+    },
+    "expanded": {
+      "layouts": 2962,
+      "checked": 63422,
+      "needed_scroll": 9959,
+      "fixed_regions_moved": 0,
+      "unreachable_centers": 0
+    }
+  },
+  "browser_flows": {
+    "chromium": {
+      "revision": {
+        "passed": 20,
+        "failed": 0,
+        "flows": {
+          "overview": 4,
+          "order": 4,
+          "setup": 4,
+          "workflow": 4,
+          "graph": 4
+        },
+        "widths": [
+          320,
+          390,
+          1140,
+          1440
+        ]
+      },
+      "management": {
+        "passed": 56,
+        "failed": 0
+      },
+      "handoff": {
+        "passed": 8,
+        "failed": 0
+      },
+      "paths": {
+        "passed": 44,
+        "failed": 0
+      },
+      "panels": {
+        "passed": 52,
+        "failed": 0
+      },
+      "proximity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "multiline": {
+        "passed": 20,
+        "failed": 0,
+        "edited_fields": 48
+      },
+      "invalidform": {
+        "passed": 56,
+        "failed": 0
+      },
+      "editflow": {
+        "passed": 12,
+        "failed": 0
+      },
+      "continuity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "reconnect_paint": {
+        "paths": 8,
+        "samples_per_path": 16,
+        "minimum_computed_text_to_base_contrast": 12.2
+      },
+      "journeys": {
+        "passed": 33,
+        "failed": 0,
+        "distance": 15347
+      }
+    },
+    "webkit": {
+      "revision": {
+        "passed": 20,
+        "failed": 0,
+        "flows": {
+          "overview": 4,
+          "order": 4,
+          "setup": 4,
+          "workflow": 4,
+          "graph": 4
+        },
+        "widths": [
+          320,
+          390,
+          1140,
+          1440
+        ]
+      },
+      "management": {
+        "passed": 56,
+        "failed": 0
+      },
+      "handoff": {
+        "passed": 8,
+        "failed": 0
+      },
+      "paths": {
+        "passed": 44,
+        "failed": 0
+      },
+      "panels": {
+        "passed": 52,
+        "failed": 0
+      },
+      "proximity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "multiline": {
+        "passed": 20,
+        "failed": 0,
+        "edited_fields": 48
+      },
+      "invalidform": {
+        "passed": 56,
+        "failed": 0
+      },
+      "editflow": {
+        "passed": 12,
+        "failed": 0
+      },
+      "continuity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "reconnect_paint": {
+        "paths": 8,
+        "samples_per_path": 16,
+        "minimum_computed_text_to_base_contrast": 12.2
+      },
+      "journeys": {
+        "passed": 33,
+        "failed": 0,
+        "distance": 15398
+      }
+    },
+    "firefox": {
+      "revision": {
+        "passed": 20,
+        "failed": 0,
+        "flows": {
+          "overview": 4,
+          "order": 4,
+          "setup": 4,
+          "workflow": 4,
+          "graph": 4
+        },
+        "widths": [
+          320,
+          390,
+          1140,
+          1440
+        ]
+      },
+      "management": {
+        "passed": 56,
+        "failed": 0
+      },
+      "handoff": {
+        "passed": 8,
+        "failed": 0
+      },
+      "paths": {
+        "passed": 44,
+        "failed": 0
+      },
+      "panels": {
+        "passed": 52,
+        "failed": 0
+      },
+      "proximity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "multiline": {
+        "passed": 20,
+        "failed": 0,
+        "edited_fields": 48
+      },
+      "invalidform": {
+        "passed": 56,
+        "failed": 0
+      },
+      "editflow": {
+        "passed": 12,
+        "failed": 0
+      },
+      "continuity": {
+        "passed": 40,
+        "failed": 0
+      },
+      "reconnect_paint": {
+        "paths": 8,
+        "samples_per_path": 16,
+        "minimum_computed_text_to_base_contrast": 12.2
+      },
+      "journeys": {
+        "passed": 33,
+        "failed": 0,
+        "distance": 15402
+      }
+    }
+  },
+  "motion": {
+    "close": {
+      "duration_ms": 0,
+      "frames": 9,
+      "detector": {}
+    },
+    "close-reduced": {
+      "duration_ms": 0,
+      "frames": 9,
+      "detector": {}
+    },
+    "launch": {
+      "duration_ms": 150,
+      "frames": 9,
+      "detector": {
+        "start-jump": 54
+      }
+    },
+    "launch-reduced": {
+      "duration_ms": 0,
+      "frames": 9,
+      "detector": {}
+    },
+    "move": {
+      "duration_ms": 185,
+      "frames": 9,
+      "detector": {
+        "start-jump": 6
+      }
+    },
+    "move-reduced": {
+      "duration_ms": 0,
+      "frames": 9,
+      "detector": {}
+    }
+  },
+  "examples_with_overlays": 709,
+  "overlay_modes": 135,
+  "catalog": {
+    "services": 58,
+    "methods": 83,
+    "outcomes": {
+      "saved": 162,
+      "sign-in": 4
+    }
+  },
+  "prior_account_motion": {
+    "back": {
+      "duration_ms": 200,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 164
+      }
+    },
+    "back-reduced": {
+      "duration_ms": 65,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 164
+      }
+    },
+    "normal": {
+      "duration_ms": 200,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 164
+      }
+    },
+    "reconnect": {
+      "duration_ms": 200,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 113
+      }
+    },
+    "reconnect-reduced": {
+      "duration_ms": 65,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 113
+      }
+    },
+    "reduced": {
+      "duration_ms": 65,
+      "frames": 9,
+      "drawer_bounds": [
+        289,
+        0,
+        700,
+        760
+      ],
+      "detector": {
+        "start-jump": 164
+      }
+    }
+  },
+  "motion_scope": "Project order and bulk workflow confirmation, including dismissal. Six sets of nine frames at 1000 × 760, normal and reduced motion. Start-jump signals correspond to immediate disabled controls or newly opened content. Capture review used the correction build a78096b5b260 before the final acceptance and readiness labels changed. Separate multi-engine interaction checks exercised those changes.",
+  "project_row_motion": [
+    {
+      "reduced": true,
+      "frames": 36,
+      "focus_preserved": true,
+      "animations_at_rest": 0
+    },
+    {
+      "reduced": false,
+      "frames": 36,
+      "focus_preserved": true,
+      "animations_at_rest": 0
+    }
+  ],
+  "touch": {
+    "gesture_cases": 66,
+    "chart_readings": [
+      {
+        "width": 390,
+        "height": 844,
+        "readings": 13,
+        "reverse": 13,
+        "pan": 127
+      },
+      {
+        "width": 844,
+        "height": 390,
+        "readings": 13,
+        "reverse": 13,
+        "pan": 121
+      },
+      {
+        "width": 320,
+        "height": 680,
+        "readings": 13,
+        "reverse": 13,
+        "pan": 128
+      }
+    ],
+    "graph_pans": 3
+  },
+  "toolbar_layouts": 182,
+  "toolbar_widths": [
+    320,
+    390,
+    440,
+    500,
+    550,
+    650,
+    768,
+    940,
+    950,
+    1050,
+    1170,
+    1280,
+    1440,
+    1920
+  ],
+  "detector": {
+    "phase": "One Impeccable pass on seven changed routes before corrections",
+    "signals": {
+      "overused-font": 7,
+      "repeating-stripes-gradient": 1,
+      "nested-cards": 5,
+      "straggler": 3,
+      "side-tab": 30
+    },
+    "treatment": "Balanced short labels on setup and workflow views. Retained established Inter, striped series marks, grouped tables and production graph nodes with status edges."
+  },
+  "review": {
+    "finish": "ship on three reviewed fixes, acceptance, setup legend and layout guide",
+    "motion": "ship on the two revised effects, project move and reduced-motion backdrop",
+    "documentation": "incumbent system preserved, see LAYOUT.md for changed composition",
+    "method": "Independent contexts used Impeccable fallback review instructions because the named roles were unavailable."
+  },
+  "comparisons": {
+    "measured": "Chromium at 1440, 1024 and 390 CSS pixels",
+    "journeys": 33,
+    "before": 30576,
+    "after": 15347
+  },
+  "assets": {
+    "marked_rasters": 49,
+    "missing_origins": 0
+  },
+  "live_resize": {
+    "url": "http://127.0.0.1:4198/",
+    "widths": [
+      320,
+      360,
+      390,
+      455,
+      600,
+      676,
+      690,
+      707,
+      729,
+      760,
+      761,
+      768,
+      805,
+      827,
+      858,
+      888,
+      921,
+      971,
+      1004,
+      1024,
+      1080,
+      1110,
+      1139,
+      1140,
+      1141,
+      1149,
+      1150,
+      1151,
+      1160,
+      1200,
+      1201,
+      1260,
+      1309,
+      1310,
+      1311,
+      1354,
+      1366,
+      1390,
+      1440,
+      1530,
+      1531,
+      1580,
+      1680,
+      1920
+    ],
+    "by_browser": {
+      "chromium": {
+        "steps": 88,
+        "issues": []
+      },
+      "webkit": {
+        "steps": 88,
+        "issues": []
+      },
+      "firefox": {
+        "steps": 88,
+        "issues": []
+      }
+    },
+    "check": "Direct workflow link, contextual return, then resize Overview in ascending and descending order."
+  },
+  "target_size": {
+    "390": {
+      "sample": 4223,
+      "under_24px_by_role": {
+        "Daily chart": 930,
+        "Vue Flow attribution": 15
+      }
+    },
+    "1440": {
+      "sample": 7747,
+      "under_24px_by_role": {
+        "Daily chart": 930,
+        "Vue Flow attribution": 15
+      }
+    }
+  },
+  "text_wrapping": {
+    "full-320": {
+      "examples": 1267,
+      "flags": 0
+    },
+    "full-390": {
+      "examples": 1267,
+      "flags": 0
+    },
+    "full-1280": {
+      "examples": 1267,
+      "flags": 0
+    },
+    "modal-550": {
+      "examples": 214,
+      "flags": 0
+    },
+    "modal-768": {
+      "examples": 214,
+      "flags": 0
+    },
+    "modal-1191": {
+      "examples": 214,
+      "flags": 0
+    }
+  },
+  "reproduction": {
+    "repository_revision": "59d47a8bce0d",
+    "source_zip_sha256": "66bea3e11e804b7129a248d7da192d43668c500919098f2aaf1a5db2cd44c9f6",
+    "audit_sha256": "a36c482a4032b62330362f73a2bd7bfbfd599388771fd5b5dcd534d411243ca2",
+    "identical_rebuild": [
+      "index.html",
+      "audit.html"
+    ]
+  },
+  "limits": [
+    "Sample data only",
+    "No live provider or local daemon actions",
+    "Browser emulation, no physical device or full assistive technology conformance claim",
+    "Very high newline-count bulk insertion reproduces the browser timeout in a plain field."
+  ]
+}
