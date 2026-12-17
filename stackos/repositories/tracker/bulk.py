@@ -68,6 +68,26 @@ class TrackerBulkMixin:
                 rev=0,
             )
         task, specs, errors, warnings = self._prepare_ticket_list(tracker, ticket_list_json)
+        # Apply checks this binding in _create_ticket_row and preserves the native
+        # validation error. Previews report the same requirement on each ticket.
+        if task is not None:
+            for spec in specs:
+                try:
+                    self._validate_workflow_task_ticket_binding(
+                        task=task,
+                        key=spec["key"],
+                        run_plan_id=spec["run_plan_id"],
+                        run_plan_step_id=spec["run_plan_step_id"],
+                    )
+                except ValidationError as exc:
+                    errors.append(
+                        TrackerListIssueOut(
+                            index=spec["index"],
+                            key=spec["key"],
+                            field="run_plan_id",
+                            message=f"{exc}. Supply run_plan_id and step_id together.",
+                        )
+                    )
         return TrackerMutationOut(
             tracker=self._tracker_out(tracker),
             task=self._task_out(task) if task is not None else None,

@@ -154,6 +154,52 @@ def test_ticket_create_preview_does_not_repair_workflow_lane(
 
 
 @pytest.mark.parametrize("mode", ["raw", "compact", "ack"])
+@pytest.mark.parametrize("single", [True, False])
+def test_ticket_create_preview_requires_workflow_attachment(
+    mcp_client: MCPClient, seeded_project: dict, mode: str, single: bool
+) -> None:
+    project_id = int(seeded_project["data"]["id"])
+    engine = mcp_client.test_client.app.state.engine
+    plan = mcp_client.call_tool_structured(
+        "runPlan.create", {"project_id": project_id, "run_plan_json": _workflow_step_plan_json()}
+    )
+    plan_id = plan["data"]["id"]
+    task_key = f"workflow-{plan_id}"
+    ticket = {"key": "child", "title": "Child", "dependency_keys": [f"{task_key}-deliver"]}
+    args = {
+        "project_id": project_id,
+        "task_key": task_key,
+        "response_mode": mode,
+        **(ticket if single else {"tickets_json": [ticket]}),
+    }
+    before = _ticket_create_state(engine, project_id)
+    preview = mcp_client.call_tool_structured("tracker.createTicket", {**args, "dry_run": True})
+    assert _ticket_create_state(engine, project_id) == before
+    error = mcp_client.call_tool_error("tracker.createTicket", args)
+    assert error["code"] == -32602
+    assert error["data"]["required_fields"] == ["run_plan_id", "step_id"]
+    assert _ticket_create_state(engine, project_id) == before
+    data = preview.get("refs") or preview["data"]
+    assert data["dry_run"] is True and data["valid"] is False
+    (issue,) = data["errors"]
+    assert (issue["index"], issue["key"], issue["field"]) == (0, "child", "run_plan_id")
+    assert all(field in issue["message"] for field in error["data"]["required_fields"])
+
+    attached = {**args, "run_plan_id": plan_id, "step_id": "deliver"}
+    valid = mcp_client.call_tool_structured("tracker.createTicket", {**attached, "dry_run": True})
+    assert (valid.get("refs") or valid["data"])["valid"] is True
+    assert _ticket_create_state(engine, project_id) == before
+    created = mcp_client.call_tool_structured("tracker.createTicket", attached)
+    assert (created.get("refs") or created["data"])["dry_run"] is False
+    after = _ticket_create_state(engine, project_id)
+    parent, child = after["TrackerTicket"]
+    assert child["parent_ticket_id"] == parent["id"]
+    assert child["run_plan_step_id"] == parent["run_plan_step_id"]
+    (edge,) = after["TrackerTicketDependency"]
+    assert (edge["ticket_id"], edge["depends_on_ticket_id"]) == (child["id"], parent["id"])
+
+
+@pytest.mark.parametrize("mode", ["raw", "compact", "ack"])
 @pytest.mark.parametrize("bad_index", [0, 1])
 def test_ticket_create_missing_ref_is_actionable_and_atomic(
     mcp_client: MCPClient, seeded_project: dict, mode: str, bad_index: int
