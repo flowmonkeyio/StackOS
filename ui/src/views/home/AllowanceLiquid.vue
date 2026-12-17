@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { ref } from 'vue'
 import { useUsageCanvas } from '@/composables/useUsageCanvas'
-import { cancelUsagePaint, queueUsagePaint } from '@/lib/usageUpdates'
 
 const props = defineProps<{ identity: string; remaining: number; hovered: boolean }>()
 const canvas = ref<HTMLCanvasElement | null>(null)
-const visible = useUsageCanvas(canvas, paint)
 const tau = 2 * Math.PI
 const duration = 1450
 const interval = 1000 / 30
 let frame: number | null = null
 let wasHovered = false
 let lastDrawing = ''
+const visible = useUsageCanvas(canvas, paint, canvas, undefined, () => {
+  stop()
+  lastDrawing = ''
+})
 
 // Keep a model's wave and bubbles in the same places across refreshes and views.
 function pattern(identity: string) {
@@ -136,19 +138,6 @@ function paint() {
   }
   frame = requestAnimationFrame(tick)
 }
-
-watch(visible, shown => {
-  if (shown) queueUsagePaint(paint)
-  else {
-    stop()
-    lastDrawing = ''
-    cancelUsagePaint(paint)
-  }
-})
-onBeforeUnmount(() => {
-  stop()
-  cancelUsagePaint(paint)
-})
 </script>
 
 <template>

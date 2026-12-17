@@ -63,9 +63,13 @@ export function useUsageVisibility(root: Ref<HTMLElement | null>, changed?: (vis
 // compositor fade acknowledges a changed drawing; canvas pixels are painted once.
 export interface UsageCanvasFrame { scope: string; geometry: string }
 export function useUsageCanvas(canvas: Ref<HTMLCanvasElement | null>, paint: () => UsageCanvasFrame | void,
-  sizeRoot: Ref<HTMLElement | null> = canvas, motionEnabled: () => boolean = () => false) {
+  sizeRoot: Ref<HTMLElement | null> = canvas, motionEnabled: () => boolean = () => false, onSuspend?: () => void) {
   let previous: UsageCanvasFrame | null = null
-  const visible = useUsageVisibility(canvas, () => { previous = null; cancelAnimation(canvas.value) })
+  const visible = useUsageVisibility(canvas, shown => {
+    previous = null
+    if (shown) schedule()
+    else suspend()
+  })
   const draw = () => {
     if (!visible.value) return
     const frame = paint()
@@ -84,6 +88,11 @@ export function useUsageCanvas(canvas: Ref<HTMLCanvasElement | null>, paint: () 
     animation.onfinish = () => { if (animations.get(element) === animation) animations.delete(element) }
   }
   const schedule = () => { if (visible.value) queueUsagePaint(draw) }
+  function suspend() {
+    cancelAnimation(canvas.value)
+    cancelUsagePaint(draw)
+    onSuspend?.()
+  }
   onMounted(() => {
     if (!canvas.value) return
     if (!canvases.size) {
@@ -109,8 +118,7 @@ export function useUsageCanvas(canvas: Ref<HTMLCanvasElement | null>, paint: () 
   // suppress motion until a fresh, enabled paint can animate its replacement.
   onUpdated(() => { if (!motionEnabled()) cancelAnimation(canvas.value); schedule() })
   onBeforeUnmount(() => {
-    cancelAnimation(canvas.value)
-    cancelUsagePaint(draw)
+    suspend()
     if (canvas.value) canvases.delete(canvas.value)
     if (sizeRoot.value) {
       const schedules = sizeTargets.get(sizeRoot.value)

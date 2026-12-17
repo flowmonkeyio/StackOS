@@ -115,13 +115,22 @@ test('synthetic receipts reconcile through actual Home and Overview, including p
   expect(projectStats.totals.coverage.usage_status).toBe('partial')
   expect(projectStats.totals.coverage.classification_status).toBe('partial')
   const region = activity(page)
-  await page.goto(`/projects/${project.id}`)
+  const [statsResponse] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === '/api/v1/operations/tracker.agentStats/call'),
+    page.goto(`/projects/${project.id}`),
+  ])
+  const scope = { project_id: project.id, timezone: filters.timezone }
+  expect(statsResponse.request().postDataJSON().arguments).toMatchObject(scope)
+  expect(statsResponse.ok()).toBe(true)
+  expect(await statsResponse.json()).toMatchObject(scope)
   await expect(page.getByRole('heading', { level: 1, name: project.name })).toBeVisible()
   await metrics(region, projectStats)
   await ready(page)
   await expect(region.getByLabel('From', { exact: true })).toHaveValue(dateText(filters.start_date))
   await expect(region.getByLabel('Through', { exact: true })).toHaveValue(dateText(filters.end_date))
-  await expect(region).toContainText(filters.timezone)
+  await expect(region).not.toContainText('Automated work ·')
+  await expect(region).not.toContainText(filters.timezone)
   await expect(metric(region, 'Input')).toHaveAttribute('title', 'Input: 40 tokens. Input missing for 1 attempt')
   await expect(metric(region, 'Cache')).toHaveAttribute('title', 'Cache: 60 tokens. Cache missing for 1 attempt')
   for (const field of tokenFields) {
