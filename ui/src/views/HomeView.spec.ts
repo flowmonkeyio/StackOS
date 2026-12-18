@@ -3,10 +3,10 @@ import { DOMWrapper, enableAutoUnmount, flushPromises, mount } from '@vue/test-u
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
-import { DeliveryMetricCoverageOutStatus, TaskDeliveryStateOutStatus } from '@/api'
+import { DeliveryMetricCoverageOutStatus, TaskDeliveryStateOutStatus, TaskDeliveryStopContextOutCode } from '@/api'
 import HomeView from './HomeView.vue'
 import App from '@/App.vue'
-import { activeTaskFixture, activeTasksFixture } from './home/activeTaskFixtures'
+import { activeTaskFixture, activeTasksFixture, stoppedDeliveryFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import { localActivityFilters } from '@/lib/agentActivity'
 
@@ -68,13 +68,17 @@ describe('HomeView', () => {
     expect(wrapper.get('.date-button').text()).toContain('Jul 9')
     expect(wrapper.get('.active-task-row').element).toBe(task)
   })
-  it('distinguishes stopped, waiting and live work and filters only the accepted rows', async () => {
+  it('keeps interrupted work visible alongside current tasks and filters only the accepted rows', async () => {
     const rows = [
       activeTaskFixture({ id: 11, key: 'running', title: 'Current', delivery: null, priority_key: 'p2' }),
       activeTaskFixture({ id: 12, key: 'queued', title: 'Queued', priority_key: 'p1' }),
       activeTaskFixture({ id: 13, key: 'paused', title: 'Paused', priority_key: 'p3', delivery: {
-        status: TaskDeliveryStateOutStatus.stopped, reason: 'Need review', stop_context: null, ticketKey: 'child',
+        status: TaskDeliveryStateOutStatus.stopped, reason: 'Earlier check failed', stop_context: null, ticketKey: 'child',
       } }),
+      activeTaskFixture({ id: 14, key: 'hold', title: 'Waiting on approval',
+        delivery: stoppedDeliveryFixture(TaskDeliveryStopContextOutCode.agent_blocked, 'Approval required') }),
+      activeTaskFixture({ id: 15, key: 'test', title: 'Run checks',
+        delivery: stoppedDeliveryFixture(TaskDeliveryStopContextOutCode.agent_failed, 'Check returned an error') }),
     ]
     globalThis.fetch = vi.fn(async (input, init) => String(input).includes('tracker.activeTasksAll')
       ? json(activeTasksFixture(null, rows)) : defaultFetch(String(input), init)) as typeof fetch
@@ -83,16 +87,27 @@ describe('HomeView', () => {
     const section = wrapper.get('.active-task-list')
     const summary = wrapper.get('[aria-label="Current work"]')
     expect(summary.text()).toContain('1 project')
-    expect(summary.get('[aria-pressed=true]').text()).toBe('1 in progress')
+    expect(summary.get('[aria-pressed=true]').text()).toBe('All 5')
     const click = (text: string) => wrapper.findAll('button').find(item => item.text() === text)!.trigger('click')
+    const badges = () => section.findAll('.task-state').map(badge => badge.text())
+    expect(badges()).toEqual(['In Progress', 'Queued', 'Stopped', 'Blocked', 'Failed'])
+    await click('1 in progress')
     expect(section.get('.active-task-row__title').text()).toBe('Current')
     await click('Waiting 1')
     expect(summary.get('[aria-pressed=true]').text()).toBe('Waiting 1')
     expect(section.get('.active-task-row__title').text()).toBe('Queued')
-    await click('Stopped 1')
-    expect(section.get('.active-task-row__title').text()).toBe('Paused')
-    await click('All 3')
-    expect(section.findAll('.active-task-row')).toHaveLength(3)
+    await click('Stopped 2')
+    expect(badges()).toEqual(['Stopped', 'Blocked'])
+    const search = section.get('input[type="search"]')
+    await search.setValue('blocked')
+    expect(badges()).toEqual(['Blocked'])
+    expect(section.text()).toContain('Approval required')
+    await search.setValue('')
+    await click('Failed 1')
+    expect(section.get('h2').text()).toBe('Failed tasks')
+    expect(badges()).toEqual(['Failed'])
+    expect(section.text()).toContain('Check returned an error')
+    await click('All 5')
     await click('Filter')
     await click('P2')
     await click('Show 1 task')
@@ -100,7 +115,7 @@ describe('HomeView', () => {
     await section.get('input[type="search"]').setValue('missing')
     expect(section.text()).toContain('No matching tasks.')
     await click('Clear filters')
-    expect(section.findAll('.active-task-row')).toHaveLength(3)
+    expect(section.findAll('.active-task-row')).toHaveLength(5)
     expect(fetch).not.toHaveBeenCalled()
   })
   it('drills into actual daily stops and completions, preserving unavailable versus zero', async () => {
@@ -384,6 +399,7 @@ describe('HomeView', () => {
     expect(progress[0]!.attributes('aria-valuetext')).toBe('2 of 7')
     expect(progress[0]!.element.childElementCount).toBe(1)
     const search = () => list().get<HTMLInputElement>('input[aria-label="Search tasks"]')
+    await wrapper.get('.work-choice.active').trigger('click')
     await search().setValue('Quarterly project 10')
     expect(wrapper.get('[aria-label="Current work"]').text()).toContain('11 in progress')
     expect(list().findAll('a')).toHaveLength(1)
@@ -392,6 +408,7 @@ describe('HomeView', () => {
     expect(wrapper.vm.$route.fullPath).toBe('/projects/1/tasks?view=graph&task=project-10')
     wrapper.vm.$router.back()
     await flushPromises()
+    expect(wrapper.get('.work-choice.active').attributes('aria-pressed')).toBe('true')
     expect(search().element.value).toBe('Quarterly project 10')
     expect(list().findAll('a')).toHaveLength(1)
     expect(document.activeElement).toBe(list().get('a').element)

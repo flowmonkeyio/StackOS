@@ -5,7 +5,7 @@ import { UiButton, UiDialog, UiFormField, UiIcon, UiInput, UiLoadingState, UiSeg
 import { useActiveTasks } from '@/composables/useActiveTasks'
 import { formatAbsoluteDateTime } from '@/lib/stackos/time'
 import { taskPriorities } from '../task-tracker/taskPriority'
-import { emptyFilters, matchesTask, taskAgent, taskScope, taskScopes, type TaskFilters } from './activeTaskFilters'
+import { emptyFilters, homeTaskState, matchesTask, taskAgent, taskScopes, type TaskFilters } from './activeTaskFilters'
 import ActiveTaskRow from './ActiveTaskRow.vue'
 import HomeWorkSummary from './HomeWorkSummary.vue'
 
@@ -20,18 +20,19 @@ const previous = history?.state?.homeTasks as Visit | undefined
 let origin = previous && previous.path === router?.currentRoute.value.fullPath && previous.projectId === props.projectId
   ? previous : undefined
 const query = ref(origin?.query ?? '')
-const filters = ref(origin?.filters ?? emptyFilters('active'))
+const filters = ref(origin?.filters ?? emptyFilters())
 const draft = ref(emptyFilters())
 const editing = ref(false)
 const counts = computed(() => {
-  const counts: Record<string, number> = { active: 0, stopped: 0, waiting: 0, all: items.value.length }
+  const counts = Object.fromEntries(taskScopes.map(option => [option.value, 0]))
+  counts.all = items.value.length
   for (const item of items.value) {
-    const scope = taskScope(item)
+    const { scope } = homeTaskState(item)
     counts[scope] = (counts[scope] ?? 0) + 1
   }
   return counts
 })
-const count = computed(() => asOf.value ? counts.value.active : undefined)
+const count = computed(() => asOf.value ? counts.value.all : undefined)
 const filtered = computed(() => items.value.filter(item => matchesTask(item, filters.value, query.value)))
 const preview = computed(() => items.value.filter(item => matchesTask(item, draft.value, query.value)).length)
 const applied = computed(() => [filters.value.priority, filters.value.agent, filters.value.project].filter(Boolean).length)
@@ -46,26 +47,21 @@ const agents = computed(() => [
 ])
 const priorities = [{ key: '', label: 'Any' }, ...taskPriorities.map(key => ({ key, label: key.toUpperCase() }))]
 const heading = computed(() => filters.value.status === 'stopped' ? 'Stopped tasks'
+  : filters.value.status === 'failed' ? 'Failed tasks'
   : filters.value.status === 'waiting' ? 'Waiting tasks' : 'Active tasks')
 const status = computed(() => error.value ? 'Refresh failed' : feed.value.status === 'reconnecting' ? 'Updates reconnecting'
   : feed.value.status === 'connecting' ? 'Connecting to updates…' : loading.value ? 'Refreshing…' : '')
-let initial = !origin
 function reconcile() {
-  if (!asOf.value && error.value && (origin || !initial || query.value || editing.value)) {
-    if (history?.state.homeTasks && history.location === router?.currentRoute.value.fullPath) {
-      history.replace(history.location, { ...history.state, homeTasks: null })
-    }
-    initial = true
+  if (asOf.value || !error.value) return
+  if (history?.state.homeTasks && history.location === router?.currentRoute.value.fullPath) {
+    history.replace(history.location, { ...history.state, homeTasks: null })
+  }
+  origin = undefined
+  if (filters.value.status !== 'all' || applied.value || query.value || editing.value) {
     editing.value = false
     draft.value = emptyFilters()
-    filters.value = emptyFilters('active')
-    origin = undefined
+    filters.value = emptyFilters()
     query.value = ''
-  }
-  if (initial && asOf.value) {
-    initial = false
-    // If the only open work is stopped or queued, show it on entry.
-    if (!count.value && items.value.length) filters.value = emptyFilters()
   }
 }
 reconcile()

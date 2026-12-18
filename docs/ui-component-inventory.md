@@ -273,8 +273,10 @@ Refresh updates the rail. Run doctor updates the mounted host list and confirmed
 repair refreshes connections and allowances. Desktop-only controls stay
 disabled and explained in the browser.
 
-`HomeWorkSummary` uses the same task counts and status filter as the list.
-In progress, Stopped, Waiting and All select rows. `DeliveryCapacityControl`
+`HomeWorkSummary` and the Filter dialog share the same status choices. All is
+selected on entry. In progress, Stopped, Failed and Waiting each select one
+group. The [Home task projection](./task-tracker.md#home-active-task-reads)
+keeps counts, badges and status search aligned. `DeliveryCapacityControl`
 owns Task queues independently. The wide Overview summary links first-review
 acceptance to Usage and shows the accepted and reviewed counts. Project Home
 uses that slot for its setup reminder. Reserve its height across loading,

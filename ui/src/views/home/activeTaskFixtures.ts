@@ -1,6 +1,13 @@
 import { TrackerItemStatus, ActiveTasksOutScope, TaskDeliveryStateOutStatus } from '@/api'
-import type { SchemaActiveTaskOut, SchemaActiveTasksOut } from '@/api'
+import type { SchemaActiveTaskOut, SchemaActiveTasksOut, SchemaTaskDeliveryStateOut, TaskDeliveryStopContextOutCode } from '@/api'
 import { agentStatsFixture } from './agentStatsFixtures'
+
+export function stoppedDeliveryFixture(code: TaskDeliveryStopContextOutCode, reason: string | null = null): SchemaTaskDeliveryStateOut {
+  return {
+    status: TaskDeliveryStateOutStatus.stopped, ticketKey: 'child', reason,
+    stop_context: { code, phase: null, next_action: null, next_owner: null, resume_condition: null },
+  }
+}
 
 export function activeTaskFixture(overrides: Partial<SchemaActiveTaskOut> = {}): SchemaActiveTaskOut {
   return {

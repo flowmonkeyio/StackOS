@@ -138,7 +138,7 @@ def operation_specs() -> list[OperationSpec]:
         *[
             operation_spec(
                 name=name,
-                summary="Read in-progress task-index facts for Home without ticket graphs.",
+                summary="Read in-progress and failed tasks for Home without ticket graphs.",
                 input_model=model,
                 output_model=ActiveTasksOut,
                 handler=handler,
@@ -154,7 +154,7 @@ def operation_specs() -> list[OperationSpec]:
                     ),
                 ),
                 purpose=(
-                    "Home membership uses lifecycle in-progress, including queued/stopped work. "
+                    "Home shows in-progress and failed tasks, including queued and stopped work. "
                     "Stable task-ID order; page with after_id. Reuses task-index rollup and "
                     "whole-task usage with current/Last execution. No prompts or raw receipts. "
                     "Global scope is local-admin only over active projects without pending cleanup."

@@ -34,7 +34,10 @@ def test_active_tasks_browser_contract_and_bound_bridge_scope(mcp_client, seeded
             assert result.status_code == 200, result.text
             data = _operation_data(result.json())
             assert {item["project_id"] for item in data["items"]} == identities
-            assert len(data["items"]) == 5 * len(identities)
+            assert len(data["items"]) == 6 * len(identities)
+            assert {
+                item["project_id"] for item in data["items"] if item["status"] == "failed"
+            } == identities
             own = [item for item in data["items"] if item["project_id"] == project_id]
             stopped = next(item for item in own if item["key"] == "stopped")
             assert stopped["work_duration"]["total_seconds"] == 1200
@@ -47,6 +50,15 @@ def test_active_tasks_browser_contract_and_bound_bridge_scope(mcp_client, seeded
             assert "PRIVATE" not in result.text
             baseline = data if baseline is None else baseline
             assert data == baseline
+        first, *rest = baseline["items"]
+        continued = api.post(
+            f"/api/v1/operations/{name}/call",
+            headers=headers,
+            json={"arguments": {**arguments, "after_id": first["id"], "limit": 2}},
+        )
+        assert continued.status_code == 200
+        page = _operation_data(continued.json())
+        assert page["items"] == rest[:2] and page["next_cursor"] == rest[1]["id"]
         for invalid in ({"response_mode": "ack"}, {"limit": 201}, {"after_id": 0}):
             result = api.post(
                 f"/api/v1/operations/{name}/call",
@@ -75,9 +87,9 @@ def test_active_tasks_browser_contract_and_bound_bridge_scope(mcp_client, seeded
     _initialize(proxy, client)
     own = _toolbox_call(proxy, client, "tracker.activeTasks", {"response_mode": "compact"})
     assert not own["result"].get("isError"), own
-    assert {item["project_id"] for item in _operation_data(_structured(own))["items"]} == {
-        project_id
-    }
+    scoped = _operation_data(_structured(own))["items"]
+    assert {item["project_id"] for item in scoped} == {project_id}
+    assert {item["status"] for item in scoped} == {"in-progress", "failed"}
     foreign = _toolbox_call(proxy, client, "tracker.activeTasks", {"project_id": other_id})
     assert foreign["result"]["isError"] is True
     denied = _toolbox_call(proxy, client, "tracker.activeTasksAll")

@@ -45,15 +45,21 @@ def seed_active_tasks(session, project_id):
         task.started_at = datetime(2026, 11, 1, tzinfo=UTC)
         task.context_json = {"prompt": "PRIVATE CONTEXT"}
         task.metadata_json = {"selected_agent": agent}
-        if task.key in {"queued", "stopped"}:
+        if task.key in {"queued", "stopped", "failed"}:
+            failed = task.key == "failed"
             task.metadata_json = {
                 "delivery": {
-                    "status": task.key,
+                    "status": "stopped" if failed else task.key,
                     "job_ref": "inert:never-run",
                     "delivery_agent": agent,
                     "review_agent": agent,
                     "ticket_key": "review",
-                    "reason": "Required review blocked",
+                    "reason": "Review failed" if failed else "Required review blocked",
+                    "stop_context": {
+                        "code": "agent_failed" if failed else "agent_blocked",
+                        "phase": "review",
+                        "diagnostics": "PRIVATE DETAILS",
+                    },
                 }
             }
         session.add(task)
@@ -105,7 +111,7 @@ def seed_active_tasks(session, project_id):
 
 def test_active_membership_scope_paging_and_canonical_facts(session, project_id):
     repo, other_id, cleanup_id = seed_active_tasks(session, project_id)
-    expected_keys = {"in-progress", "queued", "stopped", "manual", "selected-only"}
+    expected_keys = {"in-progress", "failed", "queued", "stopped", "manual", "selected-only"}
     scoped = repo.active_tasks(project_id=project_id)
     assert {item.key for item in scoped.items} == expected_keys
     assert {item.project_id for item in scoped.items} == {project_id}
@@ -130,6 +136,10 @@ def test_active_membership_scope_paging_and_canonical_facts(session, project_id)
     stopped = next(item for item in scoped.items if item.key == "stopped")
     assert stopped.delivery.status == "stopped"
     assert stopped.delivery.reason == "Required review blocked"
+    assert stopped.delivery.stop_context.code == "agent_blocked"
+    failed = next(item for item in scoped.items if item.key == "failed")
+    assert failed.status == "failed" and failed.delivery.status == "stopped"
+    assert failed.delivery.stop_context.code == "agent_failed"
     assert stopped.ticket_summary.blocked_count == 1
     assert stopped.agent_stats.reported_usage.total == 42
     assert stopped.work_duration.total_seconds == 1200
@@ -157,7 +167,8 @@ def test_active_membership_scope_paging_and_canonical_facts(session, project_id)
     assert {(item.project_id, item.key) for item in items} == {
         (pid, key) for pid in (project_id, other_id) for key in expected_keys
     }
-    assert len(items) == 10
+    assert len(items) == 2 * len(expected_keys)
+    assert [item.id for item in items] == sorted({item.id for item in items})
     with pytest.raises(NotFoundError):
         repo.active_tasks(project_id=999999)
     with pytest.raises(ConflictError):

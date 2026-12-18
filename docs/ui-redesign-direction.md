@@ -331,8 +331,8 @@ The UI must say “the agent” or name the host/actor when known. It must not s
 Source of truth: tracker, run plans, runs, steps, approval requests, links, and
 evidence records. Human summaries may join durable relationships but must not
 invent intent or outcomes. A persisted running run or registered MCP host is
-not proof that an agent is currently working. Home includes only lifecycle
-in-progress tasks, retaining stopped and queued execution. Live requires an
+not proof that an agent is currently working. Home opens on All and keeps
+in-progress and failed tasks visible, including stopped and queued work. Live requires an
 actual current invocation and a healthy shared feed. Rows preserve canonical
 task totals and current/Last execution; Work and audit provide technical depth.
 

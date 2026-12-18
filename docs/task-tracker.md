@@ -2549,11 +2549,21 @@ Absent or unequal tokens retain the ordered replacement path. Existing fields,
 daily groups, coverage and operation permissions are unchanged.
 
 `tracker.activeTasks(project_id)` and local-admin-only `tracker.activeTasksAll`
-return bounded pages of tasks whose lifecycle is exactly `in-progress`.
-Queued and stopped execution remain members; complete, aborted and backlog
-tasks do not. Global scope includes active projects without incomplete cleanup;
-project reads require an available project. Bound MCP callers cannot use the
+return bounded pages of tasks whose lifecycle is `in-progress` or `failed`.
+Queued and stopped execution remain visible. Backlog, Todo, complete, aborted,
+deferred and skipped tasks stay out of the list.
+Global scope includes active projects without incomplete cleanup.
+Project reads require an available project. Bound MCP callers cannot use the
 global read or override their project binding.
+
+Overview and project Home open on **All**. A current invocation takes precedence.
+**Failed** includes failed tasks and stopped deliveries whose public
+`stop_context.code` is `agent_failed`, `native_failure`, `output_validation`,
+`candidate_validation` or `repair_limit`, even if the parent remains in progress.
+Other stops stay under **Stopped**, with `agent_blocked` shown as **Blocked**.
+Queued work appears under **Waiting**. Past ticket counts and free-text reasons
+never establish the current outcome. These groups only affect Home presentation.
+Board columns, task status and recovery rules are unchanged.
 
 Both accept `limit` (1–200, default 100) and `after_id` (the returned
 `next_cursor`), in stable ascending task-ID order. Identity is the composite

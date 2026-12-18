@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { TaskDeliveryStopContextOutCode, TrackerItemStatus } from '@/api'
 import { ApiError, apiFetch } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { useProjectsStore } from '@/stores/projects'
 import HomeConsoleView from './HomeConsoleView.vue'
 import { portfolioFixture } from './home/overviewFixtures'
-import { activeTaskFixture, activeTasksFixture } from './home/activeTaskFixtures'
+import { activeTaskFixture, activeTasksFixture, stoppedDeliveryFixture } from './home/activeTaskFixtures'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import { localActivityFilters } from '@/lib/agentActivity'
 
@@ -54,6 +55,46 @@ async function mountProject() {
 }
 
 describe('project Home active work', () => {
+  it('retains the Failed filter through a retry and distinguishes a new block from a previous failure', async () => {
+    const read = vi.mocked(callOperation).getMockImplementation()!
+    const task = activeTaskFixture({ id: 2, title: 'Review results', key: 'review',
+      status: TrackerItemStatus.failed, delivery: stoppedDeliveryFixture(TaskDeliveryStopContextOutCode.unknown) })
+    const rows = [activeTaskFixture({ delivery: null }), task]
+    vi.mocked(callOperation).mockImplementation(async (name, args) => name === 'tracker.activeTasks'
+      ? activeTasksFixture(1, rows) as never : read(name, args))
+    const { wrapper } = await mountProject()
+    const refresh = async () => {
+      await wrapper.get('.ui-page-header [aria-label="Refresh"]').trigger('click')
+      await flushPromises()
+    }
+    try {
+      expect(wrapper.get('.work-choice.all').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('.work-choice.failed').text()).toBe('Failed 1')
+      expect(wrapper.findAll('.active-task-row')).toHaveLength(2)
+      await wrapper.get('.task-search button.ui-button').trigger('click')
+      await wrapper.get('[role="dialog"] [role="combobox"]').trigger('click')
+      await wrapper.findAll('[role="option"]').find(option => option.text() === 'Failed')!.trigger('click')
+      await wrapper.findAll('button').find(button => button.text() === 'Show 1 task')!.trigger('click')
+      expect(wrapper.get('.task-state').text()).toBe('Failed')
+      expect(wrapper.get('.active-task-row__title').text()).toBe('Review results')
+      rows[1] = activeTaskFixture({ id: task.id, title: task.title, key: task.key })
+      rows[1]!.ticket_summary!.status_counts = { failed: 1 }
+      await refresh()
+      expect(wrapper.get('.work-choice.failed').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('.work-choice.failed').text()).toBe('Failed 0')
+      expect(wrapper.get('.work-choice.waiting').text()).toBe('Waiting 1')
+      expect(wrapper.text()).toContain('No matching tasks.')
+      await wrapper.get('.work-choice.all').trigger('click')
+      rows[1] = { ...rows[1]!, delivery: stoppedDeliveryFixture(TaskDeliveryStopContextOutCode.agent_blocked) }
+      await refresh()
+      expect(wrapper.get('.work-choice.stopped').text()).toBe('Stopped 1')
+      expect(wrapper.text()).toContain('Required work is blocked')
+      rows.pop()
+      await refresh()
+      expect(wrapper.get('.work-choice.all').text()).toBe('All 1')
+    } finally { wrapper.unmount() }
+  })
+
   it('retries only the project Usage with the same filters', async () => {
     const read = vi.mocked(callOperation).getMockImplementation()!
     vi.mocked(callOperation).mockImplementation(async (name, args) => {

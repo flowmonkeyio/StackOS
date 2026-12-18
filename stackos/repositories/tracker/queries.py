@@ -132,7 +132,9 @@ class TrackerQueryMixin:
                 .join(Project, col(Project.id) == col(TrackerTask.project_id))
                 .where(
                     col(TaskTracker.key) == DEFAULT_TRACKER_KEY,
-                    col(TrackerTask.status) == TrackerItemStatus.IN_PROGRESS,
+                    col(TrackerTask.status).in_(
+                        (TrackerItemStatus.IN_PROGRESS, TrackerItemStatus.FAILED)
+                    ),
                     col(TrackerTask.id) > after_id if after_id is not None else true(),
                     col(Project.id) == project_id
                     if project_id is not None

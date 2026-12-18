@@ -7,14 +7,13 @@ import TicketProgress from '@/components/domain/TicketProgress.vue'
 import WorkTime from '@/components/domain/WorkTime.vue'
 import { UiBadge, UiButton, UiIcon, UiIconButton, UiSidePanel } from '@/components/ui'
 import TaskPriorityBadge from '@/views/task-tracker/TaskPriorityBadge.vue'
-import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
-import { executionStatus } from '@/lib/task-tracker/execution'
+import { isAutomaticDeliveryTask } from '@/lib/task-tracker/delivery'
+import { homeTaskState } from './activeTaskFilters'
 
 const props = defineProps<{ task: SchemaActiveTaskOut; global?: boolean }>()
 const automated = computed(() => isAutomaticDeliveryTask(props.task))
-const delivery = computed(() => taskDeliveryState(props.task))
-const state = computed(() => executionStatus(props.task.status, props.task.active_execution, delivery.value))
-const subtitle = computed(() => delivery.value?.reason
+const state = computed(() => homeTaskState(props.task))
+const subtitle = computed(() => state.value.reason
   || (!props.task.active_execution && props.task.ticket_summary?.blocked_by_titles?.length
     ? `Blocked by: ${props.task.ticket_summary.blocked_by_titles.join(', ')}` : props.task.goal))
 const progress = computed(() => {
@@ -58,7 +57,7 @@ const preview = ref(false)
       </span>
       <span
         class="active-task-row__goal"
-        :class="{ 'text-warning-fg': delivery?.reason }"
+        :class="{ 'text-warning-fg': state.reason }"
         :title="subtitle"
       >{{ subtitle }}</span>
     </div>
@@ -92,11 +91,11 @@ const preview = ref(false)
     <div class="task-meta">
       <UiBadge
         class="task-state"
-        :tone="state.tone"
+        :tone="state.badge.tone"
         dot
         variant="outline"
       >
-        {{ state.label }}
+        {{ state.badge.label }}
       </UiBadge>
       <WorkTime
         class="task-time"
@@ -132,10 +131,10 @@ const preview = ref(false)
       <div class="grid gap-4">
         <div class="flex items-center gap-3">
           <UiBadge
-            :tone="state.tone"
+            :tone="state.badge.tone"
             dot
           >
-            {{ state.label }}
+            {{ state.badge.label }}
           </UiBadge>
           <TaskPriorityBadge :priority="task.priority_key" />
         </div>

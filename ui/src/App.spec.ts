@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, nextTick, onMounted } from 'vue'
 import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
 
-import { PatternSummarySource, TaskDeliveryStateOutStatus, type SchemaPatternPage } from '@/api'
+import { PatternSummarySource, TaskDeliveryStateOutStatus, TrackerItemStatus, type SchemaPatternPage } from '@/api'
 import { activeTaskFixture, activeTasksFixture } from './views/home/activeTaskFixtures'
 import { withDialogHistory } from './lib/dialogHistory'
 import { useActiveTasks } from './composables/useActiveTasks'
@@ -47,6 +47,7 @@ describe('App', () => {
         activeTaskFixture({ id: 2, key: 'held', title: 'Paused work', delivery: {
           status: TaskDeliveryStateOutStatus.stopped, reason: 'Review failed', stop_context: null, ticketKey: 'child',
         } }),
+        activeTaskFixture({ id: 3, key: 'retry', title: 'Retry export', status: TrackerItemStatus.failed, delivery: null }),
       ]))
       if (input.endsWith('/health')) return json({ version: '3', db_status: 'ok' })
       if (input.includes('/plugins?')) return json([])
@@ -168,6 +169,8 @@ describe('App', () => {
       const field = dialog().get('input[type=search]')
       expect(dialog().get('header').find('input').exists()).toBe(false)
       expect(document.getElementById(dialog().attributes('aria-labelledby')!)?.textContent).toBe('Search StackOS')
+      await field.setValue('Retry export')
+      expect(dialog().get('[role=option]').text()).toContain('Retry export')
       await field.setValue('active-work')
       expect(dialog().get('[role=option]').text()).toContain('Prepare delivery')
       expect(wrapper.get('[aria-controls="enabled-plugins"]').attributes('aria-expanded')).toBe('true')
@@ -193,6 +196,7 @@ describe('App', () => {
       await flushPromises()
       expect(dialog().text()).toContain('Review failed')
       expect(dialog().text()).not.toContain('Prepare delivery')
+      expect(dialog().text()).not.toContain('Retry export')
       router.back()
       await flushPromises()
       await wrapper.get('.mobile-toggle').trigger('click')

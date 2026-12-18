@@ -1118,9 +1118,9 @@ stream owners. See [UI summary/demand](./task-tracker.md#graph-projection) for
 complete lightweight scope, null unrequested metrics and legacy compatibility.
 
 Home uses `tracker.activeTasks` (`project_id`, direct-read) and
-`tracker.activeTasksAll` (local-admin-read). Both are read-only registry
-operations exposed through REST/CLI/MCP, with the global operation denied to
-project-bound MCP callers. `ActiveTasksOut` preserves bounded task-index facts
+`tracker.activeTasksAll` (local-admin-read) to list in-progress and failed tasks.
+Both are read-only registry operations exposed through REST/CLI/MCP. The global
+read is denied to project-bound MCP callers. `ActiveTasksOut` preserves bounded task-index facts
 and project/task identity in compact/raw mode, without prompts or receipt
 payloads; ack is unavailable. Pass `limit` and then the returned `next_cursor`
 as `after_id` for another page. See [Home active-task reads](./task-tracker.md#home-active-task-reads)

@@ -84,7 +84,7 @@ h2 { font-weight: 550; font-size: 20px; letter-spacing: -.025em; }
   .active:hover, .active[aria-pressed=true]:enabled { background: transparent; color: var(--text); }
   .active:hover { text-decoration: underline; text-underline-offset: 5px; }
   .active[aria-pressed=true]::after { content: ''; border-radius: 50%; width: 8px; height: 8px; background: var(--chart-green); }
-  .task-queues { grid-area: 3 / 1; }
+  .task-queues { grid-column: 1/-1; }
   .task-queues :deep([data-popover-trigger]), .task-queues :deep(.ui-popover) { width: 100%; }
   .task-queues :deep([data-popover-trigger]) { padding-inline: 8px; }
 }
@@ -98,6 +98,7 @@ h2 { font-weight: 550; font-size: 20px; letter-spacing: -.025em; }
   h2 { font-size: 17px; }
   .work-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .work-choice { padding-inline: 6px; font-size: 12px; }
+  .work-choice.active { grid-column: 1/-1; }
   .task-queues { grid-column: 1/-1; width: 100%; }
   .task-queues :deep([data-popover-trigger]), .task-queues :deep(.ui-popover) { width: 100%; }
 }
