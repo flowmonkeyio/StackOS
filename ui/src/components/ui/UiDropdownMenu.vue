@@ -25,6 +25,14 @@ export interface DropdownItem {
   /** Tone — used for destructive items. */
   tone?: 'default' | 'danger'
   onSelect?: () => void
+  /** Separate icon button beside this command, reached with ArrowRight. */
+  secondary?: {
+    label: string
+    icon: string
+    tone?: 'default' | 'danger'
+    disabled?: boolean
+    onSelect: () => void
+  }
 }
 
 export interface UiDropdownMenuProps {
@@ -52,8 +60,10 @@ const open = ref(false)
 const root = ref<HTMLElement | null>(null)
 const panel = ref<HTMLElement | null>(null)
 const activeIndex = ref(-1)
+const secondaryActive = ref(false)
 const menuId = `ui-menu-${useId()}`
-const activeId = computed(() => activeIndex.value < 0 ? undefined : `${menuId}-item-${activeIndex.value}`)
+const activeId = computed(() => activeIndex.value < 0 ? undefined
+  : `${menuId}-item-${activeIndex.value}${secondaryActive.value ? '-secondary' : ''}`)
 let overlayEntry: OverlayEntry | null = null
 const portalStyle = ref<Record<string, string>>({})
 
@@ -84,13 +94,18 @@ const focusableItems = computed(() =>
     .filter(({ item }) => !item.disabled && item.as !== 'separator' && item.as !== 'header'),
 )
 
+function activate(index: number, secondary = false) {
+  activeIndex.value = index
+  secondaryActive.value = secondary
+}
+
 function setOpen(v: boolean) {
   if (open.value === v) return
   open.value = v
   if (v) {
     const trigger = root.value?.querySelector<HTMLElement>('[data-dropdown-trigger], button, a[href]')
     overlayEntry = openOverlay(() => panel.value, false, trigger)
-    activeIndex.value = focusableItems.value[0]?.i ?? -1
+    activate(focusableItems.value[0]?.i ?? -1)
     window.addEventListener('resize', positionPortal)
     window.addEventListener('scroll', positionPortal, true)
   } else {
@@ -109,7 +124,7 @@ function move(delta: number) {
   if (!focusableItems.value.length) return
   const cur = focusableItems.value.findIndex(({ i }) => i === activeIndex.value)
   const next = (cur + delta + focusableItems.value.length) % focusableItems.value.length
-  activeIndex.value = focusableItems.value[next].i
+  activate(focusableItems.value[next].i)
 }
 
 function scrollActive() {
@@ -123,9 +138,11 @@ function scrollActive() {
   else if (bounds.bottom > bottom) menu.scrollTop += bounds.bottom - bottom
 }
 
-function select(item: DropdownItem) {
+function select(item: DropdownItem, secondary = false) {
   if (item.disabled || item.as === 'separator' || item.as === 'header') return
+  if (secondary && (!item.secondary || item.secondary.disabled)) return
   setOpen(false)
+  if (secondary) return item.secondary?.onSelect()
   item.onSelect?.()
   emit('select', item)
 }
@@ -144,14 +161,19 @@ function onKey(ev: KeyboardEvent) {
   } else if (ev.key === 'ArrowUp') {
     move(-1)
     ev.preventDefault()
+  } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+    const item = props.items[activeIndex.value]
+    if (!item?.secondary || item.disabled || item.secondary.disabled) return
+    secondaryActive.value = ev.key === 'ArrowRight'
+    ev.preventDefault()
   } else if (ev.key === 'Enter' || ev.key === ' ') {
     panel.value?.querySelector<HTMLElement>(`[id="${activeId.value}"]`)?.click()
     ev.preventDefault()
   } else if (ev.key === 'Home') {
-    activeIndex.value = focusableItems.value[0]?.i ?? -1
+    activate(focusableItems.value[0]?.i ?? -1)
     ev.preventDefault()
   } else if (ev.key === 'End') {
-    activeIndex.value = focusableItems.value.at(-1)?.i ?? -1
+    activate(focusableItems.value.at(-1)?.i ?? -1)
     ev.preventDefault()
   } else return
   if (open.value) void nextTick(scrollActive)
@@ -214,6 +236,7 @@ function onPanelMounted() {
           role="menu"
           :aria-label="ariaLabel"
           :aria-activedescendant="activeId"
+          :class="{ 'grid grid-cols-[minmax(0,1fr)_auto]': items.some(item => item.secondary) }"
           class="ui-dropdown__panel fixed z-dropdown min-w-[180px] w-max max-w-[calc(100vw-24px)] overscroll-contain rounded-[14px] border border-subtle bg-bg-surface p-[5px] shadow-md focus:outline-none"
           :style="[{ width: typeof width === 'number' ? width + 'px' : width }, portalStyle]"
           @vue:mounted="onPanelMounted"
@@ -225,12 +248,12 @@ function onPanelMounted() {
             <div
               v-if="item.as === 'separator'"
               role="separator"
-              class="my-1 -mx-1 border-t border-subtle"
+              class="col-span-full my-1 -mx-1 border-t border-subtle"
             />
             <div
               v-else-if="item.as === 'header'"
               role="presentation"
-              class="text-xs font-[540] text-fg-subtle px-2.5 pt-2 pb-1"
+              class="col-span-full text-xs font-[540] text-fg-subtle px-2.5 pt-2 pb-1"
             >
               {{ item.label }}
             </div>
@@ -246,17 +269,19 @@ function onPanelMounted() {
               :aria-disabled="item.disabled || undefined"
               :class="[
                 'ui-dropdown__item w-full flex items-center gap-2 rounded-[9px] px-2.5 py-2 min-h-[35px] text-[13.5px] font-[440] text-left transition-colors duration-fast ease-standard',
+                !item.secondary && 'col-span-full',
                 item.disabled
                   ? 'text-fg-disabled cursor-not-allowed'
                   : item.tone === 'danger'
                     ? 'text-danger-fg hover:bg-danger-subtle cursor-pointer'
                     : 'text-fg-default hover:bg-bg-surface-alt cursor-pointer',
                 activeIndex === i
+                  && !secondaryActive
                   && !item.disabled
                   && (item.tone === 'danger' ? 'bg-danger-subtle' : 'bg-bg-surface-alt'),
               ]"
               @click="select(item)"
-              @pointermove="!item.disabled && (activeIndex = i)"
+              @pointermove="!item.disabled && activate(i)"
             >
               <span
                 v-if="$slots.icon || hasIcon(item.icon)"
@@ -280,6 +305,28 @@ function onPanelMounted() {
                 item.shortcut
               }}</span>
             </component>
+            <button
+              v-if="item.secondary && item.as !== 'separator' && item.as !== 'header'"
+              :id="`${menuId}-item-${i}-secondary`"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              :title="item.secondary.label"
+              :aria-label="item.secondary.label"
+              :disabled="item.disabled || item.secondary.disabled"
+              class="ui-dropdown__item inline-flex items-center justify-center min-w-[35px] min-h-[35px] rounded-[9px] text-fg-muted disabled:text-fg-disabled disabled:cursor-not-allowed"
+              :class="[
+                item.secondary.tone === 'danger' ? 'enabled:hover:text-danger-fg enabled:hover:bg-danger-subtle' : 'enabled:hover:bg-bg-surface-alt',
+                activeIndex === i && secondaryActive && (item.secondary.tone === 'danger' ? 'text-danger-fg bg-danger-subtle' : 'bg-bg-surface-alt'),
+              ]"
+              @pointermove="!item.disabled && !item.secondary.disabled && activate(i, true)"
+              @click="select(item, true)"
+            >
+              <UiIcon
+                :name="item.secondary.icon"
+                :size="16"
+              />
+            </button>
           </template>
         </div>
       </transition>

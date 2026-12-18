@@ -136,6 +136,10 @@ with `useRoleSettings` for delivery/review/main defaults through the existing
 `tracker.configureDelivery` operation. The form uses shared controls and the
 host capability catalog, labels effective saved source/inheritance, and keeps
 role/host drafts across selection changes and ordinary or failed folder refreshes.
+Delivery and Review require a Codex source or a nonblank inline name and
+instructions for the selected app. The form warns before unlinking a file
+and offers a one-time text import. Editors share concurrent model lookups
+and a retry leaves draft fields intact.
 Folder validation disables role writes, and in-flight role saves disable page
 refresh. A changed folder retains drafts without granting write authority;
 leaving the project still requires explicit discard. Stale/failed saves require explicit
@@ -289,8 +293,9 @@ Both Home pages mount `views/home/ActiveTaskList.vue`, whose single
 `ActiveTaskRow.vue`. Continuous rows use shared lifetime usage, execution,
 priority and Work time renderers with shared container breakpoints.
 Task names wrap in full above a compact line with priority, project on
-Overview, task number and Automated when applicable. Warnings get their own
-line. Keep More separate from the row link. Returning to the same list
+Overview, task number and Automated when applicable. Automated rows reserve
+one line for a warning, with the full text available in More. Keep More
+separate from the row link. Returning to the same list
 restores the filter, scroll position and focus.
 Work time uses the recorded formatted duration without a coverage qualifier;
 the existing execution/Live slots retain their geometry.
@@ -305,9 +310,11 @@ names retain stable account numbers. Hover/focus discloses full identity and sta
 Manage connections in the header reaches the existing global or project owner.
 
 Home refreshes retain accepted task and connected-tool rows, including accepted
-empty results. An ordinary snapshot read keeps healthy feed status; only transport
-loss, a failed read or an unconfirmed reconnect makes freshness stale. The task
-header reserves its status slot so pending reads do not insert a new banner.
+empty results. Live task and usage updates and periodic project account checks
+run silently. Show progress for the initial load, explicit refresh, filter changes
+and retries. Keep the task timestamp outside the live region so it does not
+announce every update. An ordinary snapshot read keeps healthy feed status.
+Transport loss, a failed read or an unconfirmed reconnect makes freshness stale.
 The catalog store exposes independent account, project-auth and catalog read
 states. Accounts and Connections consume their named state; compatible readbacks
 retain rows and filters, while scope exit and confirmed access denial invalidate
@@ -632,6 +639,15 @@ the inspector. The signed-in tool supplies the plan and remaining percentage.
 Compute used as the complement. Round resets to the nearest minute before
 Pacific conversion, retaining the original instant in `time[datetime]`. Show
 past resets in the past tense and missing or invalid times as unavailable.
+Pair tools with equal numbers of quota windows. Give an unmatched tool
+its own row so that its first reading stays beside its name. Mark a cached
+percentage with a small clock in the **left** suffix space. Its accessible
+label and hover text give the Pacific reading time without adding a row.
+Keep **Reset passed** for elapsed windows. Tool details show the full
+Pacific check and reset times.
+Group tools with no readings and an unavailable connection under
+**Not detected on this device**. Keep their details accessible. A connected
+tool with missing quota data stays in the main list.
 
 `useHomeSubscriptions` owns the shared `hostMcp.subscriptions` read.
 `subscriptionCache.ts` validates a versioned `stackos:home-subscriptions` record

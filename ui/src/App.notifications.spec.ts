@@ -14,7 +14,7 @@ const unsubscribe = vi.fn()
 const openTask = vi.fn()
 const notice: DesktopTaskNotice = {
   projectId: 1, taskId: 9, taskKey: 'work', revision: 1,
-  title: 'Task complete', body: 'Publish the monthly report · Example project',
+  title: 'Example project - Task completed', body: '“Publish the monthly report” is complete.',
   tone: 'success', actionLabel: 'Open task', nativeStatus: 'system-controlled',
 }
 
@@ -54,6 +54,7 @@ it('presents selected outcomes through the real shell/store/UiToast and opens th
   receive(notice)
   await flushPromises()
   expect(view.get('.ui-toast[role="status"]').text()).toContain(notice.body)
+  expect(view.get('.ui-toast').text()).not.toContain('In-app only')
   await view.findAll('button').find((button) => button.text() === 'Open task')!.trigger('click')
   expect(openTask).toHaveBeenCalledWith({ projectId: 1, taskId: 9, taskKey: 'work' })
   // New state replaces the same task; the old completion timer cannot remove it.
@@ -63,7 +64,7 @@ it('presents selected outcomes through the real shell/store/UiToast and opens th
   vi.advanceTimersByTime(5_000)
   expect(view.findAll('.ui-toast')).toHaveLength(1)
   expect(view.get('.ui-toast').text()).toContain('Task needs attention')
-  expect(view.find('.bg-warning').exists()).toBe(true)
+  expect(view.find('.ui-toast .text-warning-fg').exists()).toBe(true)
   receive({ ...notice, revision: 3, title: 'Task failed', tone: 'danger' })
   await flushPromises()
   expect(view.get('[role="alert"]').attributes('aria-live')).toBe('assertive')
@@ -79,12 +80,14 @@ it('retains in-app notices when native support is absent or fails, with a truthf
   const view = await shell()
   receive({ ...notice, nativeStatus: 'unsupported' })
   await flushPromises()
-  expect(view.text()).toContain('Native notifications are unavailable on this system.')
+  expect(view.get('.ui-toast [title]').attributes('title')).toBe('Native notifications are unavailable on this system.')
   receive({ ...notice, nativeStatus: 'failed' })
   openTask.mockResolvedValue({ ok: false })
   await flushPromises()
   expect(view.findAll('.ui-toast')).toHaveLength(1)
-  expect(view.text()).toContain('Check system notification settings.')
+  expect(view.get('.ui-toast [title]').attributes('title')).toContain('Check system notification settings.')
+  expect(view.get('.ui-toast').text()).toContain('In-app only')
+  expect(useToastsStore().items[0].detail).toBe(notice.body)
   await view.findAll('button').find((button) => button.text() === 'Open task')!.trigger('click')
   await flushPromises()
   expect(view.text()).toContain('Task could not be opened')

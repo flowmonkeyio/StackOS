@@ -127,6 +127,77 @@ def test_runnable_and_version_are_independent(tmp_path, text, code, runnable, ve
     assert probe_cli_version(str(cli)) == (runnable, version)
 
 
+@pytest.mark.parametrize(
+    "scenario,timeouts,runnable,probe_status,version",
+    [
+        ("recovered", [3, 5], "available", "observed", "0.171.0"),
+        ("timeout", [3, 5], "unknown", "failed", None),
+        ("replacement", [3], "unknown", "stale", None),
+        ("os-error", [3], "unavailable", "failed", None),
+        ("nonzero", [3], "unavailable", "failed", None),
+        ("unknown-version", [3], "available", "observed", None),
+    ],
+)
+def test_execution_catalog_retries_only_slow_unchanged_cli(
+    tmp_path, monkeypatch, scenario, timeouts, runnable, probe_status, version
+):
+    cli = tmp_path / "codex"
+    cli.write_text("original")
+    attempts = []
+    model_reads = []
+
+    def probe(argv, **kwargs):
+        attempts.append((argv, kwargs["timeout"], kwargs["stdin"]))
+        if scenario == "replacement":
+            cli.write_text("replacement binary")
+        if scenario in {"timeout", "replacement"} or (
+            scenario == "recovered" and len(attempts) == 1
+        ):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output="private-content")
+        if scenario == "os-error":
+            raise OSError("private-content")
+        stdout = "private-content" if scenario == "unknown-version" else "codex-cli 0.171.0"
+        return subprocess.CompletedProcess(argv, int(scenario == "nonzero"), stdout, "")
+
+    def models(path):
+        model_reads.append(path)
+        return ("gpt-6.1-sol",)
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    definition = replace(
+        service._definition_by_key("codex"), cli=lambda _home: str(cli), native_models=models
+    )
+    catalog = service.execution_catalog(definition, home=tmp_path)
+    assert attempts == [([str(cli), "--version"], t, subprocess.DEVNULL) for t in timeouts]
+    assert catalog["runnable"] == runnable
+    assert catalog["probe_status"] == probe_status
+    assert catalog["cli_version"] == version
+    assert model_reads == ([str(cli)] if runnable == "available" else [])
+    assert "private-content" not in json.dumps(catalog)
+
+
+def test_antigravity_reuses_recovered_version_during_inspection(tmp_path, monkeypatch):
+    cli = tmp_path / "agy"
+    cli.write_text("native")
+    monkeypatch.setattr(antigravity, "iter_cli_bins", lambda *_a, **_k: iter([str(cli)]))
+    timeouts = []
+
+    def probe(argv, **kwargs):
+        assert argv == [str(cli), "--version"]
+        timeouts.append(kwargs["timeout"])
+        if len(timeouts) == 1:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, 0, "1.5.14\n", "")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    result = service._inspect_definition(
+        service._definition_by_key("antigravity"), tmp_path, include_models=False
+    )
+    assert timeouts == [3, 5]
+    assert result.agent_execution["runnable"] == "available"
+    assert result.agent_execution["cli_version"] == "1.5.14"
+
+
 @pytest.mark.parametrize("include_models", [False, True])
 def test_antigravity_inspection_reuses_version_and_only_lists_requested_models(
     tmp_path, monkeypatch, include_models

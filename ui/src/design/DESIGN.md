@@ -377,7 +377,7 @@ Size the [project setup reminder](../views/HomeConsoleView.vue) to its own colum
 
 Keep Local service in one 34px control alongside Projects in the rail footer. Pair the status dot with a muted version and settings icon. Reserve the same space during checks and show Warning or Offline on failure. At 940px and below, keep the service inspector accessible from Project pages and Help.
 
-[AI tool connections](../views/home/HomeAgentHostStatus.vue) measures its own content width. Use two equal columns with an 8px gap from 302px, one column below. Reserve 53px per window. From 302px to below 380px, put the model scope below the balance and reserve 77px per window for both loading and measured states. Below 340px, give the check time and reset zone separate lines.
+[AI tool connections](../views/home/HomeAgentHostStatus.vue) measures its own content width. From 302px, pair tools with equal numbers of windows in two columns with an 8px gap. An unmatched tool gets a full row with the name and account beside its limits. Below 302px, stack each tool above its limits. Align the first reading at the top. Reserve 53px per window, increasing to 77px between 302px and 380px for both loading and measured states. Below 340px, give the check time and reset zone separate lines. Keep undetected tools without readings together under one label.
 
 [Usage](../views/home/AgentActivitySection.vue) shows six trends above the chart and breakdown. At 894px of available width the trends use three columns and the analysis stacks. A viewport of 760px or less uses two trend columns. Keep canvases within their containers during zoom and offscreen resizing. Enable pointer inspection once the visible plot and date axis match the current data.
 

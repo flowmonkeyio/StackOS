@@ -162,6 +162,9 @@ describe('continuous Home task rows', () => {
       active_execution: { invocation_id: 'actual-fixture', ticket_key: 'child', agent: 'sdlc_delivery', host_key: 'codex', model: 'exact-recorded-model', started_at: '2026-11-11T19:00:00Z', live_usage: null } })
     const wrapper = mount(ActiveTaskRow, { props: { task, global: true }, global: { plugins: [router], provide: { [usageFeedKey as symbol]: computed(() => feed.value) } } })
     try {
+      const slots = ['.active-task-row__goal', '.active-task-row__execution', '.task-state', '.task-time', '[data-usage-field="cache_read"] dd']
+      const elements = slots.map(selector => wrapper.get(selector).element)
+      expect(wrapper.classes()).toContain('active-task-row--automated')
       expect(wrapper.text()).toContain('Starting')
       expect(wrapper.text()).toContain('Live')
       expect(wrapper.text()).toContain('2/7')
@@ -177,6 +180,14 @@ describe('continuous Home task rows', () => {
       expect(wrapper.text()).toContain('Required verification blocked')
       expect(wrapper.findAll('.ui-badge').filter(badge => badge.text() === 'Stopped')).toHaveLength(1)
       expect(wrapper.find('.usage-live-indicator').exists()).toBe(false)
+      expect(wrapper.get('.active-task-row__goal').attributes('title')).toBe('Required verification blocked')
+      const waiting = activeTaskFixture()
+      waiting.agent_stats!.reported_usage.cache_read = 987_654_321
+      await wrapper.setProps({ task: waiting })
+      expect(wrapper.get('.active-task-row__execution').text()).toContain('Assigned: Operator')
+      expect(wrapper.get('[data-usage-field="cache_read"] dd > span').text()).toBe('987.65M')
+      expect(wrapper.find('.active-task-row__goal.text-warning-fg').exists()).toBe(false)
+      slots.forEach((selector, index) => expect(wrapper.get(selector).element).toBe(elements[index]))
       await wrapper.setProps({ task: activeTaskFixture({ agent_stats: null }) })
       expect(wrapper.findAll('dd').map(value => value.text())).toEqual(['N/A', 'N/A', 'N/A'])
       const zero = activeTaskFixture()
@@ -184,6 +195,7 @@ describe('continuous Home task rows', () => {
       await wrapper.setProps({ task: zero })
       expect(wrapper.findAll('dd').map(value => value.text())).toEqual(['0', '0', '0'])
       await wrapper.setProps({ task: activeTaskFixture({ delivery: null, agent_stats: null, owner: 'Manual owner' }) })
+      expect(wrapper.classes()).not.toContain('active-task-row--automated')
       expect(wrapper.text()).not.toContain('Automated')
       expect(wrapper.find('.agent-usage-summary').exists()).toBe(false)
       expect(wrapper.text()).toContain('Assigned: Manual owner')

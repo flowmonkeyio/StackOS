@@ -20,7 +20,12 @@ from stackos.host_mcp.bridge import (
     resolve_bridge_command,
     token_preflight,
 )
-from stackos.host_mcp.discovery import executable_identity, iter_cli_bins, subprocess_env_for_cli
+from stackos.host_mcp.discovery import (
+    executable_identity,
+    iter_cli_bins,
+    run_cli_version,
+    subprocess_env_for_cli,
+)
 from stackos.host_mcp.json_config import (
     CONFIG_CHANGED,
     JsonConfigRead,
@@ -60,16 +65,7 @@ def resolve_antigravity_bin(
     ):
         before = executable_identity(candidate)
         try:
-            result = subprocess.run(
-                [candidate, "--version"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                check=False,
-                timeout=3,
-                env=subprocess_env_for_cli(candidate),
-            )
+            result = run_cli_version(candidate, before=before)
         except (OSError, subprocess.TimeoutExpired):
             continue
         if result.returncode == 0 and re.fullmatch(
@@ -177,7 +173,11 @@ def _inspect_snapshot(home: Path, *, server_name: str) -> tuple[HostMcpResult, J
 
 
 def _inspect_assets(home: Path, loaded: JsonConfigRead, *, server_name: str) -> HostMcpResult:
-    from stackos.install import stackos_skill_is_current, stackos_skill_is_owned
+    from stackos.install import (
+        restored_skill_needs_review,
+        stackos_skill_is_current,
+        stackos_skill_is_owned,
+    )
 
     current = _inspect_config(home, loaded, server_name=server_name)
     root = skills_root(home)
@@ -188,11 +188,17 @@ def _inspect_assets(home: Path, loaded: JsonConfigRead, *, server_name: str) -> 
     if current.status in {"config_unreadable", "registered_unsafe", "registered_unmanaged"}:
         # Skill receipts remain independently removable after MCP config changes.
         return replace(current, managed=owned)
-    if root.is_symlink() or target.is_symlink() or (target.exists() and not owned):
+    restored = (
+        current.status == "registered_current"
+        and not receipt_owned
+        and restored_skill_needs_review(root)
+    )
+    if restored or root.is_symlink() or target.is_symlink() or (target.exists() and not owned):
         return replace(
             current,
             status="registered_unmanaged",
             message="Antigravity has an unmanaged StackOS skill; it was left unchanged.",
+            managed=False if restored else current.managed,
             ok=False,
             blocking=True,
             repair="Review ~/.gemini/config/skills/stackos before connecting StackOS.",

@@ -62,9 +62,13 @@ function checked(time?: string | null) {
   const date = day.format(at)
   return (date === day.format(Date.now()) ? '' : date + ' · ') + clock.format(at)
 }
+function lastReading(time?: string) {
+  const full = checked(time)
+  return time && full ? { at: time, time: full } : null
+}
 const denied = computed(() => props.state.kind === 'error' && props.state.denied)
 const checkedTime = computed(() => denied.value ? null : checked(props.subscriptions.checked_at))
-const detecting = computed(() => props.state.kind === 'loading' || props.state.kind === 'idle')
+const detecting = computed(() => !props.state.items.length && (props.state.kind === 'loading' || props.state.kind === 'idle'))
 const cards = computed(() => {
   if (denied.value) return []
   const hosts = new Map(props.state.items.map(host => [host.host_key, host]))
@@ -85,13 +89,17 @@ const cards = computed(() => {
     const previous = props.subscriptions.pendingWindows?.[key]
     const windows = previous || tool?.windows || 0
     const checking = props.subscriptions.loading || props.state.kind === 'loading' || accounts.inventoryLoading.value
-    const pending = !!tool && !reading && (previous !== undefined
+    // An omitted quota in an accepted snapshot is still a settled compact
+    // card. Reserve meter space only for first load or a changed selection.
+    const pending = !!tool && host.connection_state !== 'unavailable' && !reading && (previous !== undefined
       ? previous > 0 && checking
-      : props.subscriptions.loading && (!props.subscriptions.checked_at || !(key in readings)))
+      : props.subscriptions.loading && !props.subscriptions.checked_at)
     const previousAt = props.subscriptions.previousAt?.[key]
+    const compact = !pending && !reading?.meters.length
     return {
       host, name: tool?.name ?? agentHostLabel(host), reading, pending, windows,
-      previousTime: reading && previousAt && previousAt !== props.subscriptions.checked_at ? checked(previousAt) : null,
+      previous: reading && previousAt !== props.subscriptions.checked_at ? lastReading(previousAt) : null,
+      compact, absent: compact && host.connection_state === 'unavailable',
       detecting: detecting.value,
       picker: accountHosts.has(key) && hostAvailable(key) && !!accounts.hosts.value[key],
     }
@@ -99,6 +107,20 @@ const cards = computed(() => {
     (a.pending ? a.windows : a.reading?.meters.length || Infinity) -
     (b.pending ? b.windows : b.reading?.meters.length || Infinity))
 })
+// Pair cards with the same number of limits. A single unmatched app uses
+// the whole row so its one limit never floats beside a stack of two or more.
+const displayed = computed(() => {
+  const visible = cards.value.filter(card => !card.absent)
+  const count = (card: typeof visible[number]) => card.pending ? card.windows : card.reading?.meters.length
+  let secondInPair = false
+  return visible.map((card, index) => {
+    const next = visible[index + 1]
+    const wide = !card.compact && !secondInPair && (!next || count(card) !== count(next))
+    secondInPair = !secondInPair && !wide
+    return { ...card, wide }
+  })
+})
+const absent = computed(() => cards.value.filter(card => card.absent))
 const connected = computed(() => props.state.items.filter(item => agentHostPresentation(item).state === 'connected').length)
 const pending = computed(() => props.state.kind === 'loading' || props.subscriptions.loading || accounts.inventoryLoading.value)
 const warning = computed(() => [
@@ -128,7 +150,7 @@ onBeforeUpdate(() => {
           class="device text-fg-muted"
         >On this device</small>
         <span
-          v-if="state.kind === 'loaded' && state.items.length"
+          v-if="(state.kind === 'loaded' || state.kind === 'loading') && state.items.length"
           class="connected-count"
           :title="summary"
         >
@@ -162,12 +184,18 @@ onBeforeUpdate(() => {
       role="status"
     >
       <template v-if="checkedTime">
-        <span v-if="pending">Refreshing…<span class="sr-only"> Last check</span></span>
-        <span v-else>Checked</span>
+        <span
+          v-if="pending"
+          class="sr-only"
+        >Refreshing… </span>
+        <span>Checked</span>
         <time :datetime="subscriptions.checked_at!">{{ checkedTime }}</time>
       </template>
       <span v-else>{{ pending ? 'Checking tools…' : 'Last check unavailable' }}</span>
-      <span class="zone">
+      <span
+        v-if="detecting || displayed.some(card => !card.compact)"
+        class="zone"
+      >
         Resets in <span class="zone-name">Pacific time</span>
         <span
           class="zone-short"
@@ -190,15 +218,15 @@ onBeforeUpdate(() => {
       </UiButton>
     </p>
     <ul
-      v-if="cards.length || detecting"
+      v-if="displayed.length || detecting"
       class="host-grid"
     >
       <li
-        v-for="card in cards"
+        v-for="card in displayed"
         :key="card.host.host_key"
         :aria-label="card.name"
         class="host-card"
-        :class="{ compact: !card.pending && !card.reading?.meters.length }"
+        :class="{ compact: card.compact, wide: card.wide }"
       >
         <HomeToolCard
           v-bind="card"
@@ -206,7 +234,7 @@ onBeforeUpdate(() => {
           @inspect="inspect(card.host.host_key)"
         />
       </li>
-      <template v-if="detecting && !state.items.length">
+      <template v-if="detecting">
         <li
           v-for="slot in Math.max(0, 6 - cards.length)"
           :key="slot"
@@ -224,11 +252,35 @@ onBeforeUpdate(() => {
       </template>
     </ul>
     <p
-      v-else-if="!warning"
+      v-else-if="!cards.length && !warning"
       class="text-fg-muted"
     >
       No AI tools reported by this installation.
     </p>
+    <div
+      v-if="absent.length"
+      class="absent-tools"
+      :class="{ 'all-absent': !displayed.length }"
+    >
+      <p>Not detected on this device</p>
+      <ul
+        class="host-grid"
+        aria-label="Not detected on this device"
+      >
+        <li
+          v-for="card in absent"
+          :key="card.host.host_key"
+          :aria-label="card.name"
+          class="host-card compact"
+        >
+          <HomeToolCard
+            v-bind="card"
+            :accounts="accounts"
+            @inspect="inspect(card.host.host_key)"
+          />
+        </li>
+      </ul>
+    </div>
     <UiSidePanel
       v-model="manage"
       title="AI tool connections"
@@ -394,9 +446,17 @@ onBeforeUpdate(() => {
   --tool-pad: 7px;
   --tool-gap: 4px;
   --compact: 26px;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1; align-content: start;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-content: start;
 }
 .host-card { min-width: 0; }
+.host-card.wide { grid-column: 1 / -1; }
+.absent-tools { padding: 8px 4px 0; border-top: 1px solid var(--line); }
+.host-grid + .absent-tools { margin-top: 10px; }
+.absent-tools p { color: var(--muted); font-size: 12px; margin-bottom: 5px; }
+.absent-tools .host-grid { row-gap: 3px; }
+.absent-tools:not(.all-absent) :deep(.inspect-icon) { display: none; }
+.all-absent .host-grid { grid-template-columns: 1fr; }
+.all-absent .host-card { padding-block: 4px; }
 .placeholder { display: grid; align-content: center; padding: var(--tool-pad); gap: 12px; min-height: calc(2 * var(--tool-pad) + var(--tool-header) + var(--tool-gap) + var(--tool-window)); background: var(--soft); border-radius: 14px; }
 .placeholder.large { min-height: calc(2 * var(--tool-pad) + var(--tool-header) + var(--tool-gap) + 2 * var(--tool-window) + 4px); }
 .placeholder.compact { min-height: var(--compact); }

@@ -29,6 +29,7 @@ from tests.integration.test_repositories.test_task_delivery import (
 from tests.integration.test_repositories.test_task_delivery import (
     delivery_engine as delivery_engine,
 )
+from tests.integration.test_repositories.test_task_delivery_archives import page_candidate
 
 
 def finish(session, scheduler, revision=2, **changes):
@@ -114,7 +115,7 @@ def test_failed_postflight_keeps_fence_and_never_dispatches(session, project_id,
     [
         "settings",
         "authority",
-        "source",
+        "missing-workspace",
         "binding",
         "route",
         "retirement",
@@ -144,8 +145,8 @@ def test_unsafe_checkpoint_is_held_with_repair_context(session, project_id, tmp_
         metadata["delivery"]["agents"]["delivery_agent"]["model"] = "changed-model"
     elif damage == "authority":
         task.context_json = {"contract_revision": 900}
-    elif damage == "source":
-        (root / "foreign.txt").write_text("unattributed change after quiescence")
+    elif damage == "missing-workspace":
+        root.rename(tmp_path / "moved")
     elif damage == "binding":
         from sqlmodel import select
 
@@ -225,10 +226,13 @@ def test_committed_continuation_recovers_in_new_generation(
         committed = finish(session, target)
     assert committed["status"] == "continued" and not target.jobs
     # Durable commit succeeded; the target process disappears before dispatch.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("operator edit before pending handoff recovery")
     recovered = QueuedScheduler()
     assert task_delivery._admission_id(recovered) != task_delivery._admission_id(target)
     retried = finish(session, recovered, committed["revision"])
     assert retried["status"] == "continued", retried
+    assert notes.read_text() == "operator edit before pending handoff recovery"
     assert len(recovered.jobs) == 1, retried
     callback, options = recovered.jobs[0]
     before = options["kwargs"].copy()
@@ -246,7 +250,7 @@ def test_committed_continuation_recovers_in_new_generation(
 
 
 @pytest.mark.parametrize(
-    "damage", ["source", "handoff", "authority", "session", "retirement", "legacy", "cursor"]
+    "damage", ["directory", "handoff", "authority", "session", "retirement", "legacy", "cursor"]
 )
 def test_pending_continuation_drift_holds_without_dispatch(
     session, project_id, tmp_path, monkeypatch, damage
@@ -267,8 +271,10 @@ def test_pending_continuation_drift_holds_without_dispatch(
     task = session.get(TrackerTask, out.id)
     metadata = deepcopy(task.metadata_json)
     checkpoint = metadata["delivery"]["upgrade_checkpoint"]
-    if damage == "source":
-        (tmp_path / "foreign.txt").write_text("source drift after continuation commit")
+    if damage == "directory":
+        other = tmp_path / "foreign"
+        other.mkdir()
+        metadata["delivery"]["project_dir"] = str(other)
     elif damage == "handoff":
         metadata["delivery"]["handoff_id"] = "foreign-handoff"
     elif damage == "authority":
@@ -376,7 +382,7 @@ def test_partial_finish_retries_only_held_work_and_keeps_queue_capacity(
         submit(session, project_id, root, old, task_key=key)
         roots.append(root)
     prepare(session, old)
-    (roots[0] / "foreign.txt").write_text("changed after retirement")
+    moved = roots[0].rename(tmp_path / "moved")
     session.add(TaskDeliveryCapacity(project_id=project_id, concurrent_tasks=1))
     session.commit()
     new = QueuedScheduler()
@@ -389,7 +395,7 @@ def test_partial_finish_retries_only_held_work_and_keeps_queue_capacity(
     assert len(new.jobs) == 1
     safe_job = new.jobs[0][1]["kwargs"].copy()
     assert safe_job["task_key"] == "safe"
-    (roots[0] / "foreign.txt").unlink()
+    moved.rename(roots[0])
     result = finish(session, new, result["revision"])
     assert result["status"] == "continued"
     assert len(new.jobs) == 1 and new.jobs[0][1]["kwargs"] == safe_job
@@ -404,7 +410,7 @@ def test_partial_finish_retries_only_held_work_and_keeps_queue_capacity(
     assert new.jobs[0][1]["kwargs"] == safe_job
 
 
-def test_queued_continuation_rechecks_source_before_native_launch(
+def test_queued_continuation_rechecks_authority_before_native_launch(
     session, project_id, tmp_path, monkeypatch
 ):
     launches = []
@@ -415,7 +421,9 @@ def test_queued_continuation_rechecks_source_before_native_launch(
     prepare(session, old)
     new = QueuedScheduler()
     finish(session, new)
-    (tmp_path / "foreign.txt").write_text("changed while queued")
+    TrackerRepository(session).update_task(
+        project_id=project_id, task_key="deliver", patch_json={"context_json": {"changed": True}}
+    )
     new.run()
     session.expire_all()
     state = (
@@ -426,8 +434,78 @@ def test_queued_continuation_rechecks_source_before_native_launch(
     )
     assert state["status"] == "stopped"
     assert state["upgrade_checkpoint"]["status"] == "held"
-    assert "fingerprint" in state["reason"]
+    assert "authorization" in state["reason"]
     assert not launches
+
+
+def test_queued_continuation_leaves_new_work_to_the_agent(
+    session, project_id, tmp_path, monkeypatch
+):
+    prepared_task(session, project_id)
+    old = QueuedScheduler()
+    submit(session, project_id, tmp_path, old)
+    prepare(session, old)
+    notes = tmp_path / "notes.txt"
+    notes.write_text("edit after retirement")
+    new = QueuedScheduler()
+    assert finish(session, new)["status"] == "continued"
+    notes.write_text("edit after queue admission")
+    calls = []
+
+    def native(directory, _instructions, prompt, _schema, *, on_session, **kwargs):
+        calls.append((directory, json.loads(prompt)["phase"], kwargs.get("resume_thread_id")))
+        on_session("first-launch")
+        return AgentRunResult(0, thread_id="first-launch", result=generic_result("blocked"))
+
+    use_codex_native(monkeypatch, native)
+    new.run()
+    session.expire_all()
+    assert calls == [(tmp_path, "delivery", None)]
+    assert notes.read_text() == "edit after queue admission"
+    ticket = TrackerRepository(session).brief(project_id=project_id, ticket_key="first").ticket
+    assert "owned_work" not in ticket.completion_evidence_json["automatic_delivery"]
+
+
+@pytest.mark.parametrize("kind", ["commit", "archives"])
+def test_continuation_rejects_changed_accepted_review_candidate(
+    session, project_id, tmp_path, kind
+):
+    repo = TrackerRepository(session)
+    prepared_task(session, project_id)
+    old = QueuedScheduler()
+    submit(session, project_id, tmp_path, old)
+    head = git(tmp_path, "rev-parse", "HEAD")
+    candidate = (
+        page_candidate(tmp_path, "ready")
+        if kind == "archives"
+        else {"base_commit_sha": head, "commit_sha": head}
+    )
+    # Accepted delivery between calls has no review session yet.
+    task_delivery._save_evidence(
+        repo,
+        project_id,
+        "first",
+        {
+            "attempt": 1,
+            "repair_count": 0,
+            "candidate": candidate,
+            "delivery": {"validated_outcome": "success"},
+        },
+        status="in-progress",
+    )
+    task_delivery._update_delivery(repo, project_id, "deliver", ticket_key="first")
+    prepare(session, old)
+    if kind == "archives":
+        (tmp_path / candidate["source"]["path"]).write_bytes(b"changed archive")
+        issue = "SHA256"
+    else:
+        git(tmp_path, "commit", "--allow-empty", "-m", "different candidate")
+        issue = "commit_sha"
+    new = QueuedScheduler()
+    result = finish(session, new)
+    assert result["status"] == "partial" and not new.jobs
+    assert result["checkpoints"][0]["status"] == "held"
+    assert issue in str(result["checkpoints"][0]["issues"])
 
 
 def test_later_upgrade_preserves_prior_checkpoint_status(session, project_id, tmp_path):
@@ -591,7 +669,8 @@ def test_current_workflow_authority_is_rechecked(session, project_id, tmp_path, 
 @pytest.mark.parametrize(
     "phase,dispatch_gap",
     [(p, False) for p in ("delivery", "review", "repair", "mirror", "review-mirror", "prevented")]
-    + [("review", True), ("repair", True), ("review", "session-drift")],
+    + [("review", True), ("repair", True), ("review", "session-drift"), ("delivery", "concurrent")]
+    + [(p, "local-edits") for p in ("delivery", "mirror", "review-mirror")],
 )
 def test_original_phase_session_and_attempt_resume(
     delivery_engine, project_id, tmp_path, monkeypatch, phase, dispatch_gap
@@ -605,6 +684,13 @@ def test_original_phase_session_and_attempt_resume(
     git(root, "config", "user.email", "fixture@example.test")
     git(root, "commit", "--allow-empty", "-m", "baseline")
     head = git(root, "rev-parse", "HEAD")
+    local_edits = dispatch_gap in {"local-edits", "concurrent"}
+    if dispatch_gap == "local-edits":
+        # Preserve both the staged file and the operator's newer working copy.
+        (root / "notes.txt").write_text("operator staged")
+        git(root, "add", "notes.txt")
+        (root / "notes.txt").write_text("operator unstaged")
+        assert git(root, "status", "--porcelain", "--", "notes.txt") == "AM notes.txt"
     ready = Event()
     launches = []
     interrupted = False
@@ -614,7 +700,9 @@ def test_original_phase_session_and_attempt_resume(
         nonlocal interrupted
         packet = json.loads(prompt)
         current = packet["phase"]
-        launches.append((current, kw.get("resume_thread_id"), packet["occurrence"]))
+        launches.append(
+            (current, kw.get("resume_thread_id"), packet["occurrence"], packet.get("continuation"))
+        )
         thread = f"original-{current}"
         if phase == "prevented" and not continued:
             ready.set()
@@ -646,6 +734,9 @@ def test_original_phase_session_and_attempt_resume(
             ready.set()
             process.wait(timeout=10)
             return AgentRunResult(1, thread_id=thread, error="upgrade interruption")
+        if local_edits:
+            # The resumed agent elects to leave the working tree alone and request input.
+            return AgentRunResult(0, thread_id=thread, result=generic_result("blocked"))
         if current == "delivery" and git(root, "status", "--porcelain", "--", "owned.txt"):
             git(root, "add", "owned.txt")
             git(root, "commit", "-m", "finish original work")
@@ -684,11 +775,16 @@ def test_original_phase_session_and_attempt_resume(
         with ThreadPoolExecutor() as workers:
             running = workers.submit(old.run)
             assert ready.wait(5)
+            if local_edits:
+                (root / "concurrent.txt").write_text("outside edit during delivery")
             receipt = prepare(session, old)
             running.result(timeout=5)
         session.expire_all()
         before = deepcopy(repo.brief(project_id=project_id, ticket_key=ticket_key).ticket)
         old_evidence = before.completion_evidence_json["automatic_delivery"]
+        if local_edits:
+            assert "owned_work" not in old_evidence
+            (root / "after.txt").write_text("outside edit after interruption")
         resumed_phase = "review" if phase in {"review", "review-mirror"} else "delivery"
         expected_count = len(launches)
         continued = True
@@ -699,6 +795,8 @@ def test_original_phase_session_and_attempt_resume(
                 committed = finish(session, new, receipt["revision"])
             assert committed["checkpoints"][0]["continuation_state"] == "pending"
             assert not new.jobs
+            if local_edits:
+                (root / "pending.txt").write_text("outside edit between daemons")
             new = QueuedScheduler()
             if dispatch_gap == "session-drift":
                 changed = deepcopy(old_evidence)
@@ -713,23 +811,48 @@ def test_original_phase_session_and_attempt_resume(
         else:
             result = finish(session, new, receipt["revision"])
         assert result["status"] == "continued", result
+        session.expire_all()
+        admitted = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
+        # A checkpoint must never turn the whole tree into an owned-work receipt, even
+        # when the original launch was clean and the resumed delivery later succeeds.
+        assert "owned_work" not in admitted.completion_evidence_json["automatic_delivery"]
+        if local_edits:
+            (root / "queued.txt").write_text("outside edit before native launch")
         new.run()
         session.expire_all()
         after = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
         evidence = after.completion_evidence_json["automatic_delivery"]
-        assert after.status == "complete", after.outcome
+        if local_edits:
+            assert len(launches) == expected_count + 1
+            assert "owned_work" not in evidence
+            assert git(root, "rev-parse", "HEAD") == head
+            if dispatch_gap == "local-edits":
+                assert git(root, "show", ":notes.txt") == "operator staged"
+                assert (root / "notes.txt").read_text() == "operator unstaged"
+            assert (root / "concurrent.txt").read_text() == "outside edit during delivery"
+            assert (root / "after.txt").read_text() == "outside edit after interruption"
+            assert (root / "pending.txt").read_text() == "outside edit between daemons"
+            assert (root / "queued.txt").read_text() == "outside edit before native launch"
+            if resumed_phase == "delivery":
+                assert (root / "owned.txt").read_text() == "interrupted native work"
+        else:
+            assert after.status == "complete", after.outcome
         resumed = launches[expected_count]
         assert resumed[0:2] == (
             resumed_phase,
             None if phase == "prevented" else f"original-{resumed_phase}",
         )
         assert resumed[2]["attempt"] == old_evidence["attempt"]
+        if phase == "prevented":
+            assert resumed[3] is None
+        else:
+            assert "Preserve unrelated edits" in resumed[3]
         if "mirror" not in phase:
             assert evidence["repair_count"] == old_evidence["repair_count"]
         assert all(evidence["sessions"][p] == s for p, s in old_evidence["sessions"].items())
         if phase == "review":
             assert evidence["delivery"] == old_evidence["delivery"]
-            assert sum(p == "delivery" for p, _, _ in launches) == 2  # first and second tickets
+            assert sum(call[0] == "delivery" for call in launches) == 2  # first and second tickets
         assert evidence["upgrade_interruptions"][-1]["phase"] == resumed_phase
 
 

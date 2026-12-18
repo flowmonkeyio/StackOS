@@ -39,6 +39,12 @@ ACCOUNT_OPERATIONS = {
         "account_ref": "a6f3f6f5-4c8c-4330-aff7-fd43342f3c24",
         "expected_revision": 0,
     },
+    "hostMcp.removeAccount": {
+        "host_key": "codex",
+        "account_ref": "a6f3f6f5-4c8c-4330-aff7-fd43342f3c24",
+        "expected_revision": 0,
+        "expected_current": False,
+    },
     "hostMcp.refreshAccount": {
         "host_key": "codex",
         "account_ref": "a6f3f6f5-4c8c-4330-aff7-fd43342f3c24",
@@ -69,6 +75,17 @@ class FakeNativeAccounts:
         self.retire = True
         self.start_error = False
         self.activations = []
+        self.signed_out = []
+        self.forgotten = []
+
+    def sign_out(self, profile):
+        assert profile.expected_identity == self.default
+        self.signed_out.append(profile.ref)
+        self.default = "needs_sign_in"
+
+    def forget(self, profile):
+        self.forgotten.append(profile.ref)
+        self.identities.pop(profile.ref, None)
 
     def read_identity(self, profile):
         self.reads.append(profile)
@@ -461,6 +478,148 @@ def test_console_selection_uses_managed_worker_boundary(account_console, adapter
     response = account_console("selectAccount", **host, account_ref=account, expected_revision=0)
     assert _account_data(response) == {"account_ref": account, "revision": 1}
     assert calls == [("codex", account, 0)]
+
+
+@pytest.mark.parametrize("host_key", ["codex", "claude-code", "grok"])
+def test_console_removal_signs_out_only_the_confirmed_current_account_when_requested(
+    account_console, account_adapters, host_key
+):
+    native = account_adapters[host_key]
+    host = {"host_key": host_key}
+    a = _account_data(account_console("adoptAccount", **host))["account_ref"]
+    enrollment = {**host, "enrollment_ref": str(uuid4())}
+    _account_data(account_console("addAccount", **enrollment))
+    profile = native.started[-1]
+    native.identities[profile.ref] = B
+    b = _account_data(account_console("completeAccountEnrollment", **enrollment))["account_ref"]
+    before = account_console("listAccounts").json()["hosts"][host_key]
+    assert before["native_default_ref"] == a
+    inactive = {**host, "account_ref": b, "expected_revision": 0, "expected_current": False}
+    for conflict in (
+        {**inactive, "expected_current": True},
+        {**inactive, "sign_out_native": True},
+        {**inactive, "account_ref": a},
+        {**inactive, "expected_revision": 1},
+    ):
+        refusal = account_console("removeAccount", **conflict)
+        assert refusal.status_code == 409
+        assert refusal.json()["data"]["code"] == "stale_selection"
+    assert not native.signed_out and not native.forgotten
+    assert account_console("listAccounts").json()["hosts"][host_key] == before
+    saved = account_console("removeAccount", **inactive)
+    state = _account_data(saved)
+    assert state == account_console("listAccounts").json()["hosts"][host_key]
+    assert [row["account_ref"] for row in state["accounts"]] == [a]
+    assert state["native_default_ref"] == a
+    assert native.default == A and not native.signed_out
+    assert native.forgotten == [profile.ref]
+    assert B.email not in saved.text
+    current = account_console(
+        "removeAccount",
+        **host,
+        account_ref=a,
+        expected_revision=state["desired"]["revision"],
+        expected_current=True,
+        sign_out_native=True,
+    )
+    empty = _account_data(current)
+    assert empty == account_console("listAccounts").json()["hosts"][host_key]
+    assert empty["accounts"] == [] and empty.get("native_default_ref") is None
+    assert empty["desired"]["account_ref"] is None
+    assert empty["desired"]["revision"] > state["desired"]["revision"]
+    assert len(native.signed_out) == 1 and native.signed_out[0] != profile.ref
+    assert native.forgotten == [profile.ref, native.signed_out[0]]
+    assert not native.activations
+    for private in (A.principal, A.workspace, B.principal, profile.ref, str(profile.directory)):
+        assert private not in saved.text + current.text
+
+
+@pytest.mark.parametrize("host_key", ["codex", "claude-code", "grok"])
+@pytest.mark.parametrize("selected", [False, True])
+def test_console_removal_defaults_to_keeping_native_login_without_readoption(
+    account_console, account_adapters, host_key, selected
+):
+    native = account_adapters[host_key]
+    host = {"host_key": host_key}
+    ref = _account_data(account_console("adoptAccount", **host))["account_ref"]
+    revision = 0
+    if selected:
+        revision = _account_data(
+            account_console("selectAccount", **host, account_ref=ref, expected_revision=0)
+        )["revision"]
+    response = account_console(
+        "removeAccount",
+        **host,
+        account_ref=ref,
+        expected_revision=revision,
+        expected_current=True,
+    )
+    removed = _account_data(response)
+    assert removed["accounts"] == [] and removed.get("native_default_ref") is None
+    assert removed["desired"] == {"account_ref": None, "revision": revision + 1}
+    assert native.default == A and not native.signed_out
+    assert len(native.forgotten) == 1 and not native.identities
+    assert len(native.activations) == int(selected)
+    # Reopening the picker attempts to adopt the still-active native login.
+    adoption = account_console("adoptAccount", **host)
+    assert adoption.status_code == 422
+    assert adoption.json()["data"] == {"code": "native_account_removed"}
+    inventory = account_console("listAccounts")
+    assert inventory.json()["hosts"][host_key] == removed
+    assert native.default == A and not native.identities
+    for private in (ref, A.email, A.principal, A.workspace, native.forgotten[0]):
+        assert private not in response.text + adoption.text + inventory.text
+
+
+def test_console_removal_requires_strict_current_state_and_revision(account_console, adapter):
+    host = {"host_key": "codex"}
+    a = _account_data(account_console("adoptAccount", **host))["account_ref"]
+    args = {**host, "account_ref": a, "expected_revision": 0}
+    for extra in (
+        {},
+        {"sign_out_native": True},
+        {"expected_current": 1},
+        {"expected_current": "true"},
+        {"expected_current": True, "sign_out_native": 1},
+        {"expected_current": True, "sign_out_native": "true"},
+        {"expected_current": True, "sign_out_native": None},
+        {"expected_current": True, "expected_revision": False},
+        {"expected_current": True, "profile_path": "/private/untrusted"},
+        {"expected_current": True, "run_token": "foreign"},
+    ):
+        response = account_console("removeAccount", **{**args, **extra})
+        assert response.is_error
+    assert not adapter.signed_out and not adapter.forgotten
+    state = account_console("listAccounts").json()["hosts"]["codex"]
+    assert [row["account_ref"] for row in state["accounts"]] == [a]
+
+
+@pytest.mark.parametrize("reason,code", [("account_logout_busy", 409), ("logout_failed", 422)])
+def test_console_removal_handles_worker_and_native_failure(
+    account_console, adapter, monkeypatch, reason, code
+):
+    host = {"host_key": "codex"}
+    ref = _account_data(account_console("adoptAccount", **host))["account_ref"]
+    before = account_console("listAccounts").json()
+
+    def reject(*_args, **_kwargs):
+        raise HostAccountError(reason, status="private-native-error")
+
+    monkeypatch.setattr(service, "remove_account", reject)
+    response = account_console(
+        "removeAccount",
+        **host,
+        account_ref=ref,
+        expected_revision=0,
+        expected_current=True,
+        sign_out_native=True,
+    )
+    assert response.status_code == code
+    assert response.json()["data"] == {"code": reason}
+    assert "Codex" in response.json()["detail"]
+    assert "private-native-error" not in response.text
+    assert account_console("listAccounts").json() == before
+    assert not adapter.signed_out and not adapter.forgotten
 
 
 @pytest.mark.parametrize(

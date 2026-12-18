@@ -9,6 +9,7 @@ import { connectionNeedsAttention, connectionStatusKey } from '@/views/connectio
 import { providerLabel } from '@/views/connections/formatters'
 
 const props = defineProps<{ accounts: SchemaAccountOut[]; loading: boolean; loaded?: boolean; error?: string | null; projectId?: number }>()
+const refreshing = computed(() => props.loading && (props.loaded || props.accounts.length > 0))
 
 defineEmits<{ refresh: [] }>()
 const more = ref(false)
@@ -64,12 +65,6 @@ const stateColor = {
       :description="projectId ? 'Accounts attached to this project' : 'Service accounts on this device'"
     >
       <template #actions>
-        <UiLoadingState
-          v-if="loading && (loaded || entries.length)"
-          inline
-          size="sm"
-          label="Refreshing…"
-        />
         <RouterLink
           v-slot="{ href, navigate }"
           :to="projectId ? `/projects/${projectId}/connections?section=services` : '/accounts'"
@@ -79,14 +74,25 @@ const stateColor = {
             :href="href"
             variant="ghost"
             size="sm"
-            icon-right="arrow-up-right"
             @click="navigate"
           >
             Manage connections
+            <template #iconRight>
+              <UiIcon
+                :name="refreshing ? 'loader' : 'arrow-up-right'"
+                class="ui-button__icon"
+                :class="{ 'animate-spin': refreshing }"
+              />
+            </template>
           </UiButton>
         </RouterLink>
       </template>
     </UiSectionHeader>
+    <span
+      v-if="refreshing"
+      role="status"
+      class="sr-only"
+    >Refreshing…</span>
     <div
       v-if="error"
       role="alert"
@@ -102,7 +108,7 @@ const stateColor = {
       </UiButton>
     </div>
     <UiLoadingState
-      v-if="loading && !loaded && !entries.length"
+      v-if="loading && !loaded && !entries.length && !error"
       label="Checking service accounts…"
       shape="summary"
     />

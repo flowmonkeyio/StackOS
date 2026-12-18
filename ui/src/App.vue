@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { isNavigationFailure, NavigationFailureType, RouterView, useRoute, useRouter } from 'vue-router'
 import { appPages, projectsPage } from '@/lib/stackos/appNavigation'
 import { isStackOsNavItemActive } from '@/lib/stackos/nav'
+import { desktop } from '@/lib/desktop'
 import { modalRoot, useModalOpen } from '@/components/ui/overlayStack'
 import { UiButton, UiIcon, UiInput, UiLoadingState, UiSidePanel } from '@/components/ui'
 import ShellSearch from '@/components/ShellSearch.vue'
@@ -58,6 +59,7 @@ const {
 
 // index.html has already resolved the saved choice or system appearance.
 const theme = ref<'light' | 'dark'>(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
+const systemAppearance = window.matchMedia?.('(prefers-color-scheme: dark)')
 
 const router = useRouter()
 const tool = ref<'pages' | 'service' | 'help' | 'attention' | 'search' | null>(null)
@@ -120,17 +122,21 @@ async function onProjectDeleteClosed(): Promise<void> {
   if (document.activeElement === document.body) projectSwitcher.value?.focusTrigger()
 }
 
-function applyTheme(): void {
-  if (typeof document === 'undefined') return
-  document.documentElement.classList.toggle('dark', theme.value === 'dark')
-  document.documentElement.dataset.theme = theme.value
-  document.documentElement.style.colorScheme = theme.value
+function applyTheme(value: 'light' | 'dark') {
+  theme.value = value
+  document.documentElement.classList.toggle('dark', value === 'dark')
+  document.documentElement.dataset.theme = value
+  document.documentElement.style.colorScheme = value
 }
 
+function followSystemAppearance() {
+  applyTheme(systemAppearance ? (systemAppearance.matches ? 'dark' : 'light') : theme.value)
+}
 
 function setTheme(value: 'light' | 'dark') {
-  theme.value = value
-  applyTheme()
+  systemAppearance?.removeEventListener('change', followSystemAppearance)
+  applyTheme(value)
+  void desktop.setTheme(value)
   try {
     localStorage.setItem('cs:theme', value)
   } catch {
@@ -155,12 +161,24 @@ function shortcut(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-  applyTheme()
+  // Keep an unset preference linked to macOS, even when the current colors
+  // happen to match a previously cached native theme.
+  let saved: string | null = null
+  try { saved = localStorage.getItem('cs:theme') } catch { /* Storage is optional. */ }
+  if (saved === 'light' || saved === 'dark') {
+    applyTheme(saved)
+    void desktop.setTheme(saved)
+  } else {
+    systemAppearance?.addEventListener('change', followSystemAppearance)
+    followSystemAppearance()
+    void desktop.setTheme('system')
+  }
   if (serviceLink.value) tool.value = 'service'
   window.addEventListener('keydown', shortcut)
 })
 onBeforeUnmount(() => {
   removeAfterEach()
+  systemAppearance?.removeEventListener('change', followSystemAppearance)
   window.removeEventListener('keydown', shortcut)
 })
 const isAuthErrorRoute = computed(() => route.name === 'auth-error')
@@ -442,7 +460,7 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
     />
     <ul
       v-if="visibleToasts.length > 0 && tool !== 'attention'"
-      class="notice-stack focus-ring pointer-events-auto fixed inset-x-4 z-toast mx-auto flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain rounded-lg sm:left-auto sm:right-4 sm:mx-0"
+      class="notice-stack focus-ring pointer-events-auto fixed right-4 z-toast flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-y-auto overscroll-contain"
       aria-label="Notifications"
       tabindex="0"
     >
@@ -455,6 +473,7 @@ const isAuthErrorRoute = computed(() => route.name === 'auth-error')
           :tone="t.kind === 'error' ? 'danger' : t.kind"
           :title="t.title"
           :description="t.detail"
+          :annotation="t.annotation"
           :action-label="t.actionLabel"
           @action="t.onAction?.()"
           @dismiss="toasts.dismiss(t.id)"

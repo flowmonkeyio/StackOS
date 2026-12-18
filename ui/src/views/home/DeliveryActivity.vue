@@ -53,10 +53,6 @@ const stale = computed(() => props.summary && props.error)
     <h2>Delivery activity</h2>
     <p>
       <span v-if="summary">{{ days.length > 8 ? 'Totals by period' : 'Daily totals' }} <template v-if="summary.end_date">through {{ activityDayLabel(summary.end_date) }}</template></span>
-      <span
-        v-if="loading && summary"
-        role="status"
-      > · Refreshing…</span>
     </p>
     <div
       v-if="error"

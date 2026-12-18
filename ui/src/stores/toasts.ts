@@ -17,6 +17,7 @@ export type ToastKind = 'error' | 'success' | 'info' | 'warning'
 interface ToastOptions {
   key?: string
   deferInModal?: boolean
+  annotation?: { label: string; detail: string }
   actionLabel?: string
   onAction?: () => void
 }

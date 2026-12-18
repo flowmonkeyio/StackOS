@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,12 +71,19 @@ def _uuid(value: object) -> str:
     return parsed
 
 
+def _isolated_env(env: dict[str, str], directory: Path) -> dict[str, str]:
+    return {
+        **env,
+        "CLAUDE_CONFIG_DIR": str(directory),
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR": str(directory),
+    }
+
+
 def _identity_env(binary: str, profile: NativeAccountProfile) -> dict[str, str]:
     env = subprocess_env_for_cli(binary)
     if profile.directory is not None:
         _private_directory(profile.directory, "unsafe_profile")
-        env["CLAUDE_CONFIG_DIR"] = str(profile.directory)
-        env["CLAUDE_SECURESTORAGE_CONFIG_DIR"] = str(profile.directory)
+        return _isolated_env(env, profile.directory)
     return env
 
 
@@ -124,6 +132,15 @@ def check_auth_settings(env: dict[str, str], cwd: Path | None) -> None:
             raise ClaudeAccountError("Competing Claude Code authentication is configured.")
 
 
+def _configured_paths(env: dict[str, str]) -> ClaudeProfile:
+    home = Path(env.get("HOME") or Path.home())
+    explicit = env.get("CLAUDE_CONFIG_DIR")
+    config = Path(explicit).expanduser() if explicit else home / ".claude"
+    return ClaudeProfile(
+        config, config / "projects", (config if explicit else home) / ".claude.json"
+    )
+
+
 def _paths(status: dict, env: dict[str, str]) -> ClaudeProfile:
     try:
         config = Path(status["configDirectory"])
@@ -132,12 +149,10 @@ def _paths(status: dict, env: dict[str, str]) -> ClaudeProfile:
             raise ValueError
         if projects != config / "projects":
             raise ValueError
-        home = Path(env.get("HOME") or Path.home())
-        explicit = env.get("CLAUDE_CONFIG_DIR")
-        expected = Path(explicit).expanduser() if explicit else home / ".claude"
-        if config.resolve() != expected.resolve():
+        expected = _configured_paths(env)
+        if config.resolve() != expected.config.resolve():
             raise ValueError
-        return ClaudeProfile(config, projects, (config if explicit else home) / ".claude.json")
+        return ClaudeProfile(config, projects, expected.metadata)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
         raise ClaudeAccountError(
             "Claude Code did not confirm its local profile directories."
@@ -233,27 +248,122 @@ class ClaudeAccounts:
         ClaudeAccounts._write_login(target_env, target_metadata, oauth, account)
 
     @staticmethod
-    def _write_login(target_env, target_metadata, oauth, account) -> None:
+    def _write_login(target_env, target_metadata, oauth, account, *, expected=None) -> None:
         target, backend = credentials.read_store(target_env)
         try:
             metadata = read_native_object(target_metadata, _MAX_CONFIG_BYTES)
         except FileNotFoundError:
             metadata = {}
+        if (
+            expected is not None
+            and (target.get("claudeAiOauth"), metadata.get("oauthAccount")) != expected
+        ):
+            raise HostAccountError("native_credentials_changed")
         updated_store = {key: value for key, value in target.items() if key != "claudeAiOauth"}
         updated_metadata = {key: value for key, value in metadata.items() if key != "oauthAccount"}
         if oauth is not None:
             updated_store["claudeAiOauth"] = oauth
             updated_metadata["oauthAccount"] = account
-        credentials.write_store(target_env, updated_store, backend)
+        if updated_store != target:
+            credentials.write_store(target_env, updated_store, backend)
         try:
-            credentials.write_object(target_metadata, updated_metadata)
+            if updated_metadata != metadata:
+                credentials.write_object(target_metadata, updated_metadata)
         except Exception:
             # Restore the prior secure-store object if the separate metadata write fails.
             try:
-                credentials.write_store(target_env, target, backend)
+                if updated_store != target:
+                    credentials.write_store(target_env, target, backend)
             except Exception:
                 raise HostAccountError("selection_restore_failed") from None
             raise
+
+    @staticmethod
+    def _saved_env(profile: NativeAccountProfile, env: dict[str, str]) -> dict[str, str]:
+        directory = profile.directory
+        if directory is None or not profile.ref:
+            raise HostAccountError("unsafe_profile")
+        # An isolated Keychain entry may outlive its profile directory.
+        with suppress(FileNotFoundError):
+            _private_directory(directory, "unsafe_profile")
+        saved = _isolated_env(env, directory)
+        native = _configured_paths(env)
+        store, _ = credentials.store_directory(env)
+        if (
+            directory.resolve() in {native.config.resolve(), store.resolve()}
+            or (directory / ".claude.json").resolve() == native.metadata.resolve()
+            or (directory / ".credentials.json").resolve()
+            == (store / ".credentials.json").resolve()
+            or credentials.keychain_target(saved) == credentials.keychain_target(env)
+        ):
+            raise HostAccountError("unsafe_profile")
+        for filename in (".claude.json", ".credentials.json"):
+            with suppress(FileNotFoundError):
+                os.close(_private_fd(directory / filename, os.O_RDONLY))
+        return saved
+
+    def sign_out(self, profile: NativeAccountProfile) -> None:
+        """Remove the verified local subscription and preserve other native settings."""
+        try:
+            binary = claude_mcp.resolve_claude_bin()
+            if binary is None:
+                raise HostAccountError("logout_failed")
+            env = subprocess_env_for_cli(binary)
+            self._saved_env(profile, env)
+            paths = _configured_paths(env)
+            store, _ = credentials.store_directory(env)
+            for directory in {paths.config, paths.metadata.parent, store}:
+                with suppress(FileNotFoundError):
+                    info = directory.lstat()
+                    if (
+                        not stat.S_ISDIR(info.st_mode)
+                        or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o022
+                    ):
+                        raise HostAccountError("unsafe_profile")
+            login = self._read_login(env, paths.metadata)
+            status = _status(binary, env)
+            active = _identity(status, _paths(status, env))
+            oauth, account = login
+            profile.verify_sign_out(active, credentials_present=oauth is not None)
+            if oauth is None and account is not None:
+                # The secure-store write may have succeeded just before interruption.
+                # A confirmed signed-out retry can clear only this account's metadata.
+                expected = profile.expected_identity
+                if (
+                    not isinstance(account, dict)
+                    or expected is None
+                    or (_uuid(account.get("accountUuid")), _uuid(account.get("organizationUuid")))
+                    != expected.principal_key
+                ):
+                    raise HostAccountError("native_identity_changed")
+            elif oauth is not None and not all(isinstance(item, dict) and item for item in login):
+                raise HostAccountError("native_credentials_unavailable")
+            self._write_login(env, paths.metadata, None, None, expected=login)
+        except (
+            ClaudeAccountError,
+            credentials.ClaudeCredentialError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ):
+            raise HostAccountError("logout_failed") from None
+
+    def forget(self, profile: NativeAccountProfile) -> None:
+        """Forget only the saved subscription. Native auth logout may revoke shared tokens."""
+        try:
+            env = subprocess_env_for_cli(claude_mcp.resolve_claude_bin() or "claude")
+            saved = self._saved_env(profile, env)
+            metadata = _configured_paths(saved).metadata
+            self._write_login(saved, metadata, None, None)
+        except (
+            ClaudeAccountError,
+            credentials.ClaudeCredentialError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ):
+            raise HostAccountError("logout_failed") from None
 
     def activate(
         self, profile: NativeAccountProfile | None, outgoing: NativeAccountProfile | None

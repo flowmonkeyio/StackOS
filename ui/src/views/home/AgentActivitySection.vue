@@ -73,7 +73,16 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
         >
           Usage
         </h2>
-        <p>Recorded automated work</p>
+        <p>
+          <span :class="{ invisible: loading && !error }">Recorded automated work</span>
+          <UsageStatus
+            v-if="loading && !error"
+            :error="null"
+            :loading="loading"
+            :retained="!!summary"
+            :grouping="summary?.group_by !== filters.group_by"
+          />
+        </p>
       </div>
       <slot name="scope" />
       <div
@@ -227,15 +236,14 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
       </div>
     </div>
     <div
-      v-if="error || loading"
+      v-if="error"
       class="usage-note"
-      :class="{ 'usage-failure': error && !summary }"
+      :class="{ 'usage-failure': !summary }"
     >
       <UsageStatus
         :error="error"
         :loading="loading"
         :retained="!!summary"
-        :grouping="summary?.group_by !== filters.group_by"
         :invalid="!validUsageRange(filters)"
         @retry="emit('retry')"
       />
@@ -263,7 +271,9 @@ function setDate(field: 'start_date' | 'end_date', value: string | number | null
 .agent-activity__header { display: flex; flex-wrap: wrap; align-items: start; gap: 10px; }
 .agent-activity__heading { margin-right: auto; align-self: center; }
 h2 { font-size: 28px; font-weight: 560; letter-spacing: -.034em; line-height: 1.2; }
-.agent-activity__heading p { font-size: 14px; color: var(--muted); margin-top: 4px; }
+/* Progress shares the subtitle's footprint so it cannot move Connected tools. */
+.agent-activity__heading p { display: grid; align-items: center; font-size: 14px; color: var(--muted); margin-top: 4px; }
+.agent-activity__heading p :deep(span) { grid-area: 1 / 1; }
 .agent-activity__dates { display: grid; grid-template-columns: 153px 149px 149px; gap: 10px; }
 .agent-activity__header :deep(.usage-scope) { display: flex; flex-direction: column; gap: 6px; }
 .agent-activity__header :deep(.usage-scope > span), .agent-activity__dates :deep(label) { color: var(--muted); font-size: 12px; margin-left: 7px; font-weight: 500; }

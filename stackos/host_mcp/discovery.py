@@ -142,20 +142,38 @@ def executable_identity(cli_bin: str) -> tuple[int, ...] | None:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def probe_cli_version(cli_bin: str) -> tuple[str, str | None]:
-    """Bounded, noninteractive runnable evidence; unknown version is not absence."""
-    try:
-        result = subprocess.run(
+def run_cli_version(
+    cli_bin: str, *, before: tuple[int, ...] | None
+) -> subprocess.CompletedProcess[str]:
+    """Allow one slower cold start only for the same executable."""
+
+    def run(timeout: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [cli_bin, "--version"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             errors="replace",
             check=False,
-            timeout=3,
+            timeout=timeout,
             env=subprocess_env_for_cli(cli_bin),
         )
-    except (OSError, subprocess.TimeoutExpired):
+
+    try:
+        return run(3)
+    except subprocess.TimeoutExpired:
+        if before is None or before != executable_identity(cli_bin):
+            raise
+        return run(5)
+
+
+def probe_cli_version(cli_bin: str) -> tuple[str, str | None]:
+    """Bounded, noninteractive runnable evidence; unknown version is not absence."""
+    try:
+        result = run_cli_version(cli_bin, before=executable_identity(cli_bin))
+    except subprocess.TimeoutExpired:
+        return "unknown", None
+    except OSError:
         return "unavailable", None
     if result.returncode != 0:
         return "unavailable", None

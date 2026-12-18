@@ -30,6 +30,7 @@ from tests.integration.test_repositories.test_task_delivery import (
 IDENTITY = dict(
     upgrade_id="fixture-upgrade", source_identity="source-build", target_identity="target-build"
 )
+NEXT = dict(upgrade_id="next-upgrade", source_identity="target-build", target_identity="next-build")
 
 
 def prepare(session, scheduler, **kwargs):
@@ -38,6 +39,24 @@ def prepare(session, scheduler, **kwargs):
         scheduler=scheduler,
         expected_revision=kwargs.pop("expected_revision", 0),
         **(IDENTITY | kwargs),
+    )
+
+
+def finish(session, scheduler, prepared, **changes):
+    return task_delivery.finish_managed_upgrade(
+        session_factory=lambda: Session(session.get_bind()),
+        scheduler=scheduler,
+        upgrade_id=prepared["upgrade_id"],
+        target_identity=prepared["target_identity"],
+        expected_revision=prepared["revision"],
+        postflight={
+            "target_identity": prepared["target_identity"],
+            "daemon_generation": task_delivery._admission_id(scheduler),
+            "health_ok": True,
+            "doctor_exit_code": 0,
+            "doctor_evidence_ref": "fixture:doctor:exit-0",
+            **changes,
+        },
     )
 
 
@@ -122,6 +141,7 @@ def test_unknown_running_owner_holds_fence_and_retains_evidence(session, project
         ("delivery", "exception"),
         ("review", "exception"),
         ("mirror", "exception"),
+        ("mirror", "legacy-hold"),
         ("delivery", "unconfirmed"),
     ],
 )
@@ -139,6 +159,8 @@ def test_real_process_checkpoint_and_late_callback_preserve_original_phase(
     git(root, "config", "user.email", "fixture@example.test")
     git(root, "commit", "--allow-empty", "-m", "baseline")
     head = git(root, "rev-parse", "HEAD")
+    if late == "legacy-hold":
+        (root / "local.txt").write_text("pre-existing work")
     scheduler, ready = QueuedScheduler(), Event()
     native, launches = [], []
     if late == "unconfirmed":
@@ -159,6 +181,9 @@ def test_real_process_checkpoint_and_late_callback_preserve_original_phase(
         launches.append(current)
         thread = f"original-{current}"
         on_session(thread)
+        if late == "legacy-hold" and len(launches) > 1:
+            launches[-1] = (current, _kwargs.get("resume_thread_id"))
+            return AgentRunResult(0, thread_id=thread, result=generic_result("blocked"))
         if phase == "review" and current == "delivery":
             return AgentRunResult(
                 0, thread_id=thread, result=generic_result(outputs={"commit_sha": head})
@@ -233,7 +258,9 @@ def test_real_process_checkpoint_and_late_callback_preserve_original_phase(
                 assert checkpoint["issues"] == ["native_retirement_unconfirmed"]
             else:
                 assert checkpoint["issues"] == [] and checkpoint["status"] == "quiesced"
-                assert checkpoint["worktree_snapshot"]["untracked"][0]["sha256"]
+                assert "worktree_snapshot" not in checkpoint
+                assert "launch_baseline_clean" not in checkpoint
+                assert "credentials.txt" not in json.dumps(checkpoint)
             assert "owned fixture contents" not in json.dumps(checkpoint)
             assert retained["sessions"] == evidence["sessions"]
             assert retained.get("repair_count") == evidence.get("repair_count")
@@ -251,11 +278,150 @@ def test_real_process_checkpoint_and_late_callback_preserve_original_phase(
                 assert plans.get_step(plan.id, "deliver").status == "running"
             if late != "unconfirmed":
                 assert prepare(session, scheduler) == result
+            if late == "legacy-hold":
+                from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+
+                # Recreate the earlier validator's refusal after confirmed retirement.
+                middle = QueuedScheduler()
+                with monkeypatch.context() as legacy:
+
+                    def refuse_dirty(_session, _task, _state, original, **_kwargs):
+                        original["launch_baseline_clean"] = False
+                        original["worktree_snapshot"] = {"head_commit_sha": head}
+                        raise task_delivery.ValidationError(
+                            "Dirty checkpoint has no attributable delivery baseline"
+                        )
+
+                    legacy.setattr(task_delivery, "_validate_upgrade_checkpoint", refuse_dirty)
+                    held = finish(session, middle, result)
+                assert held["status"] == "partial" and not middle.jobs
+                session.expire_all()
+                original = repo.get(project_id=project_id, task_key=task_key).tasks[0]
+                previous = original.metadata_json["delivery"]["upgrade_checkpoint"]
+                (root / "local.txt").write_text("newer outside edit")
+                with monkeypatch.context() as check:
+                    check.setattr(task_delivery, "quiesce_task_invocations", pytest.fail)
+                    check.setattr(middle, "remove_job", pytest.fail)
+                    carried = prepare(session, middle, **NEXT)
+                    assert prepare(session, middle, **NEXT) == carried
+                assert carried["status"] == "quiesced" and carried["fenced"]
+                assert carried["checkpoint_refs"] == result["checkpoint_refs"]
+                target = QueuedScheduler()
+                with pytest.raises(ConflictError, match="postflight"):
+                    finish(session, target, carried, doctor_exit_code=1)
+                assert not target.jobs
+                continued = finish(session, target, carried)
+                assert continued["status"] == "continued" and len(target.jobs) == 1
+                session.expire_all()
+                state = (
+                    repo.get(project_id=project_id, task_key=task_key)
+                    .tasks[0]
+                    .metadata_json["delivery"]
+                )
+                assert state["upgrade_checkpoint_history"] == [previous]
+                assert ManagedUpgradeRepository(session).status(IDENTITY["upgrade_id"]) == held
+                target.run()
+                assert launches == ["delivery", ("delivery", "original-delivery")]
+                session.expire_all()
+                resumed = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
+                assert "owned_work" not in resumed.completion_evidence_json["automatic_delivery"]
+                assert (root / "local.txt").read_text() == "newer outside edit"
         finally:
             for process in native:
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=3)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "authority",
+        "slot",
+        "native",
+        "malformed",
+        "live",
+        "foreign",
+        "stale",
+        "source",
+        "runtime",
+        "postflight",
+    ],
+)
+def test_later_upgrade_requires_proven_retirement_and_original_authority(
+    session, project_id, tmp_path, monkeypatch, damage
+):
+    from stackos.db.models import ManagedUpgrade, TrackerTask
+    from stackos.host_mcp import service
+    from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
+
+    prepared_task(session, project_id)
+    source, middle = QueuedScheduler(), QueuedScheduler()
+    root = tmp_path / "first"
+    root.mkdir()
+    submit(session, project_id, root, source)
+    prepared = prepare(session, source)
+    ref = prepared["checkpoint_refs"][0]
+    original = session.get(TrackerTask, ref["task_id"])
+    original.context_json = {"contract_revision": "changed after capture"}
+    session.add(original)
+    session.commit()
+    held = finish(session, middle, prepared)
+    assert held["status"] == "partial" and not middle.jobs
+    session.expire_all()
+    metadata = deepcopy(original.metadata_json)
+    state = metadata["delivery"]
+    checkpoint = state["upgrade_checkpoint"]
+    previous = session.get(ManagedUpgrade, IDENTITY["upgrade_id"])
+    if damage == "slot":
+        state["slot_reserved"] = True
+    elif damage in {"native", "malformed"}:
+        cursor = {"phase": "delivery", "attempt": 1, "ticket_key": "first"}
+        checkpoint.update(**cursor, invocations=[{"invocation_id": "original", **cursor}])
+        checkpoint["retirement"] = {
+            "original": None if damage == "malformed" else {"outcome": "stopped", "retired": False}
+        }
+    elif damage == "live":
+        scope = service.AgentExecutionScope(project_id, "deliver", "first", "fixture")
+        invocation = service.ActiveInvocation("unexpected", scope, "codex", None, "fixture")
+        monkeypatch.setitem(service._active_invocations, "unexpected", invocation)
+    elif damage == "foreign":
+        previous.checkpoint_refs_json = [{**ref, "task_id": ref["task_id"] + 1}]
+    elif damage == "stale":
+        del state["upgrade_checkpoint"]
+    elif damage == "source":
+        previous.target_identity = "other-build"
+    elif damage == "runtime":
+        middle.managed_upgrade_identity = "different-running-build"
+    elif damage == "postflight":
+        previous.postflight_json = {}
+    original.metadata_json = metadata
+    session.add_all([original, previous])
+    session.commit()
+    other = tmp_path / "second"
+    other.mkdir()
+    submit(session, project_id, other, middle, task_key="unrelated")
+    assert len(middle.jobs) == 1
+    if damage != "authority":
+        with pytest.raises(ConflictError) as rejected:
+            prepare(session, middle, **NEXT)
+        if damage == "live":
+            assert rejected.value.data["code"] == "uncheckpointed_native_owner"
+            assert not invocation.process_control.cancelled.is_set()
+        assert len(middle.jobs) == 1
+        session.expire_all()
+        assert ManagedUpgradeRepository(session).active() is None
+        assert original.metadata_json == metadata
+        return
+
+    carried = prepare(session, middle, **NEXT)
+    assert carried["status"] == "quiesced" and len(carried["checkpoint_refs"]) == 2
+    target = QueuedScheduler()
+    result = finish(session, target, carried)
+    assert result["status"] == "partial" and not result["fenced"]
+    blocked = next(item for item in result["checkpoints"] if item["task_id"] == ref["task_id"])
+    assert blocked["status"] == "held" and "authorization" in str(blocked["issues"])
+    assert len(target.jobs) == 1 and target.jobs[0][1]["kwargs"]["task_key"] == "unrelated"
 
 
 def test_atomic_cross_project_capture_and_exclusions(session, project_id, tmp_path, monkeypatch):

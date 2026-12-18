@@ -275,6 +275,37 @@ describe('project Home active work', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('keeps a failed setup check quiet on a timer and shows progress on Check again', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(callOperation).getMockImplementation()!
+    let finish!: () => void
+    let checks = 0
+    vi.mocked(callOperation).mockImplementation(async (name, args) => {
+      if (name === 'projectSetup.get') {
+        if (++checks === 1) throw new Error('Check unavailable')
+        await new Promise<void>(done => { finish = done })
+        if (checks === 2) throw new Error('Check unavailable')
+      }
+      return read(name, args)
+    })
+    const { wrapper } = await mountProject()
+    try {
+      const card = wrapper.get('.home-setup-body')
+      const button = card.findAll('button').find(item => item.text() === 'Check again')!
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(checks).toBe(2)
+      expect(card.attributes('aria-busy')).toBeUndefined()
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      expect(card.text()).toContain('Check unavailable')
+      finish(); await flushPromises()
+      await button.trigger('click')
+      expect(button.attributes('aria-busy')).toBe('true')
+      finish(); await flushPromises()
+      expect(card.text()).toContain('Set up this project')
+      expect(card.attributes('aria-busy')).toBeUndefined()
+    } finally { wrapper.unmount(); vi.useRealTimers() }
+  })
+
   it('polls compact connections without polling task lifetime metrics, Usage or portfolio', async () => {
     vi.useFakeTimers()
     const { wrapper } = await mountProject()
@@ -282,12 +313,26 @@ describe('project Home active work', () => {
       const count = (operation: string) => vi.mocked(callOperation).mock.calls.filter(([name]) => name === operation).length
       const usage = count('tracker.agentStats'), active = count('tracker.activeTasks')
       const connections = vi.mocked(apiFetch).mock.calls.filter(([url]) => url.includes('/connections/accounts')).length
+      const chart = wrapper.get('.agent-activity__analysis').element
+      const account = wrapper.get('[aria-label="Connected tools"] .tool-row').element
+      const assertStable = () => {
+        expect(wrapper.get('.agent-activity__analysis').element).toBe(chart)
+        expect(wrapper.find('.usage-note, .usage-loading').exists()).toBe(false)
+        expect(wrapper.get('[aria-label="Connected tools"] .tool-row').element).toBe(account)
+        expect(wrapper.get('[aria-label="Connected tools"]').text()).not.toContain('Refreshing')
+        expect(wrapper.get('[aria-label="Connected tools"]').attributes('aria-busy')).not.toBe('true')
+      }
       let finish!: (value: unknown) => void
       const read = vi.mocked(apiFetch).getMockImplementation()!
       vi.mocked(apiFetch).mockImplementation(url => url.includes('/connections/accounts')
         ? new Promise(resolve => { finish = resolve }) : read(url))
       await vi.advanceTimersByTimeAsync(30_000)
       expect(wrapper.get('.ui-page-header').findAll('button').find(button => button.text() === 'Refresh')!.attributes('aria-busy')).toBeUndefined()
+      assertStable()
+      finish(await read('/connections/accounts')); await flushPromises()
+      assertStable()
+      await vi.advanceTimersByTimeAsync(30_000)
+      assertStable()
       expect(wrapper.get('[aria-label="Connected tools"] .tool-state').text()).toBe('Test failed')
       expect(count('tracker.agentStats')).toBe(usage)
       expect(count('tracker.activeTasks')).toBe(active)

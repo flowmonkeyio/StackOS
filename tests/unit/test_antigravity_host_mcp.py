@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 
 import pytest
 
@@ -84,7 +85,7 @@ def test_registration_installs_canonical_skill_and_preserves_user_settings(tmp_p
     assert not (tmp_path / ".gemini/GEMINI.md").exists()
 
 
-@pytest.mark.parametrize("state", ["missing", "outdated", "canonical_unreceipted"])
+@pytest.mark.parametrize("state", ["missing", "outdated", "canonical_unreceipted", "restored"])
 def test_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch, state):
     config = write_config(tmp_path)
     root = antigravity.skills_root(tmp_path)
@@ -94,6 +95,10 @@ def test_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch, stat
         (target / "personal-notes.txt").write_text("Keep notes")
     elif state == "canonical_unreceipted":
         install.copy_stackos_skill_to(root)
+    elif state == "restored":
+        target = install.copy_managed_stackos_skill_to(root)
+        target.rename(tmp_path / "old")
+        shutil.copytree(tmp_path / "old", target)
     before = config.read_bytes(), config.stat().st_mtime_ns
 
     def unexpected_write(*args, **kwargs):
@@ -110,6 +115,24 @@ def test_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch, stat
     skill_before = (root / "stackos/SKILL.md").stat().st_mtime_ns
     assert antigravity.register(tmp_path).status == "registered_current"
     assert (root / "stackos/SKILL.md").stat().st_mtime_ns == skill_before
+
+
+def test_restored_custom_skill_needs_review_without_blocking_startup(tmp_path, monkeypatch):
+    config = write_config(tmp_path)
+    root = antigravity.skills_root(tmp_path)
+    target = install.copy_managed_stackos_skill_to(root)
+    target.rename(tmp_path / "old")
+    shutil.copytree(tmp_path / "old", target)
+    (target / "SKILL.md").write_text("Keep my changes")
+    before = config.read_bytes()
+    monkeypatch.setattr(service, "token_preflight", lambda _: None)
+    result = service.repair_all(home=tmp_path)
+    assert result.installation_ok and not result.ok
+    assert result.results[0].connection_state == "review_required"
+    assert not antigravity.remove(tmp_path).ok
+    assert config.read_bytes() == before
+    assert (target / "SKILL.md").read_text() == "Keep my changes"
+    assert not install.stackos_skill_is_owned(root)
 
 
 @pytest.mark.parametrize("configured", [False, True])

@@ -78,6 +78,83 @@ for line in sys.stdin:
     return store, home, a, b, adapter
 
 
+def test_remove_current_keeps_native_login_until_switch(registry):
+    store, home, a, b, _ = registry
+    saved = store._account_profile(store._load().hosts["grok"].accounts[a]).directory
+    native = home / "auth.json"
+    original = credential(native, "a", refreshed=True)
+
+    store.remove("grok", a, 0, expected_current=True)
+    host = store.inventory().hosts["grok"]
+    assert [account.account_ref for account in host.accounts] == [b]
+    assert native.read_bytes() == original
+    assert not (saved / "auth.json").exists()
+    with pytest.raises(HostAccountError, match="native_account_removed"):
+        store.adopt("grok")
+    assert store.select("grok", b, host.desired.revision).account_ref == b
+    assert json.loads(native.read_bytes())["chosen"]["principalId"] == "b"
+    assert not (saved / "auth.json").exists()
+
+
+def test_logout_honors_native_auth_override_and_preserves_other_profiles(registry, monkeypatch):
+    store, home, a, b, adapter = registry
+    accounts = store._load().hosts["grok"].accounts
+    active, inactive = (store._account_profile(accounts[ref]) for ref in (a, b))
+    native = home / "custom.json"
+    credential(native, "a", refreshed=True)
+    default = (home / "auth.json").read_bytes()
+    monkeypatch.setattr(
+        grok,
+        "subprocess_env_for_cli",
+        lambda _: {"GROK_HOME": str(home), "GROK_AUTH_PATH": str(native)},
+    )
+    store.remove("grok", a, 0, expected_current=True, sign_out_native=True)
+    assert not native.exists()
+    assert not (active.directory / "auth.json").exists()
+    assert (inactive.directory / "auth.json").exists()
+    adapter.sign_out(active)
+    adapter.forget(active)
+    assert (home / "auth.json").read_bytes() == default
+
+
+def test_logout_inactive_rejects_native_alias_and_handles_missing_profile(registry, monkeypatch):
+    store, home, _, b, _ = registry
+    saved = store._account_profile(store._load().hosts["grok"].accounts[b])
+    path = saved.directory / "auth.json"
+    with monkeypatch.context() as patch:
+        patch.setattr(grok, "subprocess_env_for_cli", lambda _: {"GROK_AUTH_PATH": str(path)})
+        with pytest.raises(HostAccountError, match="unsafe_profile"):
+            store.remove("grok", b, 0, expected_current=False, sign_out_native=False)
+    path.unlink()
+    saved.directory.rmdir()
+    store.remove("grok", b, 0, expected_current=False, sign_out_native=False)
+    assert not saved.directory.exists()
+    assert (home / "auth.json").exists()
+
+
+def test_logout_rechecks_team_and_native_credentials(registry, monkeypatch):
+    store, home, a, _, _ = registry
+    native = home / "auth.json"
+    data = json.loads(native.read_bytes())
+    data["chosen"]["teamId"] = "different-team"
+    native.write_text(json.dumps(data))
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        store.remove("grok", a, 0, expected_current=True, sign_out_native=True)
+    assert json.loads(native.read_bytes()) == data
+    credential(native, "a")
+    identity = grok.native_identity
+
+    def changed(*args):
+        result = identity(*args)
+        credential(native, "a", refreshed=True)
+        return result
+
+    monkeypatch.setattr(grok, "native_identity", changed)
+    with pytest.raises(HostAccountError, match="native_credentials_changed"):
+        store.remove("grok", a, 0, expected_current=True, sign_out_native=True)
+    assert json.loads(native.read_bytes())["chosen"]["refresh_token"] == "renewed"
+
+
 def test_native_transport_swap_preserves_outgoing_refresh_and_home(registry):
     store, home, a, b, _ = registry
     config, conversation = home / "config.toml", home / "conversation.jsonl"

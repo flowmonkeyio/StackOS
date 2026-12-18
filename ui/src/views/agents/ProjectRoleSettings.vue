@@ -14,13 +14,15 @@ const props = withDefaults(defineProps<{ projectId: number; projectDir: string; 
 defineEmits<{ retryFolder: [] }>()
 const opened = ref(false)
 const settings = useRoleSettings(toRef(props, 'projectId'), toRef(props, 'projectDir'), toRef(props, 'folderReady'))
-const { role, defaults, draft, effective, effectiveError, dirty, roleDirty, ready, scopeChanged, loading, saving, checking, error, message } = settings
+const { role, defaults, draft, effective, effectiveError, dirty, roleDirty, ready, hostKey, inheritedHost, canSave, importing, scopeChanged, loading, saving, checking, error, message } = settings
 const { hostStatuses, loadHostStatuses } = useHomeAgentHostStatuses(isDesktopShell())
-const hostKey = computed(() => draft.value.host_key || defaults.value.host_key || (role.value === 'main_agent' ? effective.value.main_agent?.host_key : null) || 'codex')
 const host = computed(() => hostStatuses.value.items.find(item => item.host_key === hostKey.value))
+const retryApps = computed(() => hostStatuses.value.kind === 'error' || (hostStatuses.value.kind === 'loaded' &&
+  hostStatuses.value.items.some(item => item.agent_execution?.managed_execution &&
+    (item.agent_execution.runnable === 'unknown' || (item.available && item.agent_execution.runnable === 'unavailable')))))
 const catalog = computed(() => host.value?.agent_execution)
 const hostOptions = computed(() => [
-  { value: '', label: `Project / native default (${defaults.value.host_key || current.value?.host_key || 'codex'})` },
+  { value: '', label: `Project / native default (${inheritedHost.value})` },
   ...hostStatuses.value.items.map(item => ({
     value: item.host_key, label: `${item.display_name || item.host_key}${executionStatus(item) ? ` · ${executionStatus(item)}` : ''}`,
     disabled: !executionAvailable(item) || !item.agent_execution?.sandboxes.includes('workspace-write'),
@@ -37,8 +39,11 @@ const modelOptions = computed(() => [
 const efforts = computed(() => reasoningOptions(catalog.value, draft.value.model ?? null, draft.value.model_reasoning_effort ?? null, 'Native default (inherited)'))
 const sourceOptions = computed(() => [
   { value: '', label: 'Choose a Codex project source' },
-  ...props.sources.filter(item => item.source_ref.host_key === 'codex').map(item => ({ value: agentIdentity(item.source_ref), label: item.source_ref.native_name })),
+  ...props.sources.filter(item => item.source_ref.host_key === 'codex').map(item => ({
+    value: agentIdentity(item.source_ref), label: item.source_ref.native_name, disabled: item.capabilities?.read === false,
+  })),
 ])
+const linkedSource = computed(() => settings.originals.value[role.value]?.source_ref)
 const selectedSource = computed(() => draft.value.source_ref ? agentIdentity(draft.value.source_ref) : '')
 const current = computed(() => props.folderReady && !scopeChanged.value ? effective.value[role.value] : undefined)
 const effectiveText = computed(() => {
@@ -69,7 +74,7 @@ const cards = computed(() => roles.map(({ value, label }) => {
   }
 }))
 async function open(next: HarnessRole = 'delivery_agent') {
-  if (!props.folderReady || scopeChanged.value || loading.value || saving.value) return
+  if (opened.value || !props.folderReady || scopeChanged.value || loading.value || saving.value) return
   opened.value = true
   customModel.value = false
   settings.selectRole(next)
@@ -89,7 +94,7 @@ function dismiss() {
 }
 defineExpose({ saving, refresh })
 function selectRole(value: string | number | null) { customModel.value = false; settings.selectRole(value as HarnessRole) }
-function changeHost(value: string | number | null) { customModel.value = false; settings.changeHost(String(value ?? '')); }
+function changeHost(value: string | number | null) { customModel.value = false; void settings.changeHost(String(value ?? '')) }
 function changeModel(value: string | number | null) {
   customModel.value = value === '__custom__'
   if (customModel.value) return
@@ -98,8 +103,9 @@ function changeModel(value: string | number | null) {
   settings.set('model_reasoning_effort', reconcileReasoning(catalog.value, model, draft.value.model_reasoning_effort ?? null))
 }
 function changeSource(value: string | number | null) {
-  settings.set('source_ref', props.sources.find(item => agentIdentity(item.source_ref) === value)?.source_ref ?? null)
-  settings.set('instructions', null)
+  const source = props.sources.find(item => agentIdentity(item.source_ref) === value && item.capabilities?.read !== false)
+  if (hostKey.value === 'codex') settings.set('source_ref', source?.source_ref ?? null)
+  else if (source) void settings.importSource(source.source_ref)
 }
 const confirmLeave = ref(false)
 let navigation: ((value: boolean) => void) | null = null
@@ -253,11 +259,11 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
             Effective saved: {{ effectiveText }}
           </p>
           <p
-            v-if="effectiveError"
+            v-if="effectiveError && (!roleDirty || !ready)"
             role="alert"
             class="text-xs text-danger-fg"
           >
-            Effective saved configuration unavailable: {{ effectiveError }}
+            {{ effectiveError }}
           </p>
           <p
             v-if="hostStatuses.kind === 'error'"
@@ -266,6 +272,13 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
           >
             {{ hostStatuses.message }}
           </p>
+          <UiButton
+            v-if="retryApps"
+            size="sm"
+            @click="loadHostStatuses"
+          >
+            Retry agent apps
+          </UiButton>
           <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
             <UiFormField
               label="Agent app"
@@ -340,7 +353,8 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
             <UiFormField
               v-if="hostKey === 'codex' && !(!ready && draft.instructions)"
               label="Codex role source"
-              help="Native source editing is Codex-only. Edit the selected file from Project agents."
+              required
+              :help="sources.length ? 'Codex reads the selected file instead of inline instructions. Saving leaves the file unchanged.' : 'Add a Codex file in Project agents, then select it here.'"
             >
               <UiSelect
                 :model-value="selectedSource"
@@ -350,20 +364,52 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
               />
             </UiFormField>
             <template v-else>
-              <UiFormField label="Agent name">
+              <UiCallout
+                v-if="linkedSource && ready"
+                tone="warning"
+              >
+                Saving will unlink <code class="break-all">{{ linkedSource.source_path }}</code>.
+                The file stays unchanged. Future edits to it won’t update this role.
+              </UiCallout>
+              <UiFormField
+                v-if="sources.length && ready"
+                label="Import from Codex"
+                help="Choosing a file replaces the draft name and instructions with a one-time copy."
+              >
+                <UiSelect
+                  model-value=""
+                  :options="sourceOptions"
+                  :disabled="importing"
+                  @update:model-value="changeSource"
+                />
+              </UiFormField>
+              <p
+                v-if="importing"
+                role="status"
+                class="text-xs text-fg-muted"
+              >
+                Reading project file…
+              </p>
+              <UiFormField
+                label="Agent name"
+                required
+              >
                 <UiInput
                   :model-value="draft.name || ''"
-                  :disabled="!ready"
+                  :disabled="!ready || importing"
                   @update:model-value="settings.set('name', String($event))"
                 />
               </UiFormField>
               <UiFormField
                 label="Role instructions"
-                help="This host uses its supported inline contract."
+                required
+                :help="!draft.name?.trim() || !draft.instructions?.trim()
+                  ? 'Enter an agent name and instructions to save this role.'
+                  : 'These instructions are saved with the project role.'"
               >
                 <UiTextarea
                   :model-value="draft.instructions || ''"
-                  :disabled="!ready"
+                  :disabled="!ready || importing"
                   :rows="5"
                   @update:model-value="settings.set('instructions', String($event))"
                 />
@@ -383,12 +429,6 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
           >
             {{ message }}
           </p>
-          <UiButton
-            v-if="hostStatuses.kind === 'error'"
-            @click="loadHostStatuses"
-          >
-            Retry agent apps
-          </UiButton>
           <p class="text-xs text-fg-muted">
             {{ dirty ? 'Unsaved changes' : 'No changes' }} · Saving never starts work.
           </p>
@@ -414,7 +454,7 @@ onBeforeUnmount(() => { navigation?.(false); window.removeEventListener('beforeu
           form="project-role-settings"
           type="submit"
           variant="primary"
-          :disabled="!ready || !roleDirty"
+          :disabled="!canSave"
           :loading="saving"
         >
           Save role

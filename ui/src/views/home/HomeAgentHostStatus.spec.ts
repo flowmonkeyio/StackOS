@@ -34,9 +34,56 @@ function emptyInventory() {
 }
 const requests = (operation: string) => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(operation))
 
+async function openRemoval(name = 'Codex', label = a.email, inspector = false) {
+  const body = new DOMWrapper(document.body)
+  if (inspector) await body.get(`[aria-label="Manage ${name}"]`).trigger('click')
+  const scope = inspector ? '[role="dialog"]' : `li[aria-label="${name}"]`
+  await body.get(scope + ' button[aria-haspopup="menu"]').trigger('click')
+  const actionName = `Remove ${label} from ${name}`
+  const action = body.get(`[role="menuitem"][aria-label="${actionName}"]`)
+  expect(action.attributes('title')).toBe(actionName)
+  expect(action.find('svg').exists()).toBe(true)
+  await action.trigger('click')
+  const dialog = body.findAll('[role="dialog"]').at(-1)!
+  expect(dialog.text()).toContain(actionName + ' in StackOS?')
+  expect(dialog.get('button[data-variant="danger"]').text()).toBe('Remove account')
+  return dialog
+}
+async function submitCodexRemoval() {
+  const dialog = await openRemoval()
+  await dialog.get('button[data-variant="danger"]').trigger('click')
+}
+
 describe('native account picker', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
   afterEach(() => { useToastsStore().clear(); globalThis.fetch = originalFetch; document.body.innerHTML = ''; vi.useRealTimers() })
+
+  it('keeps retained connections and missing quota rows in place during another probe', async () => {
+    globalThis.fetch = vi.fn(async () => json(inventory())) as typeof fetch
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const subscriptions = { checked_at: new Date().toISOString(), failed: false, loading: false, readings: {
+        codex: { plan: 'Current plan', meters: [{ scope: 'Weekly', remaining_percent: 40, resets_at: null }] },
+      } }
+      await wrapper.setProps({ subscriptions })
+      const cards = () => wrapper.findAll('.host-card').map(card => [card.attributes('aria-label'), card.classes().includes('compact')])
+      const settled = cards()
+      const count = wrapper.get('.connected-count').element
+      const meter = wrapper.get('[role="meter"]').element
+      const items = wrapper.props('state').items
+      await wrapper.setProps({ state: { kind: 'loading', items }, subscriptions: { ...subscriptions, loading: true } })
+      expect(wrapper.get('.connected-count').element).toBe(count)
+      expect(wrapper.get('[role="meter"]').element).toBe(meter)
+      expect(cards()).toEqual(settled)
+      expect(wrapper.find('.ui-skeleton').exists()).toBe(false)
+      expect(wrapper.get('[aria-label="Refresh AI tools"]').attributes('aria-busy')).toBe('true')
+      await wrapper.setProps({ state: { kind: 'loaded', items }, subscriptions: { ...subscriptions, failed: true } })
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('Showing previous readings')
+      expect(cards()).toEqual(settled)
+    } finally { wrapper.unmount() }
+  })
 
   it('displays the original readings and clock before detection without inventing connections or accounts', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -78,13 +125,42 @@ describe('native account picker', () => {
       expect(caption.text()).not.toContain('Refreshing')
       expect(caption.get('time').text()).toBe('11:00 AM PST')
       expect(caption.get('time').attributes('datetime')).toBe(partial.checked_at)
-      for (const surface of [tool, detail()]) {
-        expect(surface.text()).toMatch(/Previous.*Dec 15.*3:45 PM PST/)
-        expect(surface.text()).toContain('45% left')
-      }
+      expect(tool.text()).not.toContain('Last read')
+      const clock = tool.get('.meter-value .cached-reading')
+      expect(clock.attributes('role')).toBe('img')
+      expect(clock.attributes('aria-label')).toMatch(/Cached quota from Dec 15.*3:45 PM PST/)
+      expect(clock.attributes('title')).toBe(clock.attributes('aria-label'))
+      expect(clock.find('svg').exists()).toBe(true)
+      expect(tool.get('.reset').text()).toContain('Reset passed')
+      expect(detail().text()).toMatch(/Last read Dec 15.*3:45 PM PST/)
+      expect(detail().get('.previous time').attributes('datetime')).toBe(checked_at)
+      expect(detail().find('.cached-reading').exists()).toBe(false)
+      expect(detail().text()).toContain('Reset was')
+      for (const surface of [tool, detail()]) expect(surface.text()).toContain('45% left')
+      await wrapper.setProps({ subscriptions: { ...partial, previousAt: {} } })
+      expect(tool.find('.cached-reading').exists()).toBe(false)
+      expect(detail().text()).not.toContain('Last read')
       await wrapper.setProps({ state: { kind: 'error', denied: true, items: [], message: 'Denied' } })
       expect(wrapper.find('[role="meter"]').exists()).toBe(false)
       expect(body.find('[role="dialog"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it('distinguishes absent tools from connected tools without quotas and tools needing repair', async () => {
+    globalThis.fetch = vi.fn(async () => json({ hosts: {} })) as typeof fetch
+    const wrapper = panel()
+    try {
+      const { items } = detection(['codex', 'hermes'])
+      await wrapper.setProps({ state: { kind: 'loaded', items: items.map(host => host.host_key === 'grok'
+        ? { host_key: 'grok', connection_state: 'repair_needed' as const, available: true } : host) } })
+      const missing = wrapper.get('.absent-tools')
+      expect(missing.findAll('li')).toHaveLength(3)
+      expect(missing.text()).not.toContain('Quota unavailable')
+      expect(wrapper.get('li[aria-label="Codex"]').text()).toContain('Quota unavailable')
+      expect(wrapper.get('li[aria-label="hermes"]').text()).toContain('Connected')
+      expect(wrapper.get('li[aria-label="Grok Build"]').text()).toContain('Repair needed')
+      await missing.get('[aria-label="Manage Claude Code"]').trigger('click')
+      expect(new DOMWrapper(document.body).get('[role="dialog"]').text()).toContain('Not detected')
     } finally { wrapper.unmount() }
   })
 
@@ -121,18 +197,204 @@ describe('native account picker', () => {
         const trigger = root.get(scope + ' button[aria-haspopup="menu"]')
         expect(trigger.text()).toContain('#1')
         await trigger.trigger('click')
-        const labels = root.findAll('[role="menuitem"]').map(item => item.text())
+        const menu = root.get('[role="menu"]')
+        const labels = menu.findAll('[role="menuitem"]:not([aria-label])').map(item => item.text())
+        expect(menu.findAll('[aria-label^="Remove "]').map(item => item.attributes('aria-label'))).toEqual([
+          'Remove ' + a.email + ' · #1 from Codex', 'Remove ' + a.email + ' · #2 from Codex',
+        ])
+        expect(menu.text()).not.toContain('Log out')
         expect(labels[0]).toContain(a.email + ' · #1')
         expect(labels[1]).toContain(a.email + ' · #2')
         await trigger.trigger('click')
       }
     } finally { wrapper.unmount() }
   })
-  it('retires the stale selection on 409 and requires fresh inventory before another selection', async () => {
+  it('confirms an inactive identical-email account in the inspector without switching or clearing the current quota', async () => {
+    const other = { ...b, account_ref: 'private-ref', email: a.email }
+    globalThis.fetch = vi.fn(async url => String(url).includes('removeAccount')
+      ? json({ data: inventory([a]).hosts.codex }) : json(inventory([a, other]))) as typeof fetch
+    const store = useHomeSubscriptions()
+    store.subscriptions.readings.codex = { plan: 'Current plan', meters: [] }
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const dialog = await openRemoval('Codex', a.email + ' · #2', true)
+      expect(dialog.text()).toContain(a.email + ' · #2')
+      expect(dialog.html()).not.toContain(other.account_ref)
+      const confirm = dialog.get<HTMLButtonElement>('button[data-variant="danger"]')
+      expect(dialog.find('input[type="checkbox"]').exists()).toBe(false)
+      expect(dialog.text()).toContain('stays signed in')
+      expect(requests('removeAccount')).toHaveLength(0)
+      await confirm.trigger('click')
+      await flushPromises()
+      expect(requests('removeAccount')).toHaveLength(1)
+      expect(JSON.parse(String(requests('removeAccount')[0]![1]?.body)).arguments).toEqual({
+        response_mode: 'raw', host_key: 'codex', account_ref: other.account_ref, expected_revision: 0, expected_current: false, sign_out_native: false,
+      })
+      expect(requests('selectAccount')).toHaveLength(0)
+      expect(requests('subscriptions')).toHaveLength(0)
+      expect(store.subscriptions.readings.codex?.plan).toBe('Current plan')
+      expect(new DOMWrapper(document.body).findAll('[role="dialog"]')).toHaveLength(1)
+      expect(wrapper.get('button[aria-haspopup="menu"]').attributes('title')).toBe(a.email)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each([['codex', 'Codex'], ['claude-code', 'Claude Code'], ['grok', 'Grok Build']])(
+    'removes the last %s account without signing out by default and ignores stale inventory and quotas', async (host, name) => {
+      let finishInventory!: (response: Response) => void
+      let finishQuota!: (response: Response) => void
+      let finishRemoval!: (response: Response) => void
+      let reads = 0
+      let probes = 0
+      const old = inventory([a], 'a', host)
+      const cleared = { accounts: [], desired: { account_ref: null, revision: 1 }, pending_enrollment: null }
+      globalThis.fetch = vi.fn(async url => {
+        if (String(url).includes('removeAccount')) return new Promise<Response>(resolve => { finishRemoval = resolve })
+        if (String(url).includes('subscriptions')) return probes++ === 0
+          ? new Promise<Response>(resolve => { finishQuota = resolve })
+          : json({ checked_at: new Date().toISOString(), readings: { [host]: null }, selections: { [host]: cleared.desired } })
+        return reads++ === 0 ? json(old) : new Promise<Response>(resolve => { finishInventory = resolve })
+      }) as typeof fetch
+      const store = useHomeSubscriptions()
+      store.subscriptions.readings[host] = { plan: 'Old plan', meters: [] }
+      const wrapper = panel()
+      try {
+        await flushPromises()
+        const held = store.load(true)
+        const dialog = await openRemoval(name)
+        expect(dialog.text()).toContain(a.email)
+        expect(dialog.text()).toContain('Also sign out of ' + name + ' on this Mac')
+        expect(dialog.get<HTMLInputElement>('input[type="checkbox"]').element.checked).toBe(false)
+        expect(dialog.text()).toContain('stays signed in')
+        expect(dialog.text()).toContain('add it again later')
+        expect(requests('removeAccount')).toHaveLength(0)
+        await wrapper.setProps({ state: detection([host]) })
+        const confirm = dialog.get<HTMLButtonElement>('button[data-variant="danger"]')
+        await confirm.trigger('click')
+        expect(confirm.element.disabled).toBe(true)
+        expect(JSON.parse(String(requests('removeAccount')[0]![1]?.body)).arguments).toMatchObject({
+          host_key: host, account_ref: a.account_ref, expected_revision: 0, expected_current: true, sign_out_native: false,
+        })
+        finishRemoval(json({ data: cleared }))
+        await flushPromises()
+        finishInventory(json(old))
+        finishQuota(json({ checked_at: new Date().toISOString(), readings: { [host]: { plan: 'Stale plan', meters: [] } },
+          selections: { [host]: old.hosts[host]!.desired } }))
+        await held
+        await flushPromises()
+        expect(store.subscriptions.readings[host]).toBeNull()
+        expect(requests('subscriptions')).toHaveLength(2)
+        expect(requests('adoptAccount')).toHaveLength(0)
+        await wrapper.get(`[aria-label="${name} account: Choose account"]`).trigger('click')
+        expect(new DOMWrapper(document.body).get('[role="menu"]').text()).toBe('Add account')
+      } finally { wrapper.unmount() }
+    })
+
+  it.each([[true, true], [true, false], [false, false]])('removes a native default (verified: %s, also sign out: %s) and allows re-adding', async (verified, signOut) => {
+    const signedOut = { detail: 'Sign in', data: { code: 'identity_unverified', identity_status: 'needs_sign_in' } }
+    let removed = false
+    const cleared = { accounts: [], desired: { account_ref: null, revision: 1 }, pending_enrollment: null }
+    globalThis.fetch = vi.fn(async url => {
+      if (String(url).includes('adoptAccount')) {
+        if (removed && !signOut) return json({ detail: 'Previously removed', data: { code: 'native_account_removed' } }, 422)
+        return verified && !removed ? json({ data: a }) : json(signedOut, 400)
+      }
+      if (String(url).includes('removeAccount')) {
+        removed = true
+        return json({ data: cleared })
+      }
+      if (String(url).includes('subscriptions')) return json({
+        checked_at: new Date().toISOString(), selections: { codex: cleared.desired }, readings: { codex: null },
+      })
+      if (String(url).includes('addAccount')) return json({ data: { status: 'pending', enrollment_ref: 'new',
+        expires_at: new Date(Date.now() + 900_000).toISOString() } })
+      return json({ hosts: { codex: removed ? cleared : {
+        ...inventory([a], null).hosts.codex!, native_default_ref: verified ? undefined : a.account_ref,
+      } } })
+    }) as typeof fetch
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const dialog = await openRemoval()
+      const checkbox = dialog.get<HTMLInputElement>('input[type="checkbox"]')
+      expect(checkbox.element.checked).toBe(false)
+      if (signOut) {
+        await checkbox.setValue(true)
+        expect(dialog.text()).not.toContain('stays signed in')
+      }
+      await dialog.get('button[data-variant="danger"]').trigger('click')
+      await flushPromises()
+      expect(JSON.parse(String(requests('removeAccount')[0]![1]?.body)).arguments).toMatchObject({
+        expected_current: true, sign_out_native: signOut,
+      })
+      await wrapper.setProps({ state: { ...wrapper.props('state') } })
+      await flushPromises()
+      expect(requests('adoptAccount')).toHaveLength(2)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      await wrapper.get('[aria-label="Codex account: Choose account"]').trigger('click')
+      const add = new DOMWrapper(document.body).get('[role="menuitem"]')
+      expect(add.text()).toBe('Add account')
+      await add.trigger('click')
+      await flushPromises()
+      expect(requests('addAccount')).toHaveLength(1)
+      expect(document.body.textContent).toContain('Complete sign-in')
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not submit a cancelled removal or a stale confirmation after a refresh', async () => {
+    let changed = false
+    globalThis.fetch = vi.fn(async url => String(url).includes('subscriptions')
+      ? json({ checked_at: new Date().toISOString(), selections: { codex: { account_ref: 'b', revision: 0 } }, readings: { codex: null } })
+      : json(inventory([a, b], changed ? 'b' : 'a'))) as typeof fetch
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const cancelled = await openRemoval()
+      await cancelled.get('input[type="checkbox"]').setValue(true)
+      await cancelled.findAll('button').find(item => item.text() === 'Cancel')!.trigger('click')
+      expect(requests('removeAccount')).toHaveLength(0)
+      const dialog = await openRemoval('Codex', b.email)
+      expect(dialog.find('input[type="checkbox"]').exists()).toBe(false)
+      changed = true
+      await wrapper.setProps({ state: { ...wrapper.props('state') } })
+      await flushPromises()
+      expect(dialog.text()).toContain('stays signed in')
+      await dialog.get('button[data-variant="danger"]').trigger('click')
+      await flushPromises()
+      expect(requests('removeAccount')).toHaveLength(0)
+      expect(wrapper.get('[role="alert"]').text()).toContain('Accounts changed')
+      expect(wrapper.get('button[aria-haspopup="menu"]').attributes('title')).toBe(b.email)
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps the account and its quota when a managed worker blocks explicit native sign-out', async () => {
+    globalThis.fetch = vi.fn(async url => String(url).includes('removeAccount')
+      ? json({ detail: 'Let it finish before signing out.', data: { code: 'account_logout_busy' } }, 409) : json(inventory())) as typeof fetch
+    const store = useHomeSubscriptions()
+    store.subscriptions.readings.codex = { plan: 'Current plan', meters: [] }
+    const wrapper = panel()
+    try {
+      await flushPromises()
+      const dialog = await openRemoval()
+      await dialog.get('input[type="checkbox"]').setValue(true)
+      await dialog.get('button[data-variant="danger"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toContain('Let it finish before signing out.')
+      expect(wrapper.get('button[aria-haspopup="menu"]').attributes('title')).toBe(a.email)
+      expect(store.subscriptions.readings.codex?.plan).toBe('Current plan')
+      expect(requests('listAccounts')).toHaveLength(1)
+      expect(requests('subscriptions')).toHaveLength(0)
+      expect(useToastsStore().items).toHaveLength(0)
+      const retry = await openRemoval()
+      expect(retry.get<HTMLInputElement>('input[type="checkbox"]').element.checked).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['selectAccount', 'removeAccount'])('retires the stale selection on %s conflict and requires fresh inventory', async operation => {
     let finish!: (value: Response) => void
     let stale = false
     globalThis.fetch = vi.fn(async url => {
-      if (String(url).includes('selectAccount')) {
+      if (String(url).includes(operation)) {
         stale = true
         return json({ detail: 'Selection changed', data: { code: 'stale_selection' } }, 409)
       }
@@ -147,8 +409,11 @@ describe('native account picker', () => {
     const wrapper = panel()
     try {
       await flushPromises()
-      await wrapper.get('[aria-label="Codex account: first@example.com"]').trigger('click')
-      await new DOMWrapper(document.body).findAll('[role="menuitem"]')[1]!.trigger('click')
+      if (operation === 'removeAccount') await submitCodexRemoval()
+      else {
+        await wrapper.get('[aria-label="Codex account: first@example.com"]').trigger('click')
+        await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text() === b.email)!.trigger('click')
+      }
       await flushPromises()
       expect(requests('listAccounts')).toHaveLength(2)
       expect(wrapper.text()).not.toContain('Superseded plan')
@@ -401,6 +666,7 @@ describe('native account picker', () => {
 
   it.each([
     ['selectAccount', 401], ['selectAccount', 403],
+    ['removeAccount', 401], ['removeAccount', 403],
     ['completeAccountEnrollment', 401], ['completeAccountEnrollment', 403],
   ] as const)('ignores a held inventory after %s returns HTTP %s until a fresh read', async (operation, status) => {
     vi.useFakeTimers()
@@ -433,9 +699,10 @@ describe('native account picker', () => {
       await flushPromises()
       expect(requests('listAccounts')).toHaveLength(2)
       if (enrolling) await vi.advanceTimersByTimeAsync(2000)
+      else if (operation === 'removeAccount') await submitCodexRemoval()
       else {
         await wrapper.get(picker).trigger('click')
-        await new DOMWrapper(document.body).findAll('[role="menuitem"]')[1]!.trigger('click')
+        await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text() === b.email)!.trigger('click')
       }
       await flushPromises()
       expect(wrapper.text()).toContain('Permission lost')

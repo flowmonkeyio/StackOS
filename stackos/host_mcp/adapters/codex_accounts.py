@@ -8,7 +8,7 @@ import os
 import stat
 import webbrowser
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Thread
@@ -91,7 +91,7 @@ def _identity(account_result: dict, sessions: dict) -> NativeIdentity | NativeId
 
 
 def native_identity(
-    binary: str, env: dict[str, str], *, overrides=()
+    binary: str, env: dict[str, str], *, overrides=(), single_session: bool = False
 ) -> NativeIdentity | NativeIdentityIssue:
     responses = _rpc(binary, env, _ACCOUNT, _SESSIONS, overrides=overrides)
     if len(responses) > 1:
@@ -99,7 +99,23 @@ def native_identity(
         detail = error.get("message") if isinstance(error, dict) else None
         if isinstance(detail, str) and "expired" in detail.lower():
             return "expired"
-    return _identity(native.rpc_result(responses, 1), native.rpc_result(responses, 2))
+    sessions = native.rpc_result(responses, 2)
+    active = _identity(native.rpc_result(responses, 1), sessions)
+    if single_session and isinstance(active, NativeIdentity):
+        # The native login is an opaque file. Never clear it for one of several sessions.
+        rows = sessions.get("sessions")
+        if not isinstance(rows, list) or len(rows) != 1:
+            return "conflicting_credentials"
+        row = rows[0]
+        if (
+            not isinstance(row, dict)
+            or not row.get("sessionId")
+            or row["sessionId"] != sessions.get("activeSessionId")
+            or row.get("userId") != active.principal
+            or row.get("selectedWorkspaceAccountId") != active.workspace
+        ):
+            return "conflicting_credentials"
+    return active
 
 
 def _check_environment(env: dict[str, str]) -> None:
@@ -115,9 +131,13 @@ def _check_environment(env: dict[str, str]) -> None:
         raise CodexAccountError("A competing Codex credential is configured for this invocation.")
 
 
-def _home(env: dict[str, str]) -> Path:
+def _configured_home(env: dict[str, str]) -> Path:
     value = env.get("CODEX_HOME")
-    return Path(value).expanduser().resolve() if value else (Path.home() / ".codex").resolve()
+    return Path(value).expanduser() if value else Path.home() / ".codex"
+
+
+def _home(env: dict[str, str]) -> Path:
+    return _configured_home(env).resolve()
 
 
 def _config(binary, env, cwd=None, *, overrides=()):
@@ -162,8 +182,8 @@ class CodexAccounts:
         _check_environment(env)
         return binary, env
 
-    def _file_home(self) -> Path:
-        binary, env = self._resolve()
+    @staticmethod
+    def _file_home(binary: str, env: dict[str, str]) -> Path:
         if _storage(_config(binary, env)) != "file":
             raise CodexAccountError("Codex switching requires file-backed native credentials.")
         home = _home(env)
@@ -173,7 +193,7 @@ class CodexAccounts:
         return home
 
     def capture(self, profile: NativeAccountProfile) -> None:
-        home = self._file_home()
+        home = self._file_home(*self._resolve())
         if profile.directory is None:
             raise CodexAccountError("Codex adoption requires a private saved profile.")
         _private_directory(profile.directory, "unsafe_profile")
@@ -183,7 +203,8 @@ class CodexAccounts:
     def activate(
         self, profile: NativeAccountProfile | None, outgoing: NativeAccountProfile | None
     ) -> None:
-        home = self._file_home()
+        binary, env = self._resolve()
+        home = self._file_home(binary, env)
         target = profile.directory if profile is not None else None
         if profile is not None and target is None:
             raise CodexAccountError("Select a saved Codex account.")
@@ -193,7 +214,6 @@ class CodexAccounts:
             if outgoing.directory is None:
                 raise CodexAccountError("Adopt the current Codex login before switching accounts.")
             _private_directory(outgoing.directory, "unsafe_profile")
-        binary, env = self._resolve()
         original = _credential(home)
         selected = _credential(target) if target is not None else None
         # _file_home already verified the native credential mode for this swap.
@@ -249,6 +269,47 @@ class CodexAccounts:
                 or expected.principal_key != active.principal_key
             ):
                 _write_credential(home, _read_credential(target))
+
+    @staticmethod
+    def _saved_home(profile: NativeAccountProfile, env: dict[str, str]) -> Path:
+        directory = profile.directory
+        if directory is None or not profile.ref:
+            raise HostAccountError("unsafe_profile")
+        with suppress(FileNotFoundError):
+            _private_directory(directory, "unsafe_profile")
+        native_file = _home(env) / "auth.json"
+        if native_file.resolve() == (directory / "auth.json").resolve():
+            raise HostAccountError("unsafe_profile")
+        _credential(directory)
+        return directory
+
+    def sign_out(self, profile: NativeAccountProfile) -> None:
+        """Clear the verified file-backed login without revoking remote sessions."""
+        try:
+            binary, env = self._resolve()
+            self._saved_home(profile, env)
+            if _configured_home(env).is_symlink():
+                raise HostAccountError("unsafe_profile")
+            home = self._file_home(binary, env)
+            original = _credential(home)
+            active = native_identity(binary, env, single_session=True)
+            profile.verify_sign_out(active, credentials_present=original is not None)
+            with _native_lock(home):
+                if _credential(home) != original:
+                    raise HostAccountError("native_credentials_changed")
+                if original is not None:
+                    (home / "auth.json").unlink()
+        except (CodexAccountError, OSError, RuntimeError):
+            raise HostAccountError("logout_failed") from None
+
+    def forget(self, profile: NativeAccountProfile) -> None:
+        """Retire only the isolated credential, preserving other native files."""
+        try:
+            env = subprocess_env_for_cli(self.executable() or "codex")
+            directory = self._saved_home(profile, env)
+            (directory / "auth.json").unlink(missing_ok=True)
+        except (CodexAccountError, OSError, RuntimeError):
+            raise HostAccountError("unsafe_profile") from None
 
     def read_identity(self, profile: NativeAccountProfile) -> NativeIdentity | NativeIdentityIssue:
         try:

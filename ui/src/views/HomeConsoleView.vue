@@ -15,6 +15,12 @@ const { projectId } = useProjectRouteScope()
 const router = useRouter()
 const setup = useProjectSetup(projectId, { retainReminder: true, summaryOnly: true })
 const { state: setupState, error: setupError, writing: setupWriting, actionLabel, reminder, reminderUpdateCount } = setup
+const retryingSetup = ref(false)
+async function retrySetup() {
+  retryingSetup.value = true
+  try { await setup.refresh() }
+  finally { retryingSetup.value = false }
+}
 const launchOpen = ref(false)
 const setupTitle = computed(() => {
   if (setupState.value?.folder_status === 'unavailable') return 'Project folder unavailable'
@@ -74,7 +80,7 @@ function refreshScope() {
             class="home-setup-body"
             :aria-label="reminder ? 'Project setup reminder' : undefined"
             :role="reminder ? 'region' : undefined"
-            :aria-busy="setup.running.value || undefined"
+            :aria-busy="retryingSetup || (!setupState && !setupError && setup.running.value) || undefined"
           >
             <UiLoadingState
               v-if="!setupState && !reminder && !setupError"
@@ -114,8 +120,8 @@ function refreshScope() {
               <UiButton
                 v-if="setupError || setupState?.folder_status === 'unavailable'"
                 size="sm"
-                :loading="setup.running.value"
-                @click="setup.refresh"
+                :loading="retryingSetup"
+                @click="retrySetup"
               >
                 Check again
               </UiButton>

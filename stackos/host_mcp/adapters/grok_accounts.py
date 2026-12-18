@@ -52,6 +52,14 @@ def _auth_path(env: dict[str, str]) -> Path:
     return (Path(home) if home else Path.home() / ".grok") / "auth.json"
 
 
+def _writable_auth_path(env: dict[str, str]) -> Path:
+    path = _auth_path(env)
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
+        raise GrokAccountError("The native Grok credential directory is unsafe.")
+    return path
+
+
 def _profile_env(env: dict[str, str], profile: NativeAccountProfile) -> dict[str, str]:
     if profile.directory is None:
         return env
@@ -112,6 +120,13 @@ def _read(path: Path) -> bytes:
         return source.read()
 
 
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return _read(path)
+    except FileNotFoundError:
+        return None
+
+
 def _write(path: Path, data: bytes) -> None:
     # Reject unsafe existing destinations before staging; preserve opaque native bytes.
     try:
@@ -164,6 +179,44 @@ class GrokAccounts:
         except (HostAccountError, OSError):
             return "unavailable"
 
+    @staticmethod
+    def _saved_path(profile: NativeAccountProfile, env: dict[str, str]) -> Path:
+        directory = profile.directory
+        if directory is None or not profile.ref:
+            raise HostAccountError("unsafe_profile")
+        with suppress(FileNotFoundError):
+            _private_directory(directory, "unsafe_profile")
+        saved = directory / "auth.json"
+        if _auth_path(env).resolve() == saved.resolve():
+            raise HostAccountError("unsafe_profile")
+        with suppress(FileNotFoundError):
+            os.close(_private_fd(saved, os.O_RDONLY))
+        return saved
+
+    def sign_out(self, profile: NativeAccountProfile) -> None:
+        """Clear only the native auth file verified for the selected account."""
+        try:
+            binary, env = self._resolve()
+            self._saved_path(profile, env)
+            path = _writable_auth_path(env)
+            original = _read_optional(path)
+            active = native_identity(binary, env)
+            profile.verify_sign_out(active, credentials_present=original is not None)
+            # An independent CLI may refresh the login during the identity probe.
+            if _read_optional(path) != original:
+                raise HostAccountError("native_credentials_changed")
+            if original is not None:
+                path.unlink()
+        except (GrokAccountError, OSError, RuntimeError):
+            raise HostAccountError("logout_failed") from None
+
+    def forget(self, profile: NativeAccountProfile) -> None:
+        try:
+            env = subprocess_env_for_cli(self.executable() or "grok")
+            self._saved_path(profile, env).unlink(missing_ok=True)
+        except (OSError, RuntimeError):
+            raise HostAccountError("unsafe_profile") from None
+
     def activate(
         self, profile: NativeAccountProfile | None, outgoing: NativeAccountProfile | None
     ) -> None:
@@ -173,18 +226,8 @@ class GrokAccounts:
                 if item.directory is None:
                     raise GrokAccountError("Grok selection requires a private saved profile.")
                 _private_directory(item.directory, "unsafe_profile")
-        path = _auth_path(env)
-        parent = path.parent.lstat()
-        if (
-            not stat.S_ISDIR(parent.st_mode)
-            or parent.st_uid != os.geteuid()
-            or parent.st_mode & 0o022
-        ):
-            raise GrokAccountError("The native Grok credential directory is unsafe.")
-        try:
-            original = _read(path)
-        except FileNotFoundError:
-            original = None
+        path = _writable_auth_path(env)
+        original = _read_optional(path)
         selected = (
             _read(profile.directory / "auth.json")
             if profile is not None and profile.directory is not None

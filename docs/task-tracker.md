@@ -89,11 +89,8 @@ Each task retains `metadata_json.delivery.upgrade_checkpoint`, version 1:
 - Ticket/attempt/phase and candidate references into existing ticket evidence.
   Original native session snapshots, launch settings, selected/launched sources,
   repair counts and attempts remain with that evidence, without a copied queue.
-- Exact invocation refs and observed process/reader retirement, callback slot
-  acknowledgment, plus the post-retirement source fingerprint using the existing
-  redaction-safe format. A non-Git/unborn source has no Git fingerprint.
-  `launch_baseline_clean` records actual launch evidence for later dirty-work
-  attribution; a missing legacy value never grants implicit adoption.
+- Exact invocation refs, observed process/reader retirement and callback slot
+  acknowledgment. Checkpoints omit Git worktree contents and file ownership.
   `native_never_spawned` records exact handle prevention; a first native launch
   prevented before spawn has no session to preserve. It never permits replacing
   a missing historical/resumed session.
@@ -128,7 +125,7 @@ captured; terminal winners during preparation are `settled`, never resumable.
 
 Preparation is independently usable for inspection and quiescence. It neither
 installs a target nor resumes work. The continuation owner must verify target,
-health/doctor, current authority, exact frozen settings/session/candidate/source
+health/doctor, current authority, exact frozen settings, session, candidate
 and the original checkpoint before rejoining the existing queue. A new daemon
 generation or an arbitrary restart is not upgrade authorization.
 
@@ -155,8 +152,8 @@ desktop activation. Startup identifies the generation and leaves all checkpoints
 fenced. The upgrade row retains successful postflight even when it has no tasks.
 
 Finish compares each original handoff, project/workspace, retirement, frozen
-settings and task-only route bytes, current contract/grants/approvals, native
-evidence and source fingerprint. It atomically consumes safe checkpoints into
+settings and task-only route bytes, current contract/grants/approvals and native
+evidence. It atomically consumes safe checkpoints into
 the existing metadata queue with a new callback identity and the target daemon's
 admission identity. The old callback cannot launch, accept results or release the
 new slot. The existing project capacity and directory owners still decide when
@@ -173,10 +170,12 @@ the current receipt is replaced. Accepted delivery is retained during review
 resume. A null phase resolves accepted delivery to its first review, or lets the
 normal selector choose work if no invocation began. A proven first spawn that
 was prevented can launch its original selection; missing historical sessions
-cannot. Dirty Git work needs the unchanged retirement fingerprint, an original
-delivery session and a proven clean launch baseline. Its existing owned-work
-receipt uses `source=upgrade_checkpoint`; review requires its clean candidate.
-Non-Git/unborn work retains the existing absence of an optional Git fingerprint.
+cannot. The resumed agent checks prior progress and current files, preserves
+unrelated edits and verifies completed actions before repeating work. A changed
+working tree alone never blocks continuation or assigns files to a ticket.
+Earlier checkpoints may retain Git snapshots as history. The continuation
+validator ignores those snapshots. Explicit Git and archive candidates still
+require their original identity and review checks.
 
 The runner rechecks a queued continuation before native launch. Drift holds the
 checkpoint and stops that handoff with repair context, preserving ticket and
@@ -272,8 +271,13 @@ exact bound `project_dir` and `expected_revision` from `tracker.get`. Omitted
 fields are preserved; explicit null removes an optional choice to inherit. The
 writer merges one role, preserves unrelated defaults, rejects stale/foreign
 drafts, and returns saved plus effective readback. `preview: true` uses the same
-launch resolver without saving. Codex roles select native project source refs;
-other hosts edit their supported inline names/instructions. Main instructions
+launch resolver without saving. Codex roles select native project source refs.
+Other apps require a nonblank name and inline instructions. The role editor
+copies just that text from the selected Codex source and warns before saving
+removes the link. Importing again reads the selected project file through
+`projectAgent.get` and changes only the draft. Switching apps clears
+incompatible model, effort, provider and profile choices and restores each
+app's draft when switching back within the form. Main instructions
 remain owned by the setup or automation contract. Source model/effort takes
 precedence over fallback fields; the console labels the effective saved values.
 Failed saves retain drafts and require an explicit reload/reconciliation. Source
@@ -645,7 +649,7 @@ requirements. Newly authorized handoffs follow the bounded continuation below.
 
 New `tracker.startDelivery` handoffs persist versioned continuation intent in the
 existing delivery metadata. Each native phase retains its frozen settings,
-authority and source fingerprint, attempt, candidate, and observed native session.
+authority, attempt, candidate and observed native session.
 The existing invocation receipt records the actual owned PID, process group and
 process start identity before consuming native output; it contains no argv or
 environment. No historical admission or stopped/failed task is migrated.
@@ -655,7 +659,7 @@ queued/running handoffs once. A missed queued launch after sleep uses the same
 validation. Valid unstarted work re-enters the existing queue. An interrupted
 phase requires its exact retained session and read-only confirmation that both
 its original process and group are absent. A surviving descendant, reused PID,
-unknown owner, missing session, changed frozen settings/authority or source,
+unknown owner, missing session, changed frozen settings or authority,
 unresolved result/failure, denial, exhausted repair allowance, Stop or abort
 holds the work with a reason. Recovery never signals a reconstructed PID.
 Uncertain owners retain capacity and directory exclusion until reconciled.
@@ -665,8 +669,8 @@ original refs in metadata and interrupted receipts. Repeated startup or an old
 missed-job notification cannot dispatch that cursor twice; late callbacks cannot
 replace the new decision. Project capacity, prerequisites, accepted delivery,
 phase/session and consumed repairs remain authoritative. Review continuation
-does not replay delivery. Attributed dirty delivery work may resume from its
-recorded clean launch baseline; unattributed source changes hold.
+does not replay delivery. As with upgrades, the original agent reconciles
+workspace changes. A restart or missed launch creates no `owned_work` receipt.
 
 This is bounded admission at existing entrypoints, without a watchdog, polling
 loop, new scheduler/table or retry-all-failures policy. Completed scheduled
@@ -1885,8 +1889,10 @@ observations and evidence. A packet containing only `base_commit_sha` records th
 observed baseline; it does not create a deliverable. Explicit Git and archive
 candidates retain their existing identity and review requirements.
 When prior results explicitly require a source candidate, an unowned dirty
-delivery baseline rejects before native invocation. Exact validated owned-work
-resumes retain their existing exception below. First coding-tree preparation
+delivery baseline rejects a new attempt before native invocation. The same
+interrupted delivery can continue in its original session and must still
+submit a valid candidate. Explicit retries with verified owned-work
+receipts retain their existing exception below. First coding-tree preparation
 without an explicit candidate requirement remains engineering admission's
 responsibility; the runtime does not infer coding intent or impose a universal
 clean-tree gate.
@@ -2648,11 +2654,15 @@ project ID/name, stable task ID/key/title, revision and before/after lifecycle
 and validated delivery status. It never returns prompts, raw outputs or stop
 reason prose. The task graph retains the actual reason and failure details.
 
-| Type | Canonical transition | Native title and body |
-| --- | --- | --- |
-| `complete` | Task lifecycle changes to `complete` | Task complete; `{task title} · {project name}` |
-| `stopped` | Nonterminal task delivery changes from non-stopped to validated `stopped` | Task needs attention; `{task title} stopped · {project name}` |
-| `failed` | Task lifecycle changes to `failed` outside an already-notified stop | Task failed; `{task title} · {project name}` |
+| Type | Canonical transition | Title | Body |
+| --- | --- | --- | --- |
+| `complete` | Task lifecycle changes to `complete` | 🟢 {project name} - Task completed | “{task title}” is complete. |
+| `stopped` | Nonterminal task delivery changes from non-stopped to validated `stopped` | 🟡 {project name} - Attention needed | Delivery stopped for “{task title}”. |
+| `failed` | Task lifecycle changes to `failed` outside an already-notified stop | 🔴 {project name} - Task failed | “{task title}” failed. |
+
+When delivery and the task both reach `complete` in the same revision, the body
+reads “Delivery completed for ‘{task title}’.” When a task fails and delivery
+stops in the same revision, it reads “‘{task title}’ failed and delivery stopped.”
 
 `update_task`/`_record_revision` own lifecycle snapshots; automatic delivery's
 `_update_delivery` uses the same mutation owner. Independent child-ticket
@@ -2698,14 +2708,18 @@ history. Both surfaces use the catalog wording above and retain project/task
 identity; each name is normalized and limited to 100 Unicode characters with
 an ellipsis. Missing names use “Task”/“Project”, never internal keys or IDs.
 Native macOS notifications use the packaged StackOS app identity/icon and system
-layout. New notices replace a retained native/toast notice for the same task;
+layout with a colored circle at the start of the title. In the app, one
+theme-aware status icon replaces the circle. A small “In-app only” label
+keeps native delivery diagnostics separate from the task description.
+New notices replace a retained native/toast notice for the same task;
 the active presentation is bounded to three notices. In-app completion is
 success-toned and expires after five seconds; stopped is warning-toned and
 failure is danger-toned, both retained until dismissed or replaced. `UiToast`
 owns the accessible severity, wrapping and “Open task” action. That action uses
 the same exact-target revalidation as a native click, via main-frame-only IPC.
 An unavailable task produces a readable in-app message without changing target.
-The fixed in-app stack stays within the viewport and scrolls when needed; keyboard
+The fixed in-app stack sits 16px from the top right, stays within the viewport
+and scrolls when needed. Keyboard
 focus can reach every retained notice and action without dismissing other notices.
 
 Native support is not proof of permission or visible delivery: macOS notification

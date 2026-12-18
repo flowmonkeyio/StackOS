@@ -63,15 +63,29 @@ function label(value, fallback) {
 }
 
 function notificationPresentation(project, change, type) {
-  const titles = { complete: "Task complete", stopped: "Task needs attention", failed: "Task failed" };
-  const tones = { complete: "success", stopped: "warning", failed: "danger" };
   const task = label(change.task_title, "Task");
   const name = label(project.project_name, "Project");
+  const deliveryChanged = change.before_delivery_status !== change.after_delivery_status;
+  // Use only the projected transition. Private stop reasons remain on the task.
+  const presentation = {
+    complete: {
+      title: `${name} - Task completed`, tone: "success",
+      body: deliveryChanged && change.after_delivery_status === "complete"
+        ? `Delivery completed for “${task}”.` : `“${task}” is complete.`
+    },
+    stopped: {
+      title: `${name} - Attention needed`, tone: "warning",
+      body: `Delivery stopped for “${task}”.`
+    },
+    failed: {
+      title: `${name} - Task failed`, tone: "danger",
+      body: deliveryChanged && change.after_delivery_status === "stopped"
+        ? `“${task}” failed and delivery stopped.` : `“${task}” failed.`
+    }
+  };
   return {
     projectId: project.project_id, taskId: change.task_id, taskKey: change.task_key,
-    revision: change.rev, title: titles[type],
-    body: `${task}${type === "stopped" ? " stopped" : ""} · ${name}`,
-    tone: tones[type], actionLabel: "Open task"
+    revision: change.rev, ...presentation[type], actionLabel: "Open task"
   };
 }
 
@@ -152,8 +166,9 @@ function createNotificationController({
       nativeNotices.delete(key);
       try {
         previous?.close?.();
-        // macOS supplies the native layout and the packaged StackOS app icon.
-        const notification = new Notification({ title: notice.title, body: notice.body, silent: false });
+        // macOS supplies the app icon. The in-app toast has its own semantic icon.
+        const indicator = { success: "🟢", warning: "🟡", danger: "🔴" }[notice.tone];
+        const notification = new Notification({ title: `${indicator} ${notice.title}`, body: notice.body, silent: false });
         nativeNotices.set(key, notification);
         while (nativeNotices.size > 3) {
           const oldest = nativeNotices.keys().next().value;

@@ -109,7 +109,7 @@ def notification_changes(
                     rev=rev,
                     task_id=task_id,
                     task_key=key,
-                    task_title=title or key,
+                    task_title=title or "Task",
                     before_status=before,
                     after_status=after,
                     before_delivery_status=before_delivery,

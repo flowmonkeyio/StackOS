@@ -68,6 +68,122 @@ def registry(homes, tmp_path, monkeypatch):
     return store, a.account_ref, b.account_ref
 
 
+def test_remove_current_keeps_native_login_until_switch(registry, homes):
+    store, a, b = registry
+    native = homes[0] / "auth.json"
+    saved = store._account_profile(store._load().hosts["codex"].accounts[a]).directory
+    native.write_bytes(b"refreshed A")
+
+    store.remove("codex", a, 0, expected_current=True)
+    host = store.inventory().hosts["codex"]
+    assert [account.account_ref for account in host.accounts] == [b]
+    assert native.read_bytes() == b"refreshed A"
+    assert not (saved / "auth.json").exists()
+    with pytest.raises(HostAccountError, match="native_account_removed"):
+        store.adopt("codex")
+    assert store.select("codex", b, host.desired.revision).account_ref == b
+    assert native.read_bytes() == b"original B"
+    assert not (saved / "auth.json").exists()
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_logout_clears_only_selected_local_credentials(registry, homes, active):
+    store, a, b = registry
+    home, _ = homes
+    accounts = store._load().hosts["codex"].accounts
+    selected, other = (a, b) if active else (b, a)
+    saved = store._account_profile(accounts[selected])
+    retained = store._account_profile(accounts[other]).directory / "auth.json"
+    (home / "config.toml").write_text("preserve")
+    (saved.directory / "history.jsonl").write_text("keep")
+
+    store.remove("codex", selected, 0, expected_current=active, sign_out_native=active)
+    assert not (saved.directory / "auth.json").exists()
+    assert retained.read_bytes() == (b"original B" if active else b"original A")
+    assert (home / "config.toml").read_text() == "preserve"
+    assert (saved.directory / "history.jsonl").read_text() == "keep"
+    if active:
+        assert not (home / "auth.json").exists()
+        store._adapter("codex").sign_out(saved)
+    else:
+        assert (home / "auth.json").read_bytes() == b"original A"
+    store._adapter("codex").forget(saved)
+
+
+@pytest.mark.parametrize("during_probe", [False, True])
+def test_logout_rejects_foreign_or_changed_native_login(registry, homes, monkeypatch, during_probe):
+    store, a, _ = registry
+    native = homes[0] / "auth.json"
+    saved = store._account_profile(store._load().hosts["codex"].accounts[a])
+    if during_probe:
+        identity = codex_accounts.native_identity
+
+        def changed(*args, **kwargs):
+            result = identity(*args, **kwargs)
+            native.write_bytes(b"replacement B")
+            return result
+
+        monkeypatch.setattr(codex_accounts, "native_identity", changed)
+    else:
+        native.write_bytes(b"replacement B")
+    error = "native_credentials_changed" if during_probe else "native_identity_changed"
+    with pytest.raises(HostAccountError, match=error):
+        store.remove("codex", a, 0, expected_current=True, sign_out_native=True)
+    assert native.read_bytes() == b"replacement B"
+    assert (saved.directory / "auth.json").read_bytes() == b"original A"
+
+
+@pytest.mark.parametrize("alias", [True, False])
+def test_logout_rejects_aliased_or_linked_saved_credential(registry, homes, monkeypatch, alias):
+    store, a, _ = registry
+    saved = store._account_profile(store._load().hosts["codex"].accounts[a])
+    if alias:
+        monkeypatch.setattr(
+            codex_accounts, "subprocess_env_for_cli", lambda _: {"CODEX_HOME": str(saved.directory)}
+        )
+    else:
+        auth = saved.directory / "auth.json"
+        auth.unlink()
+        auth.symlink_to(homes[1] / "auth.json")
+    with pytest.raises(HostAccountError):
+        store.remove("codex", a, 0, expected_current=True, sign_out_native=True)
+    assert (homes[0] / "auth.json").read_bytes() == b"original A"
+    assert (homes[1] / "auth.json").read_bytes() == b"original B"
+    assert (saved.directory / "auth.json").exists()
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_logout_requires_one_matching_codex_session(tmp_path, homes, monkeypatch, extra):
+    regular = homes[0]
+    monkeypatch.setattr(
+        codex_accounts, "subprocess_env_for_cli", lambda _: {"CODEX_HOME": str(regular)}
+    )
+    monkeypatch.setattr(
+        codex_accounts, "_config", lambda *_: {"cli_auth_credentials_store": "file"}
+    )
+    account = {
+        "account": {"type": "chatgpt", "email": "a@example.invalid"},
+        "userId": "A",
+        "workspaceRouting": {"chatgptAccountId": "workspace"},
+    }
+    rows = [{"sessionId": "one", "userId": "A", "selectedWorkspaceAccountId": "workspace"}]
+    if extra:
+        rows.append({"sessionId": "two", "userId": "B", "selectedWorkspaceAccountId": "other"})
+    sessions = {"activeSessionId": "one", "sessions": rows}
+    monkeypatch.setattr(
+        codex_accounts, "_rpc", lambda *a, **kw: [{}, {"result": account}, {"result": sessions}]
+    )
+    store = HostAccounts(tmp_path, {"codex": codex_accounts.CodexAccounts(lambda: "codex")})
+    ref = store.adopt("codex").account_ref
+    if extra:
+        with pytest.raises(HostAccountError, match="native_identity_unverified"):
+            store.remove("codex", ref, 0, expected_current=True, sign_out_native=True)
+        assert (regular / "auth.json").read_bytes() == b"original A"
+    else:
+        store.remove("codex", ref, 0, expected_current=True, sign_out_native=True)
+        assert not (regular / "auth.json").exists()
+
+
 def test_select_persists_native_login_and_preserves_refreshed_accounts(registry, homes):
     store, a, b = registry
     home, _ = homes
@@ -158,6 +274,10 @@ def test_reselect_stale_current_profile_recaptures_verified_live_login(
     store.select("codex", b, 2)
     store.select("codex", a, 3)
     assert (home / "auth.json").read_bytes() == b"renewed A"
+    old_file = store._account_profile(previous.accounts[a]).directory / "auth.json"
+    new_file = store._account_profile(current).directory / "auth.json"
+    store.remove("codex", a, 4, expected_current=True, sign_out_native=True)
+    assert not old_file.exists() and not new_file.exists()
 
 
 @pytest.mark.parametrize("action", ["adopt", "select"])

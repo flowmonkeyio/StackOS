@@ -499,7 +499,10 @@ def _checkpoint_task(session, task, checkpoint):
     metadata = deepcopy(task.metadata_json or {})
     previous = metadata["delivery"].get("upgrade_checkpoint")
     if previous and previous["upgrade_id"] != checkpoint["upgrade_id"]:
-        if previous["status"] not in {"consumed", "settled"}:
+        if previous["status"] not in {"consumed", "settled"} and not (
+            previous["status"] == "held"
+            and checkpoint.get("carried_from_upgrade_id") == previous["upgrade_id"]
+        ):
             raise ConflictError("A prior upgrade checkpoint remains unresolved")
         metadata["delivery"].setdefault("upgrade_checkpoint_history", []).append(previous)
     metadata["delivery"]["upgrade_checkpoint"] = checkpoint
@@ -613,6 +616,79 @@ def _ticket_agents(state, evidence):
     return agents
 
 
+def _carry_retired_hold(session, task, ref, *, source_identity, upgrade_id, generation):
+    """Reuse only a prior finish hold with durable native and callback retirement."""
+    from stackos.db.models import ManagedUpgrade
+
+    state = task.metadata_json["delivery"]
+    checkpoint = state.get("upgrade_checkpoint")
+    if not isinstance(checkpoint, dict) or checkpoint.get("handoff_id") != ref["handoff_id"]:
+        raise ConflictError("Active delivery ownership is not checkpointable", data=ref)
+    previous_id = checkpoint.get("upgrade_id")
+    previous = session.get(ManagedUpgrade, previous_id) if isinstance(previous_id, str) else None
+    postflight = (previous.postflight_json or {}) if previous else {}
+    invocations = checkpoint.get("invocations")
+    retirement = checkpoint.get("retirement", {})
+    if checkpoint.get("phase") is None:
+        retired = invocations == [] and retirement == {} and checkpoint.get("attempt") is None
+    else:
+        invocation = (
+            invocations[0] if isinstance(invocations, list) and len(invocations) == 1 else {}
+        )
+        call_id = invocation.get("invocation_id") if isinstance(invocation, dict) else None
+        retired = (
+            checkpoint["phase"] in ("delivery", "review")
+            and isinstance(call_id, str)
+            and bool(call_id)
+            and type(checkpoint.get("attempt")) is int
+            and bool(checkpoint.get("ticket_key"))
+            and all(
+                invocation.get(key) == checkpoint.get(key)
+                for key in ("phase", "attempt", "ticket_key")
+            )
+            and isinstance(retirement, dict)
+            and set(retirement) == {call_id}
+            and isinstance(retirement[call_id], dict)
+            and retirement[call_id].get("outcome") in ("stopped", "prevented")
+            and retirement[call_id].get("retired") is True
+        )
+    if (
+        not previous
+        or previous.active is not None
+        or previous.status != "partial"
+        or previous.target_identity != source_identity
+        or not isinstance(previous.checkpoint_refs_json, list)
+        or previous.checkpoint_refs_json.count(ref) != 1
+        or not isinstance(postflight, dict)
+        or postflight.get("target_identity") != source_identity
+        or not postflight.get("daemon_generation")
+        or postflight["daemon_generation"] == state.get("admission_id")
+        or postflight.get("health_ok") is not True
+        or type(postflight.get("doctor_exit_code")) is not int
+        or postflight["doctor_exit_code"] != 0
+        or not postflight.get("doctor_evidence_ref")
+        or checkpoint.get("schema_version") != 1
+        or checkpoint.get("status") != "held"
+        or checkpoint.get("capture_issues") != []
+        or checkpoint.get("prior_status") != state["status"]
+        or checkpoint.get("admission_id") != state.get("admission_id")
+        or checkpoint.get("job_ref") != state["job_ref"]
+        or state.get("slot_reserved") is not False
+        or not retired
+    ):
+        raise ConflictError("Active delivery ownership is not checkpointable", data=ref)
+    # The new target must check the original frozen digests and session. Never
+    # bless a changed contract or evidence by taking a new snapshot here.
+    return {
+        **checkpoint,
+        "carried_from_upgrade_id": previous_id,
+        "carried_by_generation": generation,
+        "upgrade_id": upgrade_id,
+        "status": "quiesced",
+        "issues": [],
+    }
+
+
 def prepare_managed_upgrade(
     *, session_factory, scheduler, upgrade_id, source_identity, target_identity, expected_revision
 ):
@@ -672,13 +748,6 @@ def prepare_managed_upgrade(
                     TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
                 )
             ).all()
-            if unknown := uncheckpointed_invocations(
-                {(task.project_id, task.key) for task in tasks}
-            ):
-                raise ConflictError(
-                    "Native owners outside eligible delivery must retire first",
-                    data={"code": "uncheckpointed_native_owner", "invocations": unknown},
-                )
             row = ManagedUpgrade(
                 upgrade_id=upgrade_id,
                 source_identity=source_identity,
@@ -691,20 +760,15 @@ def prepare_managed_upgrade(
                 if (
                     project is None
                     or project.cleanup_json is not None
-                    or state.get("admission_id") != _admission_id(scheduler)
-                    or not all(state.get(key) for key in ("handoff_id", "job_ref", "project_dir"))
+                    or not all(
+                        state.get(key)
+                        for key in ("admission_id", "handoff_id", "job_ref", "project_dir")
+                    )
                 ):
                     raise ConflictError(
                         "Active delivery ownership is not checkpointable",
                         data={"project_id": task.project_id, "task_key": task.key},
                     )
-                _workflow_scope(
-                    TrackerRepository(session),
-                    task.project_id,
-                    task,
-                    state.get("run_plan_id"),
-                    state.get("step_id"),
-                )
                 ref = {
                     "project_id": task.project_id,
                     "task_id": task.id,
@@ -712,6 +776,30 @@ def prepare_managed_upgrade(
                     "handoff_id": state["handoff_id"],
                 }
                 refs.append(ref)
+                generation = _admission_id(scheduler)
+                if state["admission_id"] != generation:
+                    if (
+                        getattr(scheduler, "managed_upgrade_identity", source_identity)
+                        != source_identity
+                    ):
+                        raise ConflictError("The running build differs from the source upgrade")
+                    carried = _carry_retired_hold(
+                        session,
+                        task,
+                        ref,
+                        source_identity=source_identity,
+                        upgrade_id=upgrade_id,
+                        generation=generation,
+                    )
+                    _checkpoint_task(session, task, carried)
+                    continue
+                _workflow_scope(
+                    TrackerRepository(session),
+                    task.project_id,
+                    task,
+                    state.get("run_plan_id"),
+                    state.get("step_id"),
+                )
                 checkpoint = {
                     "schema_version": 1,
                     "upgrade_id": upgrade_id,
@@ -733,12 +821,29 @@ def prepare_managed_upgrade(
                 _checkpoint_task(session, task, checkpoint)
             row.checkpoint_refs_json = refs
             session.add(row)
+        # On initial preparation and on retry, an old hold cannot authorize a
+        # live invocation or another attempt to stop the original callback.
+        refs = deepcopy(row.checkpoint_refs_json)
+        retire_refs = []
+        for ref in refs:
+            task = session.get(TrackerTask, ref["task_id"])
+            checkpoint = _upgrade_checkpoint(task, ref["handoff_id"])
+            if not checkpoint or checkpoint["upgrade_id"] != upgrade_id:
+                raise ConflictError("Checkpoint identity changed", data=ref)
+            if not checkpoint.get("carried_from_upgrade_id"):
+                retire_refs.append(ref)
+        if unknown := uncheckpointed_invocations(
+            {(ref["project_id"], ref["task_key"]) for ref in retire_refs}
+        ):
+            raise ConflictError(
+                "Native owners outside eligible delivery must retire first",
+                data={"code": "uncheckpointed_native_owner", "invocations": unknown},
+            )
         # Every reference is captured in the same commit as the installation
         # fence. No process has been interrupted yet.
         session.commit()
-        refs = deepcopy(row.checkpoint_refs_json)
         revision = row.revision
-        for ref in refs:
+        for ref in retire_refs:
             task = session.get(TrackerTask, ref["task_id"])
             checkpoint = deepcopy(_upgrade_checkpoint(task, ref["handoff_id"]))
             if not checkpoint or checkpoint["upgrade_id"] != upgrade_id:
@@ -788,7 +893,6 @@ def prepare_managed_upgrade(
                     )
                     evidence = (ticket.completion_evidence_json or {}).get("automatic_delivery", {})
                     checkpoint["candidate"] = deepcopy(evidence.get("candidate", {}))
-                    checkpoint["launch_baseline_clean"] = evidence.get("launch_baseline_clean")
                     checkpoint["evidence_ref"] = {
                         "ticket_id": ticket.id,
                         "ticket_key": ticket.key,
@@ -802,7 +906,7 @@ def prepare_managed_upgrade(
     # Scheduler removal can race delayed registration or an already-dequeued
     # callback. The durable checkpoint fences both; its slot is the retirement
     # acknowledgment, not native process exit alone.
-    for ref in refs:
+    for ref in retire_refs:
         with managed_launch_lock, session_factory() as session:
             task = session.get(TrackerTask, ref["task_id"])
             checkpoint = _upgrade_checkpoint(task, ref["handoff_id"])
@@ -859,6 +963,10 @@ def prepare_managed_upgrade(
         for ref in refs:
             task = session.get(TrackerTask, ref["task_id"])
             checkpoint = deepcopy(_upgrade_checkpoint(task, ref["handoff_id"]))
+            if checkpoint.get("carried_from_upgrade_id"):
+                if task.metadata_json["delivery"].get("slot_reserved") is not False:
+                    raise ConflictError("Carried callback retirement changed", data=ref)
+                continue
             issues = list(checkpoint["capture_issues"])
             if (
                 _upgrade_settings_digest(task.metadata_json["delivery"])
@@ -899,10 +1007,6 @@ def prepare_managed_upgrade(
                     issues.append("native_session_unconfirmed")
             if not issues:
                 try:
-                    directory = task.metadata_json["delivery"]["project_dir"]
-                    checkpoint["worktree_snapshot"] = (
-                        _worktree_snapshot(directory) if _baseline(directory) else None
-                    )
                     checkpoint["authority_digest"] = _upgrade_authority_digest(
                         session, task, task.metadata_json["delivery"]
                     )
@@ -959,10 +1063,13 @@ def _retained_lifetime_error(state, phase, execution):
     return None
 
 
-def _validate_upgrade_checkpoint(
-    session, task, state, checkpoint, *, consumed=False, interrupted=False
-):
-    """Validate a retained cursor without re-resolving or replacing its agents."""
+def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=False):
+    """Validate the original execution and any explicit review candidate.
+
+    A workspace can contain concurrent edits from other actors. The agent
+    reconciles those edits on resume, including for older checkpoints that
+    recorded Git snapshots.
+    """
     from stackos.host_mcp.toml_config import read_mcp_config_ref
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.workspaces import WorkspaceRepository
@@ -1029,21 +1136,6 @@ def _validate_upgrade_checkpoint(
     evidence_key = "continuation_evidence_digest" if consumed else "evidence_digest"
     if _upgrade_evidence_digest(evidence) != checkpoint.get(evidence_key):
         raise ValidationError("Checkpoint candidate, session or attempt evidence changed")
-    snapshot = _worktree_snapshot(str(directory)) if _baseline(str(directory)) else None
-    original = checkpoint.get("worktree_snapshot")
-    source_changed = (snapshot is None) != (original is None) or (
-        snapshot is not None and _snapshot_integrity(snapshot) != _snapshot_integrity(original)
-    )
-    if source_changed and not (
-        interrupted
-        and checkpoint.get("phase") == "delivery"
-        and checkpoint.get("launch_baseline_clean") is True
-        and snapshot is not None
-        and original is not None
-        and snapshot["head_commit_sha"] == original["head_commit_sha"]
-        and evidence.get("sessions", {}).get("delivery", {}).get("thread_id")
-    ):
-        raise ValidationError("Checkpoint source fingerprint changed")
     phase = checkpoint.get("phase")
     ticket = (
         TrackerRepository(session)
@@ -1123,18 +1215,6 @@ def _validate_upgrade_checkpoint(
                 k: v for k, v in native.items() if k not in {"thread_id", "agent_snapshot"}
             } != expected:
                 raise ValidationError("Original native session settings or route changed")
-    if snapshot and snapshot["path_digests"]:
-        if phase != "delivery" or checkpoint.get("launch_baseline_clean") is not True:
-            raise ValidationError("Dirty checkpoint has no attributable delivery baseline")
-        receipt = _owned_work_receipt(
-            str(directory), checkpoint["ticket_key"], evidence, baseline_clean=True
-        )
-        if not receipt:
-            raise ValidationError("Dirty checkpoint has no original delivery session")
-        receipt["source"] = (
-            "runtime_continuation" if checkpoint.get("kind") == "runtime" else "upgrade_checkpoint"
-        )
-        evidence["owned_work"] = receipt
     _require_delivery_directory(session, task, directory, state["admission_id"])
     return phase, evidence
 
@@ -1244,9 +1324,10 @@ def finish_managed_upgrade(
                             raise ValidationError(
                                 "Exact never-dispatched continuation is unconfirmed or changed"
                             )
-                    elif (
-                        not checkpoint.get("admission_id") or checkpoint["admission_id"] == identity
-                    ):
+                    elif not checkpoint.get("admission_id") or identity in {
+                        checkpoint["admission_id"],
+                        checkpoint.get("carried_by_generation"),
+                    }:
                         raise ValidationError("Continuation requires the target daemon generation")
                     phase, evidence = _validate_upgrade_checkpoint(
                         session, task, state, checkpoint, consumed=consumed
@@ -1294,21 +1375,6 @@ def finish_managed_upgrade(
                         actor="maintenance.managed-upgrade",
                         commit=False,
                     )
-                    if evidence.get("owned_work"):
-                        ticket = (
-                            TrackerRepository(session)
-                            .brief(project_id=task.project_id, ticket_key=checkpoint["ticket_key"])
-                            .ticket
-                        )
-                        completion = deepcopy(ticket.completion_evidence_json)
-                        completion["automatic_delivery"] = evidence
-                        TrackerRepository(session).update_ticket(
-                            project_id=task.project_id,
-                            ticket_key=ticket.key,
-                            patch_json={"completion_evidence_json": completion},
-                            actor="maintenance.managed-upgrade",
-                            commit=False,
-                        )
                     continue
                 _checkpoint_task(session, task, checkpoint)
             row.status = "partial" if held else "continued"
@@ -2983,10 +3049,6 @@ def _runtime_checkpoint(session, task, state, evidence, *, phase):
         "settings_digest": _upgrade_settings_digest(state),
         "authority_digest": _upgrade_authority_digest(session, task, state),
         "evidence_digest": _upgrade_evidence_digest(evidence),
-        "worktree_snapshot": _worktree_snapshot(state["project_dir"])
-        if _baseline(state["project_dir"])
-        else None,
-        "launch_baseline_clean": evidence.get("launch_baseline_clean"),
         "native_never_spawned": phase is None,
     }
 
@@ -3300,10 +3362,24 @@ def resolve_delivery_settings(
         if values.get("source_ref") is not None and "instructions" not in override:
             # Selected sources replace inherited instructions, never execution fallbacks.
             values.pop("instructions", None)
+        role_label = role.replace("_", " ")
         try:
             choice = TaskDeliveryAgentOverride.model_validate(values).model_dump(exclude_none=True)
         except SchemaValidationError as schema_error:
-            raise ValidationError(f"Resolved {role} is invalid: {schema_error}") from schema_error
+            # Schema errors can include private instruction text or native settings.
+            fields = sorted(
+                {
+                    error["loc"][0]
+                    for error in schema_error.errors(include_input=False)
+                    if error["loc"] and error["loc"][0] in TaskDeliveryAgentOverride.model_fields
+                }
+            )
+            details = ", ".join(field.replace("_", " ") for field in fields)
+            raise ValidationError(
+                f"The {role_label} has invalid settings."
+                + (f" Check {details}." if details else ""),
+                data={"code": "invalid_agent_settings", "role": role, "fields": fields},
+            ) from None
         choice["host_key"] = _delivery_host(
             defaults, role_host=choice.get("host_key"), host_key=host_key
         )
@@ -3393,8 +3469,14 @@ def resolve_delivery_settings(
                 raise ValidationError("Native project settings are unsupported by this host")
             try:
                 agent = TaskDeliveryAgent.model_validate(choice).model_dump(exclude_none=True)
-            except SchemaValidationError as schema_error:
-                raise ValidationError(f"Resolved {role} is invalid: {schema_error}") from None
+            except SchemaValidationError:
+                labels = {"name": "an agent name", "instructions": "role instructions"}
+                missing = [field for field in labels if field not in choice]
+                required = " and ".join(labels[field] for field in missing)
+                raise ValidationError(
+                    f"Enter {required} for the {role_label} to use this app.",
+                    data={"code": "missing_agent_fields", "role": role, "fields": missing},
+                ) from None
         if _defer_requirements_to_tickets:
             sandbox = effective_agent_sandbox(
                 agent["host_key"],
@@ -3576,7 +3658,7 @@ def _continue_delivery_task(session, task, scheduler, *, event):
             raise ValidationError("unknown_native_owner")
         intent["phase"] = phase
         phase, evidence = _validate_upgrade_checkpoint(
-            session, task, {**state, "slot_reserved": False}, intent, interrupted=True
+            session, task, {**state, "slot_reserved": False}, intent
         )
     except (ValidationError, NotFoundError, ConflictError, OSError) as error:
         intent.update(status="held", issues=[str(error)])
@@ -3617,9 +3699,6 @@ def _continue_delivery_task(session, task, scheduler, *, event):
         continuation_settings_digest=_upgrade_settings_digest(state),
         evidence_digest=_upgrade_evidence_digest(evidence),
         continuation_evidence_digest=_upgrade_evidence_digest(evidence),
-        worktree_snapshot=_worktree_snapshot(state["project_dir"])
-        if _baseline(state["project_dir"])
-        else None,
     )
     state["continuation_intent"] = intent
     state.pop("stop_context", None)
@@ -3630,8 +3709,6 @@ def _continue_delivery_task(session, task, scheduler, *, event):
         actor=ACTOR,
         commit=False,
     )
-    if evidence.get("owned_work"):
-        _save_evidence(repo, task.project_id, intent["ticket_key"], evidence)
     session.commit()
 
 
@@ -4765,6 +4842,13 @@ def run_delivery(
                             "attempt": evidence["attempt"],
                             "phase": upgrade_phase,
                             "receipt": deepcopy(evidence.get(upgrade_phase)),
+                            # A prior receipt describes the interrupted attempt.
+                            # It cannot claim the files present at the next launch.
+                            **(
+                                {"owned_work": evidence.pop("owned_work")}
+                                if "owned_work" in evidence
+                                else {}
+                            ),
                         }
                     )
                 elif reconciliation:
@@ -4931,6 +5015,7 @@ def run_delivery(
                     resume_thread_id = native_session["thread_id"]
                 elif any(phase in attempt for attempt in evidence["attempts"]) and not replacement:
                     raise ValidationError(f"Cannot resume {phase}: missing native session ID")
+                resuming_interruption = bool(upgrade_phase and resume_thread_id)
                 if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
                     failure_code = "candidate_validation"
                     archive_candidate(state["project_dir"], evidence["candidate"])
@@ -4952,31 +5037,26 @@ def run_delivery(
                         )
                     )
                     failure_code = "candidate_validation"
-                    if upgrade_phase:
-                        # The checkpoint validated the exact source and candidate.
-                        # Do not replace the original delivery base or replay review.
-                        if evidence.get("owned_work"):
-                            _launch_baseline(
-                                state["project_dir"], ticket_key, evidence, phase, native_session
-                            )
-                    elif review_only:
+                    # Retain the interrupted phase's original candidate and base.
+                    # Only a fresh launch can establish a new clean baseline.
+                    if not upgrade_phase and review_only:
                         _candidate_commit(
                             state["project_dir"],
                             evidence["candidate"]["commit_sha"],
                             evidence["candidate"].get("base_commit_sha"),
                         )
-                    else:
+                    elif not upgrade_phase:
                         evidence["candidate"] = _launch_baseline(
                             state["project_dir"], ticket_key, evidence, phase, native_session
                         )
                     baseline_clean = bool(
-                        evidence["candidate"].get("base_commit_sha")
+                        not upgrade_phase
+                        and evidence["candidate"].get("base_commit_sha")
                         and not _git(
                             state["project_dir"], "status", "--porcelain", "--untracked-files=all"
                         )
                     )
                     baseline_pending = False
-                    evidence.setdefault("launch_baseline_clean", baseline_clean)
                     failure_code = "unknown"
                 with managed_launch_lock, session_factory() as session:
                     repo = TrackerRepository(session)
@@ -5022,6 +5102,7 @@ def run_delivery(
                         if (
                             phase == "delivery"
                             and candidate_required
+                            and not resuming_interruption
                             and not baseline_clean
                             and "owned_work" not in evidence
                         ):
@@ -5224,6 +5305,18 @@ def run_delivery(
                                     else ""
                                 ),
                                 "phase": phase,
+                                **(
+                                    {
+                                        "continuation": (
+                                            "This session was interrupted. Check prior progress "
+                                            "and the current workspace before continuing. "
+                                            "Preserve unrelated edits and verify completed actions "
+                                            "before repeating any work."
+                                        )
+                                    }
+                                    if resuming_interruption
+                                    else {}
+                                ),
                                 **({"project_setup": setup_context} if setup_context else {}),
                                 "occurrence": occurrence,
                                 **(
@@ -5615,8 +5708,12 @@ def run_delivery(
                         **session_snapshot,
                     }
 
+                # A returned failure can be retried explicitly. Keep its Git
+                # scan outside the launch lock and publish only on a live handoff.
+                returned_work = evidence.get("owned_work")
                 if (
                     phase == "delivery"
+                    and not invocation_cancelled()
                     and not (valid and decision in {"success", "repair"})
                     and result.thread_id
                     and {
@@ -5626,15 +5723,11 @@ def run_delivery(
                     }
                     == {**identity, "thread_id": result.thread_id}
                 ):
-                    receipt = _owned_work_receipt(
+                    returned_work = _owned_work_receipt(
                         state["project_dir"], ticket_key, evidence, baseline_clean=baseline_clean
                     )
-                    if receipt:
-                        evidence["owned_work"] = receipt
-                    else:
-                        evidence.pop("owned_work", None)
                 elif phase == "delivery" and valid and decision in {"success", "repair"}:
-                    evidence.pop("owned_work", None)
+                    returned_work = None
 
                 if workflow_step is None and valid:
                     evidence[phase]["validated_outcome"] = decision
@@ -5669,6 +5762,11 @@ def run_delivery(
                         ) == handoff_id:
                             _save_evidence(repo, project_id, ticket_key, evidence)
                         return
+                    if phase == "delivery":
+                        if returned_work:
+                            evidence["owned_work"] = returned_work
+                        else:
+                            evidence.pop("owned_work", None)
                     _workflow_scope(
                         repo, project_id, task, state.get("run_plan_id"), state.get("step_id")
                     )

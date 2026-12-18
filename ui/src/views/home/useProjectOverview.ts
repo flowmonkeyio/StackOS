@@ -56,7 +56,11 @@ export function useProjectOverview(projectId: Ref<number>) {
       errors.value = {}
       connectionsLoaded.value = false
     }
-    loading.value = true
+    // Quiet account polls keep the last result (including empty or failed)
+    // visible and must not clear feedback for an overlapping manual refresh.
+    if (revalidateMetadata || afterChange || (!connectionsLoaded.value && !errors.value.connections)) {
+      loading.value = true
+    }
     async function read<T>(key: string, promise: Promise<T>, commit: (data: T) => void) {
       try {
         const data = await promise

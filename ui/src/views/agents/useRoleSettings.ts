@@ -1,8 +1,8 @@
-import { computed, onBeforeUnmount, ref, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, type Ref } from 'vue'
 import type { components } from '@/api'
 import { callOperation } from '@/lib/operations'
-import { ApiError } from '@/lib/client'
-import { agentError } from './useProjectAgents'
+import { ApiError, formatApiError } from '@/lib/client'
+import { agentError, type AgentDefinition, type AgentSourceRef } from './useProjectAgents'
 
 export type HarnessRole = 'delivery_agent' | 'review_agent' | 'main_agent'
 export type RoleFields = Partial<components['schemas']['TaskDeliveryAgentOverride']>
@@ -12,6 +12,13 @@ export type EffectiveRole = RoleFields & { native_settings?: Record<string, unkn
 type Receipt = { role_settings: { role: HarnessRole; effective: EffectiveRole; project_dir: string } }
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+const sameSource = (a: AgentSourceRef, b?: AgentSourceRef | null) =>
+  b?.host_key === 'codex' && a.native_name === b.native_name && a.source_path === b.source_path
+function roleError(cause: unknown) {
+  const code = cause instanceof ApiError ? (cause.data as { code?: string } | null)?.code : null
+  if (code === 'adoption_required') return 'Select a Codex project file for this role or choose another app.'
+  return code === 'missing_agent_fields' || code === 'invalid_agent_settings' ? formatApiError(cause) : agentError(cause)
+}
 const changes = (before: RoleFields, after: RoleFields): RoleFields => Object.fromEntries(
   [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap(key => {
     const field = key as keyof RoleFields
@@ -49,12 +56,22 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
   }
   const dirty = computed(() => Object.keys(drafts.value).some(key => Object.keys(editsFor(key as HarnessRole)).length > 0))
   const roleDirty = computed(() => Object.keys(editsFor(role.value)).length > 0)
+  const inheritedHost = computed(() => defaults.value.host_key || (role.value === 'main_agent' ? effective.value.main_agent?.host_key : null) || 'codex')
+  const hostKey = computed(() => draft.value.host_key || inheritedHost.value)
+  const pendingImport = shallowRef<{ target: RoleFields; source: AgentSourceRef } | null>(null)
+  const importing = computed(() => pendingImport.value?.target === draft.value)
+  const canSave = computed(() => {
+    if (!ready.value || !roleDirty.value || importing.value) return false
+    if (role.value === 'main_agent') return true
+    const { source_ref, name, instructions } = draft.value
+    return hostKey.value === 'codex' ? !!source_ref && !instructions : !source_ref && !!name?.trim() && !!instructions?.trim()
+  })
   const hostDrafts = new Map<string, RoleFields>()
   function saved(fields: Defaults, selected: HarnessRole): RoleFields {
     if (selected === 'main_agent') return copy(fields.main_agent ?? {})
     return copy({ ...fields[selected], ...fields.agents?.[selected] })
   }
-  function rejectAuthority() { authorized.value = false; effective.value = {}; checking.value = false; ++previewGeneration }
+  function rejectAuthority() { authorized.value = false; effective.value = {}; pendingImport.value = null; checking.value = false; ++previewGeneration }
   function revokeReadback() {
     rejectAuthority()
     for (const selected of Object.keys(drafts.value) as HarnessRole[]) drafts.value[selected] = editsFor(selected)
@@ -82,7 +99,7 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
       effective.value[selected] = result.data.role_settings.effective
     } catch (cause) {
       if (ownsScope() && request === previewGeneration) {
-        effectiveError.value = agentError(cause)
+        effectiveError.value = roleError(cause)
         if (denied(cause)) revokeReadback()
       }
     } finally { if (request === previewGeneration) checking.value = false }
@@ -146,6 +163,7 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
   }
   function discard() {
     ++previewGeneration
+    pendingImport.value = null
     checking.value = false
     effectiveError.value = ''
     message.value = ''
@@ -153,26 +171,93 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
     hostDrafts.clear()
   }
   function selectRole(next: HarnessRole) { if (saving.value) return; role.value = next; error.value = ''; message.value = ''; void checkSaved() }
-  function set(field: keyof RoleFields, value: unknown) { drafts.value[role.value] = { ...draft.value, [field]: value }; message.value = '' }
-  function changeHost(host: string) {
-    const previous = draft.value.host_key || ''
-    if (previous === host) return
-    const inherited = defaults.value.host_key || effective.value[role.value]?.host_key || 'codex'
-    const edits = copy(editsFor(role.value))
-    hostDrafts.set(`${role.value}:${previous}`, edits)
-    if (!previous) hostDrafts.set(`${role.value}:${inherited}`, edits)
-    const cached = hostDrafts.get(`${role.value}:${host}`)
-    drafts.value[role.value] = copy(cached ? { ...originals.value[role.value], ...cached } : {
-      ...draft.value, host_key: host || null, model: null, model_reasoning_effort: null, provider: null, profile: null,
-      ...(role.value === 'main_agent' ? {} : { source_ref: null, instructions: null }),
-    })
-    if (host && !draft.value.host_key && inherited !== host) drafts.value[role.value]!.host_key = host
+  function set(field: keyof RoleFields, value: unknown) {
+    if (importing.value && (field === 'name' || field === 'instructions')) pendingImport.value = null
+    const next = drafts.value[role.value] ??= {}
+    Object.assign(next, { [field]: value })
+    if (field === 'source_ref' && value) {
+      next.name = null
+      next.instructions = null
+    } else if ((field === 'name' || field === 'instructions') && hostKey.value !== 'codex') {
+      next.source_ref = null
+    }
+    if (ready.value) error.value = ''
     message.value = ''
   }
+  async function importSource(source: AgentSourceRef) {
+    if (!ready.value || importing.value || role.value === 'main_agent' || hostKey.value === 'codex') return
+    const selected = role.value
+    const request = { target: draft.value, source }
+    pendingImport.value = request
+    const ownsDraft = () => ready.value && pendingImport.value === request && drafts.value[selected] === request.target
+    error.value = ''; message.value = ''
+    try {
+      const result = await callOperation<AgentDefinition>('projectAgent.get', {
+        ...scope.value, host_key: 'codex', source_ref: source,
+      })
+      if (!ownsDraft()) return
+      const instructions = result.fields?.developer_instructions?.trim()
+      if (result.project_id !== scope.value.project_id || result.project_dir !== scope.value.project_dir ||
+          !sameSource(source, result.source_ref) || result.capabilities?.read === false || !instructions) {
+        throw new Error('Source unavailable')
+      }
+      drafts.value[selected] = { ...request.target, name: source.native_name, instructions, source_ref: null }
+    } catch (cause) {
+      if (!ownsDraft()) return
+      if (denied(cause)) {
+        error.value = agentError(cause)
+        revokeReadback()
+      } else if (role.value === selected) {
+        error.value = 'Could not import this file. Choose another file or enter the name and instructions manually.'
+      }
+    } finally {
+      if (pendingImport.value === request) pendingImport.value = null
+    }
+  }
+  async function changeHost(host: string) {
+    if (!ready.value || (draft.value.host_key || '') === host) return
+    const selected = role.value, target = host || inheritedHost.value
+    const source = draft.value.source_ref ?? (importing.value && !draft.value.instructions ? pendingImport.value?.source : null)
+    const current = effective.value[selected]
+    message.value = ''; error.value = ''
+    if (target === hostKey.value) {
+      if (!host) set('host_key', null)
+      return
+    }
+    hostDrafts.set(`${selected}:${hostKey.value}`, copy(editsFor(selected)))
+    const cached = hostDrafts.get(`${selected}:${target}`)
+    if (cached) {
+      const restored = copy({ ...originals.value[selected], ...cached })
+      if (!host) delete restored.host_key
+      else if ((restored.host_key || inheritedHost.value) !== target) restored.host_key = host
+      drafts.value[selected] = restored
+      if (source && restored.instructions == null) await importSource(source)
+      return
+    }
+    const next: RoleFields = {
+      ...draft.value, host_key: host || null, model: null, model_reasoning_effort: null, provider: null, profile: null,
+    }
+    if (selected !== 'main_agent') {
+      next.source_ref = null
+      if (target !== 'codex' && source) {
+        // Only the portable role text crosses apps. A preview belongs to the
+        // saved selection, which may differ from the file now in the form.
+        next.name = source.native_name
+        next.instructions = current?.host_key === 'codex' && sameSource(source, current.source_ref)
+          ? current.instructions?.trim() : null
+      }
+    }
+    drafts.value[selected] = next
+    if (source && !next.instructions) await importSource(source)
+  }
   async function save() {
-    if (!ready.value || !roleDirty.value) return
+    if (!canSave.value) return
     const selected = role.value, request = ++generation
     const fields = copy(draft.value)
+    if (selected !== 'main_agent' && hostKey.value !== 'codex') {
+      fields.name = fields.name?.trim()
+      fields.instructions = fields.instructions?.trim()
+    }
     const patch = changes(originals.value[selected] ?? {}, fields)
     saving.value = true; error.value = ''; message.value = ''; ++previewGeneration; checking.value = false
     try {
@@ -187,18 +272,23 @@ export function useRoleSettings(projectId: Ref<number>, projectDir: Ref<string>,
       for (const key of Object.keys(patch) as (keyof RoleFields)[]) {
         if (!same(readback[key], fields[key])) throw new Error('Saved settings differ from your draft. Reload and reconcile before retrying.')
       }
+      // Patches for the other apps were relative to the previous saved role.
+      for (const [key, edits] of hostDrafts) {
+        if (key.startsWith(`${selected}:`)) hostDrafts.set(key, changes(readback, { ...originals.value[selected], ...edits }))
+      }
       defaults.value = next; revision.value = result.data.rev
       originals.value[selected] = copy(readback); drafts.value[selected] = copy(readback)
       effective.value[selected] = result.data.role_settings.effective
+      effectiveError.value = ''
       message.value = 'Saved for fresh invocations. Active and resumed sessions keep their frozen settings.'
     } catch (cause) {
       if (ownsScope() && request === generation) {
-        error.value = agentError(cause)
+        error.value = roleError(cause)
         if (denied(cause)) revokeReadback()
         else rejectAuthority()
       }
     } finally { if (request === generation) saving.value = false }
   }
   onBeforeUnmount(() => { disposed = true; ++generation; ++previewGeneration })
-  return { role, defaults, originals, discard, loadSummary, draft, effective, effectiveError, dirty, roleDirty, ready, scopeChanged, loading, saving, checking, error, message, load, selectRole, set, changeHost, save }
+  return { role, defaults, originals, discard, loadSummary, draft, effective, effectiveError, dirty, roleDirty, ready, hostKey, inheritedHost, canSave, importing, importSource, scopeChanged, loading, saving, checking, error, message, load, selectRole, set, changeHost, save }
 }

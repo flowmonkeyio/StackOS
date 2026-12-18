@@ -10,9 +10,17 @@ interface Account { account_ref: string; email: string; identity_status: string 
 interface Enrollment { enrollment_ref: string; status: string; expires_at: string; account_ref?: string | null; cleanup_pending?: boolean }
 export interface HostAccounts {
   desired: DesiredAccount
+  native_default_ref?: string | null
   accounts: Account[]
   pending_enrollment: Enrollment | null
   pending_cleanups?: Enrollment[]
+}
+export type RemoveAccountRequest = {
+  host_key: string
+  account_ref: string
+  expected_revision: number
+  expected_current: boolean
+  sign_out_native: boolean
 }
 interface Inventory { hosts: Record<string, HostAccounts> }
 interface Envelope<T> { data: T }
@@ -172,7 +180,8 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
 
   function needsSignIn(error: unknown) {
     const data = error instanceof ApiError ? error.data as { code?: string; identity_status?: string } | undefined : undefined
-    return data?.code === 'identity_unverified' && data.identity_status === 'needs_sign_in'
+    return data?.code === 'native_account_removed'
+      || (data?.code === 'identity_unverified' && data.identity_status === 'needs_sign_in')
   }
 
   function currentRef(host: string) {
@@ -188,6 +197,19 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     errors.value[host] = ''
     try { await fn(current) } catch (error) {
       if (!current()) return
+      if (error instanceof ApiError && error.status === 409
+        && (error.data as { code?: string } | undefined)?.code === 'stale_selection') {
+        // A conflict revokes the revision and any inventory read that began
+        // before it. Keep the picker unavailable until we have its replacement.
+        selectionGeneration++
+        clearSelection(host)
+        errors.value[host] = formatApiError(error, 'Selection changed.')
+        if (loading) await loading
+        if (!current()) return
+        await load()
+        if (current() && hosts.value[host]) errors.value[host] = ''
+        return
+      }
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         // A read begun before refusal cannot restore the picker or restart sign-in.
         inventoryGeneration++
@@ -218,20 +240,39 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
         void quotas.accountChanged(host, desired)
         toasts.success('Account switched',
           'StackOS managed workers can now continue their saved conversations unless stopped. Restart external terminals to use this account.')
-      } catch (error) {
-        if (!current()) return
-        if (!(error instanceof ApiError && error.status === 409
-          && (error.data as { code?: string } | undefined)?.code === 'stale_selection')) throw error
-        // A conflict revokes the revision and any inventory read that began
-        // before it. Keep the picker unavailable until we have its replacement.
-        selectionGeneration++
-        clearSelection(host)
-        errors.value[host] = formatApiError(error, 'Selection changed.')
-        if (loading) await loading
-        if (!current()) return
-        await load()
-        if (current() && hosts.value[host]) errors.value[host] = ''
       } finally { if (current()) switching.value[host] = false }
+    })
+  }
+
+  // A previously adopted native login can still need removal if verification failed.
+  function removalCurrentRef(host: string) {
+    return currentRef(host) ?? hosts.value[host]?.native_default_ref
+  }
+
+  async function removeAccount(request: RemoveAccountRequest) {
+    const { host_key: host, account_ref: account } = request
+    const state = hosts.value[host]
+    if (!state || !canAdopt(host) || enrollment.value) return
+    await action(host, async current => {
+      if (state.desired.revision !== request.expected_revision
+        || (removalCurrentRef(host) === account) !== request.expected_current
+        || (request.sign_out_native && !request.expected_current)
+        || !state.accounts.some(row => row.account_ref === account)) {
+        throw new Error('Accounts changed. Choose an account again.')
+      }
+      const { data } = await callOperation<Envelope<HostAccounts>>('hostMcp.removeAccount', request)
+      if (!current()) return
+      selectionGeneration++
+      hosts.value[host] = data
+      if (request.expected_current || nativeCurrent.value[host] === account) {
+        delete nativeCurrent.value[host]
+        adopted.delete(host)
+        attempted.delete(host)
+      }
+      if (state.desired.revision !== data.desired.revision || state.desired.account_ref !== data.desired.account_ref) {
+        void quotas.accountChanged(host, data.desired)
+      }
+      toasts.success('Account removed from StackOS')
     })
   }
 
@@ -302,5 +343,6 @@ export function useHomeHostAccounts(canAdopt: (host: string) => boolean) {
     })
   }
   onBeforeUnmount(() => { disposed = true; clearTimeout(timer) })
-  return { hosts, errors, inventoryError, inventoryLoading, busy, switching, enrollment, load, retire, reconcileAvailability, select, add, complete, cancel, currentRef }
+  return { hosts, errors, inventoryError, inventoryLoading, busy, switching, enrollment, load, retire,
+    reconcileAvailability, select, removeAccount, removalCurrentRef, add, complete, cancel, currentRef }
 }

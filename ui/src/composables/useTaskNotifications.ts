@@ -12,9 +12,10 @@ export function useTaskNotifications(): void {
     const nativeHint = notice.nativeStatus === 'unsupported'
       ? 'Native notifications are unavailable on this system.'
       : notice.nativeStatus === 'failed' ? 'Native notification could not be shown. Check system notification settings.' : ''
-    toasts.add(kind, notice.title, [notice.body, nativeHint].filter(Boolean).join('\n'),
+    toasts.add(kind, notice.title, notice.body,
       notice.tone === 'success' ? 5_000 : 0, {
         key: `task:${notice.projectId}:${notice.taskId}`,
+        annotation: nativeHint ? { label: 'In-app only', detail: nativeHint } : undefined,
         deferInModal: true,
         actionLabel: notice.actionLabel,
         onAction: async () => {

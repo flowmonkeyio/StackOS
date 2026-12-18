@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
 import stat
 import tempfile
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -66,6 +68,10 @@ class NativeIdentity(BaseModel):
     def principal_key(self) -> tuple[str, str | None]:
         return self.principal, self.workspace
 
+    def picker_key(self) -> str:
+        """Remember explicit removal without keeping the email or login in the picker."""
+        return hashlib.sha256(json.dumps(self.principal_key).encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class NativeAccountProfile:
@@ -74,6 +80,21 @@ class NativeAccountProfile:
     ref: str | None
     directory: Path | None = field(repr=False)
     expected_identity: NativeIdentity | None = field(default=None, repr=False)
+
+    def verify_sign_out(
+        self, active: NativeIdentity | NativeIdentityIssue, *, credentials_present: bool
+    ) -> None:
+        """Allow a retry after sign-out, never clear an unverified or different login."""
+        if self.expected_identity is None:
+            raise HostAccountError("unsafe_profile")
+        if not isinstance(active, NativeIdentity):
+            if active == "needs_sign_in" and not credentials_present:
+                return
+            raise HostAccountError("native_identity_unverified", status=active)
+        if active.principal_key != self.expected_identity.principal_key:
+            raise HostAccountError("native_identity_changed")
+        if not credentials_present:
+            raise HostAccountError("native_credentials_unavailable")
 
 
 class NativeAccountAdapter(Protocol):
@@ -99,6 +120,14 @@ class NativeAccountAdapter(Protocol):
 
     def start_login(self, profile: NativeAccountProfile) -> None:
         """Start native operator sign-in in this isolated profile and return promptly."""
+        ...
+
+    def sign_out(self, profile: NativeAccountProfile) -> None:
+        """Clear the matching local native login, or raise if it cannot be verified."""
+        ...
+
+    def forget(self, profile: NativeAccountProfile) -> None:
+        """Remove only the private saved login. Retrying after removal is safe."""
         ...
 
     def discard_login(self, profile: NativeAccountProfile) -> bool:
@@ -142,6 +171,7 @@ class EnrollmentView(BaseModel):
 
 class HostAccountsView(BaseModel):
     desired: DesiredAccount
+    native_default_ref: AccountRef | None = Field(default=None, exclude_if=lambda ref: ref is None)
     accounts: list[AccountView]
     pending_enrollment: EnrollmentView | None = None
     pending_cleanups: list[EnrollmentView] = Field(default_factory=list)
@@ -163,6 +193,7 @@ class HostAccountError(Exception):
 class _Account(BaseModel):
     model_config = ConfigDict(extra="forbid")
     profile_ref: AccountRef
+    previous_profiles: list[AccountRef] = Field(default_factory=list, exclude_if=lambda v: not v)
     native_default: bool
     identity: NativeIdentity
     identity_status: IdentityStatus = "verified"
@@ -211,7 +242,31 @@ class _HostState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     desired: DesiredAccount = Field(default_factory=DesiredAccount)
     accounts: dict[AccountRef, _Account] = Field(default_factory=dict)
+    removed: set[str] = Field(default_factory=set, exclude_if=lambda value: not value)
     enrollments: dict[AccountRef, _Enrollment] = Field(default_factory=dict)
+
+    def current_ref(self) -> str | None:
+        return self.desired.account_ref or next(
+            (ref for ref, row in self.accounts.items() if row.native_default), None
+        )
+
+    def view(self, now: datetime) -> HostAccountsView:
+        return HostAccountsView(
+            desired=self.desired,
+            native_default_ref=self.current_ref() if self.desired.account_ref is None else None,
+            accounts=[row.view(ref) for ref, row in self.accounts.items()],
+            pending_enrollment=next(
+                (
+                    row.view(ref, now)
+                    for ref, row in self.enrollments.items()
+                    if row.status == "pending"
+                ),
+                None,
+            ),
+            pending_cleanups=[
+                row.view(ref, now) for ref, row in self.enrollments.items() if row.cleanup_pending
+            ],
+        )
 
 
 class _State(BaseModel):
@@ -254,28 +309,9 @@ class HostAccounts:
     def inventory(self) -> HostAccountInventory:
         state = self._load()
         now = datetime.now(UTC)
-        hosts = {}
-        for host_key in self._adapters:
-            host = state.hosts.get(host_key, _HostState())
-            pending = next(
-                (
-                    row.view(ref, now)
-                    for ref, row in host.enrollments.items()
-                    if row.status == "pending"
-                ),
-                None,
-            )
-            hosts[host_key] = HostAccountsView(
-                desired=host.desired,
-                accounts=[row.view(ref) for ref, row in host.accounts.items()],
-                pending_enrollment=pending,
-                pending_cleanups=[
-                    row.view(ref, now)
-                    for ref, row in host.enrollments.items()
-                    if row.cleanup_pending
-                ],
-            )
-        return HostAccountInventory(hosts=hosts)
+        return HostAccountInventory(
+            hosts={key: state.hosts.get(key, _HostState()).view(now) for key in self._adapters}
+        )
 
     def resolve(self, host_key: str) -> ResolvedAccountSelection:
         """Snapshot the desired generation. An unenrolled host keeps its native defaults."""
@@ -310,6 +346,8 @@ class HostAccounts:
             )
             profile = NativeAccountProfile(None, None)
             identity = self._read_identity(adapter, profile)
+            if isinstance(identity, NativeIdentity) and identity.picker_key() in host.removed:
+                raise HostAccountError("native_account_removed")
             if adopted is not None:
                 ref, account = adopted
                 status = account.observe_identity(identity)
@@ -402,8 +440,22 @@ class HostAccounts:
                 if healthy:
                     self._finish(state, adapter, row, "duplicate")
                 else:
+                    native_default = matched[1].native_default if matched else False
+                    # Add account is an explicit sign-in. If the native login
+                    # was kept, restore the default only for that same identity.
+                    if identity.picker_key() in host.removed and host.current_ref() is None:
+                        active = self._read_identity(adapter, NativeAccountProfile(None, None))
+                        native_default = (
+                            isinstance(active, NativeIdentity)
+                            and active.principal_key == identity.principal_key
+                        )
+                    host.removed.discard(identity.picker_key())
                     self._bind_verified_profile(
-                        host, row.account_ref, row.profile_ref, identity, native_default=False
+                        host,
+                        row.account_ref,
+                        row.profile_ref,
+                        identity,
+                        native_default=native_default,
                     )
                     row.status = "enrolled"
                     self._save(state)
@@ -425,15 +477,13 @@ class HostAccounts:
 
     def select(self, host_key: str, account_ref: str, expected_revision: int) -> DesiredAccount:
         adapter = self._adapter(host_key)
-        with self._locked_state() as state:
+        with self._locked_state() as state, ExitStack() as cleanup:
             host = state.hosts.get(host_key, _HostState())
             if host.desired.revision != expected_revision:
                 raise HostAccountError("stale_selection")
             previous_state = state.model_copy(deep=True)
             account = self._account(host, account_ref)
-            outgoing = host.accounts.get(host.desired.account_ref or "")
-            if outgoing is None:
-                outgoing = next((row for row in host.accounts.values() if row.native_default), None)
+            outgoing = host.accounts.get(host.current_ref() or "")
             status = self._refresh(adapter, account)
             replacement: tuple[str, NativeIdentity] | None = None
             if account is outgoing and status in {"needs_sign_in", "expired"}:
@@ -453,11 +503,15 @@ class HostAccounts:
             if status != "verified" and replacement is None:
                 self._save(state)
                 raise HostAccountError("identity_unverified", status=status)
+            outgoing_profile = self._account_profile(outgoing) if outgoing is not None else None
+            if outgoing_profile is None and host.removed:
+                # The user may have removed the entry but kept the native
+                # client signed in. Only a known removed login can be replaced.
+                active = self._read_identity(adapter, NativeAccountProfile(None, None))
+                if isinstance(active, NativeIdentity) and active.picker_key() in host.removed:
+                    outgoing_profile = cleanup.enter_context(self._switch_backup(adapter, active))
             try:
-                adapter.activate(
-                    self._account_profile(target),
-                    self._account_profile(outgoing) if outgoing is not None else None,
-                )
+                adapter.activate(self._account_profile(target), outgoing_profile)
             except HostAccountError as exc:
                 if exc.code in _ACTIVATION_ERROR_CODES:
                     raise
@@ -478,16 +532,106 @@ class HostAccounts:
                 # Activation saved the outgoing native credentials. Restore them
                 # if committing the selection fails, including a post-rename error.
                 try:
-                    adapter.activate(
-                        self._account_profile(outgoing) if outgoing is not None else None,
-                        self._account_profile(account),
-                    )
+                    adapter.activate(outgoing_profile, self._account_profile(account))
                     if self._load() != previous_state:
                         self._save(previous_state)
                 except Exception:
                     raise HostAccountError("selection_restore_failed") from None
                 raise HostAccountError("account_store_unavailable") from None
             return host.desired
+
+    @contextmanager
+    def _switch_backup(
+        self, adapter: NativeAccountAdapter, active: NativeIdentity
+    ) -> Iterator[NativeAccountProfile]:
+        """Keep the outgoing login only for the duration of switch and rollback."""
+        with tempfile.TemporaryDirectory(dir=self._root) as directory:
+            profile = NativeAccountProfile(str(uuid4()), Path(directory), active)
+            try:
+                yield profile
+            finally:
+                # A native secure-store entry can outlive its temporary directory.
+                try:
+                    adapter.forget(profile)
+                except Exception:
+                    raise HostAccountError("logout_failed") from None
+
+    def remove(
+        self,
+        host_key: str,
+        account_ref: str,
+        expected_revision: int,
+        *,
+        expected_current: bool,
+        sign_out_native: bool = False,
+    ) -> HostAccountsView:
+        """Retire one saved login, including the native copy only when confirmed."""
+        adapter = self._adapter(host_key)
+        with self._locked_state() as state:
+            host = state.hosts.get(host_key, _HostState())
+            if host.desired.revision != expected_revision:
+                raise HostAccountError("stale_selection")
+            account = self._account(host, account_ref)
+            # Adoption can change the implicit current account without a selection.
+            if expected_current != (host.current_ref() == account_ref) or (
+                sign_out_native and not expected_current
+            ):
+                raise HostAccountError("stale_selection")
+
+            receipts = [row for row in host.enrollments.values() if row.account_ref == account_ref]
+            # Re-enrollment may have replaced an earlier saved login. A duplicate
+            # provisional login has its own cancellation and cleanup lifecycle.
+            refs = {
+                account.profile_ref,
+                *account.previous_profiles,
+                *(r.profile_ref for r in receipts if r.status == "enrolled"),
+            }
+            for owner in state.hosts.values():
+                if any(
+                    a is not account
+                    and (a.profile_ref in refs or not refs.isdisjoint(a.previous_profiles))
+                    for a in owner.accounts.values()
+                ):
+                    raise HostAccountError("unsafe_profile")
+                if any(
+                    r.profile_ref in refs
+                    and (
+                        owner is not host or r.account_ref != account_ref or r.status != "enrolled"
+                    )
+                    for r in owner.enrollments.values()
+                ):
+                    raise HostAccountError("unsafe_profile")
+            profiles = {}
+            for ref in refs:
+                isolated = self._isolated_profile(ref, allow_missing=True)
+                profiles[ref] = NativeAccountProfile(ref, isolated.directory, account.identity)
+            # Keep the refs on disk until every removal succeeds. A crash or
+            # partial failure can then retry the same idempotent local cleanup.
+            try:
+                if sign_out_native:
+                    adapter.sign_out(profiles[account.profile_ref])
+                for profile in profiles.values():
+                    adapter.forget(profile)
+            except HostAccountError as exc:
+                if exc.code in _ACTIVATION_ERROR_CODES:
+                    raise
+                raise HostAccountError("logout_failed") from None
+            except Exception:
+                raise HostAccountError("logout_failed") from None
+
+            del host.accounts[account_ref]
+            host.removed.add(account.identity.picker_key())
+            for row in receipts:
+                # Keep the enrollment key spent so a late poll cannot revive it.
+                row.status = "cancelled"
+                row.account_ref = None
+                row.identity_status = None
+            if expected_current:
+                host.desired = DesiredAccount(revision=expected_revision + 1)
+                for saved in host.accounts.values():
+                    saved.native_default = False
+            self._save(state)
+            return host.view(datetime.now(UTC))
 
     def _capture_verified_profile(
         self, adapter: NativeAccountAdapter, identity: NativeIdentity
@@ -553,8 +697,16 @@ class HostAccounts:
             host.desired = DesiredAccount(
                 account_ref=account_ref, revision=host.desired.revision + 1
             )
+        # An adopted login has no enrollment receipt. Keep its old private
+        # profile addressable for logout even after a verified recapture.
+        previous = host.accounts.get(account_ref)
         account = _Account(
-            profile_ref=profile_ref, native_default=native_default, identity=identity
+            profile_ref=profile_ref,
+            previous_profiles=(
+                [*previous.previous_profiles, previous.profile_ref] if previous else []
+            ),
+            native_default=native_default,
+            identity=identity,
         )
         host.accounts[account_ref] = account
         return account

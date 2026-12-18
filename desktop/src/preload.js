@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("stackosDesktop", {
+  setTheme: (source) => ipcRenderer.invoke("stackos:set-theme", source),
   setupBackups: () => ipcRenderer.invoke("stackos:backups:setup"),
   openBackupFolder: () => ipcRenderer.invoke("stackos:backups:open-folder"),
   exportLatestBackup: () => ipcRenderer.invoke("stackos:backups:export-latest"),

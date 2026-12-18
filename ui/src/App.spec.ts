@@ -61,6 +61,57 @@ describe('App', () => {
     return { wrapper, router, reads, dialog, feed }
   }
 
+  it('keeps system appearance live until an explicit choice, then updates the native frame for clicks and shortcuts', async () => {
+    const appearance = Object.assign(new EventTarget(), { matches: false })
+    vi.stubGlobal('matchMedia', (query: string) => query.includes('prefers-color-scheme')
+      ? appearance : Object.assign(new EventTarget(), { matches: false }))
+    const setTheme = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('stackosDesktop', { status: vi.fn(), setTheme })
+    localStorage.removeItem('cs:theme')
+    const { wrapper } = await tools()
+    const root = document.documentElement
+    try {
+      expect(setTheme).toHaveBeenLastCalledWith('system')
+      expect(root.dataset.theme).toBe('light')
+      appearance.matches = true
+      appearance.dispatchEvent(new Event('change'))
+      expect(root.dataset.theme).toBe('dark')
+      expect(localStorage.getItem('cs:theme')).toBeNull()
+      expect(setTheme).toHaveBeenCalledTimes(1)
+      await wrapper.get('[aria-label="Switch to light theme"]').trigger('click')
+      expect(root.dataset.theme).toBe('light')
+      expect(setTheme).toHaveBeenLastCalledWith('light')
+      appearance.dispatchEvent(new Event('change'))
+      expect(root.dataset.theme).toBe('light')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', metaKey: true, shiftKey: true }))
+      expect(setTheme).toHaveBeenLastCalledWith('dark')
+      expect(root.dataset.theme).toBe('dark')
+      expect(localStorage.getItem('cs:theme')).toBe('dark')
+    } finally {
+      wrapper.unmount()
+      localStorage.removeItem('cs:theme')
+      root.classList.remove('dark')
+      delete root.dataset.theme
+      root.style.colorScheme = ''
+    }
+  })
+
+  it('applies the saved light preference to the native frame even on a dark Mac', async () => {
+    const appearance = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', () => appearance)
+    const setTheme = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('stackosDesktop', { status: vi.fn(), setTheme })
+    localStorage.setItem('cs:theme', 'light')
+    const { wrapper } = await tools()
+    try {
+      expect(setTheme).toHaveBeenCalledWith('light')
+      expect(document.documentElement.dataset.theme).toBe('light')
+    } finally {
+      wrapper.unmount()
+      localStorage.removeItem('cs:theme')
+    }
+  })
+
   it('removes refused results from all global readers, late replies and subsequent tool visits', async () => {
     const { wrapper, router, reads, dialog, feed } = await tools(true)
     const open = async (label: string) => {

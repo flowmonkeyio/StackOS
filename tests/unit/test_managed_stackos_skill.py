@@ -128,6 +128,95 @@ def test_receipted_cleanup_does_not_require_install_source_assets(skills, monkey
     assert not target.exists()
 
 
+def restore_skill(skills: Path) -> Path:
+    target = install.copy_managed_stackos_skill_to(skills)
+    original = skills / "original"
+    target.rename(original)
+    shutil.copytree(original, target)
+    return target
+
+
+@pytest.mark.parametrize("adopt", [False, True])
+def test_registration_rebinds_only_the_receipt_after_a_restore(skills, adopt, monkeypatch):
+    target = restore_skill(skills)
+    previous = json.loads(receipt(skills).read_text())
+    assert not install.stackos_skill_is_owned(skills)
+    assert not install.remove_managed_stackos_skill_from(skills, adopt_existing=adopt)
+    assert json.loads(receipt(skills).read_text()) == previous
+
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("identical restored files must not be rewritten")
+
+    monkeypatch.setattr(install, "copy_stackos_skill_to", unexpected_copy)
+    assert install.copy_managed_stackos_skill_to(skills, adopt_existing=adopt) == target
+    assert json.loads(receipt(skills).read_text()) == {
+        **previous,
+        "device": target.stat().st_dev,
+        "inode": target.stat().st_ino,
+    }
+    assert install.stackos_skill_is_owned(skills)
+    assert install.stackos_skill_is_current(skills)
+
+
+@pytest.mark.parametrize(
+    "change", ["modified", "extra", "missing", "hardlink", "symlink", "owner", "root", "paths"]
+)
+def test_restore_never_claims_ambiguous_or_unsafe_content(skills, change):
+    target = restore_skill(skills)
+    ref = target / "references/setup.md"
+    if change == "modified":
+        ref.write_text("My notes")
+    elif change == "extra":
+        (target / "extra").write_text("Personal instructions")
+    elif change == "missing":
+        ref.unlink()
+    elif change in {"hardlink", "symlink"}:
+        ref.unlink()
+        original = skills / "original/references/setup.md"
+        if change == "hardlink":
+            ref.hardlink_to(original)
+        else:
+            ref.symlink_to(original)
+    else:
+        data = json.loads(receipt(skills).read_text())
+        if change == "owner":
+            data["owner"] = "other"
+        elif change == "root":
+            data["skills_root"] = "/other"
+        else:
+            data["paths"] = ["SKILL.md"]
+        receipt(skills).write_text(json.dumps(data))
+    before = receipt(skills).read_bytes()
+    assert install.restored_skill_needs_review(skills) == (
+        change in {"modified", "extra", "missing"}
+    )
+    with pytest.raises(OSError):
+        install.copy_managed_stackos_skill_to(skills, adopt_existing=True)
+    assert not install.remove_managed_stackos_skill_from(skills, adopt_existing=True)
+    assert receipt(skills).read_bytes() == before
+    assert (skills / "original/references/setup.md").read_text() == "Canonical setup"
+    assert target.is_dir()
+
+
+def test_restore_rechecks_identity_before_replacing_receipt(skills, monkeypatch):
+    target = restore_skill(skills)
+    original = receipt(skills).read_bytes()
+    write = install._write_skill_receipt
+
+    def swap(root, data):
+        target.rename(skills / "restored")
+        target.mkdir()
+        (target / "SKILL.md").write_text("User instructions")
+        write(root, data)
+
+    monkeypatch.setattr(install, "_write_skill_receipt", swap)
+    with pytest.raises(OSError, match="directory changed"):
+        install.copy_managed_stackos_skill_to(skills)
+    assert receipt(skills).read_bytes() == original
+    assert (target / "SKILL.md").read_text() == "User instructions"
+    assert not install.stackos_skill_is_owned(skills)
+
+
 @pytest.mark.parametrize("adopt", [False, True])
 def test_replaced_tree_cannot_inherit_old_receipt(skills, adopt):
     target = install.copy_managed_stackos_skill_to(skills)

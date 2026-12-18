@@ -131,6 +131,7 @@ function navigate(to?: string) {
         :tone="item.kind === 'error' ? 'danger' : item.kind"
         :title="item.title"
         :description="item.detail"
+        :annotation="item.annotation"
         :action-label="item.actionLabel"
         @action="item.onAction?.()"
         @dismiss="toasts.dismiss(item.id)"

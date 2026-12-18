@@ -148,6 +148,9 @@ For source changes, select the [native recovery and caller cases](./integration-
 Safe checkpoints rejoin the existing queue under project capacity and directory
 exclusion. Delivery, repair, independent review and workflow mirrors retain their
 original phase/session/settings; resuming review never replays accepted delivery.
+The agent checks prior actions and current files when it resumes. Uncommitted
+edits alone do not block recovery. Commit and archive checks still apply when
+returning or reviewing those deliverables.
 Unsafe checkpoints return held repair context while unrelated stops, failures,
 aborts, deferred work and manual work remain untouched. Repeating finish is safe.
 New authorized delivery handoffs carry bounded
@@ -194,6 +197,16 @@ earlier partial upgrades completed. To inspect a retained transaction, call
 `stackos ops call maintenance.upgradeStatus --input status.json`, where the file
 contains `{"upgrade_id":"<original-upgrade-id>"}`. Pre-existing stopped, failed,
 aborted, deferred and manual work is never resumed by this flow.
+
+When the running daemon supports it, a later upgrade from the original target
+can also carry a held task from a partial finish. Preparation requires the exact
+original handoff, successful prior postflight, confirmed native retirement,
+a released callback slot and no live owner for that task. It keeps the original
+hold in the earlier upgrade's history and transfers the frozen checkpoint under
+the new fence without stopping the old worker again. The new target must pass
+health and Doctor checks before it can validate and resume the original session.
+If validation still fails, the task stays held under the new upgrade ID. Use
+that ID for further repair. Unconfirmed retirement still blocks replacement.
 
 | Step | Behaviour |
 |---|---|

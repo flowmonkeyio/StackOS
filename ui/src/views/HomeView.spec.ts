@@ -14,6 +14,69 @@ const ORIG_FETCH = globalThis.fetch
 enableAutoUnmount(afterEach)
 
 describe('HomeView', () => {
+  it('updates the mounted dashboard silently on live events and joins manual refresh to the pending reads', async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>
+    let hold = false
+    const pending: (() => void)[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/context/timeline/stream')) {
+        return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller } }),
+          { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (hold && /tracker\.(agentStatsAll|activeTasksAll)/.test(url)) {
+        await new Promise<void>(done => pending.push(done))
+        if (url.includes('activeTasksAll')) return json(activeTasksFixture(null, [activeTaskFixture({ title: 'Updated delivery' })]))
+      }
+      return defaultFetch(url, init)
+    }) as typeof fetch
+    const wrapper = await mountHome()
+    const send = (event: string, data: unknown) =>
+      stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+    const update = { projection: 'ui', scope_complete: true, project_id: null, scope: 'global', replace: true, tasks: [], tickets: [] }
+    try {
+      send('tracker-usage', { updates: update })
+      await flushPromises()
+      const row = wrapper.get('.active-task-row').element
+      const chart = wrapper.get('.agent-activity__analysis').element
+      const connections = wrapper.get('[aria-label="Connected tools"]').element
+      const usageRows = () => [...wrapper.get('.agent-activity').element.children].map(child => child.className)
+      const settled = usageRows()
+      const refresh = wrapper.get('.ui-page-header [aria-label="Refresh"]')
+      hold = true
+      send('heartbeat', { cursor: 1 })
+      await flushPromises()
+      expect(pending).toHaveLength(0)
+      send('tracker-usage', { updates: { ...update, covered_event_id: 2 } })
+      send('tracker-status', { id: 2, project_id: 1, event_type: 'tracker.execution.changed' })
+      await flushPromises()
+      expect(pending).toHaveLength(2)
+      expect(wrapper.text()).not.toMatch(/Refreshing…|Updating usage…|Loading active tasks|Updates reconnecting/)
+      expect(wrapper.find('[aria-busy="true"]').exists()).toBe(false)
+      expect(wrapper.get('.active-task-row').element).toBe(row)
+      expect(usageRows()).toEqual(settled)
+      await refresh.trigger('click')
+      await flushPromises()
+      expect(refresh.attributes('aria-busy')).toBe('true')
+      expect(wrapper.get('.agent-activity__heading [role="status"]').text()).toContain('Updating usage')
+      expect(usageRows()).toEqual(settled)
+      expect(wrapper.get('.agent-activity__analysis').element).toBe(chart)
+      expect(wrapper.get('[aria-label="Connected tools"]').element).toBe(connections)
+      expect(pending).toHaveLength(2)
+      pending.splice(0).forEach(done => done())
+      await flushPromises()
+      expect(refresh.attributes('aria-busy')).toBeUndefined()
+      expect(usageRows()).toEqual(settled)
+      expect(wrapper.find('.agent-activity__heading [role="status"]').exists()).toBe(false)
+      expect(wrapper.get('.active-task-row').text()).toContain('Updated delivery')
+      expect(wrapper.get('.active-task-row').element).toBe(row)
+    } finally {
+      wrapper.unmount()
+      stream.close()
+      pending.forEach(done => done())
+    }
+  })
+
   it('retires the tool inspector and in-flight readings when host access is withdrawn', async () => {
     let denied = false
     let finish!: (result: Response) => void

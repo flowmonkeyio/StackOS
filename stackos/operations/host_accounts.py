@@ -18,6 +18,7 @@ from stackos.host_mcp.accounts import (
     HostAccountError,
     HostAccountInventory,
     HostAccounts,
+    HostAccountsView,
 )
 from stackos.logging import get_logger
 from stackos.mcp.context import MCPContext
@@ -109,7 +110,7 @@ _ACCOUNT_MESSAGES = {
     "unknown_enrollment": (
         "The sign-in attempt was not found. Refresh accounts before starting sign-in again."
     ),
-    "stale_selection": "The selected account changed. Refresh accounts before selecting again.",
+    "stale_selection": "The selected account changed. Refresh accounts before trying again.",
     "enrollment_pending": (
         "A sign-in attempt is already pending. Complete or cancel it before adding an account."
     ),
@@ -117,7 +118,18 @@ _ACCOUNT_MESSAGES = {
         "The native default identity changed. Refresh accounts and verify the intended "
         "sign-in before adopting it again."
     ),
-    "account_switch_busy": "An account switch is already in progress. Try again shortly.",
+    "account_switch_busy": "An account change is already in progress. Try again shortly.",
+    "native_account_removed": (
+        "This native login was removed from StackOS. Use Add account to save it again."
+    ),
+    "account_logout_busy": (
+        "An automated process is using this host. Let it finish before signing out "
+        "or remove the account from StackOS without signing out."
+    ),
+    "logout_failed": (
+        "Account removal could not be completed. Check the native login and refresh accounts "
+        "before retrying."
+    ),
     "account_switch_unresumable_worker": (
         "An automated process cannot yet resume its saved conversation. "
         "Let it finish before switching accounts."
@@ -149,6 +161,11 @@ class AccountSelectInput(AccountRefInput):
     expected_revision: int = Field(ge=0, strict=True)
 
 
+class AccountRemoveInput(AccountSelectInput):
+    expected_current: bool = Field(strict=True)
+    sign_out_native: bool = Field(default=False, strict=True)
+
+
 def _accounts(inp: AccountConsoleInput, ctx: MCPContext) -> HostAccounts:
     if (
         ctx.extras.get("surface") != "rest"
@@ -164,10 +181,14 @@ def _accounts(inp: AccountConsoleInput, ctx: MCPContext) -> HostAccounts:
 
 
 async def _call[T](
-    fn: Callable[..., T], *args: Any, operation: str, host_key: str | None = None
+    fn: Callable[..., T],
+    *args: Any,
+    operation: str,
+    host_key: str | None = None,
+    **kwargs: Any,
 ) -> T:
     try:
-        return await to_thread(fn, *args)
+        return await to_thread(fn, *args, **kwargs)
     except HostAccountError as exc:
         error = (
             ConflictError
@@ -177,6 +198,7 @@ async def _call[T](
                 "enrollment_pending",
                 "default_profile_changed",
                 "account_switch_busy",
+                "account_logout_busy",
                 "account_switch_unresumable_worker",
                 "account_switch_retirement_unconfirmed",
             }
@@ -193,6 +215,15 @@ async def _call[T](
         )
         if code == "identity_unverified" and status is not None:
             message = _IDENTITY_MESSAGES.get(status, message)
+        if operation == "hostMcp.removeAccount" and code in {
+            "native_identity_unverified",
+            "native_credentials_changed",
+            "native_credentials_unavailable",
+        }:
+            message = (
+                "StackOS could not verify a single matching login. Check the current "
+                "sessions in the native client, then retry sign-out."
+            )
         label = _HOST_NAMES.get(host_key or "", "Harness accounts")
         message = f"{label}: {message}"
         _log.info(
@@ -274,6 +305,23 @@ async def _select(
         inp.account_ref,
         inp.expected_revision,
         operation="hostMcp.selectAccount",
+        host_key=inp.host_key,
+    )
+    return WriteEnvelope(data=data)
+
+
+async def _remove(
+    inp: AccountRemoveInput, ctx: MCPContext, _p: ProgressEmitter
+) -> WriteEnvelope[HostAccountsView]:
+    data = await _call(
+        service.remove_account,
+        _accounts(inp, ctx),
+        inp.host_key,
+        inp.account_ref,
+        inp.expected_revision,
+        expected_current=inp.expected_current,
+        sign_out_native=inp.sign_out_native,
+        operation="hostMcp.removeAccount",
         host_key=inp.host_key,
     )
     return WriteEnvelope(data=data)
@@ -384,6 +432,14 @@ def operation_specs() -> list[OperationSpec]:
             WriteEnvelope[DesiredAccount],
             _select,
             {**account, "expected_revision": 0},
+        ),
+        _spec(
+            "removeAccount",
+            "Remove a saved account. Native sign-out is optional for the current account.",
+            AccountRemoveInput,
+            WriteEnvelope[HostAccountsView],
+            _remove,
+            {**account, "expected_revision": 0, "expected_current": True},
         ),
         _spec(
             "refreshAccount",

@@ -133,9 +133,11 @@ def test_postflight_failure_preserves_fence_then_retry(api, settings, monkeypatc
     assert caller.finish_pending_upgrade(settings)["status"] == "continued"
 
 
-@pytest.mark.parametrize("damage", [None, "health", "doctor", "source", "dispatch"])
+@pytest.mark.parametrize(
+    "scenario", [None, "local_edit", "health", "doctor", "directory", "dispatch"]
+)
 def test_named_finish_recovers_committed_queue_through_real_operation(
-    api, settings, project_id, tmp_path, monkeypatch, damage
+    api, settings, project_id, tmp_path, monkeypatch, scenario
 ):
     from stackos import task_delivery
     from stackos.cli import upgrade_commands as caller
@@ -182,17 +184,19 @@ def test_named_finish_recovers_committed_queue_through_real_operation(
         recovered = QueuedScheduler()
         recovered.running = True
         generation.setitem(api.app.state.operation_services, "scheduler", recovered)
-        if damage == "health":
+        if scenario == "health":
             monkeypatch.setattr(caller, "_daemon_health_ok", lambda *a: False)
-        elif damage == "doctor":
+        elif scenario == "doctor":
 
             def failed_doctor(*a):
                 raise typer.Exit(9)
 
             monkeypatch.setattr(caller, "run_target_doctor", failed_doctor)
-        elif damage == "source":
-            (root / "foreign.txt").write_text("source changed after continuation commit")
-        elif damage == "dispatch":
+        elif scenario == "directory":
+            root.rename(tmp_path / "temporarily-unavailable")
+        elif scenario == "local_edit":
+            (root / "notes.txt").write_text("work after continuation commit")
+        elif scenario == "dispatch":
 
             def failed_dispatch(*a, **k):
                 raise RuntimeError("fixture dispatch registration failure")
@@ -200,17 +204,19 @@ def test_named_finish_recovers_committed_queue_through_real_operation(
             monkeypatch.setattr(recovered, "add_job", failed_dispatch)
         calls.clear()
         retry = CliRunner().invoke(app, ["finish-upgrade", "--upgrade-id", prepared["upgrade_id"]])
-        if damage:
+        if scenario not in {None, "local_edit"}:
             assert retry.exit_code in {1, 9}, retry.output
             assert prepared["upgrade_id"] in retry.stderr
             assert f"finish-upgrade --upgrade-id {prepared['upgrade_id']}" in retry.stderr
             assert not recovered.jobs
-            if damage in {"source", "dispatch"}:
+            if scenario in {"directory", "dispatch"}:
                 held = json.loads(retry.stdout)
                 assert held["recovery_required"] and held["checkpoints"][0]["issues"]
             return
         assert retry.exit_code == 0, retry.output
         assert len(recovered.jobs) == 1, retry.stdout
+        if scenario == "local_edit":
+            assert (root / "notes.txt").read_text() == "work after continuation commit"
         assert any("finishUpgrade" in path for path in calls)
         assert len(doctors) == 2
 
@@ -427,7 +433,7 @@ def test_launchd_install_preserves_other_context(tmp_path, monkeypatch):
 
 @pytest.fixture(params=["finish-upgrade", "restart"])
 def partial_continuation(api, settings, project_id, tmp_path, monkeypatch, request):
-    """Real queue/REST checkpoints: one safe task and one held by source drift."""
+    """One task can continue while the other's execution directory is unavailable."""
     from stackos.cli import daemon_commands as daemon
     from stackos.cli import daemon_processes as processes
     from stackos.cli import upgrade_commands as caller
@@ -467,8 +473,11 @@ def partial_continuation(api, settings, project_id, tmp_path, monkeypatch, reque
     )["runtime"]["running_identity"]
     prepared = caller.prepare_for_upgrade(settings, target)
     scheduler.task_delivery_admission_id = "repair-target-generation"
-    drift = roots[0] / "foreign.txt"
-    drift.write_text("unaccepted source drift")
+    original = roots[0]
+    moved = original.rename(tmp_path / "temporarily-unavailable")
+    # The other agent can resume in its original directory and assess local edits.
+    local_edit = roots[1] / "notes.txt"
+    local_edit.write_text("work in progress")
     if command == "restart":
         monkeypatch.setattr(daemon, "get_settings", lambda: settings)
         monkeypatch.setattr(daemon, "_launchd_plist_for_requested_context", lambda *a, **k: None)
@@ -485,7 +494,8 @@ def partial_continuation(api, settings, project_id, tmp_path, monkeypatch, reque
         "deliver": "held",
         "safe": "consumed",
     }
-    return first, partial, drift, calls, operation_request
+    assert local_edit.read_text() == "work in progress"
+    return first, partial, (moved, original), calls, operation_request
 
 
 def test_partial_finish_fails_with_original_upgrade_and_checkpoint_refs(partial_continuation):
@@ -505,7 +515,7 @@ def test_partial_finish_fails_with_original_upgrade_and_checkpoint_refs(partial_
 def test_partial_finish_explicit_retry_preserves_safe_and_unrelated_work(
     partial_continuation, api, project_id
 ):
-    _, partial, drift, calls, _request = partial_continuation
+    _, partial, (moved, original), calls, _request = partial_continuation
 
     def metadata():
         with Session(api.app.state.engine) as session:
@@ -517,7 +527,7 @@ def test_partial_finish_explicit_retry_preserves_safe_and_unrelated_work(
             }
 
     before = metadata()
-    drift.unlink()
+    moved.rename(original)
     calls.clear()
     retry = CliRunner().invoke(app, ["finish-upgrade", "--upgrade-id", partial["upgrade_id"]])
     assert retry.exit_code == 0, retry.output

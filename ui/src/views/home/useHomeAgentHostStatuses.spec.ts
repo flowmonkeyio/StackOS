@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { desktop, type DesktopMcpHostStatus } from '@/lib/desktop'
 import { useHomeAgentHostStatuses } from './useHomeAgentHostStatuses'
@@ -32,7 +33,97 @@ const catalogHost: DesktopMcpHostStatus = {
   },
 }
 
+function mountReaders(...options: Parameters<typeof useHomeAgentHostStatuses>[]) {
+  const readers: ReturnType<typeof useHomeAgentHostStatuses>[] = []
+  const generation = ref(0)
+  const components = options.map((args, index) => ({ setup() {
+    readers[index] = useHomeAgentHostStatuses(...args)
+    return () => null
+  } }))
+  const wrapper = mount({ setup: () => () => components.map((reader, index) => h(reader, { key: `${generation.value}:${index}` })) })
+  return { wrapper, readers, remount: async () => { readers.length = 0; generation.value++; await flushPromises() } }
+}
+
 describe('home host status transport', () => {
+  it('shares simultaneous editor and role catalog reads by app and transport, then refreshes', async () => {
+    vi.mocked(callOperation).mockResolvedValue({ items: [{ ...catalogHost, message: 'REST' }] })
+    vi.mocked(desktop.hostStatuses).mockResolvedValue({ ok: true, items: [{ ...catalogHost, message: 'IPC' }] })
+    const { wrapper, readers, remount } = mountReaders([false], [false], [true], [true], [false, false])
+    const other = mountReaders([false])
+    try {
+      await Promise.all([...readers, ...other.readers].map(reader => reader.loadHostStatuses()))
+      expect(callOperation).toHaveBeenCalledTimes(3)
+      expect(callOperation).toHaveBeenNthCalledWith(1, 'hostMcp.status', { include_models: true })
+      expect(callOperation).toHaveBeenNthCalledWith(2, 'hostMcp.status', { include_models: false })
+      expect(callOperation).toHaveBeenNthCalledWith(3, 'hostMcp.status', { include_models: true })
+      expect(desktop.hostStatuses).toHaveBeenCalledTimes(1)
+      expect(readers.map(reader => reader.hostStatuses.value.items[0]?.message))
+        .toEqual(['REST', 'REST', 'IPC', 'IPC', 'REST'])
+      expect(readers.every(reader => reader.hostStatuses.value.kind === 'loaded')).toBe(true)
+      await readers[1]!.loadHostStatuses()
+      expect(callOperation).toHaveBeenCalledTimes(4)
+      await remount()
+      expect(readers.map(reader => reader.hostStatuses.value.items[0]?.message))
+        .toEqual(['REST', 'REST', 'IPC', 'IPC', 'REST'])
+    } finally { wrapper.unmount(); other.wrapper.unmount() }
+  })
+
+  it('clears both readers on shared denial and allows a fresh retry', async () => {
+    const { wrapper, readers } = mountReaders([false], [false])
+    try {
+      for (const reader of readers) reader.applyHostStatuses({ ok: true, items: [catalogHost] })
+      vi.mocked(callOperation).mockRejectedValueOnce(new ApiError('Access denied', 403, null))
+        .mockResolvedValue({ items: [catalogHost] })
+      await Promise.all(readers.map(reader => reader.loadHostStatuses()))
+      expect(callOperation).toHaveBeenCalledTimes(1)
+      for (const reader of readers) expect(reader.hostStatuses.value).toMatchObject({ kind: 'error', denied: true, items: [] })
+      await Promise.all(readers.map(reader => reader.loadHostStatuses()))
+      expect(callOperation).toHaveBeenCalledTimes(2)
+      for (const reader of readers) expect(reader.hostStatuses.value).toEqual({ kind: 'loaded', items: [catalogHost] })
+    } finally { wrapper.unmount() }
+  })
+
+  it('retires the shared catalog for both readers on a newer doctor snapshot and reload', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ items: [{ ...catalogHost, message: 'Fresh catalog' }] })
+    const { wrapper, readers, remount } = mountReaders([false], [false])
+    try {
+      const state = readers[0]!
+      const pending = readers.map(reader => reader.loadHostStatuses())
+      expect(callOperation).toHaveBeenCalledTimes(1)
+      state.applyHostStatuses({ ok: true, items: [{ ...catalogHost, message: 'Current doctor capability' }] })
+      for (const reader of readers) expect(reader.hostStatuses.value.items[0]?.message).toBe('Current doctor capability')
+      const fresh = state.loadHostStatuses()
+      expect(callOperation).toHaveBeenCalledTimes(2)
+      expect(state.hostStatuses.value.items[0]?.message).toBe('Current doctor capability')
+      await fresh
+      finish({ items: [{ ...catalogHost, message: 'Older refresh capability' }] })
+      await Promise.all(pending)
+      expect(state.hostStatuses.value.items[0]?.message).toBe('Fresh catalog')
+      expect(readers[1]!.hostStatuses.value.items[0]?.message).toBe('Current doctor capability')
+      await remount()
+      for (const reader of readers) expect(reader.hostStatuses.value.items[0]?.message).toBe('Fresh catalog')
+    } finally { wrapper.unmount() }
+  })
+
+  it('lets a direct reload replace both readers’ pending catalog and ignores a late denial', async () => {
+    let reject!: (cause: Error) => void
+    vi.mocked(callOperation).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+      .mockResolvedValueOnce({ items: [catalogHost] })
+    const { wrapper, readers, remount } = mountReaders([false], [false])
+    try {
+      const pending = readers.map(reader => reader.loadHostStatuses())
+      const fresh = readers[1]!.loadHostStatuses()
+      expect(callOperation).toHaveBeenCalledTimes(2)
+      await fresh
+      reject(new ApiError('Retired access denial', 403, null))
+      await Promise.all(pending)
+      for (const reader of readers) expect(reader.hostStatuses.value).toEqual({ kind: 'loaded', items: [catalogHost] })
+      await remount()
+      for (const reader of readers) expect(reader.hostStatuses.value.items).toEqual([catalogHost])
+    } finally { wrapper.unmount() }
+  })
   it('keeps a current doctor snapshot when an older refresh completes', async () => {
     let finish!: (value: unknown) => void
     vi.mocked(callOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

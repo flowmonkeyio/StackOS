@@ -162,6 +162,7 @@ export type DesktopBackupAction =
   | 'restoreBackup'
 
 interface DesktopBridge {
+  setTheme?(source: 'light' | 'dark' | 'system'): Promise<boolean>
   onTaskNotice?(listener: (notice: DesktopTaskNotice) => void): () => void
   openNotificationTask?(target: Pick<DesktopTaskNotice, 'projectId' | 'taskId' | 'taskKey'>): Promise<DesktopCommandResult>
   status(): Promise<DesktopStatus>
@@ -211,6 +212,7 @@ function runBackupAction(action: DesktopBackupAction): Promise<DesktopBackupResu
 }
 
 export const desktop = {
+  setTheme: (source: 'light' | 'dark' | 'system') => safe((b) => b.setTheme?.(source) ?? Promise.resolve(false)),
   onTaskNotice: (listener: (notice: DesktopTaskNotice) => void): (() => void) => bridge()?.onTaskNotice?.(listener) ?? (() => {}),
   openNotificationTask: (target: Pick<DesktopTaskNotice, 'projectId' | 'taskId' | 'taskKey'>) =>
     safe((b) => b.openNotificationTask?.(target) ?? Promise.resolve({ ok: false })),

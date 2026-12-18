@@ -50,7 +50,7 @@ const heading = computed(() => filters.value.status === 'stopped' ? 'Stopped tas
   : filters.value.status === 'failed' ? 'Failed tasks'
   : filters.value.status === 'waiting' ? 'Waiting tasks' : 'Active tasks')
 const status = computed(() => error.value ? 'Refresh failed' : feed.value.status === 'reconnecting' ? 'Updates reconnecting'
-  : feed.value.status === 'connecting' ? 'Connecting to updates…' : loading.value ? 'Refreshing…' : '')
+  : feed.value.status === 'connecting' ? 'Connecting to updates…' : '')
 function reconcile() {
   if (asOf.value || !error.value) return
   if (history?.state.homeTasks && history.location === router?.currentRoute.value.fullPath) {
@@ -244,11 +244,13 @@ defineExpose({ refresh, count, jump })
         v-if="asOf"
         class="task-foot"
       >
-        <span role="status">
-          <template v-if="query || applied">{{ filtered.length }} {{ filtered.length === 1 ? 'match' : 'matches' }}</template>
-          <template v-else>{{ filtered.length }} {{ filtered.length === 1 ? 'task' : 'tasks' }}</template>
+        <span>
+          <span role="status">
+            <template v-if="query || applied">{{ filtered.length }} {{ filtered.length === 1 ? 'match' : 'matches' }}</template>
+            <template v-else>{{ filtered.length }} {{ filtered.length === 1 ? 'task' : 'tasks' }}</template>
+            <template v-if="status"> · {{ status }}</template>
+          </span>
           · <time :datetime="asOf">{{ formatAbsoluteDateTime(asOf) }}</time>
-          <template v-if="status"> · {{ status }}</template>
         </span>
         <UiButton
           v-if="query || applied"
@@ -328,6 +330,7 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
 .task-error { color: var(--amber); padding-bottom: 12px; }
 .empty { min-height: 100px; font-size: 14px; }
 .task-foot { padding-top: 12px; min-height: 36px; }
+.task-foot time { font-variant-numeric: tabular-nums; }
 .task-table {
   --task-columns: minmax(0, 1fr) minmax(115px, 20%) minmax(112px, 16%) 100px 74px 32px;
   --task-gap: clamp(7px, 1.1cqw, 17px);
@@ -361,9 +364,11 @@ h2 { font-size: 20px; font-weight: 550; line-height: 1.25; letter-spacing: -.025
   .task-search { max-width: 264px; }
 }
 @container active-tasks (max-width: 599px) {
-  .task-table { --task-columns: auto minmax(0, 1fr) 56px 32px; }
-  .task-labels { grid-template-columns: minmax(0, 1fr) 56px 32px; }
+  .task-table { --task-columns: minmax(0, 1fr) 56px 32px; }
   .task-labels span:not(:first-child, :nth-child(3)) { display: none; }
+}
+@container active-tasks (max-width: 340px) {
+  .task-table { --task-pad: 7px; }
 }
 @container active-tasks (max-width: 530px) {
   .task-controls { gap: 11px 5px; }

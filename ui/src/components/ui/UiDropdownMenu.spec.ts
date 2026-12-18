@@ -10,6 +10,44 @@ enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())
 
 describe('UiDropdownMenu', () => {
+  it('moves between a row and its secondary action without activating the primary command', async () => {
+    const select = vi.fn()
+    const remove = vi.fn()
+    const wrapper = mount(UiDropdownMenu, {
+      attachTo: document.body,
+      props: { items: [
+        { key: 'one', label: 'One', onSelect: select, secondary: { label: 'Remove one', icon: 'trash', disabled: true, onSelect: remove } },
+        { key: 'two', label: 'Two', onSelect: select, secondary: { label: 'Remove two', icon: 'trash', onSelect: remove } },
+        { key: 'add', label: 'Add', onSelect: select },
+      ] },
+      slots: { trigger: ({ toggle }: { toggle: () => void }) => h('button', { 'data-dropdown-trigger': '', onClick: toggle }, 'Open') },
+    })
+    const trigger = wrapper.get('button')
+    await trigger.trigger('click')
+    const menu = wrapper.get('[role="menu"]')
+    const active = () => document.getElementById(menu.attributes('aria-activedescendant')!)!
+    const key = (key: string) => menu.trigger('keydown', { key })
+    expect(menu.find('button button').exists()).toBe(false)
+    await key('ArrowRight')
+    expect(active().textContent).toBe('One')
+    await key('ArrowDown')
+    expect(active().textContent).toBe('Two')
+    await key('ArrowRight')
+    expect(active().getAttribute('aria-label')).toBe('Remove two')
+    await key('ArrowLeft')
+    expect(active().textContent).toBe('Two')
+    await key('ArrowRight')
+    await key('ArrowDown')
+    expect(active().textContent).toBe('Add')
+    await key('ArrowUp')
+    await key('ArrowRight')
+    await key('Enter')
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(select).not.toHaveBeenCalled()
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+  })
+
   it('portals outside a scrolling ancestor, clamps to the viewport and accepts panel clicks', async () => {
     const host = document.createElement('div')
     document.body.append(host)

@@ -369,12 +369,15 @@ describe('Usage detail actions', () => {
       summary, loading: false, error: null, filters: { ...localActivityFilters(), group_by: summary.group_by },
     } })
   }
-  it('removes the footer after a refresh and keeps retry available on failure', async () => {
+  it('keeps refresh feedback above the chart and shows a retry below only on failure', async () => {
     const wrapper = report()
-    expect(wrapper.text()).not.toContain('Automated work ·')
+    const caption = wrapper.get('.activity-chart__gaps')
+    expect(caption.text()).toContain('1 of 2 days reported')
     expect(wrapper.find('.usage-note').exists()).toBe(false)
     await wrapper.setProps({ loading: true })
-    expect(wrapper.get('.usage-note').text()).toContain('Updating usage')
+    expect(wrapper.get('.agent-activity__heading [role="status"]').text()).toContain('Updating usage')
+    expect(wrapper.get('.activity-chart__gaps').element).toBe(caption.element)
+    expect(wrapper.find('.usage-note').exists()).toBe(false)
     await wrapper.setProps({ loading: false, error: 'Refresh failed' })
     await wrapper.get('.usage-status button').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)

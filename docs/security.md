@@ -373,8 +373,9 @@ project selection and workflow run grants confer no installation authority.
 Preparation fences admission across projects and stops only exact registered
 native handles of eligible task deliveries; external sessions are never killed
 by PID inference. Its minimal installation row stores build identities and task
-refs; original settings, sessions and redaction-safe source fingerprints remain
-with existing task/ticket evidence. An uncertain owner or retirement leaves a
+refs. Original settings, sessions and candidate evidence remain with the task
+and ticket. Recovery does not scan the worktree to attribute files to a task.
+An uncertain process owner or retirement leaves a
 durable hold. Preparation does not establish installed activation or authorize
 runtime replacement. See [managed upgrade preparation](task-tracker.md#managed-upgrade-preparation).
 
@@ -457,6 +458,19 @@ against the registry's previously verified principal and workspace, allowing
 valid live refreshes to replace stale saved credentials. Selected credentials
 must also verify against their recorded identity before a switch. Each adapter
 retains its native credential backend and restoration behavior.
+
+Removing an account clears its saved login from StackOS and leaves the native
+tool signed in by default. The private registry remembers a digest of the
+principal and workspace so automatic adoption cannot restore the row. Only
+explicit enrollment clears that exclusion. Switching away from a removed
+native login uses a temporary backup for rollback. StackOS retires that
+backup at the end of the switch.
+
+Only the current account offers an additional local sign-out. The registry
+checks the operator's choice, account reference and revision under its write
+lock. The native adapter verifies the principal and workspace before clearing
+a live login. Neither action revokes other devices' sessions or deletes the
+provider account.
 
 Codex adoption saves its file-backed native credentials into an existing private
 host profile. Selection saves outgoing native refreshes to that profile before

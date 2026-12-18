@@ -45,14 +45,18 @@ describe('Shared Home usage', () => {
   it('quietly marks retained data while updating without replacing the chart or moving focus', async () => {
     const wrapper = render()
     const chart = wrapper.getComponent({ name: 'AgentActivityChart' }).element
+    const sections = () => [...wrapper.element.children].map(child => child.className)
+    const settled = sections()
     const grouping = wrapper.findAll('button').find(item => item.text() === 'Model')!
     await grouping.trigger('focus')
     for (let i = 0; i < 3; i++) {
       await wrapper.setProps({ loading: true })
       expect(wrapper.text()).not.toMatch(/Refreshing|Loading/)
-      expect(wrapper.get('[role="status"]').text()).toContain('Updating usage')
+      expect(wrapper.get('.agent-activity__heading [role="status"]').text()).toContain('Updating usage')
+      expect(sections()).toEqual(settled)
       expect(wrapper.getComponent({ name: 'AgentActivityChart' }).element).toBe(chart)
       await wrapper.setProps({ loading: false, summary: agentStatsFixture() })
+      expect(sections()).toEqual(settled)
     }
     wrapper.unmount()
   })

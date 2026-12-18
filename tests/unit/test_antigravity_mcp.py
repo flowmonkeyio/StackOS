@@ -290,15 +290,22 @@ def test_discovery_skips_broken_path_shim_for_runnable_known_candidate(native_ho
     assert antigravity.resolve_antigravity_bin(str(real)) == str(real)
 
 
-@pytest.mark.parametrize("failure", ["timeout", "os-error"])
+@pytest.mark.parametrize("failure", ["timeout", "os-error", "nonzero", "invalid"])
 def test_discovery_probe_is_bounded_and_safe(native_home, monkeypatch, failure):
+    timeouts = []
+
     def probe(argv, **kwargs):
         assert argv == [str(native_home / "bin/agy"), "--version"]
-        assert kwargs["timeout"] == 3
+        timeouts.append(kwargs["timeout"])
         assert kwargs["stdin"] == subprocess.DEVNULL
         if failure == "timeout":
-            raise subprocess.TimeoutExpired(argv, 3)
-        raise OSError("private-content")
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if failure == "os-error":
+            raise OSError("private-content")
+        if failure == "nonzero":
+            return subprocess.CompletedProcess(argv, 1, "1.5.14", "")
+        return subprocess.CompletedProcess(argv, 0, "shim version 1.5.14", "")
 
     monkeypatch.setattr(antigravity.subprocess, "run", probe)
     assert antigravity.resolve_antigravity_bin() is None
+    assert timeouts == ([3, 5] if failure == "timeout" else [3])

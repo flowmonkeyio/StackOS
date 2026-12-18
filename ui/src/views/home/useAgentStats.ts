@@ -56,13 +56,13 @@ export function useAgentStats(projectId?: Ref<number>) {
     if (disposed || connectedProject === project) return
     unsubscribe?.()
     connectedProject = project
-    const refresh = () => { if (connectedProject === project) void load(true) }
+    const refresh = () => { if (connectedProject === project) void schedule(true) }
     transport.value = { status: 'connecting', receivedAt: null }
     snapshotCurrent.value = false
     acceptedSnapshot = null
     unsubscribe = subscribeUsageUpdates(project, { usage: (_updates, initial) => {
       if (initial && acceptedSnapshot && summary.value && !error.value && markUsageSnapshot(project, acceptedSnapshot.checkpoint, acceptedSnapshot.token)) snapshotCurrent.value = true
-      else if (connectedProject === project) void load(!initial)
+      else if (connectedProject === project) void schedule(!initial)
     }, status: refresh, resume: refresh, coalesceStatusWithUsage: true,
       connection: state => {
         if (disposed || connectedProject !== project) return
@@ -76,6 +76,16 @@ export function useAgentStats(projectId?: Ref<number>) {
 
   function load(invalidate = false): Promise<void> {
     if (disposed) return Promise.resolve()
+    loading.value = true
+    const pending = schedule(invalidate)
+    const request = generation
+    return pending.finally(() => { if (request === generation) loading.value = false })
+  }
+
+  // Event-driven updates use the same ordered reads without putting every
+  // report, chart and open inspector back into the loading state.
+  function schedule(invalidate: boolean): Promise<void> {
+    if (disposed) return Promise.resolve()
     connect()
     if (loaded.value && loaded.value.scope !== scope.value) retire()
     const key = JSON.stringify([scope.value, filters.value.group_by])
@@ -85,10 +95,9 @@ export function useAgentStats(projectId?: Ref<number>) {
     const requestedFilters = { ...filters.value }
     const project = projectId?.value ?? null
     const active = visibility.value
-    loading.value = true
     return reads.read(`${request}:${key}`, current => read(request, requestedScope, requestedFilters, project, active, current), {
       invalidate,
-    }).finally(() => { if (request === generation) loading.value = false })
+    })
   }
 
   async function read(request: number, requestedScope: string, requestedFilters: AgentStatsFilters, project: number | null, active: boolean | null, current: () => boolean): Promise<void> {
@@ -106,7 +115,7 @@ export function useAgentStats(projectId?: Ref<number>) {
         ? await callOperation<SchemaTrackerAgentStatsOut>('tracker.agentStats', { project_id: project, ...requestedFilters })
         : await callOperation<SchemaTrackerAgentStatsOut>('tracker.agentStatsAll', { is_active: active, ...requestedFilters })
       if (request === generation && requestedScope === scope.value && !disposed) {
-        if (current() && !usageSnapshotMatches(project, checkpoint, data.read_token)) void load(true)
+        if (current() && !usageSnapshotMatches(project, checkpoint, data.read_token)) void schedule(true)
         if (!current() && summary.value) return
         if (data.project_id !== project || (project === null && data.is_active !== active)
           || data.start_date !== requestedFilters.start_date || data.end_date !== requestedFilters.end_date

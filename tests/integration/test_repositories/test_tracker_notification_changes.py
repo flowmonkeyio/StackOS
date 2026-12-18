@@ -65,6 +65,31 @@ def test_notification_projection_baselines_pages_and_preserves_raw(session, proj
     assert repo.changed(project_id=project_id, since_rev=baseline.current_rev).changes[0].after_json
 
 
+def test_notification_missing_title_keeps_internal_key_out_of_display(session, project_id):
+    from sqlalchemy import select
+
+    from stackos.db.models import TrackerRevision
+
+    repo = TrackerRepository(session)
+    key = "internal-task-key"
+    repo.create_task(project_id=project_id, key=key, title="Work", status="in-progress")
+    baseline = repo.changed(project_id=project_id, projection="notifications")
+    repo.update_task(project_id=project_id, task_key=key, patch_json={"status": "complete"})
+    revision = session.execute(
+        select(TrackerRevision).where(
+            TrackerRevision.project_id == project_id,
+            TrackerRevision.entity_kind == "task",
+            TrackerRevision.rev > baseline.current_rev,
+        )
+    ).scalar_one()
+    revision.after_json = {"status": "complete"}
+    session.commit()
+    page = repo.changed(
+        project_id=project_id, since_rev=baseline.current_rev, projection="notifications"
+    )
+    assert [(item.task_key, item.task_title) for item in page.changes] == [(key, "Task")]
+
+
 def test_notification_projection_skips_deleted_foreign_and_invalid_handoffs(session, project_id):
     from stackos.db.models import TrackerRevision, TrackerTask
     from stackos.repositories.projects import ProjectRepository

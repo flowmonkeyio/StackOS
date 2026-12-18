@@ -932,7 +932,9 @@ async function inspectMcpHosts(options = {}) {
     const payload = await authenticatedJsonPost(
       "/api/v1/operations/hostMcp.status/call",
       { arguments: { include_models: includeModels } },
-      { timeoutMs: 15000 }
+      // Allow for CLI discovery, a cold version retry and an 8s model list
+      // before falling back to a second inspection in the local CLI.
+      { timeoutMs: includeModels ? 22000 : 15000 }
     );
     if (payload && typeof payload.ok === "boolean" && Array.isArray(payload.items)) {
       return {

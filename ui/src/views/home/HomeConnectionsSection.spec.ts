@@ -96,12 +96,21 @@ describe('HomeConnectionsSection', () => {
     const { wrapper } = await render({ accounts: [account(1)], loading: false })
     try {
       const node = wrapper.get('li').element
+      const actions = wrapper.get('.ui-section-header a').element.parentElement!
+      const count = actions.childElementCount
       await wrapper.setProps({ loading: true })
+      expect(actions.childElementCount).toBe(count)
+      expect(wrapper.get('[role="status"]').text()).toContain('Refreshing')
+      expect(wrapper.get('.ui-section-header a').text()).toBe('Manage connections')
       expect(wrapper.get('li').element).toBe(node)
       expect(wrapper.find('.ui-skeleton').exists()).toBe(false)
       await wrapper.setProps({ accounts: [], loaded: true })
       expect(wrapper.text()).toContain('No Accounts are connected.')
       expect(wrapper.find('ul').exists()).toBe(false)
+      await wrapper.setProps({ loaded: false, error: 'Accounts unavailable' })
+      expect(wrapper.get('[role="alert"]').text()).toContain('Accounts unavailable')
+      expect(wrapper.get('[role="alert"] button').attributes('aria-busy')).toBe('true')
+      expect(wrapper.find('.ui-skeleton').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
   it('retains every account and exposes duplicate identity and full status on keyboard focus', async () => {

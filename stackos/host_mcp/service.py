@@ -22,6 +22,7 @@ from stackos.host_mcp.accounts import (
     DesiredAccount,
     HostAccountError,
     HostAccounts,
+    HostAccountsView,
     NativeAccountAdapter,
 )
 from stackos.host_mcp.adapters import (
@@ -922,6 +923,41 @@ def select_account(
             if error.code == "selection_restore_failed":
                 switch.resume = False
             raise
+    finally:
+        with managed_launch_lock:
+            _account_switches.pop(host_key, None)
+            switch.released.set()
+
+
+def remove_account(
+    accounts: HostAccounts,
+    host_key: str,
+    account_ref: str,
+    expected_revision: int,
+    *,
+    expected_current: bool,
+    sign_out_native: bool = False,
+) -> HostAccountsView:
+    """Serialize removal with account changes. Only native sign-out needs an idle host."""
+    with managed_launch_lock:
+        if host_key in _account_switches:
+            raise HostAccountError("account_switch_busy")
+        if sign_out_native:
+            with _active_invocations_lock:
+                if any(call.host_key == host_key for call in _active_invocations.values()):
+                    raise HostAccountError("account_logout_busy")
+        switch = _AccountSwitch()
+        _account_switches[host_key] = switch
+    try:
+        # The registry checks revision and current identity under its own lock.
+        # Keep other hosts free to launch during native cleanup.
+        return accounts.remove(
+            host_key,
+            account_ref,
+            expected_revision,
+            expected_current=expected_current,
+            sign_out_native=sign_out_native,
+        )
     finally:
         with managed_launch_lock:
             _account_switches.pop(host_key, None)

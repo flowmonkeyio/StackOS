@@ -48,10 +48,16 @@ def main() -> None:
             folder.mkdir()
             # Real role validation checks the selected app's local routing.
             # These files stay in this empty synthetic project and never run.
-            claude = resolve_bridge_command(runtime="claude-code", workspace_root=folder)
+            for runtime, filename in (
+                ("claude-code", ".mcp.json"),
+                ("antigravity", ".agents/mcp_config.json"),
+            ):
+                bridge = resolve_bridge_command(runtime=runtime, workspace_root=folder)
+                server = {"command": bridge[0], "args": bridge[1:]}
+                config = folder / filename
+                config.parent.mkdir(exist_ok=True)
+                config.write_text(json.dumps({"mcpServers": {"stackos": server}}))
             grok = resolve_bridge_command(runtime="grok", workspace_root=folder)
-            server = {"command": claude[0], "args": claude[1:]}
-            (folder / ".mcp.json").write_text(json.dumps({"mcpServers": {"stackos": server}}))
             (folder / ".grok").mkdir()
             (folder / ".grok/config.toml").write_text(
                 f"[mcp_servers.stackos]\ncommand = {json.dumps(grok[0])}\n"

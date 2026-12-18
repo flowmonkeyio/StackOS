@@ -7486,8 +7486,9 @@ def test_abort_queued_callback_scope_terminal_and_external_state_only(
         step_id="one",
         status=RunPlanStepStatus.SUCCESS,
     )
-    with pytest.raises(ConflictError, match="terminal"):
+    with pytest.raises(ConflictError) as refused:
         task_delivery.abort_run_plan(session, run_plan_id=completed.id)
+    assert refused.value.data == {"run_plan_id": completed.id, "status": "completed"}
 
 
 def test_dequeued_callback_cannot_use_a_new_delivery_handoff(

@@ -1165,7 +1165,7 @@ may call `/api/v1/operations/tracker.agentStatsAll/call` with
 
 The authenticated local console calls these operations at
 `POST /api/v1/operations/{operation_name}/call`. They use the user-local host
-registry. Requests only accept the declared identifiers and revision.
+registry. Requests accept only the declared identifiers, revision and removal options.
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
@@ -1175,6 +1175,7 @@ registry. Requests only accept the declared identifiers and revision.
 | `hostMcp.completeAccountEnrollment` | `host_key`, `enrollment_ref` | Current enrollment outcome. Poll while pending. Native verification can report missing email, expired credentials or a competing credential. |
 | `hostMcp.cancelAccountEnrollment` | `host_key`, `enrollment_ref` | Final enrollment outcome. If `cleanup_pending` is true, retirement is unconfirmed and the same cancel call may retry it. |
 | `hostMcp.selectAccount` | `host_key`, `account_ref`, `expected_revision` | Verified desired account and revision. Codex, Claude Code and Grok switches resume affected managed delivery workers in their retained conversations. On a stale revision, reload inventory before submitting a new selection. |
+| `hostMcp.removeAccount` | `host_key`, `account_ref`, `expected_revision`, boolean `expected_current`, optional boolean `sign_out_native` | Updated inventory for that host after removing the confirmed account. Native sign-out defaults to false. |
 | `hostMcp.refreshAccount` | `host_key`, `account_ref` | Enrolled account with current identity status and the last verified display email. |
 
 The inventory is the read response body. Writes return the corresponding
@@ -1192,11 +1193,25 @@ cannot mark a stale saved profile verified. Inventory reports the cached
 verification status alongside the last verified display email; refresh checks
 the saved profile again. Equal emails can have distinct account references.
 
-Only an explicit select call changes the desired account reference. Replacing
-the selected account's underlying profile advances its revision so consumers
-can detect stale work. Revision 0 with a null reference uses the native default.
+Select changes the desired account. Removing the current account clears
+the selection without choosing a replacement. Either change or replacement
+of the selected profile advances the revision so consumers can detect stale
+work. A null reference uses the native default. If StackOS has already saved
+that default, the inventory includes its account reference as `native_default_ref`.
 Each native client determines the account used by its session. Native profile
 references, principals and workspace identifiers stay inside host management.
+
+For removal, `expected_current` identifies whether the operator saw this row
+as the desired account or the saved native default. A changed revision or
+scope returns `stale_selection`. Reload and confirm the account again.
+Removing another saved account leaves the selection and revision intact.
+Only the current account supports the optional `sign_out_native` action,
+which requires the host's managed work to finish first.
+
+Automatic adoption of a removed identity returns `native_account_removed`.
+The console keeps that account out of the picker across refreshes and restarts.
+Completed enrollment references for that login stay cancelled. A new explicit
+enrollment of the same principal and workspace restores it to the list.
 
 Codex, Claude Code and Grok validate the live outgoing login against the
 registry's recorded principal and workspace. Its old saved credentials need not
@@ -1249,7 +1264,11 @@ native login changes during selection.
 If the actual native principal or workspace differs from the outgoing account's
 recorded identity, selection fails before saving credentials under that account.
 
-Codex adoption and switching require file mode. Keychain, automatic store
+Codex adoption, switching and native logout require file mode. Logout of
+the current account also requires a single matching session because Codex
+stores the login in one file. If several native sessions are present, review
+them in Codex before retrying. Removing a saved inactive login leaves that
+file in place. Keychain, automatic store
 selection, ephemeral storage and competing credential overrides fail closed.
 The shared console reports fixed selection reasons for an unverified live login
 (`native_identity_unverified`), a live or selected identity mismatch
@@ -1508,8 +1527,11 @@ The compare-and-swap rejects concurrent stale saves; foreign project folders
 reject before mutation. `preview: true` returns effective settings through the
 existing specialist or main launch resolver without a write. Successful saves
 return tracker configuration/revision plus `role_settings` with effective values
-and scope. Codex source values retain precedence; non-Codex roles use inline
-contracts. Main contracts remain setup/automation-owned. These forms retain the
+and scope. Codex source values retain precedence. Switching a specialist to
+another app clears `source_ref` and requires an inline `name` and `instructions`.
+The console can import those fields from a project file before saving.
+Incomplete resolved roles return `missing_agent_fields` with the role and
+missing field names. Main contracts remain setup/automation-owned. These forms retain the
 same browser-safe, authenticated local-admin REST-only boundary and never
 dispatch work or rewrite active/resumed snapshots.
 

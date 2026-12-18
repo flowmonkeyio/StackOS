@@ -270,6 +270,160 @@ def _registry(tmp_path, monkeypatch, *, native_keychain=False, initial_login=Tru
     return store, env, a, b
 
 
+def test_remove_current_keeps_native_login_until_switch(tmp_path, monkeypatch):
+    store, env, a, b = _registry(tmp_path, monkeypatch)
+    saved = store._account_profile(store._load().hosts["claude-code"].accounts[a]).directory
+    metadata = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    original = metadata.read_bytes(), credentials.read_store(env)
+
+    store.remove("claude-code", a, 0, expected_current=True)
+    host = store.inventory().hosts["claude-code"]
+    assert [account.account_ref for account in host.accounts] == [b]
+    assert (metadata.read_bytes(), credentials.read_store(env)) == original
+    assert "claudeAiOauth" not in credentials.read_object(saved / ".credentials.json")
+    assert "oauthAccount" not in credentials.read_object(saved / ".claude.json")
+    with pytest.raises(HostAccountError, match="native_account_removed"):
+        store.adopt("claude-code")
+    assert store.select("claude-code", b, host.desired.revision).account_ref == b
+    assert credentials.read_store(env)[0]["claudeAiOauth"] == {"accessToken": "B"}
+    assert "claudeAiOauth" not in credentials.read_object(saved / ".credentials.json")
+    assert "oauthAccount" not in credentials.read_object(saved / ".claude.json")
+
+
+def test_logout_preserves_non_subscription_credentials_and_settings(tmp_path, monkeypatch):
+    store, env, a, b = _registry(tmp_path, monkeypatch)
+    accounts = store._load().hosts["claude-code"].accounts
+    active, inactive = (store._account_profile(accounts[ref]) for ref in (a, b))
+    saved_env = claude_accounts._identity_env("/synthetic/claude", inactive)
+    native_credentials = credentials.read_store(env)
+    native_metadata = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    original = credentials.read_object(native_metadata)
+
+    store.remove("claude-code", b, 0, expected_current=False, sign_out_native=False)
+    assert credentials.read_store(saved_env)[0] == {"mcpSecret": "retained-B"}
+    assert "oauthAccount" not in credentials.read_object(inactive.directory / ".claude.json")
+    assert credentials.read_store(env) == native_credentials
+    assert credentials.read_object(native_metadata) == original
+
+    store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+    assert credentials.read_store(env)[0] == {"mcpSecret": "retained-A"}
+    original.pop("oauthAccount")
+    assert credentials.read_object(native_metadata) == original
+    assert credentials.read_object(active.directory / ".credentials.json") == {}
+    assert credentials.read_object(active.directory / ".claude.json") == {}
+    adapter = store._adapter("claude-code")
+    adapter.sign_out(active)
+    adapter.forget(active)
+
+
+@pytest.mark.parametrize("key", ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"])
+def test_logout_rejects_aliased_native_metadata_or_store(tmp_path, monkeypatch, key):
+    store, env, a, _ = _registry(tmp_path, monkeypatch)
+    saved = store._account_profile(store._load().hosts["claude-code"].accounts[a])
+    env[key] = str(saved.directory)
+    with pytest.raises(HostAccountError, match="unsafe_profile"):
+        store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+    assert credentials.read_store(env)[0]["claudeAiOauth"]["accessToken"] == "A"
+    assert credentials.read_object(saved.directory / ".claude.json")["oauthAccount"]
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("matching", None),
+        ("accountUuid", "native_identity_changed"),
+        ("organizationUuid", "native_identity_changed"),
+        ("still_logged_in", "native_credentials_unavailable"),
+        ("new_login", "native_credentials_changed"),
+        ("oauth_present", "native_identity_unverified"),
+    ],
+)
+def test_logout_retry_after_interrupted_metadata_write(tmp_path, monkeypatch, case, error):
+    store, env, a, _ = _registry(tmp_path, monkeypatch)
+    path = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    metadata = credentials.read_object(path)
+    if case in ("accountUuid", "organizationUuid"):
+        metadata["oauthAccount"][case] = str(uuid4())
+        credentials.write_object(path, metadata)
+    secure, backend = credentials.read_store(env)
+    if case != "oauth_present":
+        secure.pop("claudeAiOauth")
+        credentials.write_store(env, secure, backend)
+    status = claude_accounts._status
+
+    def probe(*args):
+        result = status(*args)
+        if case != "still_logged_in":
+            result.update(loggedIn=False, authMethod="none")
+        if case == "new_login":
+            secure["claudeAiOauth"] = {"accessToken": "new-login"}
+            credentials.write_store(env, secure, backend)
+        return result
+
+    monkeypatch.setattr(claude_accounts, "_status", probe)
+    if error:
+        with pytest.raises(HostAccountError, match=error):
+            store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+        assert a in store._load().hosts["claude-code"].accounts
+    else:
+        store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+        assert a not in store._load().hosts["claude-code"].accounts
+        metadata.pop("oauthAccount")
+    assert credentials.read_object(path) == metadata
+    assert credentials.read_store(env)[0] == secure
+
+
+def test_logout_missing_profile_still_clears_isolated_secure_store(tmp_path, monkeypatch):
+    store, env, _, b = _registry(tmp_path, monkeypatch)
+    saved = store._account_profile(store._load().hosts["claude-code"].accounts[b])
+    saved_env = claude_accounts._identity_env("/synthetic/claude", saved)
+    target = credentials.keychain_target(saved_env)
+    assert target != credentials.keychain_target(env)
+    items = {target: credentials.read_store(saved_env)[0]}
+    (saved.directory / ".credentials.json").unlink()
+    (saved.directory / ".claude.json").unlink()
+    saved.directory.rmdir()
+
+    def write(environment, value, backend):
+        assert backend == "keychain"
+        items[credentials.keychain_target(environment)] = value
+
+    monkeypatch.setattr(
+        credentials, "read_store", lambda e: (items[credentials.keychain_target(e)], "keychain")
+    )
+    monkeypatch.setattr(credentials, "write_store", write)
+    store.remove("claude-code", b, 0, expected_current=False, sign_out_native=False)
+    assert items == {target: {"mcpSecret": "retained-B"}}
+    assert not saved.directory.exists()
+
+
+def test_logout_rejects_workspace_change_or_credentials_changed_during_status(
+    tmp_path, monkeypatch
+):
+    store, env, a, _ = _registry(tmp_path, monkeypatch)
+    path = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    original = credentials.read_object(path)
+    changed = {**original["oauthAccount"], "organizationUuid": str(uuid4())}
+    credentials.write_object(path, {**original, "oauthAccount": changed})
+    with pytest.raises(HostAccountError, match="native_identity_changed"):
+        store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+    credentials.write_object(path, original)
+    status = claude_accounts._status
+
+    def refresh(*args):
+        result = status(*args)
+        current, backend = credentials.read_store(env)
+        current["claudeAiOauth"] = {"accessToken": "renewed-A"}
+        credentials.write_store(env, current, backend)
+        return result
+
+    monkeypatch.setattr(claude_accounts, "_status", refresh)
+    with pytest.raises(HostAccountError, match="native_credentials_changed"):
+        store.remove("claude-code", a, 0, expected_current=True, sign_out_native=True)
+    assert credentials.read_store(env)[0]["claudeAiOauth"]["accessToken"] == "renewed-A"
+    assert credentials.read_object(path) == original
+
+
 def _exercise_switch(store, env, a, b):
     config = Path(env["CLAUDE_CONFIG_DIR"])
     conversation = config / "projects" / "original" / "C.jsonl"
@@ -531,7 +685,8 @@ def test_select_uses_actual_disposable_native_keychain(tmp_path, monkeypatch):
             assert result.returncode in (0, 44)
 
 
-def test_metadata_write_failure_restores_native_login_and_selection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("action", ["select", "logout"])
+def test_metadata_write_failure_restores_native_login_and_selection(tmp_path, monkeypatch, action):
     store, env, a, b = _registry(tmp_path, monkeypatch)
     store.select("claude-code", a, 0)
     metadata = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
@@ -544,8 +699,12 @@ def test_metadata_write_failure_restores_native_login_and_selection(tmp_path, mo
         return real_write(path, value)
 
     monkeypatch.setattr(credentials, "write_object", fail_metadata)
-    with pytest.raises(HostAccountError, match="activation_failed"):
-        store.select("claude-code", b, 1)
+    error = "activation_failed" if action == "select" else "logout_failed"
+    with pytest.raises(HostAccountError, match=error):
+        if action == "select":
+            store.select("claude-code", b, 1)
+        else:
+            store.remove("claude-code", a, 1, expected_current=True, sign_out_native=True)
     assert metadata.read_bytes() == before
     assert credentials.read_store(env)[0]["claudeAiOauth"]["accessToken"] == "A"
     assert store.resolve("claude-code").desired.account_ref == a

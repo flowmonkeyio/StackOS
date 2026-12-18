@@ -94,12 +94,10 @@
 .rail-service[data-tone="danger"] { color: var(--color-danger-fg); }
 .mobile-toggle { display: none; }
 .notice-stack {
-  --notice-top: calc(var(--edge) + var(--shelf) + 12px);
-  top: var(--notice-top);
-  max-height: calc(100dvh - var(--notice-top) - 12px);
-}
-@media (max-width: 940px) {
-  .notice-stack { --notice-top: calc(var(--edge) + 2 * var(--shelf) + 24px); }
+  top: 16px;
+  max-height: calc(100dvh - 32px);
+  border-radius: 16px;
+  filter: drop-shadow(0 5px 14px rgb(0 0 0 / 18%));
 }
 .toast-enter { animation: toast-slide-in var(--duration-base) var(--easing-enter); }
 @keyframes toast-slide-in {

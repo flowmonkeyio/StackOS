@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -279,8 +280,8 @@ def test_grok_is_an_automatic_host_in_the_shared_lifecycle():
     assert grok_definition.adapter is grok
 
 
-@pytest.mark.parametrize("outdated", [False, True])
-def test_grok_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch, outdated):
+@pytest.mark.parametrize("state", ["missing", "outdated", "restored"])
+def test_grok_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch, state):
     calls = allow_help(monkeypatch)
     write_token(tmp_path)
     config = write_entry(tmp_path, resolve_bridge_command(runtime="grok"))
@@ -288,16 +289,41 @@ def test_grok_repairs_skill_without_rewriting_current_mcp(tmp_path, monkeypatch,
     sibling = skills / "personal/SKILL.md"
     sibling.parent.mkdir(parents=True)
     sibling.write_text("User-owned skill")
-    if outdated:
+    if state == "outdated":
         target = copy_stackos_skill_to(skills)
         (target / "references/browser.md").write_text("Old browser guidance")
+    elif state == "restored":
+        target = copy_managed_stackos_skill_to(skills)
+        target.rename(tmp_path / "old")
+        shutil.copytree(tmp_path / "old", target)
     before = config.read_bytes(), config.stat().st_mtime_ns
     assert grok.inspect(tmp_path).status == "registered_stale"
     assert grok.register(tmp_path).status == "registered"
     assert stackos_skill_is_current(skills)
+    assert installer.stackos_skill_is_owned(skills)
+    assert grok.register(tmp_path).status == "registered_current"
     assert (config.read_bytes(), config.stat().st_mtime_ns) == before
     assert sibling.read_text() == "User-owned skill"
     assert all(args == ["mcp", "add", "--help"] for args in calls)
+
+
+def test_grok_restored_custom_skill_stays_unclaimed_and_visible(tmp_path, monkeypatch):
+    allow_help(monkeypatch)
+    write_token(tmp_path)
+    config = write_entry(tmp_path, resolve_bridge_command(runtime="grok"))
+    root = tmp_path / ".grok/skills"
+    target = copy_managed_stackos_skill_to(root)
+    target.rename(tmp_path / "old")
+    shutil.copytree(tmp_path / "old", target)
+    (target / "personal.md").write_text("Keep my changes")
+    before = config.read_bytes()
+    result = service.register_host("grok", home=tmp_path)
+    assert result.connection_state == "review_required" and not result.ok
+    assert service.host_installation_ok(result)
+    assert not grok.remove(tmp_path).ok
+    assert config.read_bytes() == before
+    assert (target / "personal.md").read_text() == "Keep my changes"
+    assert not installer.stackos_skill_is_owned(root)
 
 
 def test_grok_preserves_unmanaged_skill_before_first_connection(tmp_path, monkeypatch):

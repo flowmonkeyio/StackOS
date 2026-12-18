@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUpdate, ref, useId } from 'vue'
 import type { SchemaHostSubscription } from '@/api'
 import { executionStatus } from '@/components/domain/agentSelection'
-import { UiBadge, UiDropdownMenu, UiIcon, UiSkeleton } from '@/components/ui'
+import { UiBadge, UiButton, UiCheckbox, UiDialog, UiDropdownMenu, UiIcon, UiSkeleton } from '@/components/ui'
 import type { DesktopMcpHostStatus } from '@/lib/desktop'
 import { agentHostLogo, agentHostPresentation } from './agentHostPresentation'
 import AllowanceLiquid from './AllowanceLiquid.vue'
 import HomeAccountEmail from './HomeAccountEmail.vue'
-import type { useHomeHostAccounts } from './useHomeHostAccounts'
+import type { RemoveAccountRequest, useHomeHostAccounts } from './useHomeHostAccounts'
 
 const props = defineProps<{
   host: DesktopMcpHostStatus
@@ -17,7 +17,10 @@ const props = defineProps<{
   pending: boolean
   accounts: ReturnType<typeof useHomeHostAccounts>
   picker: boolean
-  previousTime?: string | null
+  previous?: { at: string; time: string } | null
+  compact: boolean
+  absent: boolean
+  wide?: boolean
   detecting?: boolean
   detail?: boolean
 }>()
@@ -27,6 +30,7 @@ const status = computed(() => props.detecting
   ? { label: 'Checking connection…', state: 'checking', tone: 'neutral' as const }
   : agentHostPresentation(props.host))
 const meters = computed(() => props.reading?.meters ?? [])
+const cachedLabel = computed(() => props.previous ? 'Cached quota from ' + props.previous.time : undefined)
 const hoveredMeter = ref<number | null>(null)
 function concise(scope: string) {
   // Only shorten the repeated window format. Raw bucket identifiers may
@@ -41,7 +45,6 @@ function scopeLabel(scope: string) {
     other !== scope && (concise(other) === label || other.startsWith(label + ' · ')))
   return shared ? scope : label
 }
-const compact = computed(() => !meters.value.length && !props.pending)
 const note = computed(() => {
   if (props.detecting || status.value.state === 'connected') return ''
   if (key.value === 'hermes' && props.host.message?.includes('Choose a profile')) return 'Choose a profile'
@@ -51,14 +54,14 @@ const execution = computed(() => executionStatus(props.host))
 const caption = computed(() => {
   const plan = props.reading?.plan || (meters.value.length ? 'Plan unavailable' : '')
   const cli = !props.detecting && execution.value
-  return [plan, cli, compact.value && !props.windows && !note.value ? 'No allowance reported' : ''].filter(Boolean).join(' · ')
+  return [plan, cli, props.compact && !props.windows && !note.value ? 'No allowance reported' : ''].filter(Boolean).join(' · ')
 })
 const options = computed(() => {
   const rows = props.accounts.hosts.value[key.value]?.accounts ?? []
   return rows.map(account => {
     const peers = rows.filter(row => row.email === account.email)
     const ordinal = peers.length > 1 ? '#' + (peers.indexOf(account) + 1) : ''
-    return { ...account, ordinal }
+    return { ...account, ordinal, label: ordinal ? account.email + ' · ' + ordinal : account.email }
   })
 })
 const selected = computed(() => options.value.find(row => row.account_ref === props.accounts.currentRef(key.value)))
@@ -76,17 +79,48 @@ const accountLabel = computed(() => {
 })
 const busy = computed(() => props.accounts.busy.value[key.value])
 const switching = computed(() => props.accounts.switching.value[key.value])
+const removalId = useId()
+const removal = ref<{ label: string; request: RemoveAccountRequest } | null>(null)
+onBeforeUpdate(() => {
+  if (removal.value && (!props.picker || removal.value.request.host_key !== key.value || props.accounts.enrollment.value)) {
+    removal.value = null
+  }
+})
+
+function beginRemoval(account: string, label: string) {
+  const host = key.value
+  const state = props.accounts.hosts.value[host]
+  if (!state || busy.value || props.accounts.enrollment.value) return
+  // Keep the exact target and scope the user saw, even across a background refresh.
+  removal.value = {
+    label,
+    request: {
+      host_key: host, account_ref: account, expected_revision: state.desired.revision,
+      expected_current: props.accounts.removalCurrentRef(host) === account, sign_out_native: false,
+    },
+  }
+}
+async function confirmRemoval() {
+  if (!removal.value || busy.value) return
+  await props.accounts.removeAccount(removal.value.request)
+  removal.value = null
+}
+
 const menu = computed(() => {
   const host = key.value
+  const disabled = busy.value || !!props.accounts.enrollment.value
   return [
     ...options.value.map(account => ({
-      key: account.account_ref, label: account.ordinal ? account.email + ' · ' + account.ordinal : account.email,
+      key: account.account_ref, label: account.label,
       shortcut: account.account_ref === props.accounts.currentRef(host) ? 'Current' : undefined,
       disabled: busy.value,
       onSelect: () => { void props.accounts.select(host, account.account_ref) },
+      secondary: {
+        label: 'Remove ' + account.label + ' from ' + props.name, icon: 'trash', tone: 'danger' as const, disabled,
+        onSelect: () => beginRemoval(account.account_ref, account.label),
+      },
     })),
-    { key: 'add', label: 'Add account', disabled: busy.value || !!props.accounts.enrollment.value,
-      onSelect: () => { void props.accounts.add(host) } },
+    { key: 'add', label: 'Add account', disabled, onSelect: () => { void props.accounts.add(host) } },
   ]
 })
 const body = document.body
@@ -111,7 +145,7 @@ function share(value: number) {
 <template>
   <article
     class="app-cell"
-    :class="{ compact, detail, overview: !detail, detecting }"
+    :class="{ compact, detail, overview: !detail, detecting, absent, wide, historical: previous }"
   >
     <header :class="{ metered: windows && !compact }">
       <div class="identity">
@@ -140,12 +174,19 @@ function share(value: number) {
             v-if="caption"
             :class="{ 'sr-only': !detail }"
           >{{ caption }}</small>
-          <small v-if="compact && windows">Quota unavailable</small>
+          <small v-if="compact && windows && (detail || status.state === 'connected')">Quota unavailable</small>
+          <small v-else-if="compact && !detail && !absent">{{ status.label }}</small>
           <small
             v-if="note"
             :class="{ 'sr-only': !detail }"
           >{{ note }}</small>
         </div>
+        <UiIcon
+          v-if="absent && !detail"
+          name="chevron-right"
+          class="inspect-icon"
+          :size="14"
+        />
       </div>
       <div class="host-actions">
         <UiBadge
@@ -157,7 +198,7 @@ function share(value: number) {
           {{ status.label }}
         </UiBadge>
         <span
-          v-else
+          v-else-if="!compact || absent || (windows && status.state === 'connected')"
           :class="!picker && !detecting && !compact && status.state !== 'connected' ? 'tool-status' : 'sr-only'"
         >{{ status.label }}</span>
         <UiDropdownMenu
@@ -204,11 +245,17 @@ function share(value: number) {
       </div>
     </header>
     <p
-      v-if="previousTime"
+      v-if="detail && previous"
       class="previous"
       role="status"
     >
-      Previous · {{ previousTime }}
+      <UiIcon
+        name="clock"
+        :size="13"
+      />
+      <span>
+        No new quota reading. Last read <time :datetime="previous.at">{{ previous.time }}</time>
+      </span>
     </p>
     <p
       v-if="accounts.errors.value[key]"
@@ -255,7 +302,14 @@ function share(value: number) {
               name="clock"
               :size="14"
             />
-            <span v-if="reset(meter.resets_at)">
+            <span
+              v-if="!detail && reset(meter.resets_at) && resetLabel(meter.resets_at) === 'Reset was'"
+              :title="'Reset was ' + reset(meter.resets_at)"
+            >
+              <span aria-hidden="true">Reset passed</span>
+              <span class="sr-only">Reset was <time :datetime="meter.resets_at!">{{ reset(meter.resets_at) }}</time></span>
+            </span>
+            <span v-else-if="reset(meter.resets_at)">
               <span :class="{ 'reset-label': resetLabel(meter.resets_at) === 'Resets' }">{{ resetLabel(meter.resets_at) + ' ' }}</span>
               <time :datetime="meter.resets_at!">{{ reset(meter.resets_at) }}</time>
             </span>
@@ -263,7 +317,21 @@ function share(value: number) {
           </span>
         </div>
         <div class="meter-value">
-          <strong>{{ share(meter.remaining_percent) }} <em>left</em></strong>
+          <strong>{{ share(meter.remaining_percent) }} <em>
+            <span class="remaining-label">left</span>
+            <span
+              v-if="previous && !detail"
+              class="cached-reading"
+              role="img"
+              :title="cachedLabel"
+              :aria-label="cachedLabel"
+            >
+              <UiIcon
+                name="clock"
+                :size="13"
+              />
+            </span>
+          </em></strong>
           <div
             role="meter"
             :aria-label="name + ' ' + meter.scope + ' allowance remaining'"
@@ -295,6 +363,59 @@ function share(value: number) {
     >
       {{ host.message }}
     </p>
+    <UiDialog
+      v-if="picker"
+      :model-value="!!removal"
+      title="Remove account"
+      :described-by="removalId"
+      size="sm"
+      :hide-close="busy"
+      :static-backdrop="busy"
+      :no-escape="busy"
+      @close="removal = null"
+    >
+      <p
+        v-if="removal"
+        :id="removalId"
+        class="text-sm [overflow-wrap:anywhere]"
+      >
+        Remove <strong>{{ removal.label }}</strong> from {{ name }} in StackOS?
+        You can add it again later.
+      </p>
+      <UiCheckbox
+        v-if="removal?.request.expected_current"
+        v-model="removal.request.sign_out_native"
+        :label="'Also sign out of ' + name + ' on this Mac'"
+        :disabled="busy"
+        class="mt-4"
+      />
+      <p
+        role="status"
+        class="mt-2 text-sm text-fg-muted"
+      >
+        <template v-if="!removal?.request.sign_out_native">
+          Any current {{ name }} session on this Mac stays signed in.
+        </template>
+        Other devices are unaffected.
+      </p>
+      <template #footer>
+        <UiButton
+          variant="ghost"
+          :disabled="busy"
+          @click="removal = null"
+        >
+          Cancel
+        </UiButton>
+        <UiButton
+          variant="danger"
+          :loading="busy"
+          :disabled="!removal"
+          @click="confirmRemoval"
+        >
+          Remove account
+        </UiButton>
+      </template>
+    </UiDialog>
   </article>
 </template>
 
@@ -304,7 +425,13 @@ function share(value: number) {
   gap: var(--tool-gap, 4px); background: var(--soft); border-radius: 14px;
   container: limit / inline-size; overflow-wrap: anywhere; font-size: 13px;
 }
-.overview.compact { padding-block: 0; background: transparent; justify-content: center; }
+.overview.compact { padding-block: 2px; background: transparent; }
+.overview.absent { color: var(--muted); padding: 0; }
+.overview.absent .availability { display: none; }
+.overview.absent img { opacity: .72; }
+.overview.absent .identity { flex: 1; }
+.overview.absent .identity:hover { color: var(--text); }
+.inspect-icon { margin-left: auto; pointer-events: none; }
 .detail { padding: 0; background: transparent; height: auto; gap: 20px; }
 header, .identity, .host-actions, .reset { display: flex; align-items: center; gap: 8px; }
 header { justify-content: space-between; gap: 6px; min-height: var(--tool-header, 38px); }
@@ -312,7 +439,8 @@ header { justify-content: space-between; gap: 6px; min-height: var(--tool-header
 h3 { font-size: 14px; letter-spacing: -.025em; font-weight: 555; line-height: 1.25; }
 small, .previous { font-size: 12px; line-height: 1.35; color: var(--muted); }
 small:not(.sr-only) { display: block; }
-.previous { color: var(--amber); }
+.previous { display: flex; align-items: center; gap: 5px; }
+.overview.historical .level { filter: saturate(.3); }
 .tool-symbol { display: flex; align-items: center; min-height: var(--tool-header, 32px); flex: none; border-radius: 6px; }
 .overview .tool-symbol::after { content: ''; position: absolute; inset: 0; border-radius: 6px; }
 .overview .tool-symbol:focus-visible::after { outline: 2px solid currentColor; }
@@ -334,7 +462,7 @@ img { border-radius: 5px; }
 .detail .availability { left: 22px; top: calc(50% + 7px); width: 12px; height: 12px; border-color: var(--panel); }
 .detail .account-picker button { padding-inline: 10px; background: var(--soft); text-align: left; }
 .detail .account-picker button:hover { background: var(--hover); }
-.app-limits { display: grid; flex: 1; }
+.app-limits { display: grid; align-content: start; min-width: 0; container: limit / inline-size; }
 .app-meter { display: grid; align-content: center; min-height: var(--tool-window, 74px); font-variant-numeric: tabular-nums; }
 .app-meter:not(.waiting) {
   --level-size: 36px;
@@ -347,7 +475,10 @@ img { border-radius: 5px; }
 .reset { grid-area: 2/2/3/-1; gap: 5px; }
 .reset time { white-space: nowrap; }
 .meter-value strong { grid-area: 1/2; font-size: 20px; font-weight: 570; letter-spacing: -.035em; line-height: 1.15; white-space: nowrap; }
-.meter-value em { font-style: normal; letter-spacing: -.01em; font-size: 12px; font-weight: 490; }
+.meter-value em { position: relative; font-style: normal; letter-spacing: -.01em; font-size: 12px; font-weight: 490; }
+/* Keep the suffix width so the scope wraps identically during a partial read. */
+.overview.historical .remaining-label { opacity: 0; }
+.cached-reading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); cursor: help; }
 .level {
   grid-area: 1/1/3/2; position: relative; width: var(--level-size); aspect-ratio: 1;
   overflow: hidden; border-radius: 24%; color: var(--chart-green);
@@ -359,10 +490,17 @@ img { border-radius: 5px; }
 }
 .low strong { color: var(--amber); }
 .low .level { color: color-mix(in srgb, var(--amber) 78%, var(--orange)); }
-.overview .app-meter:only-child { --level-size: 41px; }
-.overview .app-meter:only-child strong { font-size: 26px; }
 .overview .app-meter + .app-meter { margin-top: 4px; }
 .overview .reset .ui-icon { display: none; }
+@container allowances (width >= 302px) {
+  .overview.wide {
+    display: grid; grid-template-columns: minmax(108px, 39%) minmax(0, 1fr);
+    grid-template-rows: auto 1fr; column-gap: 10px; align-items: start;
+  }
+  .overview.wide header { flex-direction: column; align-items: start; gap: 0; }
+  .overview.wide .host-actions { max-width: 100%; flex-wrap: wrap; }
+  .overview.wide .app-limits { grid-column: 2; grid-row: 1 / 3; }
+}
 .detail .app-limits { border-radius: 14px; background: var(--soft); padding-inline: clamp(12px, 2.65cqw, 18px); }
 .detail .app-meter { padding-block: 14px; }
 .detail .app-meter:not(.waiting) { --level-size: 42px; gap: 4px 12px; font-size: 13.5px; }
@@ -379,7 +517,6 @@ img { border-radius: 5px; }
 }
 @container limit (width < 242px) {
   .overview .app-meter:not(.waiting) { --level-size: 32px; column-gap: 7px; }
-  .overview .app-meter:only-child strong { font-size: 22px; }
   .overview .meter-value strong { font-size: 18px; }
 }
 @container limit (width < 212px) {

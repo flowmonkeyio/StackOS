@@ -31,6 +31,7 @@ from tests.integration.test_repositories.test_task_delivery import (
 from tests.integration.test_repositories.test_task_delivery import (
     delivery_engine as delivery_engine,
 )
+from tests.integration.test_repositories.test_task_delivery import git_project as git_project
 
 
 def state(session, project_id):
@@ -141,11 +142,12 @@ def test_upgrade_rejects_hermes_viewer_only_retirement(session, project_id, tmp_
 
 
 def test_missed_authorized_launch_requeues_once_without_accepting_late_callback(
-    session, project_id, tmp_path
+    session, project_id, tmp_path, git_project
 ):
     prepared_task(session, project_id)
     scheduler = QueuedScheduler()
     submit(session, project_id, tmp_path, scheduler)
+    (tmp_path / "unrelated.txt").write_text("changed while asleep")
     callback, options = scheduler.jobs.pop(0)
     event = SimpleNamespace(job_id=options["id"])
     task_delivery.missed_delivery_job(
@@ -312,7 +314,7 @@ def test_loss_after_acceptance_advances_without_replaying_completed_producer(
         )
         if phase == "delivery" or control not in {"authority", "settings", "stop", "exhausted"}
     ]
-    + [("delivery", "dirty"), ("review", "managed")],
+    + [("delivery", "dirty"), ("delivery", "shared"), ("review", "managed")],
 )
 def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
     delivery_engine, project_id, tmp_path, monkeypatch, phase, control
@@ -323,6 +325,8 @@ def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
     git(root, "config", "user.name", "Fixture")
     git(root, "config", "user.email", "fixture@example.test")
     git(root, "commit", "--allow-empty", "-m", "baseline")
+    if control == "shared":
+        (root / "notes").write_text("unrelated work before launch")
     old, new = QueuedScheduler(), QueuedScheduler()
     ready, release = Event(), Event()
     calls, processes = [], []
@@ -354,6 +358,10 @@ def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
             return AgentRunResult(child.returncode, thread_id=thread, error="Interrupted fixture")
         else:
             on_session(thread)
+        if control == "shared":
+            if current_phase == "delivery":
+                assert "Preserve unrelated edits" in json.loads(prompt)["continuation"]
+            return AgentRunResult(0, thread_id=thread, result=generic_result(outputs={}))
         if current_phase == "delivery":
             if control == "dirty":
                 git(root, "add", "owned.txt")
@@ -440,11 +448,26 @@ def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
                     # Keep the old callback to exercise late-result fencing below.
                     with service._active_invocations_lock:
                         service._active_invocations.pop(execution["invocation_id"])
+                    if control == "shared":
+                        (root / "notes").write_text("while interrupted")
                     startup(session, new)
                     startup(session, new)
-                    if control in {"retired", "dirty", "managed"}:
+                    if control in {"retired", "dirty", "shared", "managed"}:
                         assert len(new.jobs) == 1, state(session, project_id)
+                        if control == "shared":
+                            assert (
+                                "worktree_snapshot"
+                                not in state(session, project_id)["continuation_intent"]
+                            )
+                            (root / "notes").write_text("while requeued")
+                        pending = repo.brief(project_id=project_id, ticket_key="second").ticket
+                        assert (
+                            "owned_work"
+                            not in pending.completion_evidence_json["automatic_delivery"]
+                        )
                         new.run()
+                        if control == "shared":
+                            assert (root / "notes").read_text() == "while requeued"
                         current = repo.brief(project_id=project_id, ticket_key="second").ticket
                         assert current.status == "complete", state(session, project_id).get(
                             "reason"

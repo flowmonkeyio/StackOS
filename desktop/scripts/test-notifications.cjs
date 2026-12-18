@@ -107,8 +107,8 @@ async function unitTests() {
   assert.equal(FakeNotification.instances.length, 2);
   assert.equal(readNotificationState(dir).projectRevisionCursors["1"], 103);
   assert.deepEqual(FakeNotification.instances.map((n) => n.options), [
-    { title: "Task complete", body: "Work · Project", silent: false },
-    { title: "Task needs attention", body: "Work stopped · Project", silent: false }
+    { title: "🟢 Project - Task completed", body: "“Work” is complete.", silent: false },
+    { title: "🟡 Project - Attention needed", body: "Delivery stopped for “Work”.", silent: false }
   ]);
   await FakeNotification.instances[0].handlers.click();
   assert.deepEqual(opened, ["stackos://projects/1/tasks?task=work"]);
@@ -124,7 +124,7 @@ async function unitTests() {
   assert.equal(FakeNotification.instances.length, 2);
   current = page(104, [change(104, "in-progress", "failed")]);
   assert.equal((await restarted.pollOnce()).ok, true);
-  assert.equal(FakeNotification.instances.at(-1).options.title, "Task failed");
+  assert.equal(FakeNotification.instances.at(-1).options.title, "🔴 Project - Task failed");
   // Corrupt/foreign page does not advance the cursor or notify.
   current = page(105, [change(105)], null, 2);
   assert.equal((await restarted.pollOnce()).ok, false);
@@ -191,23 +191,33 @@ async function unitTests() {
 
 async function presentationTests() {
   const catalog = [
-    ["complete", "Task complete", "Work · Project", "success"],
-    ["stopped", "Task needs attention", "Work stopped · Project", "warning"],
-    ["failed", "Task failed", "Work · Project", "danger"]
+    ["complete", "Reports - Task completed", "“Work” is complete.", "success"],
+    ["stopped", "Reports - Attention needed", "Delivery stopped for “Work”.", "warning"],
+    ["failed", "Reports - Task failed", "“Work” failed.", "danger"]
   ];
   for (const [type, title, body, tone] of catalog) {
-    assert.deepEqual(notificationPresentation(page(1), change(1), type), {
+    const project = { ...page(1), project_name: " Reports\n" };
+    const task = { ...change(1), reason: "private reason", output: "private output" };
+    assert.deepEqual(notificationPresentation(project, task, type), {
       projectId: 1, taskId: 9, taskKey: "work", revision: 1,
       title, body, tone, actionLabel: "Open task"
     });
   }
+  for (const [status, delivery, body] of [
+    ["complete", "complete", "Delivery completed for “Work”."],
+    ["failed", "stopped", "“Work” failed and delivery stopped."]
+  ]) {
+    const event = change(2, "in-progress", status,
+      { before_delivery_status: "running", after_delivery_status: delivery });
+    assert.equal(notificationPresentation(page(2), event, notificationType(event)).body, body);
+  }
   const long = notificationPresentation({ project_name: "😀".repeat(200) },
     { task_title: "A\n\t" + "B".repeat(500) }, "stopped");
-  assert.equal(Array.from(long.body).length, 211);
-  assert.ok(!long.body.includes("\n"));
-  assert.ok(!long.body.includes("\ufffd"));
+  assert.equal(long.title, `${"😀".repeat(99)}… - Attention needed`);
+  assert.equal(long.body, `Delivery stopped for “A ${"B".repeat(97)}…”.`);
   const missing = notificationPresentation({}, { task_key: "internal-key" }, "complete");
-  assert.equal(missing.body, "Task · Project");
+  assert.equal(missing.title, "Project - Task completed");
+  assert.equal(missing.body, "“Task” is complete.");
 
   let current = page(0);
   const service = {
@@ -356,10 +366,16 @@ async function integrationFixture() {
   assert.equal(FakeNotification.instances.length, 0);
   phase = 1;
   assert.equal((await controller.pollOnce()).ok, true);
-  assert.deepEqual(FakeNotification.instances.map((item) => item.options.title),
-    ["Task needs attention", "Task needs attention", "Task complete", "Task failed"]);
+  const name = fixture.baseline.project_name;
+  assert.deepEqual(FakeNotification.instances.map((item) => item.options.title), [
+    `🟡 ${name} - Attention needed`, `🟡 ${name} - Attention needed`,
+    `🟢 ${name} - Task completed`, `🔴 ${name} - Task failed`
+  ]);
+  assert.match(notices[0].body, /^Delivery stopped for “Work long name .*…”.$/u);
+  assert.equal(notices.at(-1).body, "“Failure” failed.");
   assert.deepEqual(notices.map((item) => item.tone), ["warning", "warning", "success", "danger"]);
   assert.ok(notices.every((item, index) => item.projectId === fixture.project_id &&
+    FakeNotification.instances[index].options.title.endsWith(" " + item.title) &&
     item.actionLabel === "Open task" && item.body === FakeNotification.instances[index].options.body &&
     !item.body.includes("private") && item.body.length < 230));
   await FakeNotification.instances[0].handlers.click();
@@ -396,7 +412,7 @@ async function checkStackBounds() {
   await Promise.all(Array.from(stack.children).flatMap((item) =>
     item.getAnimations().map((animation) => animation.finished)));
   const bounds = stack.getBoundingClientRect();
-  if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+  if (bounds.top < 0 || bounds.top > 16 || bounds.bottom > window.innerHeight) {
     throw new Error(`Notification stack extends outside viewport: ${bounds.top}..${bounds.bottom}`);
   }
   for (const notice of notices) {

@@ -181,7 +181,6 @@ async function refresh() {
           <span>
             {{ scopes.find(scope => scope.key === usageVisibility)?.label }} projects · {{ periodLabel }}
             <template v-if="summary && error"> · Previous results</template>
-            <template v-else-if="summary && loading"> · Refreshing…</template>
           </span>
         </button>
       </slot>

@@ -49,7 +49,7 @@ def test_operation_registry_documents_core_operations() -> None:
     registry = build_operation_registry()
 
     names = {item.name for item in registry.all()}
-    assert len(names) == 273
+    assert len(names) == 274
     assert {
         "maintenance.prepareUpgrade",
         "maintenance.upgradeStatus",
@@ -93,6 +93,7 @@ def test_operation_registry_documents_core_operations() -> None:
         "hostMcp.completeAccountEnrollment",
         "hostMcp.cancelAccountEnrollment",
         "hostMcp.selectAccount",
+        "hostMcp.removeAccount",
         "hostMcp.refreshAccount",
         "project.portfolio",
         "project.delete",
@@ -616,6 +617,7 @@ def test_operation_registry_surface_filter() -> None:
         "hostMcp.completeAccountEnrollment",
         "hostMcp.cancelAccountEnrollment",
         "hostMcp.selectAccount",
+        "hostMcp.removeAccount",
         "hostMcp.refreshAccount",
         "projectSetup.start",
         "projectSetup.report",

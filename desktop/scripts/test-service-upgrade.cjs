@@ -34,7 +34,7 @@ async function checkDockIcon(mainSource, platform, unavailable = false) {
     },
   };
   const startup = new Error("reached service startup");
-  vm.runInNewContext(mainSource, {
+  const desktop = {
     __dirname: src,
     process: { platform },
     require(name) {
@@ -43,15 +43,80 @@ async function checkDockIcon(mainSource, platform, unavailable = false) {
       if (name === "./service") return { setPackagedRuntime() { throw startup; } };
       return {};
     },
-  });
+  };
+  vm.runInNewContext(mainSource, desktop);
   assert.deepEqual(icons, [], "wait for app readiness");
   await assert.rejects(ready(), (error) => error === startup);
   assert.deepEqual(icons, platform === "darwin" ? [path.join(src, "stackos-splash.png")] : []);
+  return desktop;
+}
+
+function checkWindowTheme(mainSource, userDataPath) {
+  const src = path.resolve(__dirname, "../src");
+  const origin = "http://127.0.0.1:5180";
+  const frame = { url: origin + "/projects" };
+  const contents = { mainFrame: frame, on() {}, setWindowOpenHandler() {} };
+  const event = { sender: contents, senderFrame: frame };
+  const channels = new Map();
+  let updated;
+  const nativeTheme = {
+    themeSource: "system",
+    get shouldUseDarkColors() { return this.themeSource === "dark"; },
+    on(name, listener) { assert.equal(name, "updated"); updated = listener; },
+  };
+  const electron = {
+    app: { on() {}, whenReady: () => ({ then() {} }), getPath: () => userDataPath },
+    BrowserWindow: class {
+      constructor(options) { this.background = options.backgroundColor; this.webContents = contents; }
+      isDestroyed() { return false; }
+      setBackgroundColor(color) { this.background = color; }
+      loadURL() {}
+    },
+    nativeTheme,
+    ipcMain: { handle: (name, handler) => channels.set(name, handler) },
+  };
+  const desktop = {
+    __dirname: src, URL,
+    require(name) {
+      if (name === "electron") return electron;
+      if (name === "node:path") return path;
+      if (name === "node:fs") return fs;
+      if (name === "./service") return { DAEMON_URL: origin };
+      return {};
+    },
+  };
+  const cache = path.join(userDataPath, "window-theme");
+  fs.writeFileSync(cache, "dark");
+  vm.runInNewContext(mainSource, desktop);
+  desktop.registerThemeIpc();
+  const window = desktop.createWindow();
+  assert.equal(nativeTheme.themeSource, "dark");
+  assert.equal(window.background, "#121310");
+  let bridge;
+  vm.runInNewContext(fs.readFileSync(path.join(src, "preload.js"), "utf8"), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } },
+      ipcRenderer: { invoke: (name, source) => channels.get(name)(event, source) },
+    }),
+  });
+  assert.equal(bridge.setTheme("light"), true);
+  updated();
+  assert.equal(window.background, "#f6f6f6");
+  assert.equal(nativeTheme.themeSource, "light");
+  assert.equal(bridge.setTheme("system"), true);
+  assert.equal(bridge.setTheme("unknown"), false);
+  event.senderFrame = { url: frame.url };
+  assert.equal(bridge.setTheme("dark"), false);
+  event.senderFrame = frame;
+  frame.url = "http://127.0.0.1:5181/";
+  assert.equal(bridge.setTheme("dark"), false);
+  assert.equal(nativeTheme.themeSource, "system");
+  assert.equal(fs.readFileSync(cache, "utf8"), "system");
 }
 
 async function main() {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-  await checkDockIcon(mainSource, "darwin");
+  const desktop = await checkDockIcon(mainSource, "darwin");
   await checkDockIcon(mainSource, "darwin", true);
   await checkDockIcon(mainSource, "linux");
   assert.match(
@@ -71,6 +136,7 @@ async function main() {
   try {
     const userDataPath = makeUserDataPath();
     tempPaths.push(userDataPath);
+    checkWindowTheme(mainSource, userDataPath);
 
     const payloadA = {
       name: "stackos",
@@ -184,6 +250,7 @@ async function main() {
     assert.equal(lastInstallOptions.runDoctor, true);
     assert.equal(mcpRepairCalls, 0);
 
+    const skillFailure = "==> antigravity: Antigravity MCP is connected, but its StackOS skill could not be installed.";
     const currentWithFailedMcpRepair = await service.prepareInstalledVersion({
       version: "1.0.0",
       userDataPath,
@@ -192,14 +259,40 @@ async function main() {
       installOrRepairFn: okInstall,
       repairMcpRegistrationsFn: async () => ({
         ok: false,
-        phase: "external-registration",
-        stderr: "Claude unavailable"
+        stdout: [
+          skillFailure,
+          "==> grok: Grok Build has an unmanaged StackOS skill; it was left unchanged. Repair: private details"
+        ].join("\n"),
+        stderr: "private details"
       })
     });
     assert.equal(currentWithFailedMcpRepair.ok, false);
     assert.equal(currentWithFailedMcpRepair.skipped, true);
     assert.equal(currentWithFailedMcpRepair.externalRepair.ok, false);
     assert.equal(currentWithFailedMcpRepair.phase, "external-registration");
+    const failure = desktop.failureCopy("Setup failed", currentWithFailedMcpRepair);
+    assert.match(failure.summary, /skill for Antigravity/);
+    assert.doesNotMatch(failure.summary, /Grok Build/);
+    assert.match(failure.repair, /Service > Open StackOS/);
+    assert.doesNotMatch(failure.summary + failure.repair, /private details|Restart Service/);
+    const bothFailed = desktop.failureCopy("Setup failed", {
+      phase: "external-registration",
+      externalRepair: {
+        stdout: skillFailure + "\n==> grok: Grok Build MCP is connected, but its StackOS skill could not be installed."
+      }
+    });
+    assert.match(bothFailed.summary, /skill for Antigravity and Grok Build/);
+    const installFailure = desktop.failureCopy("Setup failed", {
+      phase: "install",
+      install: { stdout: skillFailure, stderr: "private details" }
+    });
+    assert.match(installFailure.summary, /skill for Antigravity/);
+    assert.doesNotMatch(installFailure.summary, /Grok Build|private details/);
+    const autostartFailure = desktop.failureCopy("Setup failed", {
+      phase: "prepared-launchd-repair",
+      externalRepair: { install: { stdout: skillFailure } }
+    });
+    assert.equal(autostartFailure.summary, installFailure.summary);
 
     const currentWithThrownMcpRepair = await service.prepareInstalledVersion({
       version: "1.0.0",
@@ -215,6 +308,10 @@ async function main() {
     assert.equal(currentWithThrownMcpRepair.skipped, true);
     assert.equal(currentWithThrownMcpRepair.externalRepair.ok, false);
     assert.equal(currentWithThrownMcpRepair.externalRepair.phase, "external-registration");
+    const unknown = desktop.failureCopy("Setup failed", currentWithThrownMcpRepair);
+    assert.match(unknown.summary, /connections/);
+    assert.match(unknown.repair, /Service > Run Doctor/);
+    assert.doesNotMatch(unknown.summary + unknown.repair, /Claude repair crashed|Restart Service/);
 
     let preparedRepairCalls = 0;
     const currentWithPreparedRepair = await service.prepareInstalledVersion({

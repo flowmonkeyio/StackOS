@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
-import { useRoleSettings } from './useRoleSettings'
+import { useRoleSettings, type HarnessRole, type RoleFields } from './useRoleSettings'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
 let wrapper: VueWrapper | undefined
@@ -20,6 +20,136 @@ function reads() {
     : { project_id: 1, data: { role_settings: { role: (args.role_patch as { role: string }).role, project_dir: '/project-a', effective: { name: 'writer', host_key: 'claude-code', model: 'sonnet' } } } })
 }
 afterEach(() => { wrapper?.unmount(); vi.resetAllMocks() })
+const source = { host_key: 'codex', native_name: 'builder', source_path: '.codex/agents/builder.toml' } as const
+const text = { name: source.native_name, instructions: 'Build.\nCheck the result.' }
+const hosts = ['codex', 'claude-code', 'grok', 'antigravity']
+const switches = hosts.flatMap(from => hosts.filter(to => from !== to).map(to => ({ from, to })))
+
+async function openRole(role: HarnessRole, saved: RoleFields, effective: RoleFields = saved) {
+  const delivery = role === 'main_agent' ? { main_agent: saved } : { agents: { [role]: saved } }
+  vi.mocked(callOperation).mockResolvedValueOnce({ tracker: { project_id: 1, rev: 7, config_json: { delivery } } })
+    .mockResolvedValueOnce({ project_id: 1, data: { role_settings: { role, project_dir: '/project-a', effective } } })
+  const ui = setup()
+  ui.settings.selectRole(role)
+  await ui.settings.load(); await flushPromises()
+  return ui
+}
+
+describe.each(['delivery_agent', 'review_agent', 'main_agent'] as const)('%s app switches', role => {
+  it.each(switches)('$from → $to carries role content, resets launch choices and restores the original draft', async ({ from, to }) => {
+    const main = role === 'main_agent'
+    const original = {
+      host_key: from, model: 'original', model_reasoning_effort: 'high', provider: 'private', profile: 'profile',
+      ...(!main && { execution_requirements: { filesystem_write: true }, ...(from === 'codex' ? { source_ref: source } : text) }),
+    }
+    const { settings } = await openRole(role, original, main ? original : { ...original, ...text })
+    await settings.changeHost(to)
+    expect(settings.hostKey.value).toBe(to)
+    expect(settings.draft.value).toMatchObject({ model: null, model_reasoning_effort: null, provider: null, profile: null })
+    if (main) {
+      expect(settings.draft.value).not.toHaveProperty('source_ref')
+      expect(settings.draft.value).not.toHaveProperty('instructions')
+    } else {
+      expect(settings.draft.value.execution_requirements).toEqual({ filesystem_write: true })
+      if (to === 'codex') {
+        expect(settings.canSave.value).toBe(false)
+        await settings.save()
+        settings.set('source_ref', source)
+        expect(settings.draft.value.instructions).toBeFalsy()
+      } else {
+        expect(settings.draft.value).toMatchObject({ ...text, source_ref: null })
+        settings.set('instructions', 'A separate edit')
+      }
+    }
+    expect(settings.canSave.value).toBe(true)
+    expect(callOperation).toHaveBeenCalledTimes(2)
+    await settings.changeHost(from)
+    expect(settings.draft.value).toEqual(original)
+    expect(settings.roleDirty.value).toBe(false)
+    await settings.changeHost(to)
+    if (!main && to !== 'codex') expect(settings.draft.value.instructions).toBe('A separate edit')
+    expect(settings.canSave.value).toBe(true)
+  })
+})
+
+describe('specialist role text', () => {
+  it('allows launch edits while reading and retries an unfinished copy when returning to the app', async () => {
+    const { settings } = await openRole('delivery_agent', { source_ref: source })
+    const file = { project_id: 1, project_dir: '/project-a', source_ref: source, fields: { developer_instructions: text.instructions } }
+    let resolve!: (value: unknown) => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const previous = settings.changeHost('grok')
+    settings.set('model', 'grok-4.7')
+    expect(settings.importing.value).toBe(true)
+    await settings.changeHost('codex')
+    resolve(file)
+    await previous
+    expect(settings.draft.value.source_ref).toEqual(source)
+    vi.mocked(callOperation).mockResolvedValueOnce(file)
+    const current = settings.changeHost('grok')
+    expect(settings.importing.value).toBe(true)
+    expect(settings.canSave.value).toBe(false)
+    settings.set('model', 'grok-4.6')
+    await current
+    expect(settings.draft.value).toMatchObject({ ...text, model: 'grok-4.6' })
+    expect(settings.canSave.value).toBe(true)
+  })
+  it('leaves a manually edited role intact after a failed explicit import', async () => {
+    const { settings } = await openRole('review_agent', { host_key: 'grok', ...text })
+    settings.set('instructions', 'Draft review')
+    vi.mocked(callOperation).mockRejectedValueOnce(new Error('Private file error'))
+    await settings.importSource(source)
+    expect(settings.error.value).toContain('Could not import')
+    expect(settings.error.value).not.toContain('Private file error')
+    expect(settings.draft.value.instructions).toBe('Draft review')
+    expect(settings.canSave.value).toBe(true)
+  })
+  it('reads the newly selected source instead of copying from the saved preview', async () => {
+    const saved = { host_key: 'codex', source_ref: source }
+    const { settings } = await openRole('review_agent', saved, { ...saved, ...text })
+    const changed = { ...source, native_name: 'reviewer', source_path: '.codex/agents/reviewer.toml' }
+    settings.set('source_ref', changed)
+    vi.mocked(callOperation).mockResolvedValueOnce({
+      project_id: 1, project_dir: '/project-a', source_ref: changed, fields: { developer_instructions: 'Review this.\n' },
+    })
+    await settings.changeHost('antigravity')
+    expect(callOperation).toHaveBeenLastCalledWith('projectAgent.get', {
+      project_id: 1, project_dir: '/project-a', host_key: 'codex', source_ref: changed,
+    })
+    expect(settings.draft.value).toMatchObject({ name: 'reviewer', instructions: 'Review this.' })
+    expect(settings.canSave.value).toBe(true)
+  })
+  it.each(['foreign project', 'foreign folder', 'wrong file', 'unreadable', 'late', 'manual edit'] as const)('ignores a %s source read', async kind => {
+    const { settings } = await openRole('delivery_agent', { source_ref: source })
+    let resolve!: (value: unknown) => void
+    vi.mocked(callOperation).mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const pending = settings.changeHost('grok')
+    if (kind === 'late') await settings.changeHost('codex')
+    if (kind === 'manual edit') settings.set('instructions', 'My own draft')
+    resolve({
+      project_id: kind === 'foreign project' ? 2 : 1, project_dir: kind === 'foreign folder' ? '/elsewhere' : '/project-a',
+      source_ref: kind === 'wrong file' ? { ...source, source_path: 'other' } : source,
+      capabilities: { read: kind !== 'unreadable' }, fields: { developer_instructions: 'Do not copy' },
+    })
+    await pending
+    expect(settings.draft.value.instructions).not.toBe('Do not copy')
+    if (kind === 'manual edit') expect(settings.draft.value.instructions).toBe('My own draft')
+    else expect(settings.canSave.value).toBe(false)
+  })
+  it('blocks host-only and whitespace-only saves even on form submission', async () => {
+    const { settings } = await openRole('delivery_agent', {})
+    await settings.changeHost('claude-code')
+    await settings.save()
+    settings.set('name', 'Agent')
+    settings.set('instructions', ' \n ')
+    await settings.save()
+    settings.set('instructions', 'Build')
+    settings.set('name', ' ')
+    await settings.save()
+    expect(callOperation).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('role defaults ownership', () => {
   it('retains each role and host draft, merges only edits and checks durable readback', async () => {
     reads()

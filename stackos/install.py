@@ -596,7 +596,10 @@ def stackos_skill_is_current(skills_root: Path, *, allow_extra: bool = False) ->
                 and (target / name).read_bytes() == source.read_bytes()
                 for name, source in expected.items()
             )
-        if any(path.is_symlink() for path in target.rglob("*")):
+        if any(
+            path.is_symlink() or (not path.is_dir() and not path.is_file())
+            for path in target.rglob("*")
+        ):
             return False
         actual = dict(_iter_traversable(target, exclude_dirs=()))
         return (
@@ -623,17 +626,20 @@ def _managed_skill_file_is_safe(target: Path, relative: str) -> bool:
     return not any((target / part).is_symlink() for part in (path, *path.parents))
 
 
-def _stackos_skill_receipt(skills_root: Path) -> dict | None:
-    """Validate the receipt and directory identity; a missing tree is retryable."""
+def _skill_receipt_data(skills_root: Path) -> dict | None:
+    """Validate the record itself. Its contents alone never establish ownership."""
 
     target = skills_root / "stackos"
     receipt = skills_root / _STACKOS_SKILL_RECEIPT
     if skills_root.is_symlink() or target.is_symlink() or receipt.is_symlink():
         return None
     try:
+        if not receipt.is_file() or receipt.stat().st_nlink != 1:
+            return None
         data = json.loads(receipt.read_text(encoding="utf-8"))
         if (
             not isinstance(data, dict)
+            or type(data.get("version")) is not int
             or data.get("version") != 1
             or data.get("owner") != "stackos"
             or data.get("skills_root") != str(skills_root.resolve())
@@ -647,7 +653,18 @@ def _stackos_skill_receipt(skills_root: Path) -> dict | None:
             )
         ):
             return None
-        if target.exists():
+        return data
+    except (OSError, ValueError):
+        return None
+
+
+def _stackos_skill_receipt(skills_root: Path) -> dict | None:
+    """Only an identity match or a missing, retryable tree is owned."""
+
+    target = skills_root / "stackos"
+    data = _skill_receipt_data(skills_root)
+    try:
+        if data is not None and target.exists():
             info = target.stat()
             if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != (
                 data["device"],
@@ -655,7 +672,7 @@ def _stackos_skill_receipt(skills_root: Path) -> dict | None:
             ):
                 return None
         return data
-    except (OSError, ValueError):
+    except OSError:
         return None
 
 
@@ -663,6 +680,47 @@ def stackos_skill_is_owned(skills_root: Path) -> bool:
     """Recognize a persisted mirror even when its files drift or disappear."""
 
     return _stackos_skill_receipt(skills_root) is not None
+
+
+def _inspect_restored_skill(skills_root: Path) -> tuple[dict | None, bool]:
+    """Return a candidate receipt and whether a safe restored tree is an exact copy."""
+
+    target = skills_root / "stackos"
+    data = _skill_receipt_data(skills_root)
+    if data is None or not target.is_dir():
+        return None, False
+    info = target.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) == (
+        data["device"],
+        data["inode"],
+    ):
+        return None, False
+    # A stale receipt never authorizes writes through a link, or claims on a
+    # different set of files. Only current package paths can be recovered.
+    expected = dict(_iter_traversable(_resolve_source("skills"), ()))
+    if data["paths"] != sorted(expected):
+        return None, False
+    files = set()
+    for path in target.rglob("*"):
+        entry = path.lstat()
+        if stat.S_ISDIR(entry.st_mode):
+            continue
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+            return None, False
+        files.add(path.relative_to(target).as_posix())
+    matches = files == expected.keys() and all(
+        (target / name).read_bytes() == source.read_bytes() for name, source in expected.items()
+    )
+    return {**data, "device": info.st_dev, "inode": info.st_ino}, matches
+
+
+def restored_skill_needs_review(skills_root: Path) -> bool:
+    """A regular but noncanonical copy belongs to the user until reviewed."""
+    try:
+        candidate, matches = _inspect_restored_skill(skills_root)
+        return candidate is not None and not matches
+    except OSError:
+        return False
 
 
 def _claim_stackos_skill(skills_root: Path, *, adopt_existing: bool) -> dict:
@@ -694,6 +752,12 @@ def _claim_stackos_skill(skills_root: Path, *, adopt_existing: bool) -> dict:
         paths=sorted(paths),
     )
     # Persist before copying: an interrupted install still owns its partial files.
+    _write_skill_receipt(skills_root, data)
+    return data
+
+
+def _write_skill_receipt(skills_root: Path, data: dict) -> None:
+    receipt = skills_root / _STACKOS_SKILL_RECEIPT
     with tempfile.NamedTemporaryFile(mode="w", dir=skills_root, delete=False) as handle:
         temporary = Path(handle.name)
         try:
@@ -704,14 +768,25 @@ def _claim_stackos_skill(skills_root: Path, *, adopt_existing: bool) -> dict:
             temporary.unlink(missing_ok=True)
             raise
     try:
+        info = (skills_root / "stackos").lstat()
+        if (info.st_dev, info.st_ino) != (data["device"], data["inode"]):
+            raise OSError("StackOS skill directory changed during registration")
         temporary.replace(receipt)
     finally:
         temporary.unlink(missing_ok=True)
-    return data
 
 
 def copy_managed_stackos_skill_to(skills_root: Path, *, adopt_existing: bool = False) -> Path:
     """Claim and refresh the canonical mirror without deleting user additions."""
+
+    # Migration Assistant can copy the receipt but assign new filesystem IDs.
+    # Only registration may rebind an exact copy. Cleanup stays identity-bound.
+    restored, matches = _inspect_restored_skill(skills_root)
+    if restored is not None:
+        if not matches:
+            raise OSError("Restored StackOS skill differs from the installed package")
+        _write_skill_receipt(skills_root, restored)
+        return skills_root / "stackos"
 
     data = _claim_stackos_skill(skills_root, adopt_existing=adopt_existing)
     expected = {name for name, _ in _iter_traversable(_resolve_source("skills"), exclude_dirs=())}
@@ -1012,6 +1087,7 @@ __all__ = [
     "remove_plugins",
     "remove_skills",
     "repair_mcp_hosts",
+    "restored_skill_needs_review",
     "stackos_skill_is_current",
     "stackos_skill_is_owned",
 ]

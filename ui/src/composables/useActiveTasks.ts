@@ -74,7 +74,6 @@ export function useActiveTasks(projectId: number | null) {
 
   async function drain(current: () => boolean): Promise<void> {
     if (retired) return
-    loading.value = true
     const request = version
     const checkpoint = usageSnapshotCheckpoint(projectId)
     try {
@@ -90,6 +89,9 @@ export function useActiveTasks(projectId: number | null) {
           },
         )
         if (retired || request !== version) return
+        // A newer read is already queued. Only finish obsolete pages if
+        // they can still supply the first complete list.
+        if (!current() && asOf.value !== null) return
         if (cursor === null) readToken = page.read_token
         else if (readToken !== page.read_token) readToken = null
         if (page.scope !== (projectId === null ? 'global' : 'project') || page.project_id !== projectId
@@ -101,7 +103,7 @@ export function useActiveTasks(projectId: number | null) {
           throw new Error('Active task pagination did not advance.')
         cursor = after
       } while (cursor !== null)
-      if (current() && !usageSnapshotMatches(projectId, checkpoint, readToken)) void refresh(true)
+      if (current() && !usageSnapshotMatches(projectId, checkpoint, readToken)) void schedule(true)
       const accepted = current()
       // A first complete scoped response is useful even when the stream
       // crossed it. Display it without granting freshness or retaining it
@@ -119,15 +121,22 @@ export function useActiveTasks(projectId: number | null) {
     } catch (cause) {
       if (retired || request !== version) return
       reportFailure(cause, 'Could not refresh active tasks.')
-    } finally {
-      if (!retired && request === version) loading.value = false
     }
   }
 
-  function refresh(invalidate = false): Promise<void> {
+  function schedule(invalidate: boolean): Promise<void> {
     if (retired) return Promise.resolve()
-    loading.value = true
     return reads.read(String(projectId), drain, { invalidate })
+  }
+
+  // Only mount and operator actions request feedback. A manual refresh can
+  // join an in-flight stream read, including its ordered replacement.
+  async function refresh(): Promise<void> {
+    if (retired) return
+    const request = version
+    loading.value = true
+    try { await schedule(false) }
+    finally { if (!retired && request === version) loading.value = false }
   }
 
   onMounted(() => {
@@ -136,10 +145,10 @@ export function useActiveTasks(projectId: number | null) {
       coalesceStatusWithUsage: true,
       usage: (_updates, initial) => {
         if (initial && acceptedSnapshot && !error.value && markUsageSnapshot(projectId, acceptedSnapshot.checkpoint, acceptedSnapshot.token)) snapshotCurrent.value = true
-        else void refresh(!initial)
+        else void schedule(!initial)
       },
-      status: () => { void refresh(true) },
-      resume: () => { void refresh(true) },
+      status: () => { void schedule(true) },
+      resume: () => { void schedule(true) },
       connection: state => {
         transport.value = state
         if (state.status !== 'live') snapshotCurrent.value = false

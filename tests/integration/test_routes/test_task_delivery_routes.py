@@ -392,6 +392,188 @@ def test_console_role_patch_preserves_defaults_and_rejects_stale_foreign_writes(
     assert current["tasks"] == []  # Saving never dispatches work.
 
 
+@pytest.mark.parametrize("role", ["delivery_agent", "review_agent"])
+def test_console_role_patch_switches_every_managed_host_pair(
+    api, project_id, tmp_path, role, monkeypatch
+):
+    from itertools import pairwise, permutations
+
+    from tests.integration.test_routes.test_project_agent_operations import bind, call
+
+    # Retain the real managed policies and route checks without probing installed CLIs.
+    hosts = ("codex", "claude-code", "grok", "antigravity")
+    policies = {key: replace(service._definition_by_key(key), native_models=None) for key in hosts}
+    monkeypatch.setattr(service, "_definition_by_key", policies.get)
+    scope = bind(api, project_id, tmp_path / "managed-hosts")
+    name = "builder" if role == "delivery_agent" else "reviewer"
+    instructions = f"Follow the project guidance for {name}."
+    created = call(
+        api,
+        "create",
+        {
+            **scope,
+            "fields": {
+                "name": name,
+                "description": "Fixture",
+                "developer_instructions": instructions,
+                "model": "gpt-6.1-sol",
+                "model_reasoning_effort": "high",
+            },
+        },
+    )
+    assert created.status_code == 200, created.text
+    source = created.json()["data"]["source_ref"]
+    inline = {"name": name, "instructions": instructions}
+    endpoint = "/api/v1/operations/tracker.configureDelivery/call"
+    other = "review_agent" if role == "delivery_agent" else "delivery_agent"
+    requirements = {"filesystem_write": role == "delivery_agent"}
+    expected = {
+        "host_key": "codex",
+        "main_agent": {"host_key": "claude-code"},
+        "agents": {
+            role: {"source_ref": source, "execution_requirements": requirements},
+            other: {"host_key": "grok", "name": "other", "instructions": "Keep this role"},
+        },
+    }
+    saved = api.post(endpoint, json={"arguments": {"project_id": project_id, "delivery": expected}})
+    assert saved.status_code == 200, saved.text
+    revision = saved.json()["data"]["rev"]
+    # One continuous walk exercises every direction once, reusing each saved revision.
+    codex, claude, grok, agy = hosts
+    route = (codex, claude, codex, grok, codex, agy, claude, grok, claude, agy, grok, agy, codex)
+    assert set(pairwise(route)) == set(permutations(hosts, 2))
+    for previous, target in pairwise(route):
+        patch = {"host_key": target}
+        if previous == codex:
+            patch.update(source_ref=None, **inline)
+        elif target == codex:
+            patch.update(source_ref=source, name=None, instructions=None)
+        # Inline-to-inline edits change only the host, as in the console.
+        arguments = {
+            "project_id": project_id,
+            "project_dir": scope["project_dir"],
+            "expected_revision": revision,
+            "role_patch": {"role": role, "settings": patch},
+        }
+        response = api.post(endpoint, json={"arguments": arguments})
+        assert response.status_code == 200, (previous, target, response.text)
+        receipt = response.json()["data"]
+        assert receipt["rev"] > revision
+        revision = receipt["rev"]
+        expected["agents"][role] = {
+            "host_key": target,
+            "execution_requirements": requirements,
+            **({"source_ref": source} if target == codex else inline),
+        }
+        assert receipt["config_json"]["delivery"] == expected
+        with Session(api.app.state.engine) as session:
+            selected = task_delivery.resolve_delivery_settings(
+                session, project_id=project_id, project_dir=scope["project_dir"], role_keys={role}
+            )["agents"][role]
+        assert selected == receipt["role_settings"]["effective"]
+        assert selected["host_key"] == target
+        assert selected["name"] == name and selected["instructions"] == instructions
+        if target != codex:
+            assert selected == expected["agents"][role]
+
+
+def test_console_codex_to_claude_requires_inline_role_fields(api, project_id, tmp_path):
+    from tests.integration.test_routes.test_project_agent_operations import bind, call
+
+    scope = bind(api, project_id, tmp_path / "switch-role-host")
+    created = call(
+        api,
+        "create",
+        {
+            **scope,
+            "fields": {
+                "name": "builder",
+                "description": "Fixture",
+                "developer_instructions": "Private Codex instructions",
+            },
+        },
+    )
+    assert created.status_code == 200, created.text
+    endpoint = "/api/v1/operations/tracker.configureDelivery/call"
+    source = {"source_ref": created.json()["data"]["source_ref"]}
+    defaults = {"host_key": "codex", "agents": {"delivery_agent": source}}
+    saved = api.post(endpoint, json={"arguments": {"project_id": project_id, "delivery": defaults}})
+    assert saved.status_code == 200, saved.text
+    settings = {"host_key": "claude-code", "source_ref": None}
+    arguments = {
+        "project_id": project_id,
+        "project_dir": scope["project_dir"],
+        "expected_revision": saved.json()["data"]["rev"],
+        "role_patch": {"role": "delivery_agent", "settings": settings},
+    }
+    for preview in (True, False):
+        response = api.post(endpoint, json={"arguments": {**arguments, "preview": preview}})
+        assert response.status_code == 422, response.text
+        error = response.json()
+        assert "an agent name and role instructions" in error["detail"]
+        assert "delivery agent" in error["detail"]
+        assert error["data"]["code"] == "missing_agent_fields"
+        assert error["data"]["role"] == "delivery_agent"
+        assert error["data"]["fields"] == ["name", "instructions"]
+        assert "input_value" not in response.text
+        assert "Private Codex instructions" not in response.text
+
+    # The original revision is still valid. Only the supplied inline contract is saved.
+    settings.update(name="writer", instructions="Build with Claude")
+    corrected = api.post(endpoint, json={"arguments": arguments})
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["data"]["config_json"]["delivery"]["agents"]["delivery_agent"] == {
+        "host_key": "claude-code",
+        "name": "writer",
+        "instructions": "Build with Claude",
+    }
+
+
+@pytest.mark.parametrize(
+    "partial,missing,label",
+    [
+        ({"instructions": "Private role content"}, "name", "an agent name"),
+        ({"name": "Private role content"}, "instructions", "role instructions"),
+    ],
+)
+def test_task_resolution_identifies_missing_inline_role_field(
+    api, project_id, tmp_path, partial, missing, label
+):
+    from stackos.repositories.base import ValidationError
+
+    with Session(api.app.state.engine) as session, pytest.raises(ValidationError) as error:
+        task_delivery.resolve_delivery_settings(
+            session,
+            project_id=project_id,
+            project_dir=str(tmp_path),
+            host_key="claude-code",
+            agents={"review_agent": partial},
+        )
+    assert label in error.value.detail
+    assert "review agent" in error.value.detail
+    assert error.value.data["role"] == "review_agent"
+    assert error.value.data["fields"] == [missing]
+    assert "Private role content" not in str(error.value)
+
+
+def test_task_resolution_omits_invalid_role_values(api, project_id, tmp_path):
+    from stackos.repositories.base import ValidationError
+
+    with Session(api.app.state.engine) as session, pytest.raises(ValidationError) as error:
+        task_delivery.resolve_delivery_settings(
+            session,
+            project_id=project_id,
+            project_dir=str(tmp_path),
+            agents={"delivery_agent": {"instructions": ["Private role content"]}},
+        )
+    assert error.value.data == {
+        "code": "invalid_agent_settings",
+        "role": "delivery_agent",
+        "fields": ["instructions"],
+    }
+    assert "Private role content" not in str(error.value)
+
+
 def test_console_main_role_patch_uses_main_preferences_resolver(api, project_id, tmp_path):
     from stackos.project_setup_execution import resolve_preferences
     from tests.integration.test_routes.test_project_agent_operations import bind

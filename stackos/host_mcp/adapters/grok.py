@@ -317,7 +317,11 @@ def inspect(home: Path, *, server_name: str = MCP_SERVER_NAME) -> HostMcpResult:
 
 
 def _inspect_assets(home: Path, *, server_name: str) -> HostMcpResult:
-    from stackos.install import stackos_skill_is_current, stackos_skill_is_owned
+    from stackos.install import (
+        restored_skill_needs_review,
+        stackos_skill_is_current,
+        stackos_skill_is_owned,
+    )
 
     current = _inspect_config(home, server_name=server_name)
     skills_root = grok_home(home) / "skills"
@@ -332,14 +336,19 @@ def _inspect_assets(home: Path, *, server_name: str) -> HostMcpResult:
     unsafe_skill_path = skills_root.is_symlink() or skill.is_symlink()
     if skill.is_dir() and not unsafe_skill_path and not receipt_owned:
         unsafe_skill_path = any(path.is_symlink() for path in skill.rglob("*"))
-    if unsafe_skill_path or (skill.exists() and not current.managed and not owned):
+    restored = (
+        current.status == "registered_current"
+        and not receipt_owned
+        and restored_skill_needs_review(skills_root)
+    )
+    if restored or unsafe_skill_path or (skill.exists() and not current.managed and not owned):
         return replace(
             current,
             status="registered_unmanaged",
             message="Grok Build has an unmanaged StackOS skill; it was left unchanged.",
             ok=False,
             selected=bool(current.selected or owned),
-            managed=bool(current.managed or owned),
+            managed=False if restored else bool(current.managed or owned),
             blocking=True,
             repair="Review Grok Build's skills/stackos folder before connecting StackOS.",
         )

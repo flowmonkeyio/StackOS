@@ -27,7 +27,10 @@ const preview = ref(false)
 </script>
 
 <template>
-  <li class="active-task-row">
+  <li
+    class="active-task-row"
+    :class="{ 'active-task-row--automated': automated }"
+  >
     <div class="active-task-row__identity">
       <RouterLink
         :to="destination"
@@ -216,7 +219,9 @@ const preview = ref(false)
 .active-task-row__link::after { content: ''; position: absolute; inset: 0; }
 .active-task-row__link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: 10px; }
 .active-task-row__title { overflow-wrap: anywhere; text-wrap: balance; font-size: 13.5px; font-weight: 540; line-height: 1.38; letter-spacing: -.01em; }
-.active-task-row__goal { overflow-wrap: anywhere; font-size: 11.5px; }
+/* Keep the full title and facts free to wrap. Stop reasons have one line and a full preview in More. */
+.active-task-row--automated .active-task-row__identity { grid-template-rows: auto auto 16px; row-gap: 3px; }
+.active-task-row__goal { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 16px; }
 .active-task-row__goal:not(.text-warning-fg) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 .active-task-row__facts { display: flex; flex-wrap: wrap; min-width: 0; gap: 4px 9px; align-items: baseline; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .active-task-row__facts :deep(.ui-badge) {
@@ -240,7 +245,18 @@ const preview = ref(false)
   background: currentColor;
   opacity: .75;
 }
-.active-task-row__execution { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); width: 100%; font-size: 12px; gap: 3px 6px; }
+/* Current, Last and assigned identities keep their position when the live indicator leaves. */
+.active-task-row__execution {
+  position: relative;
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr);
+  grid-template-rows: 32px 16px;
+  align-items: start;
+  width: 100%;
+  font-size: 12px;
+  line-height: 16px;
+  gap: 2px 6px;
+}
 .active-task-row__execution :deep(.active-execution-line__logo) { width: 19px; height: 19px; }
 .active-task-row__execution :deep(.active-execution-line__activity) { grid-column: 2; margin: 0; min-width: 0; justify-items: start; }
 .active-task-row__execution :deep(.ui-tooltip__bubble) { max-width: min(290px, 63cqw); }
@@ -249,21 +265,25 @@ const preview = ref(false)
 .task-time { width: auto; justify-content: flex-start; }
 .task-state { justify-self: start; border: 0; padding-inline: 0; }
 .task-preview { position: relative; }
-.active-task-row__usage { grid-column: 1 / 4; max-width: 540px; position: relative; }
+.active-task-row__usage { grid-column: 1 / -1; max-width: 540px; position: relative; }
+/* Give all three inline counts room for a value such as 987.65M, with equal trace widths. */
+@container (width > 330px) {
+  .active-task-row__usage :deep(.agent-usage-summary__metric dd) { grid-template-columns: 9ch minmax(0, 1fr); }
+}
 @container active-tasks (max-width: 825px) {
   .active-task-row { font-size: 12px; }
   .active-task-row__title { font-size: 13px; }
 }
 @container active-tasks (max-width: 599px) {
-  .active-task-row__identity { grid-area: 1 / 1 / 2 / 3; }
-  .active-task-row__execution { grid-area: 2 / 1 / 3 / 3; }
-  .task-meta { grid-area: 3 / 1 / 4 / 3; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
-  .ticket-data { grid-area: 1 / 3 / 4 / 4; text-align: right; }
-  .task-preview { grid-area: 1 / 4 / 4 / 5; }
-  .active-task-row__usage { grid-column: 1 / -1; }
+  .active-task-row__identity { grid-area: 1 / 1; }
+  .ticket-data { grid-area: 1 / 2; text-align: right; }
+  .task-preview { grid-area: 1 / 3; }
+  .active-task-row__execution { grid-area: 2 / 1 / 3 / -1; grid-template-columns: 19px minmax(0, 1fr) 82px; grid-template-rows: 32px; }
+  .active-task-row__execution :deep(.active-execution-line__activity) { grid-area: 1 / 3; justify-items: end; }
+  .task-meta { grid-area: 3 / 1 / 4 / -1; display: grid; grid-template-columns: 100px minmax(0, 1fr); align-items: center; gap: 8px; }
 }
 @container active-tasks (max-width: 340px) {
-  .active-task-row { padding-inline: 7px; }
   .active-task-row__facts, .active-task-row__source, .active-task-row__id { column-gap: 6px; }
+  .active-task-row__usage { gap: 6px; }
 }
 </style>

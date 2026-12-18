@@ -300,12 +300,88 @@ def test_switch_fences_new_host_launch_but_not_other_hosts(worker, tmp_path, mon
                 service.select_account(
                     worker.accounts, worker.host_key, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 1
                 )
+            for current, sign_out in ((True, True), (True, False), (False, False)):
+                with pytest.raises(HostAccountError, match="account_switch_busy"):
+                    service.remove_account(
+                        worker.accounts,
+                        worker.host_key,
+                        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                        1,
+                        expected_current=current,
+                        sign_out_native=sign_out,
+                    )
             released_at = datetime.now(UTC).isoformat()
         finally:
             release.set()
         switching.result(timeout=3)
         assert pending.result(timeout=3).ok and existing.result(timeout=3).ok
     assert len(started) == 1 and started[0] >= released_at
+
+
+@pytest.mark.parametrize("host_key", ["codex", "claude-code", "grok"], indirect=True)
+@pytest.mark.parametrize("is_request", [False, True])
+def test_removal_only_blocks_native_sign_out_during_work(host_key, is_request):
+    scope = (
+        service.AgentExecutionScope(43, agent="setup", request_id=1)
+        if is_request
+        else service.AgentExecutionScope(42, "task", "ticket", "worker", 1, "delivery")
+    )
+    call = service.ActiveInvocation("busy", scope, host_key, None, "now", thread_id="resumable")
+    calls = []
+
+    def remove(host, ref, revision, *, expected_current, sign_out_native):
+        calls.append((host, ref, revision, expected_current, sign_out_native))
+
+    accounts = SimpleNamespace(remove=remove)
+    service._register(call)
+    try:
+        with pytest.raises(HostAccountError, match="account_logout_busy"):
+            service.remove_account(
+                accounts, host_key, "active", 4, expected_current=True, sign_out_native=True
+            )
+        service.remove_account(accounts, host_key, "saved", 4, expected_current=False)
+        service.remove_account(accounts, host_key, "active", 4, expected_current=True)
+        other = "grok" if host_key == "codex" else "codex"
+        service.remove_account(
+            accounts, other, "unrelated", 2, expected_current=True, sign_out_native=True
+        )
+        assert calls == [
+            (host_key, "saved", 4, False, False),
+            (host_key, "active", 4, True, False),
+            (other, "unrelated", 2, True, True),
+        ]
+        assert not call.process_control.cancelled.is_set()
+        assert call.account_switch is None and not call.process_control.account_switch
+        assert not service._account_switches
+    finally:
+        service._unregister(call)
+        service.shutdown_usage()
+
+
+def test_removal_serializes_with_switch_and_releases_on_failure():
+    entered, release = Event(), Event()
+
+    def remove(host, ref, revision, *, expected_current, sign_out_native):
+        entered.set()
+        assert release.wait(5)
+        raise HostAccountError("logout_failed")
+
+    accounts = SimpleNamespace(remove=remove)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(
+            service.remove_account, accounts, "codex", "active", 1, expected_current=True
+        )
+        try:
+            assert entered.wait(3)
+            with pytest.raises(HostAccountError, match="account_switch_busy"):
+                service.select_account(accounts, "codex", "other", 1)
+            with pytest.raises(HostAccountError, match="account_switch_busy"):
+                service.remove_account(accounts, "codex", "other", 1, expected_current=False)
+        finally:
+            release.set()
+        with pytest.raises(HostAccountError, match="logout_failed"):
+            pending.result(timeout=3)
+    assert not service._account_switches
 
 
 def test_abort_during_activation_prevents_restart(worker):

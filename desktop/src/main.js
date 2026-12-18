@@ -322,6 +322,28 @@ function failureCopy(title, payload) {
   }
 
   const phase = payloadText(payload, "phase");
+  if (phase === "external-registration" || phase === "install" || phase === "prepared-launchd-repair") {
+    const result = phase === "external-registration"
+      ? payload.externalRepair
+      : payload.install || payload.externalRepair?.install;
+    const output = payloadText(result, "stdout") || "";
+    // CLI output includes nonblocking review notices. Name only explicit failures.
+    const hosts = ["Antigravity", "Grok Build"].filter((name) =>
+      output.includes(`${name} MCP is connected, but its StackOS skill could not be installed.`)
+    );
+    if (hosts.length) {
+      return {
+        summary: `StackOS couldn’t update its skill for ${hosts.join(" and ")}.`,
+        repair: "Review any custom files and check that StackOS can write to the skill folder. Then choose Service > Open StackOS to retry."
+      };
+    }
+    if (phase === "external-registration") {
+      return {
+        summary: "StackOS couldn’t refresh your AI tool connections.",
+        repair: "Choose Service > Run Doctor to identify the affected connection. Once you resolve the issue, choose Service > Open StackOS to retry."
+      };
+    }
+  }
   const installError = commandError(payload.install);
   const startError = commandError(payload.start);
   const doctorError = commandError(payload.doctor);
@@ -419,6 +441,41 @@ async function prepareAndLoadStackOS({ forceInstall = false } = {}) {
   }
 }
 
+function windowBackground() {
+  return nativeTheme.shouldUseDarkColors ? "#121310" : "#f6f6f6";
+}
+
+function registerThemeIpc() {
+  // The console owns the preference. Cache just its value so the native frame
+  // and splash can match before the daemon serves the first page.
+  const cache = path.join(app.getPath("userData"), "window-theme");
+  const valid = (value) => ["light", "dark", "system"].includes(value);
+  try {
+    const saved = fs.readFileSync(cache, "utf8");
+    if (valid(saved)) nativeTheme.themeSource = saved;
+  } catch {
+    // First launch and unreadable preferences follow the system.
+  }
+  nativeTheme.on("updated", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBackground());
+  });
+  ipcMain.handle("stackos:set-theme", (event, source) => {
+    if (!valid(source) || !mainWindow || mainWindow.isDestroyed() ||
+        event.sender !== mainWindow.webContents || !event.senderFrame ||
+        event.senderFrame !== mainWindow.webContents.mainFrame ||
+        new URL(event.senderFrame.url).origin !== new URL(service.DAEMON_URL).origin) return false;
+    if (nativeTheme.themeSource !== source) {
+      nativeTheme.themeSource = source;
+      try {
+        fs.writeFileSync(cache, source, { mode: 0o600 });
+      } catch {
+        // A read-only profile can still change the current window.
+      }
+    }
+    return true;
+  });
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -426,7 +483,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: "StackOS",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#121310" : "#f6f6f6",
+    backgroundColor: windowBackground(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -644,6 +701,7 @@ function createMenu() {
 }
 
 function registerIpc() {
+  registerThemeIpc();
   publishTaskNotice = registerNotificationIpc({
     ipcMain, controller: notificationController, getWindow: () => mainWindow,
     trustedUrl: service.DAEMON_URL

@@ -175,6 +175,15 @@ replacement without reinstalling the full local runtime, and prevents the first
 status report from racing stale pre-repair state. Optional host absence remains
 advisory and does not block startup.
 
+After a Mac migration or restore, an Antigravity or Grok skill folder can have
+new filesystem identifiers. During registration, StackOS refreshes only the
+ownership record when the original path, recorded file list and bundled files
+match exactly. Doctor and uninstall never renew a stale record. If a restored
+folder has different regular files and the host connection is current, StackOS
+leaves the folder alone and shows **Review required**. Preserve your custom
+files before retrying setup. Unsafe links or invalid records cannot be
+automatically adopted.
+
 Workflow automations are eligible only while the native StackOS process is
 running and the computer is awake. Minimized windows and closing the last
 macOS window keep the app running; **Quit StackOS**, a crash, connection loss,
@@ -256,6 +265,12 @@ contract for setup examples.
 
 In the project console, **Setup → Agents** lists and edits actual Codex project
 files and explicitly adopts selected role references into delivery defaults.
+Under **Configure roles**, switching Delivery or Review away from Codex
+prefills an editable copy of the linked file's name and instructions when
+available. Saving unlinks the file from that role. Later file changes do
+not sync. Use **Import from Codex** to copy the current text again, or
+select a project file when switching back to Codex. Switching between
+other apps carries the inline text into the new draft.
 The existing Setup/Update launch dialog edits main-agent model, reasoning and
 supported provider/profile choices. Both forms use the shared `hostMcp.status`
 execution catalog; inherited and custom choices follow its capability flags.
@@ -274,6 +289,10 @@ connection, plus the observed `cli_version` (null when unknown). A connected
 Hermes shim that exits 127 is unavailable for execution; Claude Desktop is
 MCP-only. Explicit status reads run bounded `--version` and supported native
 model-list probes; rendering does not start a polling job or model turn.
+Concurrent editor requests for the same app catalog share the pending read.
+A version check that times out after three seconds gets one five-second
+retry if the executable is unchanged. When the CLI remains unverified,
+use **Retry agent apps** in the role form to check again without losing edits.
 `agent_execution.managed_execution` separately states whether StackOS can own
 the accepted work's lifetime. Hermes managed launches are unavailable even with
 a runnable CLI: its gateway continues after the viewer exits.
@@ -298,6 +317,15 @@ the account holder completes that sign-in. An explicit selection becomes the
 desired account for managed native consumers. Each consumer establishes which
 account its own session actually uses. See
 [native harness account controls](operations.md#native-harness-account-controls).
+
+To remove an account from the list, open **AI tool connections** on Home.
+Open the Codex, Claude Code or Grok menu and choose the remove button beside
+the account. Check the email and confirm **Remove account**. The account
+stays off the list until you use **Add account** to add it again.
+
+Removing an account leaves the native tool signed in. For the current
+account, you can also choose to sign out of the tool on this Mac. Finish
+managed work for that tool before choosing this additional option.
 
 The host connection model has one brain:
 
