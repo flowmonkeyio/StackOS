@@ -645,6 +645,59 @@ def test_failed_step_does_not_require_success_outputs(
     assert failed.status == RunPlanStatus.FAILED
 
 
+def test_abort_failed_plan_retires_task_and_preserves_failure(
+    session: Session, project_id: int
+) -> None:
+    repo = RunPlanRepository(session)
+    plan = repo.create(
+        project_id=project_id,
+        run_plan_json={
+            "schema_version": "stackos.run-plan.v1",
+            "key": "abort.failed.run",
+            "title": "Abort failed run",
+            "steps": [
+                {"id": "verify", "title": "Verify"},
+                {"id": "release", "title": "Release", "depends_on": ["verify"]},
+            ],
+        },
+    ).data
+    started = repo.start(plan.id, project_id=project_id).data
+    repo.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="verify")
+    failed = repo.record_step(
+        run_plan_id=plan.id,
+        run_id=started.run_id,
+        step_id="verify",
+        status=RunPlanStepStatus.FAILED,
+        result_json={"summary": "Verification failed"},
+        error="check failed",
+    ).data
+    run = session.get(Run, started.run_id)
+    assert run is not None and run.status == RunStatus.FAILED
+    original = (run.error, run.ended_at)
+    closed = repo.abort(
+        run_plan_id=plan.id, project_id=project_id, actor="operator", reason="Retire"
+    ).data
+    assert closed.status == RunPlanStatus.ABORTED
+    assert closed.metadata_json["aborted_from_status"] == "failed"
+    assert closed.metadata_json["failed_at"] == failed.completed_at.isoformat()
+    assert closed.steps[0] == failed.steps[0]
+    assert closed.steps[1].status == RunPlanStepStatus.SKIPPED
+    assert run.status == RunStatus.ABORTED
+    assert (run.error, run.ended_at) == original
+    snapshot = TrackerRepository(session).get(project_id=project_id, task_key=f"workflow-{plan.id}")
+    assert snapshot.tasks[0].status == TrackerItemStatus.ABORTED
+    assert {t.status for t in snapshot.tickets} == {
+        TrackerItemStatus.FAILED,
+        TrackerItemStatus.ABORTED,
+    }
+    assert (
+        next(t for t in snapshot.tickets if t.status == TrackerItemStatus.FAILED).blocker_reason
+        == "check failed"
+    )
+    assert repo.check_consistency(plan.id).issue_count == 0
+    assert repo.abort(run_plan_id=plan.id, project_id=project_id).data == closed
+
+
 @pytest.mark.parametrize("middle_step", ["prepare", "deliver-tickets"])
 def test_reopen_completed_run_plan_revives_run_and_tracker_mirror(
     session: Session,
@@ -693,6 +746,8 @@ def test_reopen_completed_run_plan_revives_run_and_tracker_mirror(
     assert closed_run is not None
     assert closed_run.status == RunStatus.SUCCESS
     assert closed_run.ended_at is not None
+    with pytest.raises(ConflictError, match="completed run plans cannot be aborted"):
+        repo.abort(run_plan_id=plan.id, project_id=project_id)
 
     reopened = repo.reopen(
         run_plan_id=plan.id,

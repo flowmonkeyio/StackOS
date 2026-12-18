@@ -448,20 +448,21 @@ def operation_specs() -> list[OperationSpec]:
                 "Use this when a run plan is obsolete, superseded, or intentionally stopped. "
                 "The operation closes the run-plan lifecycle, skips unfinished steps, "
                 "cancels pending approvals, aborts the linked run audit row, and mirrors "
-                "the workflow task/tickets as aborted. Stops only exact StackOS-owned "
-                "native invocation groups; external sessions receive state change only. "
-                "Completed evidence and future schedules remain. Unconfirmed termination "
-                "returns structured repair context after the durable abort."
+                "the workflow task and unfinished tickets as aborted. Stops only the exact "
+                "StackOS-owned native invocation groups. External sessions remain open. "
+                "Completed and failed steps retain their evidence. Future schedules remain. "
+                "Unconfirmed termination returns structured repair context after the durable abort."
             ),
             when_to_use=(
                 "A started workflow should no longer continue.",
+                "The operator wants to retire a failed workflow without retrying it.",
                 "A draft run plan was created by mistake and should not be executed.",
                 "An old rehearsal or abandoned run must not appear as live blocked work.",
             ),
             prerequisites=(
                 "Pass run_plan_id.",
-                "The run plan must be draft or started.",
-                "Do not use this to hide a completed or failed audit result.",
+                "The run plan must be draft, started, failed or already aborted.",
+                "Do not abort a completed workflow.",
             ),
             returns=(
                 "A WriteEnvelope containing the aborted run plan.",

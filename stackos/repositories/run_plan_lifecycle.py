@@ -142,12 +142,15 @@ class RunPlanLifecycleReconciler:
         reason: str | None = None,
         actor: str | None = None,
         linked_run_error: str | None = None,
+        allow_failed: bool = False,
     ) -> bool:
         if plan.id is None:
             return False
         if plan.status == RunPlanStatus.ABORTED:
             return False
-        if plan.status in {RunPlanStatus.COMPLETED, RunPlanStatus.FAILED}:
+        if plan.status == RunPlanStatus.COMPLETED:
+            return False
+        if plan.status == RunPlanStatus.FAILED and not allow_failed:
             return False
 
         validate_transition(
@@ -156,6 +159,22 @@ class RunPlanLifecycleReconciler:
             RUN_PLAN_STATUS_TRANSITIONS,
             label="run_plan.status",
         )
+        failure = {}
+        if plan.status == RunPlanStatus.FAILED:
+            # Only the explicit plan operation may retire a failed audit run.
+            # Preserve its original error, end time and finished steps.
+            run = self._s.get(Run, plan.run_id) if plan.run_id is not None else None
+            if run is None or run.project_id != plan.project_id or run.status != RunStatus.FAILED:
+                raise ConflictError(
+                    "failed plan does not match its linked audit run",
+                    data={"run_plan_id": plan.id, "run_id": plan.run_id},
+                )
+            failure["aborted_from_status"] = plan.status.value
+            if plan.completed_at is not None:
+                failure["failed_at"] = plan.completed_at.isoformat()
+            linked_run_error = run.error
+            run.status = RunStatus.ABORTED
+            self._s.add(run)
         now = _utcnow()
         for step in self._step_rows(plan.id):
             if step.status in {
@@ -208,6 +227,7 @@ class RunPlanLifecycleReconciler:
         plan.updated_at = now
         plan.metadata_json = {
             **self._json_dict(plan.metadata_json),
+            **failure,
             "aborted_at": now.isoformat(),
             **({"aborted_by": actor} if actor else {}),
             **({"abort_reason": reason} if reason else {}),
@@ -860,6 +880,13 @@ class RunPlanLifecycleReconciler:
         issues: list[RunPlanConsistencyIssueOut] = []
         for step in steps:
             if step.status == RunPlanStepStatus.PENDING:
+                continue
+            # Abort skips outstanding work even when an earlier dependency failed.
+            if (
+                plan.status == RunPlanStatus.ABORTED
+                and step.status == RunPlanStepStatus.SKIPPED
+                and step.completed_at == plan.completed_at
+            ):
                 continue
             missing = incomplete_step_dependencies(steps, step)
             if not missing:

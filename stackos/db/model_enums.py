@@ -298,7 +298,7 @@ RUN_PLAN_STATUS_TRANSITIONS: dict[RunPlanStatus, frozenset[RunPlanStatus]] = {
         {RunPlanStatus.COMPLETED, RunPlanStatus.FAILED, RunPlanStatus.ABORTED}
     ),
     RunPlanStatus.COMPLETED: frozenset(),
-    RunPlanStatus.FAILED: frozenset(),
+    RunPlanStatus.FAILED: frozenset({RunPlanStatus.ABORTED}),
     RunPlanStatus.ABORTED: frozenset(),
 }
 

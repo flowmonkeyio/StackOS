@@ -131,7 +131,8 @@ def test_status_machine_legal_transitions_only_reference_defined_statuses() -> N
 def test_terminal_states_are_terminal() -> None:
     assert RUN_STATUS_TRANSITIONS[RunStatus.SUCCESS] == frozenset()
     assert RUN_PLAN_STATUS_TRANSITIONS[RunPlanStatus.COMPLETED] == frozenset()
-    assert RUN_PLAN_STATUS_TRANSITIONS[RunPlanStatus.FAILED] == frozenset()
+    assert RUN_STATUS_TRANSITIONS[RunStatus.FAILED] == frozenset()
+    assert RUN_PLAN_STATUS_TRANSITIONS[RunPlanStatus.FAILED] == {RunPlanStatus.ABORTED}
     assert ACTION_CALL_STATUS_TRANSITIONS[ActionCallStatus.RUNNING] == frozenset(
         {ActionCallStatus.SUCCESS, ActionCallStatus.FAILED}
     )

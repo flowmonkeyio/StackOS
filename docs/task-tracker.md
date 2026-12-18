@@ -2108,6 +2108,8 @@ exact task and run-plan state, preserve the complete evidence object, patch only
 the current outcome fields, and read back both current evidence and history.
 Do not reopen completed work or rewrite historical receipts to repair a summary.
 
+To remove a failed workflow from Active tasks, choose **Abort** or call
+`runPlan.abort`. The failed step and its ticket retain their evidence.
 Completed or failed workflow run plans cannot be rejected through tracker
 state; call `tracker.reopen` when more work should continue in the same
 canonical workflow, or inspect `runPlan.get`/`runPlan.checkConsistency` when the

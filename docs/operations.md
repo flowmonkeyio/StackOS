@@ -1924,9 +1924,9 @@ task key or run-plan id, marks the parent task aborted/rejected, and cascades al
 child tickets to aborted with rejection evidence. For resumable parked work, use
 normal tracker status updates with `deferred` instead of rejection. For
 workflow-backed tasks, rejection only applies to draft/started run plans and
-routes through `runPlan.abort` first. Completed or failed workflow run plans
-remain canonical; create follow-up tracker work instead of overriding their
-terminal lifecycle.
+routes through `runPlan.abort` first. To retire a failed workflow, call
+`runPlan.abort` directly. Failed steps and tickets retain their evidence.
+Completed workflows cannot be aborted.
 `tracker.linkRunPlan` is a provenance link only and does not transfer lifecycle
 ownership from tracker to the run plan.
 

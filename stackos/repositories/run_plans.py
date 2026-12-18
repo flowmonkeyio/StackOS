@@ -778,9 +778,9 @@ class RunPlanRepository:
     ) -> Envelope[RunPlanOut]:
         plan = self._fetch_plan(run_plan_id)
         self._require_plan_project(plan, project_id)
-        if plan.status in {RunPlanStatus.COMPLETED, RunPlanStatus.FAILED}:
+        if plan.status == RunPlanStatus.COMPLETED:
             raise ConflictError(
-                "terminal run plans cannot be aborted",
+                "completed run plans cannot be aborted",
                 data={"run_plan_id": run_plan_id, "status": plan.status.value},
             )
         if reason is not None:
@@ -790,6 +790,7 @@ class RunPlanRepository:
             reason=reason,
             actor=actor,
             linked_run_error="run-plan-aborted",
+            allow_failed=True,
         )
         if commit:
             self._s.commit()

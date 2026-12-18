@@ -275,6 +275,11 @@ run plan first, then mirroring the tracker task and unfinished tickets to
 
 ### Explicit run abort
 
+An operator can abort a draft, started or failed workflow. Aborting a failed
+workflow retires the task and its linked run while preserving the original error,
+failure time, finished steps and ticket evidence. It skips unfinished steps
+without retrying them. Completed workflows remain protected.
+
 `runPlan.abort` uses the existing plan/run/tracker lifecycle owner and coordinates
 automatic delivery at its launch and result-acceptance boundaries. It cancels the
 matching queued job and stops only the exact invocation registered by StackOS for
