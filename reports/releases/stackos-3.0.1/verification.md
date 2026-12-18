@@ -19,6 +19,14 @@ Plan 1228, run 1212, used an isolated checkout. The release coordinator verified
 
 Directory check 19527 found no collisions. Upload 19528 staged the six files. Full HTTPS reads verified the staged files and the unchanged 3.0.0 feed and installer. Action 19529 promoted the installer. Its download matched the signed disk image while the feed still offered 3.0.0. Action 19530 then promoted the feed. All six final downloads matched their SHA-256 values, and the four versioned 3.0.0 URLs returned HTTP 200 with the original sizes.
 
-The running local application was left in place. The update test stopped at the install prompt. Installation over the running app, relaunch and post-upgrade checks require a separately authorized window.
+Publication left the running local application in place. The update test stopped at the install prompt.
 
 To withdraw the update under release authority, verify the saved 3.0.0 feed and installer against the [3.0.0 receipt](../stackos-3.0.0/receipt.json). Restore the previous feed and stable installer, then verify both public hashes. This stops new offers. Machines that already upgraded require separate recovery.
+
+## After the operator installed 3.0.1
+
+On December 18 UTC, one Mac reported build `20261218T002013Z`. All 7,626 files and symbolic links matched the published ZIP, with no extras. All 27 changed files in the StackOS package matched `v3.0.1`. The app passed strict signature, Gatekeeper and stapled ticket checks. The packaged daemon owned port 5180, reported 3.0.1 and served all 93 console files with the expected hashes. All 28 Doctor checks passed.
+
+The installed Codex and Claude guides matched the release. A read of the existing managed Chromium session reproduced the sandbox permission denial. The CLI identified the restriction and the same read succeeded with host approval. A workflow preview showed tool permissions for all 11 steps. The [receipt](receipt.json) records separate checks of ticket previews, dependencies, missing guidance sources and recovery instructions using disposable data.
+
+Some bridge processes predated the running daemon. One existing session showed older tool descriptions until an explicit catalog refresh. The checks did not restart those processes or observe the installation and relaunch.

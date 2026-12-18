@@ -319,7 +319,42 @@
   "installed": {
     "activation": "No local replacement or shared service restart during publication.",
     "installed_relaunch_tested": false,
-    "prior_local_preview": "20261216T234243Z"
+    "prior_local_preview": "20261216T234243Z",
+    "post_install_verification": {
+      "scope": "Read-only checks on one Mac after the operator installed the release. Installation and relaunch were not observed.",
+      "publication_commit": "4c36d48e0aa18947f7b4748737d9e6a170fd050a",
+      "version": "3.0.1",
+      "buildId": "20261218T002013Z",
+      "preparedAt": "2026-12-18T02:54:39.313Z",
+      "bundle": {
+        "archive": "stackos-3.0.1-mac-arm64.zip",
+        "archive_sha256": "ac917b470327464a6b55cda39569bf62500d00446ea9003ceb45ac650273c705",
+        "matching_files_and_links": 7626,
+        "extra_files_and_links": 0,
+        "changed_files_matching_tag": 27,
+        "codesign_deep_strict": "passed",
+        "gatekeeper": "Notarized Developer ID",
+        "stapler_validate": "passed"
+      },
+      "runtime": {
+        "launchd_packaged_daemon_owns_port_5180": true,
+        "health_http": 200,
+        "health_version": "3.0.1",
+        "doctor_checks_passed": 28,
+        "doctor_checks_total": 28,
+        "served_console_files_matching_release": 93,
+        "skills": "Codex, the Codex plugin and Claude matched the released StackOS skill and browser guide.",
+        "browser": "The existing managed Chromium session reported healthy. The sandboxed tabs command identified EPERM and suggested host approval. The same read succeeded with approval.",
+        "catalog": "An existing session showed earlier tool descriptions. An explicit catalog refresh restored the tracker and agent preset descriptions. Older bridge processes remained open.",
+        "workflow_preview": "All 11 proposed steps in engineering.tracked-delivery included allowed_tools."
+      },
+      "isolated_checks": [
+        "Three ticket previews preserved tracker state. A missing dependency failed validation and an explicit create retained its valid prerequisite.",
+        "A workflow ticket preview required the correct run plan and step. Both previews preserved tracker state.",
+        "Readiness identified both missing guidance sources and ignored unrelated and disabled inputs.",
+        "Three response budget tests passed against the installed bridge module in a fresh process."
+      ]
+    }
   },
   "rollback": {
     "baseline": "3.0.0",
