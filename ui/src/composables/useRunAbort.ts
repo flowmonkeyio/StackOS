@@ -82,7 +82,7 @@ const key = computed(() => selected.value ? `${selected.value.projectId}:${selec
 const pending = computed(() => pendingRuns.has(key.value))
 
 export function canAbortRun(target: RunAbortTarget | null): target is RunAbortTarget {
-  return !!target && !['aborted', 'failed', 'complete', 'completed', 'skipped'].includes(target.status)
+  return !!target && !['aborted', 'complete', 'completed', 'skipped'].includes(target.status)
 }
 
 export function useRunAbort() {
@@ -119,8 +119,11 @@ export function useRunAbort() {
     // Reopening a plan preserves its identifiers. An observed abort is a
     // one-way transition for this prompt, even before its reply arrives.
     const retainAborted = next?.status === 'aborted' && (pending.value || outcome.value || retryStop.value)
+    // A failed run can be closed, but a resumed run needs a fresh confirmation.
+    const failureChanged = (target?.status === 'failed') !== (next?.status === 'failed')
     if (!next || next.projectId !== target?.projectId || next.runPlanId !== target.runPlanId ||
       next.taskKey !== target.taskKey || next.taskId !== target.taskId ||
+      (failureChanged && !retainAborted) ||
       (next.status !== target.status && (target.status === 'aborted' || error.value !== null)) ||
       next.automated !== target.automated || (!canAbortRun(next) && !retainAborted)) {
       retire()

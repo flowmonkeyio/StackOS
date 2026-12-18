@@ -227,12 +227,12 @@ describe('shared Abort run action', () => {
     },
   )
 
-  it('requires a real workflow source link and omits all terminal actions', () => {
+  it('requires a real workflow source link and omits completed, skipped and aborted actions', () => {
     expect(taskRunAbortTarget({ source_kind: 'manual', source_json: null } as TrackerTask)).toBeNull()
     expect(taskRunAbortTarget({ source_kind: 'workflow', source_json: { run_plan_id: '123' } } as unknown as TrackerTask)).toBeNull()
     const linked = { source_kind: 'workflow', source_json: { run_plan_id: 123 }, project_id: 7, title: 'Actual' } as unknown as TrackerTask
     expect(taskRunAbortTarget(linked)).toMatchObject({ projectId: 7, runPlanId: 123, title: 'Actual' })
-    for (const status of ['complete', 'completed', 'failed', 'aborted', 'skipped']) {
+    for (const status of ['complete', 'completed', 'aborted', 'skipped']) {
       const wrapper = mount(RunAbortAction, { props: { target: { ...target, status } } })
       expect(wrapper.find('button').exists()).toBe(false)
       wrapper.unmount()

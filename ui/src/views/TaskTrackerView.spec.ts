@@ -119,9 +119,9 @@ describe('Work run abort ownership', () => {
   const success = { data: { id: 502, project_id: 7, status: 'aborted', cancellation: { status: 'managed_stopped' } } }
   const button = (name: string) => popup().findAll('[role="dialog"] button').find(button => button.text() === name)!
   const calls = () => mocks.callOperation.mock.calls.filter(([operation]) => operation === 'runPlan.abort')
-  async function open(origin: string) {
+  async function open(origin: string, task = running) {
     mocks.callOperation.mockClear()
-    dataMock([running], [ticketA])
+    dataMock([task], [ticketA])
     const query = origin === 'graph' ? '?view=graph&task=task-a' : origin === 'detail' ? '?detail=task-a' : ''
     const app = await render('/projects/7/tasks' + query, true, true, true)
     const trigger = origin === 'detail' ? popup().get('.ui-dialog__footer [aria-label^="Run actions for"]')
@@ -136,6 +136,31 @@ describe('Work run abort ownership', () => {
     await flushPromises()
   }
   afterEach(() => { window.localStorage.removeItem('stackos:work-board-filters:7') })
+
+  const failed = trackerTask({ ...aborted, status: 'failed', board_column: 'failed' })
+  it('confirms a failed workflow from its graph and refreshes the aborted run', async () => {
+    const { wrapper } = await open('graph', failed)
+    try {
+      expect(popup().text()).toContain('Failure details are kept')
+      expect(calls()).toHaveLength(0)
+      dataMock([aborted], [ticketA], true, 2)
+      mocks.callOperation.mockResolvedValueOnce({ data: { ...success.data, cancellation: { status: 'state_only' } } })
+      await button('Abort run').trigger('click')
+      await flushPromises()
+      expect(calls()).toEqual([['runPlan.abort', expect.objectContaining({ project_id: 7, run_plan_id: 502 })]])
+      expect(popup().text()).toContain('No managed invocation was stopped')
+    } finally { wrapper.unmount() }
+  })
+
+  it('retires a failed workflow confirmation if work resumes', async () => {
+    const { wrapper } = await open('graph', failed)
+    try {
+      dataMock([running], [ticketA], true, 2)
+      await update()
+      expect(useRunAbort().open.value).toBe(false)
+      expect(calls()).toHaveLength(0)
+    } finally { wrapper.unmount() }
+  })
 
   it.each(['board', 'graph', 'detail'])('retains the accepted result from %s and re-reads its projection', async origin => {
     const { wrapper, dialog } = await open(origin)

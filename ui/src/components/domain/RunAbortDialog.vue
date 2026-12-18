@@ -7,7 +7,8 @@ defineProps<{ refreshing?: boolean }>()
 const { selected, open, pending, error, outcome, retryStop, abort, close, retire } = useRunAbort()
 const description = computed(() => `${selected.value?.title ?? ''}. ${selected.value?.automated
   ? 'Stops only StackOS-owned automated invocations. External agent sessions stay open.'
-  : 'Changes run status only. Your external agent session stays open.'} Completed work is kept. Future schedules stay enabled.`)
+  : 'Changes run status only. Your external agent session stays open.'} ${selected.value?.status === 'failed'
+  ? 'Failure details are kept.' : 'Completed work is kept.'} Future schedules stay enabled.`)
 onBeforeUnmount(() => retire())
 </script>
 
