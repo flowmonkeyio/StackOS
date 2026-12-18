@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, TypedDict
 
+from stackos.host_mcp import subscription_native
 from stackos.host_mcp.adapters.codex_accounts import CodexAccounts
 from stackos.host_mcp.agent_execution import InvocationCancelled, ManagedProcessControl
 from stackos.host_mcp.bridge import (
@@ -63,6 +64,45 @@ MACOS_CODEX_APP_BUNDLE_CANDIDATES = (
 class _StreamOptions(TypedDict, total=False):
     pass_fds: tuple[int, ...]
     process_control: ManagedProcessControl
+
+
+def read_inherited_effort(
+    project_dir: Path, models: set[str]
+) -> tuple[str, dict[str, set[str]]] | None:
+    """Read only the effective effort and unambiguous native choices for this handoff."""
+    from stackos.host_mcp.adapters.codex_definition import NATIVE_REASONING_EFFORTS
+
+    binary = _select_codex_bin()
+    if not binary:
+        return None
+    responses = subscription_native.read_rpc(
+        binary,
+        ["app-server", "--listen", "stdio://"],
+        [
+            ("initialize", {"clientInfo": {"name": "stackos_delivery", "version": "1"}}),
+            ("config/read", {"cwd": str(project_dir), "includeLayers": False}),
+            ("model/list", {"includeHidden": True, "limit": 100}),
+        ],
+    )
+    config = subscription_native.rpc_result(responses, 1).get("config")
+    rows = subscription_native.rpc_result(responses, 2).get("data")
+    effort = config.get("model_reasoning_effort") if isinstance(config, dict) else None
+    if effort not in NATIVE_REASONING_EFFORTS or not isinstance(rows, list):
+        return None
+    supported = {}
+    for model in models:
+        matches = [row for row in rows if isinstance(row, dict) and row.get("model") == model]
+        if len(matches) != 1:
+            continue
+        choices = matches[0].get("supportedReasoningEfforts")
+        if not isinstance(choices, list) or not choices:
+            continue
+        if all(
+            isinstance(choice, dict) and choice.get("reasoningEffort") in NATIVE_REASONING_EFFORTS
+            for choice in choices
+        ):
+            supported[model] = {choice["reasoningEffort"] for choice in choices}
+    return effort, supported
 
 
 def run_agent(

@@ -10,7 +10,7 @@ import pytest
 from sqlmodel import Session
 
 from stackos import task_delivery
-from stackos.host_mcp import service
+from stackos.host_mcp import progress, service, subscription_native
 from stackos.host_mcp.adapters import claude_code, codex, grok
 from stackos.host_mcp.project_agents import ProjectAgentService
 from stackos.host_mcp.result import AgentRunResult
@@ -1301,6 +1301,206 @@ def test_source_explicit_reasoning_is_validated_before_native_launch(
         scheduler.run()
         assert len(calls) == 1
     assert repo.delivery_defaults(project_id=project_id)["agents"] == roles
+
+
+@pytest.fixture
+def effort_delivery(session, project_id, tmp_path, monkeypatch):
+    roles = {
+        role: {"source_ref": source(session, project_id, tmp_path, name), "model": "gpt-6.1-sol"}
+        for role, name in (("delivery_agent", "builder"), ("review_agent", "reviewer"))
+    }
+    repo = TrackerRepository(session)
+    repo.create_task(project_id=project_id, key="effort", title="Effort")
+    repo.create_ticket(project_id=project_id, task_key="effort", key="work", title="Work")
+    git(tmp_path, "init")
+    git(tmp_path, "add", ".codex")
+    commit(tmp_path, "baseline")
+    scheduler = QueuedScheduler()
+    reads = []
+    config = {"model_reasoning_effort": "persistent", "private": "never-echo"}
+    models = [
+        {
+            "model": model,
+            "supportedReasoningEfforts": [{"reasoningEffort": effort} for effort in choices],
+        }
+        for model, choices in (
+            ("gpt-6.1-sol", ["low", "high", "xhigh", "ultra"]),
+            ("gpt-6.3-astra", ["high", "persistent"]),
+        )
+    ]
+
+    def read(binary, args, calls):
+        reads.append((binary, args, calls))
+        return [{"result": {}}, {"result": {"config": config}}, {"result": {"data": models}}]
+
+    monkeypatch.setattr(codex, "_select_codex_bin", lambda: "/fixture/codex")
+    monkeypatch.setattr(codex, "subprocess_env_for_cli", lambda _: {})
+    monkeypatch.setattr(subscription_native, "read_rpc", read)
+
+    def admit(**kwargs):
+        return start(session, project_id, tmp_path, scheduler, task_key="effort", **kwargs)
+
+    return repo, roles, scheduler, admit, config, reads, models
+
+
+@pytest.mark.parametrize(
+    ("phase", "effort"),
+    [("delivery", "persistent"), ("review", "persistent"), ("delivery", "minimal")],
+    ids=["delivery", "review", "minimal"],
+)
+def test_incompatible_codex_inheritance_stops_before_queue(
+    effort_delivery, project_id, phase, effort
+):
+    repo, roles, scheduler, admit, config, reads, _ = effort_delivery
+    config["model_reasoning_effort"] = effort
+    if phase == "review":
+        roles["delivery_agent"]["model"] = "gpt-6.3-astra"
+    with pytest.raises(ValidationError) as raised:
+        admit(agents=roles)
+    data = raised.value.data
+    assert data["role"] == f"{phase}_agent" and data["phase"] == phase
+    assert data["model"] == "gpt-6.1-sol" and data["inherited_effort"] == effort
+    assert data["code"] == "incompatible_codex_effort"
+    assert data["supported_efforts"] == ["low", "high", "xhigh"]
+    assert "model_reasoning_effort" in data["next_action"]
+    assert "never-echo" not in str(data) + str(raised.value)
+    assert len(reads) == 1 and not scheduler.jobs
+    assert repo.get(project_id=project_id, task_key="effort").tasks[0].metadata_json is None
+
+
+@pytest.mark.parametrize("effort", ["high", "ultra", "unknown", None])
+def test_codex_inheritance_reads_only_once_without_freezing(
+    effort_delivery, project_id, tmp_path, effort
+):
+    repo, roles, scheduler, admit, config, reads, _ = effort_delivery
+    config["model_reasoning_effort"] = effort
+    admit(agents=roles)
+    assert len(reads) == len(scheduler.jobs) == 1
+    binary, args, calls = reads[0]
+    assert binary == "/fixture/codex" and args == ["app-server", "--listen", "stdio://"]
+    assert calls[0][0] == "initialize" and calls[0][1]["clientInfo"]
+    assert calls[1:] == [
+        ("config/read", {"cwd": str(tmp_path), "includeLayers": False}),
+        ("model/list", {"includeHidden": True, "limit": 100}),
+    ]
+    admitted = repo.get(project_id=project_id, task_key="effort").tasks[0].metadata_json["delivery"]
+    for agent in admitted["agents"].values():
+        assert agent["setting_sources"]["model_reasoning_effort"] == "host"
+        assert agent["native_settings"] == {}
+    assert "never-echo" not in str(admitted)
+
+
+@pytest.mark.parametrize("case", ["absent", "ambiguous", "malformed", "unavailable"])
+def test_codex_inheritance_requires_native_evidence(effort_delivery, case, monkeypatch):
+    _, roles, scheduler, admit, _, _, models = effort_delivery
+    if case == "absent":
+        models.clear()
+    elif case == "ambiguous":
+        models.append(models[0])
+    elif case == "malformed":
+        models[0]["supportedReasoningEfforts"].append({})
+    else:
+        monkeypatch.setattr(subscription_native, "read_rpc", lambda *_: [])
+    admit(agents=roles)
+    assert len(scheduler.jobs) == 1
+
+
+def test_explicit_and_custom_codex_effort_skip_inheritance(
+    effort_delivery, session, project_id, tmp_path
+):
+    _, roles, scheduler, admit, _, reads, _ = effort_delivery
+    source(session, project_id, tmp_path, "builder", settings='model_reasoning_effort="high"\n')
+    roles["delivery_agent"]["model_reasoning_effort"] = "xhigh"
+    roles["review_agent"].update(model="private-model", provider="private-provider")
+    admit(agents=roles)
+    assert len(scheduler.jobs) == 1 and not reads
+
+
+@pytest.mark.parametrize("case", ["saved", "drift", "provider", "role", "source", "resume"])
+def test_retained_host_effort_requires_matching_task_correction(
+    effort_delivery, session, project_id, tmp_path, monkeypatch, case
+):
+    repo, roles, scheduler, admit, config, reads, _ = effort_delivery
+    config["model_reasoning_effort"] = "high"
+    roles["review_agent"]["model_reasoning_effort"] = "medium"
+    repo.configure_delivery(project_id=project_id, delivery={"agents": roles})
+    commands = []
+
+    def execute(command, **options):
+        phase = json.loads(options["input"])["phase"]
+        commands.append(command)
+        status = "success"
+        if len(commands) == 1:
+            (tmp_path / "baseline").write_text("unfinished")
+            status = "blocked"
+        elif phase == "delivery":
+            assert (tmp_path / "baseline").read_text() == "unfinished"
+            git(tmp_path, "add", "baseline")
+            commit(tmp_path, f"change-{len(commands)}")
+        elif len(commands) == 3:
+            status = "repair"
+        result = generic_result(status, {"commit_sha": git(tmp_path, "rev-parse", "HEAD")})
+        Path(command[command.index("-o") + 1]).write_text(json.dumps(result))
+        event = {"type": "thread.started", "thread_id": f"native-{phase}"}
+        return subprocess.CompletedProcess(command, 0, json.dumps(event), "")
+
+    monkeypatch.setattr(progress, "run_codex_process", execute)
+
+    def evidence():
+        session.expire_all()
+        ticket = repo.brief(project_id=project_id, ticket_key="work").ticket
+        return ticket.completion_evidence_json["automatic_delivery"]
+
+    admit()
+    scheduler.run()
+    before = evidence()
+    native = before["sessions"]["delivery"]
+    assert before["owned_work"]["session"] == native
+    assert native["agent_snapshot"]["setting_sources"]["model_reasoning_effort"] == "host"
+    for status in ("in-progress", "not-started"):
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key="work",
+            patch_json={"status": status, "blocker_reason": None},
+        )
+    config["model_reasoning_effort"] = "persistent"
+    correction = {"model_reasoning_effort": "xhigh"}
+    roles["delivery_agent"].update(correction)
+    repo.configure_delivery(project_id=project_id, delivery={"agents": roles})
+    if case != "resume":
+        kwargs = {}
+        if case == "role":
+            kwargs = {
+                "agents": {"writer": roles["delivery_agent"]},
+                "agent_assignments": {"work": "writer"},
+            }
+        elif case == "source":
+            source(session, project_id, tmp_path, "builder", instructions="Other instructions")
+            kwargs = {"delivery_agent": correction}
+        elif case in {"provider", "drift"}:
+            change = {"provider": "other"} if case == "provider" else {"model": "gpt-6-astra"}
+            kwargs = {"delivery_agent": {**correction, **change}}
+        message = "would inherit" if case == "saved" else "Retain the same"
+        with pytest.raises(ValidationError, match=message):
+            admit(**kwargs)
+        assert not scheduler.jobs and len(commands) == 1 and evidence() == before
+        return
+    admit(agents={"delivery_agent": correction})
+    scheduler.run()
+    after = evidence()
+    assert len(commands) == 5 and after["repair_count"] == 1
+    for index in (1, 3):
+        assert commands[index][-3:] == ["resume", "native-delivery", "-"]
+        assert 'model_reasoning_effort="xhigh"' in commands[index]
+    assert 'model_reasoning_effort="medium"' in commands[2]
+    assert len(reads) == 1
+    assert after["sessions"]["delivery"] == native
+    assert after["attempts"][0]["owned_work"] == before["owned_work"]
+    assert after["attempts"][0]["delivery"] == before["delivery"]
+    for attempt in (after["attempts"][1], after):
+        assert attempt["delivery"]["launch"]["native_settings"] == {}
+        assert attempt["delivery"]["effort_correction"] == correction
+    assert "effort_correction" not in after["review"]
 
 
 def test_ordinary_assignments_select_each_delivery_role_and_reviewer_only(

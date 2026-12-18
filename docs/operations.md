@@ -1428,6 +1428,13 @@ execution. Clear private search text and apply filters before analysis; read
 
 ## Automated delivery results and manual instruction adoption
 
+For ordinary `tracker.startDelivery`, a proven mismatch between inherited Codex
+effort and the selected model returns `incompatible_codex_effort` before enqueue.
+Read `role`, `phase` and `supported_efforts`, then pass an explicit
+`agents.<role>.model_reasoning_effort` for that handoff. See the
+[task delivery contract](./task-tracker.md#automated-task-delivery) for
+retained-session limits and the separate `effort_correction` phase receipt.
+
 `tracker.startDelivery` also accepts explicit `reconcile_candidate` for a stopped
 archive delivery mistakenly enrolled in Git validation by a backend revision.
 The shared operation pins the failed receipt, attempt, sessions, backend and

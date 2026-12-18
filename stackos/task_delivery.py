@@ -41,6 +41,7 @@ from stackos.host_mcp.service import (
     agent_review_sandbox,
     agent_selection_error,
     cancel_task_invocations,
+    codex_effort_conflicts,
     effective_agent_sandbox,
     managed_execution_error,
     quiesce_task_invocations,
@@ -3053,6 +3054,34 @@ def _phase_agent(agent: dict[str, Any], native_session: dict[str, Any] | None):
     return agent
 
 
+def _retained_effort_correction(selected, role, phase, evidence) -> dict[str, str]:
+    """A task choice can fill a frozen host omission without replacing the session."""
+    frozen = ((evidence.get("sessions") or {}).get(phase) or {}).get("agent_snapshot")
+    key = "model_reasoning_effort"
+    if (
+        not frozen
+        or frozen["host_key"] != "codex"
+        or frozen.get("setting_sources", {}).get(key) != "host"
+        or frozen.get(key) is not None
+        or key in frozen.get("native_settings", {})
+        or selected.get("setting_sources", {}).get(key) != "task"
+    ):
+        return {}
+    previous: dict[str, Any] = next(
+        (item[phase] for item in (*evidence.get("attempts", []), evidence) if phase in item),
+        {},
+    )
+    identity = ("name", "source_ref", "source_digest", "host_key", "model", "provider", "profile")
+    if previous.get("selected_role") != role or any(
+        selected.get(field) != frozen.get(field) for field in identity
+    ):
+        raise ValidationError(
+            f"Retain the same {role} role, source, host, model and provider to correct "
+            "the inherited Codex effort."
+        )
+    return {key: selected["native_settings"][key]}
+
+
 def _validate_execution_requirements(
     role: str,
     selected: dict[str, Any],
@@ -3156,6 +3185,23 @@ def _validate_ticket_execution(agents, role, evidence, *, workflow=False):
         agents["review_agent"]["name"],
     ):
         raise _assignment_error(None, role, "ordinary_delivery_requires_independent_reviewer")
+    return phases
+
+
+def _inherited_codex_efforts(settings, phases, evidence):
+    agents = _ticket_agents(settings, evidence)
+    sessions = evidence.get("sessions") or {}
+    for phase, role in phases:
+        selected = agents[role]
+        actual = _phase_agent(selected, sessions.get(phase))
+        if (
+            actual["host_key"] == "codex"
+            and not _retained_effort_correction(selected, role, phase, evidence)
+            and actual.get("model")
+            and not actual.get("provider")
+            and actual.get("setting_sources", {}).get("model_reasoning_effort") == "host"
+        ):
+            yield phase, role, actual["model"]
 
 
 def resolve_delivery_settings(
@@ -4297,17 +4343,42 @@ def start_delivery(
             raise ValidationError("An ordinary ticket cannot be delivered by its reviewer")
     keys = {ticket.key for ticket in snapshot.tickets}
     _validate_agent_assignments(resolved, assignments, keys)
+    inherited: list[tuple[str, str, str]] = []
     for ticket in snapshot.tickets:
         if ticket.status == TrackerItemStatus.COMPLETE or ticket.key in excluded_keys:
             continue
         ticket_role = assignments.get(ticket.key)
         if ticket_role is not None:
             assert isinstance(ticket, TrackerTicketOut)
-            _validate_ticket_execution(
-                resolved,
-                ticket_role,
-                (ticket.completion_evidence_json or {}).get("automatic_delivery", {}),
-                workflow=ticket.key in mirror_keys,
+            evidence = (ticket.completion_evidence_json or {}).get("automatic_delivery", {})
+            phases = _validate_ticket_execution(
+                resolved, ticket_role, evidence, workflow=ticket.key in mirror_keys
+            )
+            if _resolved_settings is None:
+                inherited.extend(_inherited_codex_efforts(settings, phases, evidence))
+    # Probe once before the queue transaction and outside the native launch lock.
+    if inherited:
+        conflicts = codex_effort_conflicts(directory, {model for _, _, model in inherited})
+        for phase, selected_role, model in inherited:
+            if model not in conflicts:
+                continue
+            effort, choices = conflicts[model]
+            raise ValidationError(
+                f"{selected_role} would inherit unsupported Codex effort {effort!r} for {model}.",
+                data={
+                    "code": "incompatible_codex_effort",
+                    "role": selected_role,
+                    "phase": phase,
+                    "model": model,
+                    "inherited_effort": effort,
+                    "supported_efforts": choices,
+                    "next_action": (
+                        f"Set agents.{selected_role}.model_reasoning_effort to one of "
+                        f"{', '.join(choices)} in tracker.startDelivery and retry."
+                        if choices
+                        else "Reconcile the Codex model and host configuration before rehandoff."
+                    ),
+                },
             )
     state, queued = _queue_delivery(
         session,
@@ -4794,6 +4865,7 @@ def run_delivery(
                 sandbox = _validate_execution_requirements(
                     selected_role, agent, phase=phase, native_session=native_session
                 )
+                correction = _retained_effort_correction(agent, selected_role, phase, evidence)
                 agent = _phase_agent(agent, native_session)
                 # New inline-host sessions need the same immutable contract as
                 # source-backed sessions when project defaults change on rehandoff.
@@ -4983,6 +5055,7 @@ def run_delivery(
                         "selected_role": selected_role,
                         "launch": launch,
                         "occurrence": occurrence,
+                        **({"effort_correction": correction} if correction else {}),
                     }
                     if reconciliation:
                         evidence.pop("candidate_reconciliation_pending", None)
@@ -5209,7 +5282,7 @@ def run_delivery(
                         else {}
                     ),
                     **({"previous_usage": previous} if previous is not None else {}),
-                    **selection,
+                    **(selection | correction),
                     **(
                         {"native_settings": agent["native_settings"]}
                         if agent.get("source_ref")
@@ -5263,6 +5336,7 @@ def run_delivery(
                     "selected_role": selected_role,
                     "launch": launch,
                     "occurrence": occurrence,
+                    **({"effort_correction": correction} if correction else {}),
                     **result_evidence,
                     **(
                         {"finished_at": observed["finished_at"]}

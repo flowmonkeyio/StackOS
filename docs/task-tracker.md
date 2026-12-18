@@ -365,6 +365,28 @@ remove a source override, explicitly edit that source; null in a source patch
 removes the field, while omission preserves it. No missing effort is filled with
 a guessed host default. Capability-supported effort reaches both delivery and
 independent review command arguments and their retained native session snapshots.
+
+Before ordinary `tracker.startDelivery` queues work, StackOS checks pending Codex
+phases, including independent review and retained sessions. For a source-backed
+role with an explicit known model, host-inherited effort and no provider override,
+it reads the selected CLI's effective configuration for the task directory and
+its native model list once per handoff.
+Only a confirmed conflict returns `incompatible_codex_effort`. The role, phase,
+model and inherited effort identify the conflict. `supported_efforts` lists
+explicit choices supported by both the CLI and StackOS. Missing or ambiguous
+evidence leaves inheritance unchanged. The check never guesses a default.
+
+After resolving a stop and requeueing the affected ticket, supply the choice on
+the matching role in the next `tracker.startDelivery` call. For example, if
+`xhigh` is supported, include
+`{"agents":{"delivery_agent":{"model_reasoning_effort":"xhigh"}}}`.
+This can fill a retained Codex session's host-only effort for this handoff and
+its retries. The role, source and digest, host, model and provider must match.
+The phase receipt records `effort_correction` beside the original `launch`.
+The thread, session snapshot, owned-work checks, earlier attempts and repair
+allowance stay intact. Saved defaults or source edits alone cannot correct the
+retained session. A frozen explicit effort keeps its original value.
+
 Source fields cannot replace provider/profile, permissions, sandbox or MCP routes;
 unsupported settings reject with repair context. The existing native launcher uses
 supported `--model`/`-c` options, never an invented `--agent` option. Harness and role

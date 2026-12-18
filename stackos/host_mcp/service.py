@@ -1439,6 +1439,26 @@ def managed_execution_error(host_key: str) -> str | None:
     return f"Host {host_key!r} does not support managed execution."
 
 
+def codex_effort_conflicts(project_dir: Path, models: set[str]) -> dict[str, tuple[str, list[str]]]:
+    """Require native evidence for conflicts and shared support for explicit repairs."""
+    definition = _definition_by_key("codex")
+    if not definition:
+        return {}
+    catalog = definition.policy.agent_execution.reasoning_efforts
+    known = models.intersection(catalog)
+    if not known:
+        return {}
+    observation = codex.read_inherited_effort(project_dir, known)
+    if observation is None:
+        return {}
+    effort, native = observation
+    return {
+        model: (effort, [choice for choice in catalog[model] if choice in choices])
+        for model, choices in native.items()
+        if effort not in choices
+    }
+
+
 def agent_selection_error(
     host_key: str,
     *,

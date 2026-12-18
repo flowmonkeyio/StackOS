@@ -341,7 +341,11 @@ def operation_specs() -> list[OperationSpec]:
         ),
         OperationSpec(
             name="tracker.startDelivery",
-            summary="Start task delivery or explicitly recover a stopped candidate or reviewer.",
+            summary=(
+                "Start task delivery or explicitly recover a stopped candidate or reviewer. "
+                "For incompatible_codex_effort, set agents.<role>.model_reasoning_effort "
+                "to a choice from supported_efforts on this handoff."
+            ),
             input_model=TrackerStartDeliveryInput,
             output_model=WriteEnvelope[dict[str, Any]],
             handler=tracker_start_delivery,
@@ -423,6 +427,9 @@ def operation_specs() -> list[OperationSpec]:
                 "Optional per-role host_key, "
                 "model, provider and profile use the host_mcp capability catalog. "
                 "Without defaults, omitted host/model keeps the Codex/inherited-model path. "
+                "A retained Codex session accepts an explicit task effort only if it "
+                "inherited host effort and the role, source, model and provider match. "
+                "Saved changes alone leave the session frozen. "
                 "Codex, Claude Code and Grok retain native review controls; Antigravity "
                 "reviews with normal native permissions and review-only behavioral instructions. "
                 "Claude Desktop and Hermes cannot run managed tasks. "
