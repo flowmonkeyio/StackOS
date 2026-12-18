@@ -3133,8 +3133,11 @@ ticket detail is required.
 Task and ticket reads expose nullable `active_execution` from the host execution
 service's in-memory invocation registry. It contains the configured project-agent
 name, selected model (nullable when inherited), host, current call start, invocation
-identity and owning ticket key. Task-index and focused/detail reads use the same
-projection. Persisted `in-progress`, assignment, selection and workflow-parent
+identity and owning ticket key. After a resumed call attaches to its exact native
+session, `resume_confirmed` lets Home and Work show the active role even when a
+restart left no token baseline. Live usage stays unavailable until measured.
+Task-index and focused/detail reads use the same projection.
+Persisted `in-progress`, assignment, selection and workflow-parent
 state do not establish a live process. Every registered call is removed in
 `finally`, including native errors and cancellation; daemon restart begins empty.
 Start/finish events (`tracker.execution.changed`) travel over the existing tracker

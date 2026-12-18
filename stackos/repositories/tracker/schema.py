@@ -222,6 +222,7 @@ class ActiveExecutionOut(ExecutionIdentityOut):
     """Actual host-call identity; absent when no call is registered in this daemon."""
 
     invocation_id: str
+    resume_confirmed: bool = Field(default_factory=bool)
     live_usage: LiveUsageOut | None = None
 
 

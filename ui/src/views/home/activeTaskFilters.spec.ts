@@ -4,6 +4,16 @@ import { activeTaskFixture, stoppedDeliveryFixture } from './activeTaskFixtures'
 import { emptyFilters, homeTaskState, matchesTask } from './activeTaskFilters'
 
 describe('Home task outcomes', () => {
+  it.each([['delivery', 'Delivering'], ['review', 'Reviewing'], ['worker', 'Active now']])(
+    'shows a confirmed %s resume without live token counts', (agent, label) => {
+      const row = activeTaskFixture({
+        active_execution: { invocation_id: 'resumed', ticket_key: 'child', agent, host_key: 'codex',
+          model: null, started_at: '2026-12-18T07:05:43Z', live_usage: null, resume_confirmed: true },
+      })
+      expect(homeTaskState(row)).toMatchObject({ scope: 'active', badge: { label } })
+    },
+  )
+
   it.each([Code.agent_failed, Code.native_failure, Code.output_validation, Code.candidate_validation, Code.repair_limit])(
     'finds the stopped parent by Failed for %s', (code) => {
       const row = activeTaskFixture({ delivery: stoppedDeliveryFixture(code) })

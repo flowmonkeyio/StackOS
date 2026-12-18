@@ -2649,6 +2649,8 @@ export interface components {
             live_usage: components["schemas"]["LiveUsageOut"] | null;
             /** Model */
             model: string | null;
+            /** Resume Confirmed */
+            resume_confirmed?: boolean;
             /** Started At */
             started_at: string;
             /** Ticket Key */

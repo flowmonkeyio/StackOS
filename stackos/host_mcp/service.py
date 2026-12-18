@@ -582,7 +582,14 @@ def active_execution(
             and not call.finished
             and (ticket_key is None or call.scope.ticket_key == ticket_key)
         ]
-        return max(matches, key=lambda call: call.started_at).projection() if matches else None
+        if not matches:
+            return None
+        call = max(matches, key=lambda call: call.started_at)
+        # A resumed session can be attached without a pre-interruption token baseline.
+        return {
+            **call.projection(),
+            "resume_confirmed": call.resumed and call.session_id is not None,
+        }
 
 
 def _notify_execution(

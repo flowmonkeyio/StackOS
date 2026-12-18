@@ -1224,6 +1224,22 @@ def test_session_persistence_failure_stops_native_process(tmp_path):
     assert '"thread_id": "native"' in caught.value.process.stdout
 
 
+def test_confirmed_resume_is_active_without_a_token_baseline(tmp_path):
+    from stackos.repositories.tracker.schema import ActiveExecutionOut
+
+    invocation = call(resumed=True)
+    invocation.session_id = None
+    invocation.previous_usage = None
+    service._active_invocations[invocation.invocation_id] = invocation
+    assert service.active_execution(1, "task")["resume_confirmed"] is False
+    service._attach_session(invocation, "native", tmp_path, "native")
+    for ticket in (None, "child"):
+        active = ActiveExecutionOut.model_validate(service.active_execution(1, "task", ticket))
+        assert active.resume_confirmed is True
+        assert active.live_usage is None
+        assert "thread_id" not in active.model_dump()
+
+
 @pytest.mark.parametrize("fence", ["resume", "cancelled", "finished", "retired", "competing"])
 def test_session_attachment_does_not_notify_rejected_identity(tmp_path, fence):
     invocation = call()

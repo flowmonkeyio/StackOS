@@ -14,7 +14,8 @@ export function executionRole(agent: string): string {
 /** Presentation of existing occurrence/lifecycle facts, never a new execution state. */
 export function executionStatus(status: string, execution?: ActiveExecution | null, delivery?: TaskDeliveryState | null): StatusDef {
   if (execution) {
-    const label = !execution.live_usage ? 'Starting' : /review/i.test(execution.agent) ? 'Reviewing' : /deliver/i.test(execution.agent) ? 'Delivering' : 'Active now'
+    const starting = !execution.live_usage && !execution.resume_confirmed
+    const label = starting ? 'Starting' : /review/i.test(execution.agent) ? 'Reviewing' : /deliver/i.test(execution.agent) ? 'Delivering' : 'Active now'
     return { ...resolveStatus('tracker', 'in-progress'), label }
   }
   if (delivery?.status === 'stopped') return { ...resolveStatus('delivery', 'stopped'), label: 'Stopped' }
