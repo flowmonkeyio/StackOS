@@ -1,8 +1,6 @@
 """Query-string filter + sort parsers with allow-lists.
 
-Per PLAN.md L541-L546:
-
-- Any column listed in an enum schema is filterable via ``?col=val``.
+- A route can allow specific columns as filters via ``?col=val``.
 - Multiple keys are combined as ``AND``.
 - Sort is ``?sort=col`` (ASC) or ``?sort=-col`` (DESC); default per route.
 

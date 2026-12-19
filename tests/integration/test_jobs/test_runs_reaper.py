@@ -81,7 +81,7 @@ async def test_reaper_no_op_when_no_stale_rows(engine: object) -> None:
 
 
 async def test_reaper_uses_default_threshold() -> None:
-    """The reaper's default constant matches PLAN.md L1374 (5 min)."""
+    """The default stale heartbeat threshold is five minutes."""
     assert DEFAULT_STALE_AFTER_SECONDS == 300
 
 

@@ -1,9 +1,8 @@
 """Per-install bearer-token authentication.
 
-Single token at `state_dir/auth.token`. Generated on first daemon start.
-Required on every REST and MCP request. The `/api/v1/health` endpoint is
-explicitly whitelisted so `doctor` can probe liveness *before* it has the
-token resolved (e.g., when diagnosing token-related failures).
+The daemon creates `state_dir/auth.token` on first start. The local MCP
+bridge uses that token. The browser receives a derived REST-only token.
+See `BearerTokenMiddleware` for request scopes and exceptions.
 """
 
 from __future__ import annotations
@@ -22,13 +21,10 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-# Bearer-token enforcement is scoped to API surfaces only. The browser must
-# be able to load the static UI bundle (`/`, `/assets/*`, `/favicon.ico`)
-# *without* a token — the HTML/JS shell is harmless on its own; subsequent
-# `/api/v1/*` calls from the loaded UI carry the token via fetch headers
-# (token plumbing per D5; full UI flow lands in M2/M3). OpenAPI/docs paths
-# (`/api/openapi.json`, `/api/docs`) are also public for local-dev ergonomics
-# — they expose schema only, never grant access.
+# Bearer-token enforcement (D5) starts at the API boundary. The browser
+# loads the static UI bundle before bootstrapping its console token.
+# OpenAPI and docs paths (`/api/openapi.json`, `/api/docs`) are also
+# public for local development. Schema access grants no API authority.
 PROTECTED_PREFIXES: tuple[str, ...] = ("/api/v1", "/mcp")
 
 # Inside the protected surfaces, these paths bypass the bearer-token check.
@@ -294,8 +290,8 @@ class BearerTokenMiddleware(BaseHTTPMiddleware):
     setup writes, and explicit local-console writes needed by the product UI.
     It cannot access MCP or general mutation routes.
     Token values are supplied at construction time so middleware setup never
-    re-reads the file at request time. Token rotation requires a daemon restart,
-    which matches the spec (rotation runs via `make install`).
+    re-reads the file at request time. Restart the daemon after an explicit
+    `stackos rotate-token --yes` to pick up the new token.
     """
 
     def __init__(self, app: object, *, token: str, ui_token: str | None = None) -> None:

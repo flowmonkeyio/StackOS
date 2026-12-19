@@ -1,4 +1,4 @@
-"""HKDF-SHA256 key derivation for AES-256-GCM (PLAN.md L1114-L1116).
+"""HKDF-SHA256 key derivation for AES-256-GCM.
 
 The seed (32 random bytes from disk) is the IKM. We derive a single
 32-byte AES-256 key with the constant info string

@@ -2507,7 +2507,7 @@ export interface components {
             idempotency_key: string | null;
             /**
              * Include Unavailable Integrations
-             * @description When false, normal agent discovery hides disconnected, deferred, project-local, missing-connector, and otherwise non-executable external-provider actions. Set true for setup, readiness debugging, or catalog inventory.
+             * @description By default, list actions marked visible_by_default. This can include connected actions blocked by budget. Use executable=true for runnable matches. Set include_unavailable_integrations=true to include hidden matches during setup or catalog review.
              * @default false
              */
             include_unavailable_integrations: boolean;
@@ -5511,7 +5511,7 @@ export interface components {
         };
         /**
          * HealthResponse
-         * @description M0 health payload — narrower than the full PLAN.md L1319-1339 shape.
+         * @description Daemon uptime, database reachability, scheduler state and build identity.
          */
         HealthResponse: {
             /** Daemon Uptime S */
@@ -8757,7 +8757,7 @@ export interface components {
         };
         /**
          * RunStatus
-         * @description Persists to ``runs.status`` per PLAN.md L390.
+         * @description Persisted values of ``runs.status``.
          * @enum {string}
          */
         RunStatus: RunStatus;

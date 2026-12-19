@@ -255,10 +255,8 @@ def _build_lifespan(
         log = get_logger("stackos.server")
 
         _ensure_seed(settings.seed_path)
-        # M4: register the seed path with the crypto layer so encrypt/decrypt
-        # can resolve it without each call passing it explicitly. We also
-        # delete the rotation backup left over from the previous boot
-        # (PLAN.md L1142 — bak kept for one boot only).
+        # Register the seed path once and remove the previous rotation
+        # backup at startup.
         configure_seed_path(settings.seed_path)
         cleanup_old_backup(settings.seed_path)
         token = ensure_token(settings.token_path)
@@ -328,11 +326,9 @@ def _build_lifespan(
             schedule_reconcile=workflow_schedules.reconcile,
         )
 
-        # Crash-recovery sweep: any ``status='running' AND
-        # heartbeat_at < now - 5 min`` row gets ``aborted`` with
-        # ``error='daemon-restart-orphan'``. Per PLAN.md L1366-L1391
-        # we don't auto-resume — we surface the orphan in the UI's
-        # RunsView with a "Resumable" badge.
+        # Use the same stale-run policy at startup and on each scheduled
+        # sweep. RunRepository.reap_stale preserves live started plans,
+        # aborts stale process-bound runs and never resumes work.
         with Session(engine) as session:  # type: ignore[name-defined]
             reaped = RunRepository(session).reap_stale(
                 stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS

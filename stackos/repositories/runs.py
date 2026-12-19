@@ -1052,7 +1052,7 @@ class RunRepository:
         }
 
     def reap_stale(self, *, stale_after_seconds: int = 300) -> int:
-        """Crash-recovery sweep per audit B-13 / PLAN.md L1366-L1375.
+        """Crash-recovery sweep (audit B-13).
 
         Finds rows with ``status='running' AND heartbeat_at < now() - delta``
         and transitions process-bound stale rows to ``aborted`` with
@@ -1296,7 +1296,7 @@ class RunStepCallRepository:
 # ---------------------------------------------------------------------------
 
 
-# 24-hour dedup window per audit M-20 / PLAN.md L722-L729.
+# 24-hour dedup window (audit M-20).
 IDEMPOTENCY_WINDOW = timedelta(hours=24)
 
 

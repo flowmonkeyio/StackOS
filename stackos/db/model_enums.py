@@ -16,7 +16,7 @@ class RunKind(enum.StrEnum):
 
 
 class RunStatus(enum.StrEnum):
-    """Persists to ``runs.status`` per PLAN.md L390."""
+    """Persisted values of ``runs.status``."""
 
     RUNNING = "running"
     SUCCESS = "success"
@@ -25,7 +25,7 @@ class RunStatus(enum.StrEnum):
 
 
 class RunStepStatus(enum.StrEnum):
-    """Persists to ``run_steps.status`` per PLAN.md L400."""
+    """Persisted values of ``run_steps.status``."""
 
     PENDING = "pending"
     RUNNING = "running"
@@ -279,9 +279,8 @@ class TrackerLinkKind(enum.StrEnum):
     EXTERNAL = "external"
 
 
-# Run lifecycle. PLAN.md L390. ``running`` is the only entry; the three
-# terminal states are mutually exclusive and not re-enterable (a new run row
-# is created instead).
+# Ordinary run transitions start at ``running`` and end in one terminal state.
+# Explicit run-plan recovery reconciles its linked run separately.
 RUN_STATUS_TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.RUNNING: frozenset({RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.ABORTED}),
     RunStatus.SUCCESS: frozenset(),

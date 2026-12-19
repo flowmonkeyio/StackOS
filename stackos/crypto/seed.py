@@ -3,14 +3,14 @@
 The seed is 32 bytes from ``os.urandom`` stored at
 ``~/.local/state/stackos/seed.bin`` mode 0600. We mirror the
 ``auth.ensure_token`` pattern: TOCTOU-safe ``O_EXCL`` create, refuse to
-load if the file exists with the wrong mode (PLAN.md L1110-L1113).
+load if the file exists with the wrong mode.
 
 Rotation (``stackos rotate-seed --reencrypt``) first re-encrypts
 rows in memory, stages the new seed at ``seed.bin.new``, lets the CLI
 commit the DB rows, then promotes the staged seed into place. The old
 seed is kept as ``seed.bin.bak`` for one daemon boot — the next
 ``ensure_seed_file`` call deletes the backup so a stale seed can't sit
-on disk indefinitely (PLAN.md L1140-L1142).
+on disk indefinitely.
 """
 
 from __future__ import annotations
@@ -63,11 +63,8 @@ def _file_mode_bits(path: Path) -> int:
 def cleanup_old_backup(seed_path: Path) -> bool:
     """Delete ``seed.bin.bak`` if it exists. Returns ``True`` on deletion.
 
-    Per PLAN.md L1142 the rotation backup is kept for **one daemon boot**
-    so an operator can recover from a botched rotation; on the *next*
-    boot the backup is auto-deleted. ``ensure_seed_file`` calls this on
-    every successful load so the cleanup happens in the natural startup
-    path.
+    The rotation backup allows recovery until the next successful
+    existing-seed load by ``ensure_seed_file``, normally at daemon startup.
     """
     backup = backup_seed_path(seed_path)
     if backup.exists():
@@ -86,8 +83,7 @@ def ensure_seed_file(seed_path: Path) -> bytes:
     umask to the ``os.open`` mode (see ``auth.ensure_token``).
 
     On existing file: load via ``load_seed`` (which validates mode) and
-    delete any stale ``seed.bin.bak`` left over from the previous boot
-    (PLAN.md L1142).
+    delete any stale ``seed.bin.bak`` left over from the previous boot.
 
     Returns the 32-byte seed bytes.
     """
@@ -124,7 +120,7 @@ def load_seed(seed_path: Path) -> bytes:
 
     The mode check is identical to the auth-token contract: too-wide
     permissions are a security signal we surface rather than silently
-    repair (PLAN.md L1112-L1113).
+    repair.
     """
     if not seed_path.exists():
         raise SeedFileError(

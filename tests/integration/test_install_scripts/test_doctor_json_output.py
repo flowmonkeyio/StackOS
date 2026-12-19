@@ -1,7 +1,7 @@
 """`scripts/doctor.sh --json` emits the documented JSON envelope.
 
 Per audit P-G3 / A-MINOR-29, the schema is `{ok, code, checks, info}`
-where `code` is the documented exit code (PLAN.md L1271) and `ok` is
+where `code` is the process exit code and `ok` is
 True iff `code == 0`.
 """
 
@@ -52,7 +52,6 @@ def test_doctor_json_emits_documented_schema(
     for name, val in payload["checks"].items():
         assert isinstance(val, bool), f"check {name!r} value {val!r} is not a bool"
 
-    # The documented info keys per PLAN.md.
     info = payload["info"]
     for k in (
         "host",

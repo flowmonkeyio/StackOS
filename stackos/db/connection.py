@@ -1,8 +1,7 @@
 """SQLAlchemy engine factory + WAL PRAGMAs.
 
-Every new connection runs the PRAGMA block from PLAN.md F3. SQLite-on-disk
-uses one `make_engine`; the in-memory engine for tests skips the file-only
-mmap_size pragma since it's harmless but pointless on `:memory:`.
+Both `make_engine` and `make_memory_engine` install the same per-connection
+PRAGMA listener (F3). SQLite may ignore file-specific settings in memory.
 """
 
 from __future__ import annotations
@@ -15,8 +14,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, create_engine
 
-# PRAGMAs per PLAN.md "SQLite PRAGMAs (set at every connect)". We set them
-# *every* connect because SQLite scopes most of these per-connection.
+# Apply these on every connect because most are connection-scoped.
 _PRAGMAS: tuple[tuple[str, str], ...] = (
     ("journal_mode", "WAL"),
     ("synchronous", "NORMAL"),

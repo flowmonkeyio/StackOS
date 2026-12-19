@@ -1,18 +1,14 @@
-"""Orphan-runs reaper job — M8.
+"""Orphan-runs reaper job (audit BLOCKER-13).
 
-Per audit BLOCKER-13 / PLAN.md L1366-L1391: every 5 minutes (and once
-at daemon startup) we sweep ``runs`` for rows whose ``status='running'``
+Every 5 minutes and at daemon startup, we sweep ``runs`` for rows whose ``status='running'``
 and ``heartbeat_at`` is older than 5 minutes. Process-bound stale rows
 flip to ``aborted`` with ``error='daemon-restart-orphan'`` and any live
 child runs cascade-abort. Live started run plans are durable workflow
 state, so the sweep preserves them and their last audit heartbeat.
 Maintenance does not establish fresh workflow activity or worker liveness.
 
-The ``RunRepository.reap_stale`` method is the canonical implementation
-(M1.B); this module is the *job wrapper* that APScheduler invokes.
-Keeping the wrapper thin makes the job's effects easy to observe in
-tests — the bulk of the logic lives in the repo where it's exercised
-by the M1.B reap_stale tests too.
+APScheduler invokes this wrapper. ``RunRepository.reap_stale`` owns the
+transition and the exceptions for durable run plans.
 """
 
 from __future__ import annotations
@@ -25,8 +21,6 @@ from sqlmodel import Session
 from stackos.logging import get_logger
 from stackos.repositories.runs import RunRepository
 
-# Default stale threshold matches PLAN.md L1374 — runs whose heartbeat
-# is older than 5 minutes are considered orphaned.
 DEFAULT_STALE_AFTER_SECONDS = 300
 
 _log = get_logger(__name__)

@@ -1,6 +1,6 @@
 """Pagination wire shape — REST counterpart to ``repositories.base.Page[T]``.
 
-Per PLAN.md L529-L539: cursor pagination on ``id ASC``. Query params
+Cursor pagination on ``id ASC`` uses query parameters
 ``?limit=N&after=<id>`` (default 50, max 200). The response envelope is
 ``{items, next_cursor, total_estimate}``.
 
@@ -21,7 +21,7 @@ from stackos.repositories.base import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, Page
 
 
 class PaginationParams(BaseModel):
-    """Cursor-pagination query params per PLAN.md L529-L539."""
+    """Cursor pagination parameters for routes ordered by ascending ID."""
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -44,10 +44,9 @@ def pagination_params(
 class PageResponse[T](BaseModel):
     """Response envelope for cursor-paginated lists.
 
-    Wire shape per PLAN.md L536-L538. ``next_cursor`` is ``null`` on the
-    last page; ``total_estimate`` is a ``COUNT(*)`` against the unfiltered
-    (by cursor) WHERE clause so the UI can render "page X of Y" without
-    a second round-trip.
+    ``next_cursor`` is ``null`` on the last page. The repository counts
+    matching rows before applying the cursor so the client can read
+    ``total_estimate`` without a second request.
     """
 
     model_config = ConfigDict(

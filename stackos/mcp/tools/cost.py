@@ -1,8 +1,8 @@
 """``cost.*`` tools — per-project + cross-project cost aggregation.
 
 Aggregates ``run_steps.cost_cents`` per ``runs.kind`` for a given month.
-M3 returns whatever's accumulated (zeros if no integration calls have
-been recorded yet).
+Runs are grouped by the month they started. Totals default to zero
+when no step costs have been recorded.
 """
 
 from __future__ import annotations
@@ -59,10 +59,8 @@ async def _cost_query_all(
 ) -> dict[str, Any]:
     """Roll up costs across every project for ``month``.
 
-    Mirrors ``GET /api/v1/cost?month=`` (PLAN.md L778). We iterate each
-    project and combine the per-project envelopes; M9 may switch to a
-    SQL-side group-by once query volume justifies it, but at M3 the
-    project count is small enough that the loop is fine.
+    The local-admin operation ``cost.queryAll`` combines the project totals
+    returned by ``RunRepository.cost`` and groups step costs by run kind.
     """
     repo = RunRepository(ctx.session)
     projects = ctx.session.exec(select(Project)).all()

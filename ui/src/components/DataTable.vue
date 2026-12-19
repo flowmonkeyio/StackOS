@@ -1,16 +1,14 @@
 <script setup lang="ts" generic="T extends { id: number | string }">
 // Generic, accessible data table.
 //
-// Props match PLAN.md L529-548:
-//   - cursor pagination (`nextCursor` + `onLoadMore`)
-//   - sortable columns with `aria-sort`
-//   - keyboard navigation (arrow keys cycle rows; Space toggles selection)
-//   - sticky header
-//   - horizontal scroll on small screens
-//   - optional row selection with controlled `selection` prop
+// The desktop table has a sticky header, sortable columns with
+// `aria-sort` and arrow-key navigation between rows. Smaller screens
+// use cards. Both layouts support controlled selection with Space,
+// row activation with Enter and cursor pagination (`nextCursor` and
+// the `load-more` event).
 //
 // Generic over `T extends { id: number | string }` so call-sites get
-// type inference on `format(value, row)` and on the `onRowClick` payload.
+// type inference on `format(value, row)` and on the `row-click` payload.
 
 import { computed, ref } from 'vue'
 

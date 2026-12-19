@@ -31,7 +31,7 @@ Per audit MAJOR-23 the executor map is:
 Job defaults:
 
 - ``coalesce=True`` so a daemon that was offline for a week
-  collapses missed cron firings into one (PLAN.md L1362).
+  collapses missed cron firings into one.
 - ``max_instances=1`` per ``job_id`` — APScheduler refuses to start a
   second instance while one is in-flight.
 - ``misfire_grace_time=3600`` (1 h) — the daemon will still fire a job
@@ -84,14 +84,8 @@ def task_executor(scheduler: BaseScheduler, project_id: int) -> str:
 def build_scheduler(settings: Settings, engine: Engine) -> AsyncIOScheduler:
     """Return an ``AsyncIOScheduler`` wired against the daemon's engine.
 
-    Per PLAN.md L1346-L1358 the executor + jobstore + job_defaults are
-    fixed; per audit MAJOR-23 we assert this layout in tests so an
-    accidental drift surfaces during release validation.
-
-    Note ``settings`` is currently unused but accepted for symmetry —
-    the lifespan hook always has both available, and a future tightening
-    (``settings.scheduler_misfire_grace_seconds`` etc.) lands here
-    without changing call sites.
+    ``tests/integration/test_jobs/test_apscheduler_config.py`` pins the
+    executor, job store and job defaults (audit MAJOR-23).
     """
     _ = settings
     executors: dict[str, Any] = {

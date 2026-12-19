@@ -25,9 +25,9 @@ The residual exposure is *another local process on the same machine* that
 can connect to ``127.0.0.1:5180`` — those processes can fetch the token
 just by GETting this endpoint. This is a regression from the file-mode-0600
 posture in that narrow case, accepted as the cost of admitting a browser
-client. The token returned here is REST-only and limited to reads, read-only
-operation calls, and provider-auth setup writes; the disk-backed daemon token
-remains the agent/MCP token for all other mutations.
+client. The REST-only console token permits reads and explicitly scoped
+setup and console writes. See ``stackos.auth._ui_scope_for_request`` and
+``docs/security.md`` for the allowed surfaces. MCP requires the daemon token.
 """
 
 from __future__ import annotations

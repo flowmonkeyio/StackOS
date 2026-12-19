@@ -1,14 +1,14 @@
-"""Shared utilities for the M1.B repository layer.
+"""Shared repository utilities.
 
 Lives at the bottom of every repo module's import graph. The four
 exported abstractions are:
 
 - ``RepositoryError`` + subclasses — typed, transport-agnostic
-  exceptions. Each carries a JSON-RPC ``code`` per PLAN.md L745-L754
-  (the M2/M3 transport adapters re-raise these as HTTP / JSON-RPC).
+  exceptions. See ``stackos.api.errors`` and ``stackos.mcp.errors`` for
+  HTTP and JSON-RPC mappings.
 - ``Page[T]`` — pagination envelope (``items``, ``next_cursor``,
-  ``total_estimate``) per PLAN.md L536-L538.
-- ``Envelope[T]`` — mutating-method return wrapper per PLAN.md L758-L763
+  ``total_estimate``).
+- ``Envelope[T]`` — mutating-method return wrapper
   (``data``, ``run_id``, ``project_id``).
 - ``validate_transition`` — pure helper that consumes the per-table
   transition maps declared in ``stackos.db.models``.
@@ -34,7 +34,7 @@ from sqlalchemy.sql import Select
 from sqlmodel import Session
 
 # ---------------------------------------------------------------------------
-# Exceptions — JSON-RPC code mapping per PLAN.md L745-L754.
+# Exceptions and default transport codes.
 # ---------------------------------------------------------------------------
 
 
@@ -42,8 +42,8 @@ class RepositoryError(Exception):
     """Base of all repository-layer typed errors.
 
     Concrete subclasses set ``code`` (JSON-RPC numeric) and ``http_status``
-    (REST). Carries a ``data`` dict the M2/M3 transport adapters can
-    splat into the response envelope's ``data`` field.
+    (REST). Adapters use ``data`` to carry structured details in the
+    response.
     """
 
     code: int = -32603  # internal
@@ -90,8 +90,8 @@ class NotFoundError(RepositoryError):
 class ConflictError(RepositoryError):
     """State-machine violation, etag mismatch, or unique-constraint dupe.
 
-    PLAN.md L750 maps this to JSON-RPC -32008 / HTTP 409. The ``data``
-    dict carries the canonical fields the transport layer surfaces:
+    Maps to JSON-RPC -32008 and HTTP 409 by default. The HTTP handler
+    returns 412 for stale etags. The ``data`` dict can carry
     ``current_etag``, ``current_status``, ``attempted_status``, etc.
     """
 
@@ -100,7 +100,7 @@ class ConflictError(RepositoryError):
 
 
 class BudgetExceededError(RepositoryError):
-    """Pre-emptive cost cap breach (-32012, PLAN.md L753)."""
+    """Pre-emptive cost cap breach (-32012)."""
 
     code = -32012
     http_status = 402
@@ -109,10 +109,9 @@ class BudgetExceededError(RepositoryError):
 class IdempotencyReplayError(RepositoryError):
     """Replay within 24 h dedup window — caller should short-circuit.
 
-    Not a true error in the failure sense; it's a flow-control signal.
-    The transport layer maps this to a 200 with the cached ``response_json``
-    rather than a 4xx. Carrying the original ``run_id`` in ``data`` lets
-    the M2/M3 layer return the original envelope unchanged.
+    The REST replay handler returns HTTP 200 with the cached
+    ``response_json`` when available. MCP must handle the replay before
+    ordinary error mapping or it will surface as a conflict.
     """
 
     code = -32008  # mirrors conflict; transports inspect ``data['replay']``
@@ -127,7 +126,6 @@ class IdempotencyReplayError(RepositoryError):
 class Page[T](BaseModel):
     """Cursor-paginated list response.
 
-    PLAN.md L536-L538: the wire shape is ``{items, next_cursor, total_estimate}``.
     ``total_estimate`` is allowed to be a ceiling (we use ``COUNT(*)`` here;
     when tables grow large enough that becomes painful, caller can switch to
     an approximate count without changing the envelope).
@@ -141,9 +139,8 @@ class Page[T](BaseModel):
 class Envelope[T](BaseModel):
     """Mutating-method return wrapper.
 
-    PLAN.md L758-L763: ``{data, run_id, project_id}``. ``run_id`` is
-    optional at the repository layer (None when called outside a run
-    context). The MCP layer wires it from run-plan and tool execution.
+    The result includes ``data`` and its optional ``run_id`` and
+    ``project_id``. Outside a run context, ``run_id`` is ``None``.
     """
 
     data: T
@@ -155,14 +152,13 @@ class Envelope[T](BaseModel):
 # Pagination + transition helpers.
 # ---------------------------------------------------------------------------
 
-# Hard ceiling per PLAN.md L535 ("max 200"). Reject larger limits with
-# ValidationError so the transport adapters don't have to repeat the check.
+# Reject larger limits in the repository as well as the REST adapter.
 MAX_PAGE_LIMIT = 200
 DEFAULT_PAGE_LIMIT = 50
 
 
 def _normalise_limit(limit: int | None) -> int:
-    """Validate a caller-supplied ``limit``; clamp to the spec range."""
+    """Default an omitted limit and reject values outside the allowed range."""
     if limit is None:
         return DEFAULT_PAGE_LIMIT
     if limit < 1:

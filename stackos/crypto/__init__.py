@@ -13,8 +13,9 @@ the codebase never sees AES-GCM primitives directly. Public surface:
   payload secrets and the pre-global-Account migration path.
 - ``CryptoError`` / ``SeedFileError`` — typed exceptions surfaced by the
   REST + MCP transports as ``-32603`` (internal) errors.
-- ``rotate_seed`` — re-encrypts every row under a new seed in a single
-  DB transaction (CLI ``rotate-seed --reencrypt`` per PLAN.md L1136).
+- ``rotate_seed`` returns re-encrypted rows for the caller to persist.
+  The CLI ``stackos rotate-seed --reencrypt`` uses the staging helpers
+  directly so it can commit the database rows before promoting the seed.
 
 The wire format is ``ciphertext || auth_tag`` (``cryptography``'s
 ``AESGCM.encrypt`` already concatenates them), with a per-row 12-byte nonce.

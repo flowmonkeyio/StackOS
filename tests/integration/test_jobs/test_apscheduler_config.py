@@ -1,4 +1,4 @@
-"""APScheduler config matches PLAN.md L1346-L1358 + audit MAJOR-23."""
+"""Check daemon scheduler executors, job stores and defaults (audit MAJOR-23)."""
 
 from __future__ import annotations
 

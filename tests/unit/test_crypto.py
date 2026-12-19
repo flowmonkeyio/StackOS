@@ -1,4 +1,4 @@
-"""Unit tests for the M4 crypto layer (PLAN.md L1106-L1142).
+"""Unit tests for credential encryption and seed rotation.
 
 Covers the AES-256-GCM encrypt/decrypt seam, AAD binding, nonce
 discipline, seed-file mode validation, and ``rotate_seed`` re-encryption

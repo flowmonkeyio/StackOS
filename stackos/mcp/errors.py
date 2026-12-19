@@ -1,20 +1,8 @@
 """RepositoryError → JSON-RPC error mapping for the MCP transport.
 
-Mirrors ``stackos.api.errors`` (REST transport adapter) but emits
-the JSON-RPC error envelope every MCP client expects. Two M3-specific
-typed errors live here:
-
-- ``ToolNotGrantedError`` — JSON-RPC -32007. Raised by
-  ``permissions.check_grant`` when the active skill is not allowed to
-  call a given tool.
-- ``MilestoneDeferralError`` — JSON-RPC -32601 (Method not found). Used
-  by tools that depend on a future milestone (M5/M7/M8). The hint and
-  ``data.milestone`` make the deferral explicit instead of surfacing as
-  a -32603 internal error.
-
-The catch-all ``map_repository_error`` function consumes any
-``RepositoryError`` (including these two) and returns a tuple of
-``(code, message, data)`` for the SDK's error envelope.
+``map_repository_error`` converts a ``RepositoryError`` into
+``(code, message, data)`` for the SDK. See ``stackos.api.errors`` for
+the corresponding HTTP handlers.
 """
 
 from __future__ import annotations
@@ -31,13 +19,12 @@ from stackos.repositories.base import (
 )
 
 # ---------------------------------------------------------------------------
-# JSON-RPC error codes — single source of truth for M3.
+# JSON-RPC error codes.
 # ---------------------------------------------------------------------------
 
 
 # JSON-RPC 2.0 reserved range is -32768..-32000; project-specific codes
-# live in -32099..-32000 per MCP convention. We adopt the PLAN.md L745-L754
-# table directly.
+# live in -32099..-32000.
 JSONRPC_VALIDATION = -32602
 JSONRPC_NOT_FOUND = -32004
 JSONRPC_FORBIDDEN = -32007
@@ -50,16 +37,15 @@ JSONRPC_METHOD_NOT_FOUND = -32601
 
 
 # ---------------------------------------------------------------------------
-# M3-only typed errors.
+# MCP-specific typed errors.
 # ---------------------------------------------------------------------------
 
 
 class ToolNotGrantedError(RepositoryError):
-    """Raised when the active skill does not own the requested tool.
+    """A missing tool grant maps to JSON-RPC -32007.
 
-    Maps to JSON-RPC -32007 per PLAN.md L749. The error ``data`` carries
-    ``tool``, ``skill``, and the ``allowed`` list so the calling LLM can
-    surface a remediation hint to the operator.
+    ``permissions.check_grant`` includes ``tool``, ``skill`` and the
+    ``allowed`` list in its error data.
     """
 
     code = JSONRPC_FORBIDDEN
@@ -68,14 +54,7 @@ class ToolNotGrantedError(RepositoryError):
 
 
 class MilestoneDeferralError(RepositoryError):
-    """A tool is registered but its implementation lands in a later milestone.
-
-    JSON-RPC -32601 ("Method not found") is the MCP-spec convention for a
-    tool that doesn't currently exist. We use it here so deferred tools
-    look like "not yet available" rather than "internal failure" to the
-    client. The ``data`` dict explicitly names the milestone and points at
-    the PLAN.md section so operators can self-serve.
-    """
+    """Report a deferred method as JSON-RPC -32601 (method not found)."""
 
     code = JSONRPC_METHOD_NOT_FOUND
     http_status = 501
@@ -83,11 +62,7 @@ class MilestoneDeferralError(RepositoryError):
 
 
 class IntegrationDownError(RepositoryError):
-    """An integration vendor is unreachable.
-
-    Raised by the M4 vendor wrappers when a 5xx exhausts retries or a
-    4xx (other than 429) surfaces immediately.
-    """
+    """A provider failure maps to JSON-RPC -32010."""
 
     code = JSONRPC_INTEGRATION_DOWN
     http_status = 502
@@ -95,7 +70,7 @@ class IntegrationDownError(RepositoryError):
 
 
 class RateLimitedError(RepositoryError):
-    """The integration limited us; the daemon will retry up to 3x per audit B-?."""
+    """A provider rate limit maps to JSON-RPC -32011."""
 
     code = JSONRPC_RATE_LIMITED
     http_status = 429
@@ -115,7 +90,7 @@ def map_repository_error(exc: RepositoryError) -> tuple[int, str, dict[str, Any]
     error class name (so clients can ``error.message in {"NotFoundError",
     ...}``); the human-readable string lives in ``data.detail``.
     """
-    # Typed deferrals first (M5/M7/M8 surface markers).
+    # Map specific MCP errors before their repository base classes.
     if isinstance(exc, MilestoneDeferralError):
         return JSONRPC_METHOD_NOT_FOUND, "MilestoneDeferralError", _splat(exc)
     if isinstance(exc, ToolNotGrantedError):

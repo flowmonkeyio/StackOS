@@ -1,4 +1,4 @@
-"""Google People-Also-Ask scraper (PLAN.md L1053).
+"""Google People-Also-Ask scraper.
 
 This is the no-key "integration" — there's no Google PAA API, so we
 delegate to ``FirecrawlIntegration`` (the supported scraper) to fetch

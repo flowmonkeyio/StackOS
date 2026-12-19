@@ -608,7 +608,7 @@ def run_plans_abort(
         typer.Option("--idempotency-key", help="24h dedupe token for abort."),
     ] = None,
 ) -> None:
-    """Abort a draft or started run plan and retire its tracker mirror."""
+    """Abort a draft, started or failed run plan and retire its tracker mirror."""
     arguments = _merge_common_arguments(
         {
             "run_plan_id": run_plan_id,

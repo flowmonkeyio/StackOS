@@ -161,7 +161,7 @@ class AgentSession(SQLModel, table=True):
 
 
 class Run(SQLModel, table=True):
-    """Top-level pipeline audit (PLAN.md L374).
+    """Run audit record.
 
     ``parent_run_id`` enables ``run.children`` / cascade abort; ``heartbeat_at``
     is the daemon-restart-orphan signal.
@@ -169,7 +169,6 @@ class Run(SQLModel, table=True):
 
     __tablename__ = "runs"
     __table_args__ = (
-        # Primary look-ups per PLAN.md L472-L474.
         Index("idx_runs_project_started", "project_id", "started_at"),
         Index("idx_runs_parent", "parent_run_id"),
     )
@@ -230,10 +229,10 @@ class WorkItemOwnership(SQLModel, table=True):
 
 
 class RunStep(SQLModel, table=True):
-    """Per-skill audit grain (PLAN.md L376).
+    """Step audit record within a run.
 
-    ``cost_cents`` is the cost-of-truth (PLAN.md L376); ``runs.metadata_json.cost``
-    is denormalised for fast UI display.
+    ``RunRepository.cost`` sums ``cost_cents`` across steps. Any cost
+    cached in run metadata is for display.
     """
 
     __tablename__ = "run_steps"
@@ -259,7 +258,7 @@ class RunStep(SQLModel, table=True):
 
 
 class RunStepCall(SQLModel, table=True):
-    """Per-MCP-call audit grain inside a skill step (PLAN.md L377)."""
+    """Audit record for an individual call inside a run step."""
 
     __tablename__ = "run_step_calls"
     __table_args__ = (Index("idx_run_step_calls_step", "run_step_id"),)
@@ -280,7 +279,7 @@ class RunStepCall(SQLModel, table=True):
 
 
 class IdempotencyKey(SQLModel, table=True):
-    """Mutating-tool dedup (PLAN.md L378).
+    """Deduplication record for a mutating tool call.
 
     UNIQUE ``(project_id, tool_name, idempotency_key)``; replays within the
     24 h window short-circuit to ``response_json``.
@@ -317,7 +316,7 @@ class IdempotencyKey(SQLModel, table=True):
 
 
 class ScheduledJob(SQLModel, table=True):
-    """Per-project schedules (PLAN.md L379)."""
+    """Per-project schedules."""
 
     __tablename__ = "scheduled_jobs"
     __table_args__ = (

@@ -1,22 +1,12 @@
 """MCP tool input/output contract — base classes and verb-prefix logic.
 
-Per PLAN.md L676-L763 every MCP tool exposes a pydantic Input/Output pair.
-The base classes here enforce two project-wide invariants:
+``MCPInput`` rejects extra fields so a typo in a tool argument surfaces as
+a validation error (-32602). At registration,
+``stackos.mcp.tool_registry.assert_envelope_discipline`` requires each
+mutating tool to declare ``WriteEnvelope[...]`` as its output.
 
-1. **Strict input shape** — ``MCPInput`` rejects extra fields so a typo in
-   a tool argument surfaces as ``ValidationError`` (-32602), not as a
-   silently-ignored stash.
-2. **Mutating-vs-read envelope discipline** — every tool whose verb starts
-   with one of the mutating prefixes (PLAN.md L758-L763) MUST declare
-   ``WriteEnvelope[...]`` as its output type. Read tools return the bare
-   data type. The runtime registration check in
-    ``stackos.mcp.server.assert_envelope_discipline`` enforces this
-    at daemon startup; the helper ``verb_is_mutating`` lives here so unit
-    tests can pin the verb list without booting the server.
-
-The full mutating-verb list is the source of truth. Adding a new verb
-here is the single edit needed when M5/M7/M8 add new tools — the
-registration check picks it up automatically.
+The operation's explicit ``mutating`` setting takes precedence.
+``verb_is_mutating`` supplies a default when no setting is given.
 """
 
 from __future__ import annotations
@@ -29,16 +19,14 @@ T = TypeVar("T")
 
 
 # ---------------------------------------------------------------------------
-# Mutating-verb registry (PLAN.md L758-L763 + audit additions).
+# Mutating-verb defaults.
 # ---------------------------------------------------------------------------
 
 
-# Every mutating prefix accepted by the registration check. The list is
-# intentionally over-inclusive — adding a verb here only relaxes the
-# registration assertion, never tightens it.
+# See ``verb_is_mutating`` for read-only exceptions and CamelCase boundaries.
 MUTATING_VERBS: frozenset[str] = frozenset(
     {
-        # CRUD verbs (PLAN.md L758).
+        # CRUD verbs.
         "create",
         "update",
         "set",
@@ -179,23 +167,14 @@ def verb_is_mutating(name: str) -> bool:
 class MCPInput(BaseModel):
     """Common base for every tool's input schema.
 
-    Strict-extra ``forbid``: any caller-supplied field that's not declared
-    on the subclass surfaces as a 422 (-32602) at the SDK's input
-    validation step. This protects against silent typos in skill prompts
-    that would otherwise look like the call "succeeded".
-
-    Every project-scoped tool declares ``project_id: int`` directly on
-    its subclass — we deliberately do *not* declare it on the base so
-    globally-scoped tools (e.g. ``meta.enums``, ``project.list``,
-    ``project.create``) don't have to opt out via ``project_id: int |
-    None = None`` ceremony.
+    Input models reject undeclared fields by default. Each operation
+    that accepts project scope declares ``project_id`` on its own model
+    so global tools can omit it.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    # The four cross-cutting fields below are optional on the base so any
-    # tool can declare or omit them. The registration-time discipline
-    # check inspects subclass fields directly.
+    # These optional fields are shared across operations.
     idempotency_key: str | None = None
     """24h dedup token for mutating tools."""
 
@@ -230,13 +209,7 @@ class MCPOutput(BaseModel):
 
 
 class WriteEnvelope(BaseModel, Generic[T]):  # noqa: UP046 — explicit Generic for SDK schema gen
-    """Mutating-tool return wrapper per PLAN.md L758-L763.
-
-    Wire shape: ``{data: T, run_id: int | None, project_id: int | None}``.
-    Mirrors ``stackos.repositories.base.Envelope`` so the M3 layer
-    can pass repository envelopes through verbatim (the field names are
-    identical) — see ``stackos.mcp.server.envelope_from_repo``.
-    """
+    """Mutating-tool result with the fields of ``stackos.repositories.base.Envelope``."""
 
     data: T
     run_id: int | None = None

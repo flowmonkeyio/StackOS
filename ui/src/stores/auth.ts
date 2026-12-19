@@ -1,16 +1,9 @@
-// Auth store — bootstraps the daemon's bearer token at app start.
+// Bootstrap the derived REST-only console token at app start.
 //
-// The token lives at `~/.local/state/stackos/auth.token` (mode 0600);
-// the browser can't read it directly, so the daemon exposes
-// `GET /api/v1/auth/ui-token` (whitelisted, same-origin + Host-loopback
-// enforced; see docs/security.md). On bootstrap we GET that endpoint, hold
-// the token in a Pinia ref, and register the store with `lib/client.ts`
-// so every subsequent `apiFetch` carries `Authorization: Bearer <token>`.
-//
-// The token is intentionally NOT persisted to localStorage / sessionStorage:
-// the daemon rotates it on every `make install`, so we always re-fetch on
-// page load. Holding it only in memory also limits the blast radius of an
-// XSS bug — there is no DOM-readable copy outside the running JS context.
+// Fetch the token from `GET /api/v1/auth/ui-token` on page load, keep
+// it only in memory and register the store with `lib/client.ts`. Never
+// persist it to localStorage or sessionStorage. The daemon retains the
+// separate administrator token. See docs/security.md for the boundary.
 
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'

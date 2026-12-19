@@ -23,10 +23,10 @@ from stackos.db.model_enums import (
 
 
 class Project(SQLModel, table=True):
-    """Site registrations (PLAN.md L347).
+    """Project registrations.
 
-    ``slug`` is globally unique (no ``project_id`` prefix). ``locale`` is
-    singular per D3; multi-locale = separate row.
+    ``slug`` is globally unique. Each project row has a single
+    ``locale`` (D3). Distinct project locales require separate rows.
     """
 
     __tablename__ = "projects"

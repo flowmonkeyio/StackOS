@@ -1,12 +1,10 @@
 """Repository-error → HTTP mapping plus the unified ``ErrorResponse`` shape.
 
-Per PLAN.md L740-L763 we map every typed repository error to a JSON-RPC
-code + HTTP status. The wire body is the same across REST and MCP so
-clients can write one error handler.
+REST handlers pair an HTTP status with a typed repository error code.
+``stackos.mcp.errors`` maps repository errors to JSON-RPC for MCP.
 
-Idempotency is special: ``IdempotencyReplayError`` is a flow-control
-signal, not a failure. The handler short-circuits with HTTP 200 and the
-cached ``response_json`` from the original call (per PLAN.md L724-L727).
+``IdempotencyReplayError`` short-circuits a replay with HTTP 200 and
+the cached ``response_json`` from the original call when available.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ _SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
 class ErrorResponse(BaseModel):
-    """Uniform error envelope; same shape for REST + MCP per PLAN.md L740-L763."""
+    """REST error envelope with a machine-readable code and recovery details."""
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -161,10 +159,8 @@ async def not_found_handler(request: Request, exc: Exception) -> Response:
 async def conflict_handler(request: Request, exc: Exception) -> Response:
     """409 (or 412 on etag mismatch) for ``ConflictError`` (-32008).
 
-    Convention: if the error data carries an ``expected_etag`` field we
-    surface 412 Precondition Failed instead of 409 — that's the dedicated
-    HTTP status for stale optimistic-concurrency tokens (PLAN.md L803-L809
-    surfaces the same data via ``If-Match``).
+    A stale write returns 412 when the error data contains both
+    ``expected_etag`` and ``current_etag``. Other conflicts return 409.
     """
     assert isinstance(exc, ConflictError)
     is_etag_mismatch = "expected_etag" in exc.data and "current_etag" in exc.data
@@ -204,7 +200,7 @@ async def budget_handler(request: Request, exc: Exception) -> Response:
 
 
 async def idempotency_replay_handler(request: Request, exc: Exception) -> Response:
-    """Replay short-circuit per PLAN.md L724-L727.
+    """Short-circuit a replay without repeating the write.
 
     Returns 200 with the cached ``response_json`` if present. We restore
     the original envelope verbatim — the caller cannot tell whether they

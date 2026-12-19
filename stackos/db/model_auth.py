@@ -292,7 +292,7 @@ class TelegramApplication(SQLModel, table=True):
 
 
 class IntegrationBudget(SQLModel, table=True):
-    """Pre-emptive cost cap + rate limit (PLAN.md L368)."""
+    """Pre-emptive cost cap and rate limit per project and integration kind."""
 
     __tablename__ = "integration_budgets"
     __table_args__ = (

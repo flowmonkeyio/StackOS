@@ -1,4 +1,4 @@
-"""Token-bucket rate limiter for per-integration QPS caps (PLAN.md L1037-L1041).
+"""Token-bucket rate limiter for per-integration QPS caps.
 
 Each integration declares a default qps (DataForSEO 5, Firecrawl 2,
 OpenAI Images 10, and so on); the ``IntegrationBudgets.qps`` column overrides

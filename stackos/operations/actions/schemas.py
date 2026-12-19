@@ -110,9 +110,10 @@ class ActionListInput(MCPInput):
     include_unavailable_integrations: bool = Field(
         default=False,
         description=(
-            "When false, normal agent discovery hides disconnected, deferred, project-local, "
-            "missing-connector, and otherwise non-executable external-provider actions. "
-            "Set true for setup, readiness debugging, or catalog inventory."
+            "By default, list actions marked visible_by_default. This can include connected "
+            "actions blocked by budget. Use executable=true for runnable matches. Set "
+            "include_unavailable_integrations=true to include hidden matches during setup "
+            "or catalog review."
         ),
     )
 

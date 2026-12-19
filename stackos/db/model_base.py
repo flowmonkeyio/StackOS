@@ -18,12 +18,10 @@ def _enum_column(
 ) -> Column[Any]:
     """Build a portable TEXT-backed Enum column.
 
-    SQLite has no native ENUM type; using ``native_enum=False`` forces a
-    CHECK-constrained TEXT column, which matches PLAN.md L383
-    ("string columns, validated by pydantic"). ``values_callable``
-    returns the canonical hyphenated value string (PLAN.md spellings
-    like ``aborted-publish`` cannot be Python identifiers, so we keep
-    the Python member ``ABORTED_PUBLISH`` while persisting the value).
+    SQLite has no native ENUM type. ``values_callable`` persists the
+    string value of each member, including hyphenated names such as
+    ``scheduled-job``. This keeps the database spelling independent of
+    Python identifiers such as ``SCHEDULED_JOB``.
     """
     return Column(
         SAEnum(

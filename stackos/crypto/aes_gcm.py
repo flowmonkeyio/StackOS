@@ -149,7 +149,7 @@ def encrypt(
     ``seed`` is for testing + rotation; production callers leave it
     ``None`` and the helper resolves it via ``configure_seed_path``.
     ``nonce`` is for testing only — production always generates a fresh
-    nonce per row (PLAN.md L1117).
+    nonce per row.
     """
     if not isinstance(plaintext, bytes):
         raise TypeError("plaintext must be bytes")
@@ -177,7 +177,7 @@ def decrypt(
     Raises ``CryptoError`` on auth tag mismatch (``InvalidTag``) — the
     caller never gets back garbage data. Mismatched ``project_id`` or
     ``kind`` bypassed via SQL UPDATE will fail here because the AAD
-    won't match (PLAN.md L1119-L1122).
+    won't match.
     """
     if not isinstance(ciphertext, bytes):
         raise TypeError("ciphertext must be bytes")
