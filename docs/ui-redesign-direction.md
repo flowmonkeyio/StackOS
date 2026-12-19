@@ -84,7 +84,7 @@ Correct subjects are explicit:
 
 | Actor | Owns | Does not own |
 | --- | --- | --- |
-| Human in Codex, Claude, Gemini, or another host | Business intent, judgment, risk decisions, outcome review | StackOS operation sequencing |
+| Human in a supported agent host | Business intent, judgment, risk decisions, outcome review | StackOS operation sequencing |
 | AI model or agent | Strategy, workflow selection, run-plan authorship, tracker lifecycle, next actions, provider payloads | Secrets or daemon state internals |
 | Agent host | Conversation, project files, host-local skills/agents, filesystem tools | StackOS project scope or credential custody |
 | StackOS MCP bridge | Workspace resolution, project scoping, compact tool routing | Strategy or cross-project choice |
@@ -149,18 +149,21 @@ operator override exists:
 
 ### Required audit before delivery
 
-Every current UI mutation must be classified against this table. In particular,
-the current task-status controls that call `tracker.updateTask` need an explicit
-decision: remove them, limit them to valid operator overrides, or document why
-the UI is authorized to own that transition. Generic operation transport is not
-itself permission for a product view to mutate agent-owned state.
+Classify each UI mutation by its authorized owner before delivery. The task
+drawer no longer calls `tracker.updateTask`. Keep lifecycle changes with
+the agent or run-plan controller. Generic transport grants no write authority.
 
 ### Audited implementation boundary
 
-The current UI write surfaces are classified as follows:
+Use these decisions alongside the [UI write controls](../ui/src/read-only-ui.spec.ts)
+and [daemon authorization](../stackos/api/operations.py). Check the actual
+operation and grant policy for each additional exception.
 
 | Surface | Owner | Decision |
 | --- | --- | --- |
+| Rename, reorder or permanently delete a project | Local administrator | Require catalog scope and explicit deletion confirmation |
+| Task priority, order and placement | Human operator | Follow [Board write limits](task-tracker.md#board-priority-and-order-writes). Placement cannot start delivery. |
+| Delivery capacity and role configuration | Local administrator | Keep project settings separate from task status and runtime control. |
 | First deliberate project creation | Local administrator | Keep as the bounded first-use exception |
 | Provider credential store/edit, authorization start, test, and revoke | Local administrator | Keep under Connections/Setup |
 | Communication profile upsert | Local administrator | Keep as static communication setup |
@@ -238,8 +241,7 @@ results.
 ### F2. Register an AI host
 
 ```text
-Setup -> Agent clients
--> Codex / Claude Code / Claude Desktop / Gemini status
+Check host status in Home or Doctor
 -> healthy, missing, stale, unsupported, or restart-required
 -> repair registration when StackOS owns it
 -> verify the saved stdio MCP bridge command and runtime
@@ -249,7 +251,10 @@ Setup -> Agent clients
 This is neutral connectivity. StackOS does not install global domain behavior
 or pretend to own the host’s filesystem/project guidance.
 
-Source of truth: `stackos.host_mcp` lifecycle adapters and doctor diagnostics.
+Check [Home host status](../ui/src/views/home/useHomeAgentHostStatuses.ts)
+against the [host lifecycle service](../stackos/host_mcp/service.py) and
+[Doctor](setup.md#health-checks). Registration and headless execution are
+separate capabilities.
 
 ### F3. Connect or resolve a project
 
@@ -259,13 +264,11 @@ agent calls workspace.startSession from a real workspace
 -> desktop portfolio shows the project and bound workspace
 ```
 
-For a folderless desktop host:
-
-```text
-agent receives project identity requirement
--> human deliberately selects an existing project or names a new workspace
--> workspace.connect / workspace.bootstrap establishes the binding
-```
+For a deliberate folderless session, follow the [workspace selection rules](agent-instructions.md#workspace-and-project-selection).
+Start with `workspace.startSession(global_session=true)`, optionally naming
+the chosen project. Use `project.list` for discovery. Pass the existing
+project ID on each scoped call. Named connection or explicit bootstrap
+does not set a default or switch a bound session.
 
 The desktop must not silently bind `Resources`, `Contents`, `MacOS`,
 `StackOS.app`, `/`, or another app-internal folder as a project.
@@ -434,14 +437,15 @@ and readiness must never leak across project scope.
 desktop reports update or lifecycle issue
 -> explain impact and preserved state
 -> optional backup before risk
--> canonical update/repair/uninstall operation
--> restart daemon / refresh registrations
--> postflight doctor
+-> update or repair: reconcile registrations, restart, verify health and Doctor
 -> return to prior project context
 ```
 
-Source of truth: canonical lifecycle service. Default uninstall preserves the
-project database and user-owned state unless destructive cleanup is explicit.
+For [uninstall](setup.md#uninstall), verify that managed wiring is gone.
+Do not restart or re-register. Preserve the database and user state unless
+destructive cleanup is explicit. Test the [two removal paths](lifecycle-smoke-verification.md#uninstall)
+independently. For update and repair, check the [installer flow](desktop-distribution.md#installer-flow)
+and [upgrade requirements](upgrade.md#what-happens-during-upgrade).
 
 ## 6. Information architecture
 

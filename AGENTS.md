@@ -249,11 +249,16 @@ Do not wrap redirections, logical OR, background jobs, or subshells.
 
 ## Serena MCP
 
-Serena is a repo-singleton Streamable HTTP MCP server on `127.0.0.1:9133`, reached through `.mcp/serena-mcp-wrapper.py` from `.codex/config.toml` and `.mcp.json`. The wrapper is stdio-facing for MCP clients, starts the repo's Serena HTTP process when a client connects, shares that process across local clients/subagents, and stops it after 3600 seconds with no active requests. Do not replace this with direct HTTP-only MCP config; Serena itself will not auto-start without the wrapper.
+The `serena` entry in [Codex](.codex/config.toml) and [MCP configuration](.mcp.json)
+runs the shared `~/.serena/bin/serena-mcp-wrapper.py` over stdio. Keep this
+wrapper. It starts the shared Streamable HTTP process on demand and stops it
+after 3600 idle seconds. Direct HTTP configuration loses that startup path.
 
-- Codex MCP name: `serena`
-- Project selection: fixed to `/Users/sergeyrura/Bin/content-stack` by the wrapper env `SERENA_PROJECT`
-- Lifecycle commands: `python3 .mcp/serena-mcp-wrapper.py --status`, `python3 .mcp/serena-mcp-wrapper.py --ensure`, `python3 .mcp/serena-mcp-wrapper.py --stop`
+Check `SERENA_PROJECT` against the actual checkout. The default targets
+the main tree on `127.0.0.1:9133`. A working-directory change alone cannot
+retarget a running server. Follow [task-local routing](docs/task-tracker.md#task-local-native-tool-routing)
+for isolated tasks. For wrapper diagnostics use `--status` with the configured
+environment. Use `--ensure` or `--stop` only with lifecycle authority.
 
 On a fresh agent session, the first Serena interaction should be `initial_instructions` once if the MCP client did not already surface it. This confirms the active project, context, modes, languages, and operational tool surface for the session.
 
@@ -270,7 +275,7 @@ in the Codex tool list:
 
 - Codex MCP name: `stackos`
 - Registration command: `bash scripts/register-mcp-codex.sh --force`
-- Bridge command: `.venv/bin/python -m stackos mcp-bridge`
+- Clone command: `.venv/bin/python -m stackos mcp-bridge --runtime codex`
 - Daemon URL used by the bridge: `http://127.0.0.1:5180/mcp`
 
 The bridge reads the daemon token from local state and must keep it out of

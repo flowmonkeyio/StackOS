@@ -70,7 +70,10 @@ approved change. Keep the actual decision and amendment history with it.
 | Passing a tenant/customer secret in an action payload | [`action-executor.md`](./action-executor.md), [`security.md`](./security.md) |
 | Adding or using browser automation | [`browser-automation.md`](./browser-automation.md), [`operations.md`](./operations.md), [`setup.md`](./setup.md), [`security.md`](./security.md) |
 | Reading a complete task or ticket inventory with `tracker.get` | [Page controls and completeness](./tracker-inventory.md#bounded-agent-inventory-and-exact-detail), [pagination and revision tests](../tests/integration/test_repositories/test_tracker_bounded_reads.py) |
-| Adding or changing task/ticket tracking | [`task-tracker.md`](./task-tracker.md), [`run-plans.md`](./run-plans.md), [`operations.md`](./operations.md) |
+| Task ownership, dependencies or automated delivery | [Tracker](./task-tracker.md), [run plans](./run-plans.md), [delivery results and repair limits](./tracker-delivery-results.md) |
+| Board, Graph and desktop task alerts | [Views](./tracker-board.md), [write operations](./operations-tracker.md), [status and notifications](./tracker-status.md) |
+| Interpreting work time, agent statistics or token usage | [Receipts and metrics](./tracker-usage.md) |
+| Project setup, schedules or agent requests | [Setup operations](./operations-setup.md), [folders and schedules](./operations-schedules.md), [requests and communication](./operations-communications.md) |
 | Designing bounded session supervision | [`session-supervision-spec.md`](./session-supervision-spec.md) |
 | Designing feedback, resolution and verified learning | [`feedback-resolution-spec.md`](./feedback-resolution-spec.md) |
 | Choosing OAuth versus a static key/token, or adding providers, auth methods, or credentials | [`auth-providers.md`](./auth-providers.md), [`oauth-provider-setup.md`](./oauth-provider-setup.md), [`security.md`](./security.md), [`integration-contracts/AGENTS.md`](./integration-contracts/AGENTS.md) |

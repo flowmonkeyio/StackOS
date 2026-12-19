@@ -339,8 +339,9 @@ The desktop app should be the normal way to run and inspect StackOS on macOS.
 It should help humans supervise agent work without turning humans into manual
 workflow operators.
 
-[Desktop task alerts](../desktop/src/notifications.js) already cover task
-completion, failure and stopped delivery. See the [notification tests](../desktop/scripts/test-notifications.cjs).
+[Desktop task alerts](./tracker-status.md#desktop-actionable-task-notifications) already cover task
+completion, failure and stopped delivery. Check the [event classifier](../desktop/src/notifications.js)
+and [notification tests](../desktop/scripts/test-notifications.cjs).
 Use the [layout map](./ui-page-layout-map.md) for today's navigation.
 The broader goals below describe supervision needs. They do not prescribe
 additional routes.

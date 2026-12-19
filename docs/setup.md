@@ -90,13 +90,14 @@ The Vite app proxies `/api` and `/mcp` to the daemon on port `5180`.
 
 Get operator approval before moving a checkout or changing its remote or
 host registrations. Preserve Git history and the previous remote until all
-refs and downstream integrations are verified. The checkout name can differ
+refs have transferred and the operator confirms downstream integrations.
+The checkout name can differ
 from the package, CLI, plugin and MCP name `stackos`.
 
 Stop the old Serena wrapper before moving. Check the wrapper path and
 `SERENA_PROJECT` in `.codex/config.toml` and `.mcp.json` in the new checkout.
-Restart the affected host sessions. Serena starts on demand through the
-[repository wrapper](../.mcp/serena-mcp-wrapper.py). Keep it out of launchd.
+Restart the affected host sessions. Keep the [shared Serena wrapper](../AGENTS.md#serena-mcp)
+out of launchd. Verify the active project and per-tree routing.
 Repair stale absolute bridge registrations through the normal host setup.
 Check `workspace.resolve` before starting work in the new location. Confirm
 the original project identity and follow the [binding rules](./agent-instructions.md#workspace-and-project-selection)
@@ -587,14 +588,12 @@ for native delivery/review limits and per-role model/provider selection.
 After install, agents can use the `stackos` plugin from a business or
 website repository without copying setup files into that repo.
 
-The bridge command is a local stdio launcher:
+Check the [stdio launcher](../stackos/host_mcp/bridge.py) saved for the
+selected host. For example, Codex uses `python -m stackos mcp-bridge --runtime codex`
+in a clone or the bundled `stackos mcp-bridge --runtime codex` on desktop.
+Keep the registered executable path, runtime, workspace arguments and
+non-default daemon settings.
 
-```text
-python -m stackos mcp-bridge
-```
-
-Packaged desktop installs register the bundled `stackos mcp-bridge` launcher
-instead, so Claude Code and Codex do not depend on a system Python install.
 The bridge reads the local daemon token from the state directory and forwards
 MCP traffic to the singleton daemon. If the daemon is not already listening,
 the bridge attempts a loopback-only auto-start and logs to:
