@@ -6,6 +6,7 @@ import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import { UiButton, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import LibraryBrowser from './library/LibraryBrowser.vue'
+import ProjectNotes from './library/notes/ProjectNotes.vue'
 import { libraryLocation, parseLibraryQuery, type LibraryQuery } from './library/viewModel'
 
 const route = useRoute()
@@ -14,7 +15,13 @@ const history = router.options.history
 const { projectId, isValid } = useProjectRouteScope(route)
 const query = computed(() => parseLibraryQuery(route.query))
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
-const tabs = [{ key: 'saved', label: 'Saved information' }, { key: 'files', label: 'Files' }]
+const notes = ref<InstanceType<typeof ProjectNotes>>()
+const tabs = [{ key: 'saved', label: 'Saved information' }, { key: 'files', label: 'Files' }, { key: 'notes', label: 'Notes' }]
+
+function changeTab(tab: string) {
+  if (tab === 'notes') update({ tab, plugin: '', type: '', item: '' })
+  else update({ tab: tab === 'files' ? 'files' : 'saved', type: '', item: '' })
+}
 
 function update(patch: Partial<LibraryQuery>) {
   const next = { ...query.value, ...patch }
@@ -59,12 +66,24 @@ onBeforeUnmount(() => { guard(); remove() })
     <ProjectPageHeader
       :project-id="projectId"
       title="Library"
-      :description="query.tab === 'files'
-        ? 'Inspect saved files, original references and earlier versions.'
-        : 'Find decisions, learnings, experiments and records from this project.'"
+      :description="query.tab === 'notes'
+        ? 'Write and link local Markdown notes for this project.'
+        : query.tab === 'files'
+          ? 'Inspect saved files, original references and earlier versions.'
+          : 'Find decisions, learnings, experiments and records from this project.'"
     >
       <template #actions>
         <UiButton
+          v-if="query.tab === 'notes'"
+          icon-left="plus"
+          :variant="notes?.editing ? 'secondary' : 'primary'"
+          :disabled="!notes || notes.saving"
+          @click="notes?.create()"
+        >
+          New note
+        </UiButton>
+        <UiButton
+          v-else
           icon-left="puzzle"
           :href="`/projects/${projectId}/plugins`"
         >
@@ -75,8 +94,9 @@ onBeforeUnmount(() => { guard(); remove() })
           icon-only
           aria-label="Refresh Library"
           title="Refresh Library"
-          :loading="browser?.loading"
-          @click="browser?.refresh()"
+          :loading="notes?.loading || browser?.loading"
+          :disabled="notes?.saving"
+          @click="query.tab === 'notes' ? notes?.refresh() : browser?.refresh()"
         />
       </template>
       <template #tabs>
@@ -84,7 +104,7 @@ onBeforeUnmount(() => { guard(); remove() })
           :tabs="tabs"
           :active-key="query.tab"
           aria-label="Library"
-          @change="update({ tab: $event === 'files' ? 'files' : 'saved', type: '', item: '' })"
+          @change="changeTab"
         />
       </template>
     </ProjectPageHeader>
@@ -93,7 +113,14 @@ onBeforeUnmount(() => { guard(); remove() })
       role="tabpanel"
       :aria-labelledby="`cs-tab-${query.tab}`"
     >
+      <ProjectNotes
+        v-if="query.tab === 'notes'"
+        :key="projectId"
+        ref="notes"
+        :project-id="projectId"
+      />
       <LibraryBrowser
+        v-else
         ref="browser"
         :key="`${projectId}:${query.tab}`"
         :project-id="projectId"

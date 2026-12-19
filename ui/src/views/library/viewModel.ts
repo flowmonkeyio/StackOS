@@ -3,10 +3,11 @@ import type { LibrarySource, LibrarySourceKind } from '@/lib/librarySources'
 import type { SourcePageState } from '@/lib/sourcePager'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
 
-export interface LibraryQuery { tab: 'saved' | 'files'; plugin: string; type: string; item: string }
+export interface LibraryQuery { tab: 'saved' | 'files' | 'notes'; plugin: string; type: string; item: string }
 const first = (value: unknown) => String(Array.isArray(value) ? value[0] ?? '' : value ?? '')
 
 export function parseLibraryQuery(query: LocationQuery): LibraryQuery {
+  if (first(query.tab) === 'notes') return { tab: 'notes', plugin: '', type: '', item: '' }
   const item = first(query.item)
   return {
     tab: first(query.tab) === 'files' ? 'files' : 'saved',

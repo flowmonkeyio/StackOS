@@ -105,6 +105,9 @@ These are valid because they are local administration, human policy, or
 lifecycle responsibilities:
 
 - create or connect the first deliberate project/workspace;
+- create and edit local project notes, move them, send them to trash and
+  restore them through the project-scoped note operations. A draft grants no
+  workflow authority. Export saves a standalone Markdown copy;
 - connect, test, refresh, or revoke provider credentials;
 - configure static communication profiles, surfaces, targets, routes, and
   ingress when the UI is the approved local-admin surface;

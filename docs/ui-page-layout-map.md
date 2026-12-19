@@ -46,7 +46,7 @@ use the existing Vue recovery route.
 | `/projects/:id/plugins/:pluginSlug` | Domain | `PluginDomainView` | workflows and canonical saved information/files |
 | `/projects/:id/plugins/:pluginSlug/workflows/:templateKey` | Workflow details | `WorkflowDetailView` | effective workflow contract and the same scoped records/files |
 | `/projects/:id/workflows/:templateKey` | Configured workflow details | `WorkflowDetailView` | exact project/repository/user workflow contract selected from Home; return to that project's Home |
-| `/projects/:id/library` | Library | `LibraryView` | Saved information / Files with typed source identity, filters and shared reader |
+| `/projects/:id/library` | Library | `LibraryView` | Saved information and Files with typed source identity, filters and shared reader, plus project Notes |
 | `/projects/:id/agents` | Agents | `AgentsView` | native project sources, Add/Edit and explicit saved-default adoption |
 | `/projects/:id/finance` | Finance | `FinanceView` | Full-width horizontal Overview / Expenses & income / Reports, compact shared filter chips, stable loading region; contextual record and request inspection without inferred task links |
 | `/accounts` | Accounts | `AccountsView` | Service cards across projects with an account chooser, project links, Test, Manage and reusable Account setup |
@@ -96,7 +96,9 @@ directory. Global Accounts exposes Test and project links. Project Services
 keeps Add and Manage in context, with separate attachment controls.
 
 Library URLs preserve `tab=saved|files`, `plugin`, `type` and
-`item=<source-kind>:<id>`. Switching projects preserves reusable filters and
+`item=<source-kind>:<id>`. The `tab=notes` workspace keeps its search,
+selection and draft local to the current project. Leaving a changed draft
+requires confirmation. Switching projects preserves reusable filters and
 domain/workflow identity, clearing selected record/file/task/ticket/request IDs.
 Contextual configured-workflow links carry the exact template key. Plugin workflows
 retain their plugin slug and domain route; project/repository/user workflows

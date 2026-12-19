@@ -157,7 +157,7 @@ describe('Library', () => {
     expect(document.activeElement).toBe(opener.element)
   })
 
-  it('exposes exactly two tabs and keeps all human content types with typed identities', async () => {
+  it('keeps all saved content types with typed identities alongside Files and Notes', async () => {
     client.apiFetch.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/v1/resources?')) return []
       if (url.includes('/decisions?')) return page([decision(1)])
@@ -167,7 +167,7 @@ describe('Library', () => {
       return page([])
     })
     const { wrapper } = await open()
-    expect(wrapper.findAll('[role="tab"]').map(x => x.text())).toEqual(['Saved information', 'Files'])
+    expect(wrapper.findAll('[role="tab"]').map(x => x.text())).toEqual(['Saved information', 'Files', 'Notes'])
     expect(wrapper.findAll('tbody tr')).toHaveLength(4)
     expect(client.apiFetch.mock.calls.some(([url]) => /timeline|snapshots|observations|metrics/.test(url))).toBe(false)
     await wrapper.find('[data-source="decision:1"]').trigger('keydown', { key: 'Enter' })

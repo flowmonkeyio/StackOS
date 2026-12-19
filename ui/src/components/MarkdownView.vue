@@ -13,12 +13,15 @@ import { computed } from 'vue'
 
 interface Props {
   source: string
+  /** Allow a restricted syntax renderer. Its output still passes through DOMPurify. */
+  renderMarkdown?: (source: string) => string
   /** Show a one-line empty placeholder if `source` is empty/whitespace. */
   emptyMessage?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   emptyMessage: 'Nothing to display.',
+  renderMarkdown: undefined,
 })
 
 const CITATION_RE = /\[\^([\w-]+)\]/g
@@ -33,8 +36,9 @@ function rewriteCitations(html: string): string {
 const rendered = computed<string>(() => {
   const trimmed = props.source.trim()
   if (trimmed.length === 0) return ''
-  const raw = marked.parse(trimmed, { async: false, gfm: true, breaks: false })
-  const cited = rewriteCitations(raw)
+  const cited = props.renderMarkdown
+    ? props.renderMarkdown(trimmed)
+    : rewriteCitations(marked.parse(trimmed, { async: false, gfm: true, breaks: false }))
   return DOMPurify.sanitize(cited, {
     USE_PROFILES: { html: true },
     ADD_ATTR: ['data-citation-id'],
