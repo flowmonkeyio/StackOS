@@ -149,8 +149,9 @@ The [agency package](../plugins/agency/README.md) adds minimal nonfinancial agen
 and client-project setup using the same resource/persist/retrieve pattern as
 other setup workflows. Those descriptive associations do not create nested
 StackOS projects or inherited access. Finance may be set up independently or
-from an agency root; its external financial authority is unchanged. Optional
-project attribution is a financial relationship in that external record, not
+from an agency root. Its [project files](../plugins/finance/references/local-workspace-contract.md)
+remain authoritative. Optional
+project attribution is a financial relationship in that record, not
 financial data in agency resources.
 
 Some workflows coordinate a domain whose records must live outside StackOS. A
@@ -173,17 +174,19 @@ write grant when it declares one selected external backend. The package must:
   approval evidence. A gate does not bind an unverified payload or allow an
   agent to self-approve.
 
-The finance workflows are the current example: `local-json` is host-managed
-external storage with `finance.json` as the sole authoritative local financial
-record, including mutable setup. `FINANCE.md` is guidance/navigation; reports
-are derived, CSV is import/export, and original attachments remain evidence.
-Packet refs resolve to stable JSON record IDs and scoped versions, never separate
-editable masters. Providers own their actual state; JSON keeps dated observations.
-First-time setup uses a new workspace and never overwrites existing files.
-Local bookkeeping remains
-`prepared/unposted`; Stripe and IMAP are explicit connector routes; and no
-finance resource, artifact, ledger, filesystem connector, scheduler, or custom
-UI is introduced.
+Finance keeps its records outside workflow state. The plugin owns the
+`local-json` backend in managed project storage. `finance.json` holds local
+financial facts and mutable setup. `FINANCE.md` provides navigation, reports
+are derived, CSV is for import/export and original attachments remain evidence.
+Packet refs identify stable JSON record IDs and scoped versions. Providers own
+their actual state and JSON keeps dated observations.
+
+The [Finance console](../plugins/finance/README.md#manage-finance-in-the-local-console)
+uses the project's store. Setup reuses existing data and requires repair for
+missing or damaged provisioned records. Bookkeeping remains `prepared/unposted`.
+Stripe and IMAP use explicit connectors. Keep workflow records free of a second
+ledger, Finance resources or artifacts, a filesystem connector or an independent
+scheduler. See the [bounded console decision](./architecture.md#project-finance-files).
 
 Use this mechanical closeout before claiming done:
 
@@ -205,7 +208,7 @@ A template should be generic across domains and include:
 
 - `schema_version`
 - `key`, `name`, `version`, `description`
-- `domain` and optional plugin slug
+- `domain`
 - `owner`
 - `experience`
 - `public` for built-in public catalog workflows
@@ -226,7 +229,10 @@ A template should be generic across domains and include:
 - `learning_hooks`
 - `failure_handling`
 
-The template should not contain project secrets or one-off task state.
+The [loader](../stackos/workflows/template_loader.py) associates packaged
+templates with their plugin. A top-level `plugin_slug` is invalid in
+[template YAML](../stackos/workflows/template_schema.py). Keep project secrets
+and one-off task state out of the template.
 
 ## Agent And Skill Requirements
 
@@ -404,18 +410,28 @@ everything:
 
 ```yaml
 context_requirements:
-  - id: recent_related_runs
+  - id: recent_project_runs
     source: runs
     filters:
-      domain: media-buying
       statuses: [success, failed]
-    fields: [kind, status, summary, output_json, ended_at]
+    fields: [kind, status, last_step, ended_at]
     max_items: 10
     return_mode: compact
 ```
 
-Supported sources should include runs, resources, artifacts, learnings,
-experiments, decisions, action calls, and provider status.
+Check the [template sources](../stackos/workflows/template_schema.py)
+and [field allowlist](../stackos/context/repository/utils.py) together.
+The [query owner](../stackos/context/repository/queries.py) rejects unsupported
+fields. For `runs`, omit `domain` and tags because the
+[projection](../stackos/context/repository/projection.py) returns no runs
+for those filters. See [query tests](../tests/integration/test_repositories/test_context.py).
+Provider status remains outside the supported context sources.
+
+**Open discrepancy.** The [campaign launch template](../plugins/media-buying/workflows/campaign-launch.yaml)
+requests `recent_media_runs` with `domain: media-buying`. Passing those filters
+to `context.query` produces no run rows, even when the project has matching
+statuses. Treat that result as missing coverage. The workflow owner needs a
+supported way to select the relevant history before relying on this input.
 
 Template-derived run plans keep context grants source-specific: each context
 requirement receives its own `context.query` grant and field allowlist. Do not
@@ -439,7 +455,7 @@ The generic runner traverses dependencies, then asks the selected agent to execu
 the remaining frozen mirror contract once after accepted descendants. Only the
 run-plan owner records lifecycle and validates declared outputs. Source template
 changes apply to future plans; use an explicit task map for an older frozen plan
-without rewriting its snapshot. See [task automation](task-tracker.md#automated-task-delivery).
+without rewriting its snapshot. See [task automation](./task-tracker.md#workflow-entry-and-assignment-context).
 
 An output JSON Schema may opt into `x-stackos-coverage`, a frozen keyed-set
 relation: `source_step`, `source_output`, `source_path` (object-key array),
@@ -616,9 +632,12 @@ not block unrelated work; do not turn reference sharing into new access or
 execution authority. Infrastructure setup only validates/materializes guidance;
 authorized prerequisite setup persists applicable refs through existing owners.
 
-The optional `source` argument on template and extension operations filters the
-template origin (`plugin`, `project`, `user`, or `repo`). It is not provenance;
-use `created_by` for the extension write actor.
+The [workflow inputs](../stackos/mcp/tools/workflows.py) give `source` two
+meanings. On `workflowTemplate.describe`, `workflowTemplate.validate` and
+`workflowExtension.validate`, it filters the template origin (`plugin`,
+`project`, `user` or `repo`). On `workflowTemplate.save` it selects the
+destination (`project` by default, or `user`). Use `created_by` for the
+extension write actor.
 
 ## Agent Workflow Setup Lifecycle
 

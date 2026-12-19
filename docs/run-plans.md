@@ -61,7 +61,7 @@ commits none of those changes. Successful results retain the existing
 validation and transaction path.
 
 Automatic delivery may use complete trusted key-only diagnostics for one
-[report-only continuation](task-tracker.md#automated-task-delivery) in the same
+[report-only continuation](./tracker-delivery-results.md#stops-and-reporting-corrections) in the same
 retained session. It prepares the comparison basis using the runner's admitted
 workspace semantics before consuming the allowance: committed Git work retains
 its fingerprints; non-Git and unborn work need no invented commit or directory
@@ -267,13 +267,11 @@ Evidence, metadata, dependencies, and references can be edited without
 advancing workflow lifecycle.
 Completed or failed run plans cannot be converted to rejected tracker tasks.
 Use follow-up tracker work for rejected outcomes after terminal execution.
-`tracker.rejectTask` may retire a draft/started workflow only by aborting the
-run plan first, then mirroring the tracker task and unfinished tickets to
-`aborted`.
+The [rejection override](./operations-tracker.md#ticket-preview-and-workflow-rejection)
+aborts the workflow before marking every child ticket aborted. It can change
+already finished tickets, unlike a plain run abort.
 
-## Grants
-
-### Explicit run abort
+## Explicit run abort
 
 An operator can abort a draft, started or failed workflow. Aborting a failed
 workflow retires the task and its linked run while preserving the original error,
@@ -310,6 +308,8 @@ tracker rejection retains its separate rejection semantics.
 Runs row menus, Board task menus and the Graph task header use one shared Abort run
 confirmation. Only real run-plan links receive the action. Pending requests disable
 repeat submission, while a stop error remains visible with an explicit retry.
+
+## Grants
 
 Run-plan grants are frozen in `run_plans.grant_snapshot_json`.
 
@@ -445,7 +445,10 @@ tickets, dependencies, and verification.
 
 ## UI
 
-The Runs UI renders generic run and run-plan state. The Tasks UI renders the
-project tracker with workflow filters, status filters, dependency graph, and
-ticket detail navigation. Workflow-specific views should be plugin/resource
+Open [Work](../ui/src/views/TaskTrackerView.vue) to inspect the project
+tracker in Board or Graph, filter by workflow and status, and follow ticket
+details and dependencies. For scheduled occurrences, open
+[Automations → Runs](../ui/src/views/project-detail/SchedulesTab.vue).
+Use the [page layout map](./ui-page-layout-map.md#route-and-wrapper-ownership)
+for navigation ownership. Workflow-specific views should use plugin or resource
 renderers unless a signed-off task scopes a bespoke page.

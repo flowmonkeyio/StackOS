@@ -27,39 +27,20 @@ domain such as engineering, SEO, media buying, GTM, analytics, or utilities.
 
 ## Add A Provider
 
-A provider describes an external or local system:
+A provider describes an external or local system. For a package-backed
+connector, start from its native catalog entry. This minimal fragment shows
+how [manifest expansion](../stackos/plugins/manifest.py) locates the catalog.
+Use the [Media Buying manifest](../plugins/media-buying/plugin.yaml) for the
+complete Meta Ads field order, local permission verification and method
+overlays.
 
 ```yaml
 providers:
   - key: meta-ads
     name: Meta Ads
+    auth_catalog_ref: meta-ads
     auth_type: oauth
     description: Media-buying account and campaign operations.
-    auth_methods:
-      - key: oauth2_authorization_code
-        label: Connect with Meta
-        auth_type: oauth
-        interactive: true
-        payload_format: json
-        fields:
-          - { key: client_id, label: Meta App ID, type: secret, secret: true, required: true }
-          - { key: client_secret, label: Meta App Secret, type: secret, secret: true, required: true }
-    config:
-      scopes: [ads_management, ads_read, business_management]
-      setup:
-        credential_label: Meta developer application
-        setup_note: Register the fixed StackOS callback, then use Connect with Meta.
-        homepage_url: https://www.facebook.com/business/ads
-        signup_url: https://www.facebook.com/business/tools/ads-manager
-        console_url: https://developers.facebook.com/apps/
-        credential_url: https://developers.facebook.com/apps/
-        billing_url: https://business.facebook.com/billing_hub
-        docs_url: https://developers.facebook.com/docs/marketing-api
-        fallback_url: https://developers.facebook.com/docs/marketing-api
-        fallback_reason: Token generation is app/business/account specific.
-        verified_at: "2026-06-11"
-        url_confidence:
-          credential_url: directional
 ```
 
 Native provider implementation belongs in the separate `stackos-connectors`
@@ -99,8 +80,10 @@ redacts exact resolved values from controlled outputs. Connectors must not log
 or deliberately echo materialized input.
 
 Provider setup metadata is required for every provider, including local,
-custom, and placeholder providers. Put it once in provider manifest
-`config.setup`; do not duplicate setup prose across actions or workflow docs.
+custom, and placeholder providers. The resolved manifest exposes it in
+`config.setup`. For a catalog reference keep native setup in the connector
+package and add only authorized local or callback fields in the host overlay.
+Avoid duplicating setup prose across actions or workflow docs.
 Agents use this one object to answer "where do I connect this in StackOS?",
 "where do I register?", "where do I get the API key?", and "what official docs
 or fallback URL should I open?"
@@ -137,7 +120,8 @@ URL/header/scope overrides; current server authority still applies on every
 request. Local protocol fixtures qualify host composition; final integration
 must separately verify the actual CFOBooth emitted catalog and issued keys.
 
-Actions are static tool definitions:
+For a manifest-defined action, match the [provider contract](../plugins/media-buying/plugin.yaml)
+and validate the nested input as well as the outer shape.
 
 ```yaml
 actions:
@@ -148,10 +132,19 @@ actions:
     risk_level: write
     input_schema:
       type: object
+      additionalProperties: false
       required: [account_ref, campaign]
       properties:
         account_ref: { type: string }
-        campaign: { type: object }
+        campaign:
+          type: object
+          additionalProperties: true
+          required: [name, objective, special_ad_categories]
+          properties:
+            name: { type: string }
+            objective: { type: string }
+            status: { type: string }
+            special_ad_categories: { type: array, items: { type: string } }
     output_schema:
       type: object
     config:
@@ -228,12 +221,16 @@ editor.
 
 ## Add A Workflow Template
 
-Create `plugins/<slug>/workflows/<template-key>.yaml`:
+Add a workflow under `plugins/<slug>/workflows/` with a unique template key.
+This planning example reads project runs and proposes a plan. It grants
+no provider actions. For the shipping workflow, use the
+[campaign launch template](../plugins/media-buying/workflows/campaign-launch.yaml)
+and review its [context limitation](./workflow-templates.md#context-requirements).
 
 ```yaml
 schema_version: stackos.workflow-template.v1
-key: media-buying.campaign-launch
-name: Media Buying Campaign Launch
+key: media-buying.example-launch-plan
+name: Example Launch Plan
 version: 0.1.0
 domain: media-buying
 inputs:
@@ -241,40 +238,43 @@ inputs:
     type: string
     required: true
 context_requirements:
-  - id: recent_campaign_runs
+  - id: recent_project_runs
     source: runs
-    fields: [kind, status, summary, output_json, ended_at]
+    fields: [kind, status, last_step, ended_at]
     max_items: 10
 steps:
   - id: inspect-context
     title: Inspect Context
-    context_refs: [recent_campaign_runs]
+    context_refs: [recent_project_runs]
     instructions:
-      - Review the campaign goal and recent runs for unresolved issues.
+      - Review the campaign goal and flag recent failed runs for investigation.
   - id: propose-plan
     title: Propose Launch Plan
     depends_on: [inspect-context]
     instructions:
       - Propose channels, structure, budget, assets, and required approvals.
-  - id: execute-approved-actions
-    title: Execute Approved Actions
-    depends_on: [propose-plan]
-    instructions:
-      - Call only granted, validated actions after required approvals.
-      - Record completed actions and any blocked work in the launch summary.
+      - Record the proposal and any blocked work in the launch summary.
     output_refs: [launch_summary]
 outputs:
   - key: launch_summary
     type: object
 ```
 
-Templates should define the reusable setup and constraints. Concrete action
-items belong in the run plan created by the agent.
+Templates define reusable constraints. In a template that executes actions,
+declare the exact action refs, grants and required approvals. The agent must
+validate each concrete action, observe [run-plan grants](./run-plans.md#grants)
+and approvals, and record completed actions and any blocked work.
 
 ## Add A Callable Operation
 
-Register callable behavior once as a StackOS operation, then expose it through
-allowed MCP, REST, CLI, and UI operation-catalog surfaces from that spec.
+Define an [OperationSpec](../stackos/operations/spec.py) and register it once
+through [`build_operation_registry`](../stackos/operations/registry.py).
+Adapters expose only the enabled MCP, REST, CLI and UI catalog surfaces.
+Check [response modes](./operations.md#response-modes) against the
+[response shaper](../stackos/operations/responses.py). Compact results must
+retain the IDs, refs, counts, warnings, grant hints and safe next actions needed
+by the caller. Keep repair details on errors. Verify [registry visibility](../tests/unit/test_operations_registry.py)
+and [entrypoint parity](./integration-testing.md#entrypoint-parity).
 
 An operation change should define or update:
 
