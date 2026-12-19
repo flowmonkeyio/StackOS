@@ -11,6 +11,7 @@ from sqlmodel import Session
 from stackos.context.repository.utils import _FIELD_MAP
 from stackos.plugins.manifest import BUILTIN_PLUGIN_MANIFESTS
 from stackos.repositories.base import ConflictError
+from stackos.workflows.run_plan_grants import parse_run_plan_mcp_tool_grants
 from stackos.workflows.run_plan_schema import run_plan_from_template, validate_run_plan_obj
 from stackos.workflows.template_loader import WorkflowTemplateLoader
 from stackos.workflows.template_schema import WorkflowTemplateSpec
@@ -114,6 +115,7 @@ def test_builtin_templates_can_be_listed_and_described(session: Session) -> None
     )
 
     assert [item.key for item in listing.templates] == [
+        "core.project-documentation",
         "core.project-memory-review",
         "core.project-setup",
     ]
@@ -744,6 +746,49 @@ def test_engineering_readiness_and_acceptance_contract_survives_plan_derivation(
     assert "without claiming a step or starting another runner" in planning_text
     assert "Plans, listed paths, design and proof" in policy_text["scope_drift_control"]
     assert "without routine main-agent relay" in policy_text["scope_drift_control"]
+
+
+def test_project_documentation_freezes_review_before_the_only_write_step(session: Session) -> None:
+    loaded = WorkflowTemplateLoader(session).describe_template(key="core.project-documentation")
+    assert {
+        role.agent_preset_ref: (role.requirement, role.applies_to_steps)
+        for role in loaded.spec.agent_requirements
+    } == {
+        "stackos.documentation.author": ("required", ["prepare"]),
+        "stackos.documentation.curator": ("recommended", ["inspect"]),
+        "stackos.documentation.reviewer": ("recommended", ["prepare"]),
+    }
+    assert {item.key for item in loaded.spec.inputs if item.required} == {"goal"}
+    with pytest.raises(ValueError, match="required inputs are missing: goal"):
+        run_plan_from_template(loaded)
+    plan = run_plan_from_template(loaded, inputs_json={"goal": "Document the offline procedure"})
+    validation = validate_run_plan_obj(plan.model_dump(mode="json"))
+    assert validation.valid, validation.errors
+    assert not validation.warnings
+    assert [(step.id, step.depends_on, step.output_refs) for step in plan.steps] == [
+        ("inspect", [], ["brief"]),
+        ("prepare", ["inspect"], ["review"]),
+        ("save", ["prepare"], ["saved_note"]),
+        ("verify", ["save"], ["verification"]),
+    ]
+    grants = parse_run_plan_mcp_tool_grants(plan.grant_snapshot_json)
+    assert {(grant.step_id, grant.tool_name) for grant in grants} == {
+        ("save", "note.create"),
+        ("save", "note.update"),
+    }
+    outputs = {output.key: output.schema_data for output in loaded.spec.outputs}
+    for schema in outputs.values():
+        Draft202012Validator.check_schema(schema)
+    review = Draft202012Validator(outputs["review"])
+    proposal = {"source_refs": ["brief"], "checks": ["sources"]}
+    assert not review.is_valid(proposal)
+    proposal["candidate_ref"] = "draft-1"
+    assert review.is_valid(proposal)
+    assert not review.is_valid({**proposal, "base_note_id": "id"})
+    assert review.is_valid({**proposal, "base_note_id": "id", "base_etag": "rev1"})
+    saved = Draft202012Validator(outputs["saved_note"])
+    assert not saved.is_valid({"note_id": "id", "path": "Offline.md"})
+    assert saved.is_valid({"note_id": "id", "path": "Offline.md", "etag": "rev1"})
 
 
 def test_builtin_workflow_preset_requirements_are_step_mapped(session: Session) -> None:

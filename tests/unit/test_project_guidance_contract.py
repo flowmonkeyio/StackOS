@@ -21,7 +21,7 @@ GUIDANCE_REF = "canonical project guidance"
 FAMILIES = {
     "branding": 7,
     "communications": 5,
-    "core": 2,
+    "core": 5,
     "engineering": 9,
     "finance": 6,
     "gtm": 8,
@@ -33,6 +33,7 @@ FAMILIES = {
 }
 MAIN_PRESETS = {
     "branding.brand-orchestrator",
+    "stackos.documentation.orchestrator",
     "stackos.workflow-orchestrator",
     "stackos.sdlc.delivery-orchestrator",
     "stackos.finance.department-orchestrator",
