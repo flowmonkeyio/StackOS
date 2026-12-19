@@ -7,9 +7,11 @@ import sys
 from contextlib import closing
 
 import pytest
+import yaml
 
 from stackos.db.model_workflows import WorkflowTemplateExtension
 from stackos.install import bundled_patterns_source
+from stackos.repositories.notes import NoteRepository
 from stackos.repositories.patterns import PatternBundle, PatternRepository
 from tests.integration.test_repositories.test_pattern_bundles import bundle, entry, stored
 
@@ -17,6 +19,7 @@ CONTEXT = "bounded-logging-and-explicit-context"
 OWNER = "canonical-capability-and-persistence-owners"
 CONTRACTS = "shared-contracts-and-local-types"
 GUIDES = "linked-agent-ownership-guides"
+DOCUMENTATION = "documentation-at-the-source"
 CONTROLS = "semantic-tokens-and-neutral-components"
 LOADING = "truthful-loading-with-content-continuity"
 FIXTURES = "typed-builders-and-composable-test-fixtures"
@@ -34,7 +37,20 @@ TIME = "deterministic-time-and-async-tests"
 DOUBLES = "test-doubles-and-captured-effects"
 LOAD = "performance-and-load-testing"
 ORIGINAL = (CONTEXT, OWNER, CONTRACTS, GUIDES, CONTROLS, LOADING, FIXTURES, PROOF, DELIVERY)
-ADDED = (LAYOUT, DATA, EFFECTS, MIGRATIONS, PROVIDERS, SHARED, BROWSER, RUNNER, TIME, DOUBLES, LOAD)
+ADDED = (
+    LAYOUT,
+    DATA,
+    EFFECTS,
+    MIGRATIONS,
+    PROVIDERS,
+    SHARED,
+    BROWSER,
+    RUNNER,
+    TIME,
+    DOUBLES,
+    LOAD,
+    DOCUMENTATION,
+)
 
 
 @pytest.fixture(scope="module")
@@ -68,6 +84,46 @@ def test_engineering_pattern_routes_and_examples(articles):
     assert testing <= set(
         re.findall(r"^- `([^`]+)`", articles[PROOF].split("## Related\n")[1], re.M)
     )
+
+
+def test_documentation_pattern_discovery_and_guide_upgrade(session):
+    repo = PatternRepository(session)
+    prior = entry(GUIDES, bundled_id=f"stackos.engineering.{GUIDES}")
+    version = "2026-12-11-engineering-foundation-3"
+    repo.refresh_bundle(bundle(prior, version=version))
+    original = repo.get(key=GUIDES)
+    repo.refresh_bundle(bundled_patterns_source().read_text())
+
+    guide = repo.get(key=GUIDES)
+    assert guide.id == original.id and guide.revision == original.revision + 1
+    assert stored(session, GUIDES)["bundled_version"] != version
+    assert f"- `{DOCUMENTATION}`" in guide.body.split("## Related\n")[1]
+    results = repo.list(query="project notes", tags=["documentation"], limit=5)
+    (match,) = [row for row in results.items if row.key == DOCUMENTATION]
+    article = repo.get(pattern_id=match.id)
+    assert article.source == "stackos" and article.revision == 1
+    assert f"- `{GUIDES}`" in article.body.split("## Related\n")[1]
+    metadata = yaml.safe_load(example(article.body, "text").split("---\n")[1])
+    assert metadata["id"] == "IMP-7" and metadata["status"] == "active"
+    assert metadata["applies_to"] == ["imports/"]
+    assert metadata["type"] and metadata["domain"] and metadata["tags"]
+
+
+def test_documentation_pattern_note_example(articles, session, settings, project_id):
+    """A repository citation must not create a link to a same-named note."""
+    settings.ensure_dirs()
+    notes = NoteRepository(session, settings, project_id)
+    notes.create("imports/README.md", "Unrelated project note")
+    source = notes.create("Research/Trial.md", "## Findings\nTwo readers hesitated.")
+    body = example(articles[DOCUMENTATION], "markdown")
+    saved = notes.create("Decisions/Import.md", body)
+    assert notes.get(saved["note_id"])["body"] == body
+    assert notes.search("#imports")["items"][0]["note_id"] == saved["note_id"]
+    (link,) = notes.links(saved["note_id"])["outgoing"]
+    assert link["status"] == "resolved" and link["note_id"] == source["note_id"]
+    assert link["fragment"] == "Findings"
+    (backlink,) = notes.links(source["note_id"])["backlinks"]
+    assert backlink["note_id"] == saved["note_id"]
 
 
 def test_engineering_pattern_upgrade_from_prior_identities(session, project_id):
