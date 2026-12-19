@@ -1,6 +1,8 @@
 # StackOS Library content operations
 
-The Library uses a hybrid content model:
+See [website development](README.md) for local checks and [deployment](DEPLOYMENT.md) for release gates.
+
+The Library uses a hybrid content model.
 
 - Nuxt Content Markdown stores semantic article prose.
 - Typed frontmatter stores search intent, authorship, dates, visual mode, and explicit relationships.
@@ -27,7 +29,9 @@ guidance does not block factual inventory or technical checks. Then use
 `branding.content-production` for the editorial run. Its interview mode is
 `auto`, `required`, or `skip`; auto should interview only when first-hand
 judgment or experience would materially improve the piece. The final website
-packet writes one Markdown file to `content/articles/` with these required fields:
+packet writes one Markdown file directly under [content/articles/](content/articles/).
+Include all of these fields in the editorial handoff, even where the
+[collection schema](content.config.ts) defaults `featured` to false or a related list to empty.
 
 - `title`, `description`, `publishedAt`, `updatedAt`, `author`, and `category`
 - `topics`, `readingTime`, `featured`, and `searchIntent`
@@ -51,6 +55,13 @@ and active voice guide decide whether the piece should open with the answer, a
 real tension, an observed constraint, or an operating moment. The rest of the
 piece should add first-hand product evidence, examples, limitations, and useful
 next actions. Do not create FAQ schema; ordinary question headings are enough.
+
+Article content uses native Nuxt Content components. Use [`ArticleEvidenceRow`](app/components/content/ArticleEvidenceRow.vue)
+for narrative records with an evidence passage and a decision: its `label`,
+`record-heading`, `evidence-label`, and `decision-label` props retain the original
+labels, with Markdown in the named `evidence` and `decision` slots. Keep actual
+comparisons and reference data as Markdown tables. The article-only
+`article-prose--reading` treatment does not change the getting-started guide.
 
 ## Add visuals
 
@@ -79,7 +90,14 @@ The StackOS OpenAI Images budget is capped at $5/month with an 80% warning. Pref
 
 ## Cross-linking
 
-Use stable public slugs in the three related arrays. `pnpm content:sync` fails if an article points to a missing article, workflow, agent, or embedded workflow visual. Article pages render these relationships automatically.
+Use stable public slugs in the three related arrays. The [catalog sync](scripts/sync-library-catalog.mjs)
+checks top-level article files for missing article, workflow and agent targets,
+including workflow visuals written with `workflow="…"` as above. Nuxt's
+recursive collection glob also admits nested articles, which this check misses.
+Keep articles at the top level. Run `pnpm content:sync` from `website/` and
+check its exit status. The generator writes catalog files before validating
+relationships, so inspect those changes even after failure. Article pages
+render these relationships automatically.
 
 ## SEO and publishing
 
@@ -159,4 +177,6 @@ Use lifecycle labels literally:
 Do not call an article published merely because a Markdown file exists, and do
 not treat approval as permission to deploy unless publication intent says so.
 
-The canonical site is controlled by `NUXT_PUBLIC_SITE_URL` and currently defaults to `https://stackos.flowmonkey.io`. GA4 uses the explicit measurement ID in `nuxt.config.ts` and loads only after analytics consent.
+[Public build settings](DEPLOYMENT.md#build) supply the canonical site URL
+and GA4 measurement ID. The [analytics client](app/plugins/analytics.client.ts)
+gates loading and page views on analytics consent.

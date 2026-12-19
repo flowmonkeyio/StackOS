@@ -7,6 +7,12 @@ artifact.
 
 ## Build
 
+[Nuxt configuration](nuxt.config.ts) requires both `NUXT_PUBLIC_SITE_URL`
+and `NUXT_PUBLIC_GA_MEASUREMENT_ID`. Neither has a fallback. Provide public
+values through the environment or `website/.env`. Keep the
+[example](.env.example) consistent with the [production settings](#hostinger-build-settings).
+For article and catalog inputs see [content operations](CONTENT_OPERATIONS.md).
+
 Run the build from the repository root so the content synchronization scripts
 can read the StackOS plugin catalog:
 
@@ -40,25 +46,10 @@ an FTP deployment. `build` creates a Nuxt server bundle under `.output`, while
 Publish the contents of `.output/public` only; the `.output` directory itself
 is not a website document root.
 
-Nuxt loads the public production settings from `website/.env`. Keep
-`website/.env.example` in sync when a public URL or measurement ID changes.
-
-The generated website is written to:
-
-```text
-/Users/sergeyrura/Bin/content-stack/website/.output/public
-```
-
-Only the contents of that directory are deployable. Do not upload `website`,
-the repository root, `.nuxt`, or `node_modules`.
-
 ## Hostinger FTP upload
 
-The uncompressed, FTP-ready release directory is:
-
-```text
-/Users/sergeyrura/Bin/content-stack/website/.output/public
-```
+Use `website/.output/public/` relative to the repository root. Upload only
+its contents. Exclude the repository root, `website`, `.nuxt` and `node_modules`.
 
 Connect an FTP client to the document root assigned to
 `stackos.flowmonkey.io`, normally `public_html`. Open the local `public`
@@ -77,8 +68,8 @@ Confirm that `index.html`, `.htaccess`, `getting-started`,
 directly inside the remote document root. Some FTP clients hide dotfiles;
 explicitly include `.htaccess` because it gives the Markdown guide its content
 type, `noindex` directive, and canonical response header, serves desktop DMGs
-with the macOS disk-image media type, enforces the three integration
-consolidation redirects, and adds the public security-header policy. It also
+with the macOS disk-image media type, enforces the [integration
+redirects](#routing-and-seo), and adds the public security-header policy. It also
 routes missing paths to the generated branded `404.html` while preserving the
 HTTP 404 status.
 
@@ -160,7 +151,9 @@ links must all use that same form. Real files such as `/feed.xml`,
 slash. LiteSpeed's `DirectorySlash` performs the one allowed redirect from a
 historical slashless HTML URL to its canonical directory URL.
 
-The permanent consolidation map is deliberately limited to:
+Keep the [Nuxt route policy](shared/utils/integrationRoutePolicy.ts),
+[static host rules](public/.htaccess) and [generated checks](scripts/verify-generated-seo.mjs)
+aligned with this limited set of permanent consolidations.
 
 | Historical URL | Canonical URL |
 | --- | --- |
@@ -200,7 +193,7 @@ After an authorized deployment and cache purge, verify:
 - `/library/`
 - `/library/integrations/` contains a server-rendered direct link to every
   provider
-- all four consolidation redirects above
+- each consolidation redirect above
 - at least one article, workflow, agent, orchestrator, and integration detail
   page
 - `/robots.txt`
