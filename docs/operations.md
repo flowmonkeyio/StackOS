@@ -640,10 +640,12 @@ single agent use `agentPreset.describe` with its exact preset `key` and
 `response_mode=raw` in the same project and source context. Check
 `preset_truncated` and follow `preset_recovery` for missing content.
 
-When the whole team is needed, call `agentPreset.resolveForWorkflow` once
+For the required and recommended roles, call `agentPreset.resolveForWorkflow` once
 with `{"workflow_key":"engineering.tracked-delivery","include_contracts":true}`.
-This explicit request returns complete resolved agent and main-skill contracts
-even in compact mode. Join each row's `project_adaptation_ref` to
+Add `include_optional=true` to resolve optional roles such as the engineering
+RCA investigator. The `include_contracts` flag returns complete contracts for
+the selected agents and main-agent skill presets even in compact mode.
+Join each row's `project_adaptation_ref` to
 `project_adaptations` in that same response. Equal adaptations appear once.
 Check `unresolved_requirements` and `unresolved_skill_preset_requirements`
 before dispatch. If the bundle exceeds the transport limit, return to compact

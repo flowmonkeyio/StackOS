@@ -263,11 +263,10 @@ prerequisite gate. Managed setup records this work in its admitted
 its session. Starting the configured business workflow still needs concrete
 operation inputs and execution readiness.
 
-When a host supports skills, workflow templates may recommend `stackos:stackos`.
-That skill teaches agents how to use StackOS MCP, operations, workflow
-templates, run plans, tracker tasks/tickets, dependencies, and evidence. The
-main agent decides whether to load it, but the workflow response makes the
-expectation visible.
+Read the effective workflow's [host skill requirements](./workflow-templates.md#agent-and-skill-requirements)
+and setup notes before planning. For example, tracked engineering delivery
+requires `stackos:stackos` on a host that supports skills. The main agent
+checks host capability and follows the declared requirement.
 
 ## Shared Pattern Recommendations
 
@@ -464,8 +463,9 @@ When discovering browser tools for a running step, follow the returned toolbox
 route with the outer `run_id` so the bridge can check current grants. Keep
 direct browser calls for ordinary use outside the workflow.
 
-For a known workflow requiring the full team, request
-`agentPreset.resolveForWorkflow` with `include_contracts=true` directly.
+For the required and recommended roles of a known workflow, request
+`agentPreset.resolveForWorkflow` with `include_contracts=true`. Add
+`include_optional=true` if the assignment also needs optional roles.
 Read [each role with its shared adaptation](operations.md#reading-a-workflows-role-contracts).
 For selection only, use the compact default. Follow `preset_recovery` for
 individual missing contracts. Reuse complete, current roles across steps.

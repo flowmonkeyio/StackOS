@@ -249,10 +249,13 @@ Returned presets are generic and must be adapted to project rules, tracker
 workflow, tech stack, documentation references, and signoff expectations before
 use.
 
-`skill_requirements` names host-side skills that can help the main agent
-operate the workflow. Built-in workflows recommend `stackos:stackos`, which
-teaches StackOS MCP, operations, workflow templates, run plans, tracker
-tasks/tickets, dependencies, and evidence.
+`skill_requirements` names host-side skills. Read each entry's `requirement`,
+`applies_to_steps` and `setup_notes` on the effective template. For example,
+[tracked delivery](../plugins/engineering/workflows/tracked-delivery.yaml)
+requires `stackos:stackos` before planning or execution on capable hosts,
+while [project memory review](../plugins/core/workflows/project-memory-review.yaml)
+recommends it. The [skill guide](./agent-presets.md#stackos-skill-and-skill-presets)
+explains how installed skills differ from reusable presets.
 
 `skill_preset_requirements` names reusable main-agent operating contracts that
 should be resolved and adapted like agent presets. They are not installed host
@@ -487,17 +490,13 @@ implementation repair allowance; the daemon does not meter arbitrary host
 commands. Source availability does not activate project defaults or alter active
 sessions and historical run snapshots.
 
-Steps are defaults, not a prison. A good step defines:
-
-- `id`
-- `title`
-- `purpose`
-- `instructions`
-- `allowed_actions`
-- `inputs`
-- `expected_outputs`
-- `approval_gate` if needed
-- `completion_criteria`
+Each [template step](../stackos/workflows/template_schema.py) requires an
+`id` and `title`. Describe its `purpose` and give the agent lists of
+`instructions` and `success_criteria`. Use `depends_on` for prerequisite
+step IDs. Reference the template's declarations with `input_refs`,
+`context_refs`, `action_refs`, `resource_refs`, `policy_refs`,
+`approval_refs` and `output_refs` as applicable. For a working example,
+compare the steps and contracts in [outbound notification](../plugins/communications/workflows/outbound-notification.yaml).
 
 For execution, the claimed step packet is the brief. Use its resolved inputs,
 bounded context, outputs, criteria, grants, and dependency handoffs; call
@@ -633,11 +632,14 @@ execution authority. Infrastructure setup only validates/materializes guidance;
 authorized prerequisite setup persists applicable refs through existing owners.
 
 The [workflow inputs](../stackos/mcp/tools/workflows.py) give `source` two
-meanings. On `workflowTemplate.describe`, `workflowTemplate.validate` and
-`workflowExtension.validate`, it filters the template origin (`plugin`,
-`project`, `user` or `repo`). On `workflowTemplate.save` it selects the
-destination (`project` by default, or `user`). Use `created_by` for the
-extension write actor.
+meanings. When looking up a template by key, `workflowTemplate.describe`
+and `workflowTemplate.validate` filter by origin (`plugin`, `project`, `user`
+or `repo`). Validating a YAML or JSON draft skips that lookup.
+`workflowExtension.validate` and `workflowExtension.upsert` apply the filter
+when validating against the base template. Use `created_by` for the extension
+write actor. On `workflowTemplate.save`, `source` selects `project` (default)
+or `user`. The [loader](../stackos/workflows/template_loader.py) stores both
+in the selected project.
 
 ## Agent Workflow Setup Lifecycle
 

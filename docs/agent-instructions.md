@@ -22,8 +22,14 @@ root unless specified otherwise.
   capabilities, idempotency, and audit. `communicationTarget.resolve` is a
   read-only planning/debug helper and provider actions through `action.run` are
   lower-level escape hatches for explicitly provider-specific work.
-  Direct sends support simple non-workflow requests. Workflow sends require
-  an active step grant for `communication.send` with explicit target refs.
+  Direct sends support simple non-workflow requests. In a workflow, check the
+  active step grant for the exact operation. [Send and reply](./operations-communications.md#sending-and-replying)
+  use different scopes. `communication.send` requires explicit `targets` and
+  `communication.reply` requires origin `sources`.
+  [Batch delivery](./operations-communications.md#batch-delivery-and-history)
+  requires its own `communication.sendBatch` grant with `targets`.
+  For a workflow that declares a provider action, verify its exact action ref
+  in both the step and the [`action.execute` grant](./run-plans.md#grants).
   Pass `run_id` beside `arguments` in `toolbox.call`. The bridge supplies the token.
   Unsupported rich features or delivery options reject with model-readable
   repair context and no side effect; StackOS must not silently degrade buttons,

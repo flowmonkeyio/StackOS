@@ -876,8 +876,13 @@ remain unassigned, and no allocation/profitability engine is implied. Provider
 connections must be explicitly available to the bound finance-owning project;
 host directory access is a separate capability.
 
-The finance plugin is an external-system-of-record package, not a finance-agent
-runtime or ledger. Its six workflows resolve six generic specialist presets:
+The [Finance package](../plugins/finance/README.md) keeps its system of record
+outside the workflow runtime. Its seven workflows share six specialist presets.
+For [management review](../plugins/finance/workflows/management-review.yaml),
+the bookkeeping preparer analyzes the evidence. An independent control reviewer
+checks the sources, query, result digest and exact report bytes before
+[publication](../plugins/finance/references/workflow-handoffs.md#management-review-request-and-result).
+Use the cashflow preparer only when the question calls for cashflow analysis.
 
 | Preset | Role and boundary |
 | --- | --- |

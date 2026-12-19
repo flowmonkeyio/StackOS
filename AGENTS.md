@@ -130,7 +130,7 @@ Project-local main-agent mappings:
   verification context; agents still decide the work.
 - Agent presets are generic MCP/tool-consumer role contracts. They must be
   adapted to project rules, stack, references, tracker workflow, and signoff
-  before use. Workflow templates may recommend host-side skills such as
+  before use. Workflow templates may require or recommend host-side skills such as
   `stackos:stackos` so the main agent knows how to operate StackOS MCP,
   workflows, run plans, tasks, tickets, dependencies, and evidence.
 - Project-local Codex SDLC agents live in `.codex/agents/*.toml` and are
@@ -158,8 +158,9 @@ Project-local main-agent mappings:
   discovery calls when the provider intent is already known.
 - Before changing or using communications or ingress, follow the
   [communications rules](./docs/agent-instructions.md#communications).
-  Use provider-neutral delivery. Workflow sends require an active grant
-  and explicit targets. Preserve privacy and fail closed on unsupported options.
+  Use provider-neutral delivery. Workflow grants must name the operation
+  and its targets for sends or origin sources for replies. Preserve privacy
+  and fail closed on unsupported options.
 - MCP is an adapter, not the core abstraction. Register callable behavior once
   as a StackOS operation, then expose it through allowed MCP, REST, CLI, and UI
   surfaces from that spec.
