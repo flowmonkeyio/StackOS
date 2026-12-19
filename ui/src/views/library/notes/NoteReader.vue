@@ -5,7 +5,7 @@ import { UiButton, UiCallout, UiIcon } from '@/components/ui'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { noteMarkdown, splitProperties } from './viewModel'
-import type { NoteDetail, NoteLink, NoteLinks } from './types'
+import type { SchemaNoteDetail as NoteDetail, SchemaNoteLink as NoteLink, SchemaNoteLinks as NoteLinks } from '@/api'
 
 const props = defineProps<{ projectId: number; note: NoteDetail; fragment: string }>()
 const emit = defineEmits<{ navigate: [link: NoteLink]; denied: [] }>()

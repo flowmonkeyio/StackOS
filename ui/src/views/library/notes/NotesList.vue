@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { UiButton, UiCallout, UiIcon, UiInput } from '@/components/ui'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
-import type { NotePage } from './types'
+import type { SchemaNotePage as NotePage } from '@/api'
 import { groupNotes } from './viewModel'
 
 const props = defineProps<{ projectId: number; selected?: string; disabled: boolean }>()

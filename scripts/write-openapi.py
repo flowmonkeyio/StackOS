@@ -39,6 +39,7 @@ def main() -> int:
         for spec in build_operation_registry().by_surface("rest")
         if (
             spec.name.startswith("actionCall.")
+            or spec.name.startswith("note.")
             or spec.name.startswith("pattern.")
             or spec.name.startswith("projectSetup.")
             or spec.name.startswith("schedule.")

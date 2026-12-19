@@ -34,6 +34,7 @@ obvious without loading every document.
 | Minimal agency/client-project setup and standalone or agency finance | [`agency package`](../plugins/agency/README.md), [`finance package`](../plugins/finance/README.md), [`agent-presets.md`](./agent-presets.md) |
 | Manage expenses/income, originals, corrections, reports or reviewed agent analysis | [Finance console](../plugins/finance/README.md#manage-finance-in-the-local-console), [invoice reporting and verification](finance-reporting-readiness.md), [project Finance file contract](../plugins/finance/references/local-workspace-contract.md#local-management-console), [actual host/result handoff](../plugins/finance/references/workflow-handoffs.md#management-review-request-and-result) |
 | Changing resources or artifacts | [`resources-and-artifacts.md`](./resources-and-artifacts.md), [`project-memory.md`](./project-memory.md) |
+| Writing, linking, exporting or recovering local project notes | [Project notes](./project-notes.md), [Backups](./backups.md) |
 | Changing UI | [`ui-design-system.md`](./ui-design-system.md), [`ui-component-inventory.md`](./ui-component-inventory.md), [`ui-page-layout-map.md`](./ui-page-layout-map.md), [`ui-screen-redesign.md`](./ui-screen-redesign.md) |
 | Diagnosing slow desktop or local API loads | [`performance.md`](./performance.md), [`setup.md`](./setup.md) |
 | Reviewing provider contracts | [`integration-contracts/`](./integration-contracts/) |

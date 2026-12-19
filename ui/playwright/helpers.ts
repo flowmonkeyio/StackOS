@@ -5,11 +5,15 @@ import { checkOverrides, isolatedEnv, ownedUrl, privateHome, readOperation, with
 
 export { expect, type Daemon }
 // Provider sign-in, session changes, verification and work execution must be
-// fulfilled by an explicit page fixture. Only local configuration reaches REST.
+// fulfilled by an explicit page fixture. Allow local configuration and editing
+// the disposable daemon's project notes only through named operations.
 export function allowedRequest(method: string, path: string): boolean {
   if (method === 'GET') return !path.startsWith('/mcp') && !path.includes('/auth/oauth/')
   const operation = path.match(/^\/api\/v1\/operations\/([\w.]+)\/call$/)?.[1]
-  if (operation) return method === 'POST' && (readOperation(operation) || operation === 'tracker.configureDelivery' || operation === 'project.move')
+  if (operation) return method === 'POST' && (readOperation(operation) || [
+    'tracker.configureDelivery', 'project.move',
+    'note.create', 'note.update', 'note.move', 'note.trash', 'note.restore',
+  ].includes(operation))
   if (/^\/api\/v1\/auth\/accounts\/[\w.-]+$/.test(path)) return ['PATCH', 'POST'].includes(method)
   if (/^\/api\/v1\/auth\/accounts\/[\w.-]+\/revoke$/.test(path)) return method === 'POST'
   return /^\/api\/v1\/projects\/\d+\/connections\/accounts\/[\w.-]+$/.test(path) && ['POST', 'DELETE'].includes(method)

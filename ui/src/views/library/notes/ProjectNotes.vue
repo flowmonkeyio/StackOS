@@ -7,7 +7,7 @@ import { callOperation } from '@/lib/operations'
 import NoteEditor from './NoteEditor.vue'
 import NoteReader from './NoteReader.vue'
 import NotesList from './NotesList.vue'
-import type { NoteDetail, NoteLink, NoteSummary } from './types'
+import type { SchemaNoteDetail as NoteDetail, SchemaNoteLink as NoteLink, SchemaWriteEnvelopeNoteSummary } from '@/api'
 import { markdownPath } from './viewModel'
 import { useDraftGuard } from './useDraftGuard'
 
@@ -141,7 +141,7 @@ async function commit(action: 'create' | 'update' | 'move' | 'trash' | 'restore'
     ...((action === 'create' || action === 'update') ? { body: body.value } : {}),
   }
   try {
-    const result = await callOperation<NoteSummary>('note.' + action, args)
+    const { data: result } = await callOperation<SchemaWriteEnvelopeNoteSummary>('note.' + action, args)
     if (disposed) return
     if (action === 'trash') {
       clear()

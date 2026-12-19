@@ -31,6 +31,10 @@ claim state and run linkage rather than durable learnings or decisions.
 
 ## Agent Retrieval
 
+[Project notes](./project-notes.md) are editable Markdown. Use `note.search`
+and `note.get` to retrieve relevant passages explicitly. Saving or linking a
+note leaves decisions, approvals and the default context sources unchanged.
+
 Normal agents may read bounded, sanitized context:
 
 - `context.query`

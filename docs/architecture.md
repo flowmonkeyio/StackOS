@@ -388,6 +388,7 @@ Underneath, those surfaces still render generic StackOS primitives:
 - plugin catalog
 - workflow template detail
 - generic resource record pages
+- [project notes](./project-notes.md) in Library
 - artifact preview
 - provider/auth status
 - action-call audit ledger
@@ -397,6 +398,24 @@ The raw audit/registry tables live in a demoted Developer area, not the
 primary lanes. Plugin nav points to generic renderers with plugin/resource
 keys. New domains should not require bespoke top-level pages unless a
 specialized editor is clearly justified.
+
+### Project notes
+
+`NoteRepository` owns the project’s editable Markdown files. Both the
+Library editor and agents use the same registered `note.*` operations.
+Templates may introduce conventions for content while the repository
+enforces file integrity and isolation. Patterns have installation-wide
+visibility, resource records follow declared schemas, and artifacts preserve
+specific outputs. None of those owners needs a copy of a working note.
+
+The daemon reads the managed collection under the project and notes locks.
+It reuses parsed metadata by project and body digest, resolves links against
+the current set of active notes, and derives backlinks from those links.
+Search scans the bounded collection. There is no database of note bodies or
+background indexing job to recover. File identity survives a move. The
+revision covers the relative path and stored bytes so moving a note also
+invalidates outstanding edits. A move that would break a resolved link fails
+before changing a file. See [backups](./backups.md) for recovery boundaries.
 
 ### Project Finance files
 

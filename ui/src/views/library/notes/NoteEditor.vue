@@ -4,7 +4,7 @@ import MarkdownView from '@/components/MarkdownView.vue'
 import { UiButton, UiCallout, UiFormField, UiInput, UiTextarea } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
 import { ApiError } from '@/lib/client'
-import type { NotePage } from './types'
+import type { SchemaNotePage as NotePage } from '@/api'
 import { markdownPath, noteMarkdown, splitProperties } from './viewModel'
 
 const props = defineProps<{ projectId: number; existing: boolean; saving: boolean; conflict: boolean }>()

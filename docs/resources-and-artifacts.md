@@ -135,6 +135,10 @@ tokens, API keys, passwords, authorization headers, and credentials.
 
 ## Shared UI readers
 
+Library also has [Notes](./project-notes.md). The notes reader uses the
+project's managed Markdown collection. It has its own full-text query and
+does not add drafts to the artifact inventory or the saved information counts.
+
 `stackosResources` owns resource schemas, resource records and the only UI
 artifact list/cache. `projectData` reads core decisions, learnings and
 experiments and exposes a project-checked view of that same artifact owner;

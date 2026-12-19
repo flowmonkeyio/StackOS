@@ -13,6 +13,7 @@ const reads = new Set([
   'communicationRoute.list', 'communicationSurface.list', 'communicationTarget.list',
   'context.snapshot', 'executionContext.artifact.list', 'executionContext.list',
   'finance.status', 'hostMcp.status', 'ingressEndpoint.status', 'integration.list',
+  'note.search', 'note.get', 'note.links',
   'pattern.get', 'pattern.list', 'project.get', 'project.portfolio', 'projectAgent.list', 'projectAgent.get',
   'projectSetup.get', 'schedule.runs', 'tracker.activeTasks', 'tracker.activeTasksAll',
   'tracker.agentStats', 'tracker.agentStatsAll', 'tracker.deliveryCapacity', 'tracker.get',

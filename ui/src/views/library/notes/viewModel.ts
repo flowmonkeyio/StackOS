@@ -1,5 +1,5 @@
 import { Marked } from 'marked'
-import type { NoteLink, NotePage } from './types'
+import type { SchemaNoteLink as NoteLink, SchemaNotePage as NotePage } from '@/api'
 
 export function markdownPath(input: string) {
   const path = input.trim()

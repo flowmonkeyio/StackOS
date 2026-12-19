@@ -173,15 +173,28 @@ def test_ui_generation_includes_registry_owned_durable_contracts(
     # Compare complete schemas from the actual registry models and their proper
     # input/output modes, including every referenced content and envelope schema.
     # Field-name/substr checks alone missed the Pattern generator omission.
-    patterns = {
+    library_contracts = {
         spec.name: spec
         for spec in build_operation_registry().by_surface("rest")
-        if spec.name.startswith("pattern.")
+        if spec.name.startswith(("pattern.", "note."))
     }
-    assert set(patterns) == {"pattern.list", "pattern.get", "pattern.upsert", "pattern.delete"}
+    assert set(library_contracts) == {
+        "pattern.list",
+        "pattern.get",
+        "pattern.upsert",
+        "pattern.delete",
+        "note.search",
+        "note.get",
+        "note.links",
+        "note.create",
+        "note.update",
+        "note.move",
+        "note.trash",
+        "note.restore",
+    }
     contracts = [
         (model, mode)
-        for spec in patterns.values()
+        for spec in library_contracts.values()
         for model, mode in (
             (spec.input_model, "validation"),
             (spec.output_model, "serialization"),
@@ -194,6 +207,13 @@ def test_ui_generation_includes_registry_owned_durable_contracts(
         assert schemas[name] == schema
         alias = re.sub(r"[^a-zA-Z0-9]", "", name)
         assert f"export type Schema{alias} =" in generated
+
+    assert "body" not in schemas["NoteSummary"]["properties"]
+    assert "body" in schemas["NoteDetail"]["required"]
+    for operation in ("note.create", "note.update", "note.move", "note.trash", "note.restore"):
+        ref = roots[(library_contracts[operation].output_model, "serialization")]["$ref"]
+        envelope = schemas[ref.rsplit("/", 1)[-1]]
+        assert envelope["properties"]["data"] == {"$ref": "#/components/schemas/NoteSummary"}
 
     summary = schemas["PatternSummary"]
     assert {"id", "pattern_ref", "revision", "etag", "created_at", "updated_at"} <= set(
@@ -209,7 +229,7 @@ def test_ui_generation_includes_registry_owned_durable_contracts(
         "properties"
     ].keys()
     for operation in ("pattern.upsert", "pattern.delete"):
-        ref = roots[(patterns[operation].output_model, "serialization")]["$ref"]
+        ref = roots[(library_contracts[operation].output_model, "serialization")]["$ref"]
         envelope = schemas[ref.rsplit("/", 1)[-1]]
         assert envelope["properties"]["data"] == {"$ref": "#/components/schemas/PatternSummary"}
     assert (

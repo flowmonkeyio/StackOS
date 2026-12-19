@@ -50,6 +50,7 @@ describe('project notes in Library', () => {
     call.mockImplementation(async name => {
       if (name === 'note.search') return { total: 0, items: [] }
       if (name === 'note.links') return links
+      if (name === 'note.create') return { project_id: 1, run_id: null, data: brief }
       return brief
     })
     const { view, click, router } = await open()
@@ -180,7 +181,7 @@ describe('project notes in Library', () => {
       if (name === 'note.move') current = { ...current, path: String(args.path), etag: 'v2' }
       if (name === 'note.trash') current = { ...current, trashed: true, etag: 'v3' }
       if (name === 'note.restore') current = { ...current, trashed: false, etag: 'v4' }
-      return current
+      return name === 'note.get' ? current : { project_id: 1, run_id: null, data: current }
     })
     const { view, click } = await open()
     await click('Open Plan/Brief.md')

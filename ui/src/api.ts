@@ -1739,6 +1739,43 @@ export interface components {
              */
             run_token: string | null;
         };
+        /** AccountRemoveInput */
+        AccountRemoveInput: {
+            /** Account Ref */
+            account_ref: string;
+            /** Expected Current */
+            expected_current: boolean;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Host Key */
+            host_key: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Response Mode
+             * @default raw
+             * @enum {string}
+             */
+            response_mode: AccountRemoveInputResponse_mode;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Sign Out Native
+             * @default false
+             */
+            sign_out_native: boolean;
+        };
         /** AccountSelectInput */
         AccountSelectInput: {
             /** Account Ref */
@@ -5514,6 +5551,11 @@ export interface components {
             /** Accounts */
             accounts: components["schemas"]["AccountView"][];
             desired: components["schemas"]["DesiredAccount"];
+            /**
+             * Native Default Ref
+             * @default null
+             */
+            native_default_ref: string | null;
             /** Pending Cleanups */
             pending_cleanups?: components["schemas"]["EnrollmentView"][];
             /** @default null */
@@ -6111,6 +6153,327 @@ export interface components {
             source_id: number | null;
             /** Source Type */
             source_type: string | null;
+        };
+        /** NoteCreateInput */
+        NoteCreateInput: {
+            /**
+             * Body
+             * @default
+             */
+            body: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Path */
+            path: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteCreateInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** NoteDetail */
+        NoteDetail: {
+            /** Aliases */
+            aliases: string[];
+            /** Body */
+            body: string;
+            /** Etag */
+            etag: string;
+            /** Headings */
+            headings: string[];
+            /** Note Id */
+            note_id: string;
+            /** Path */
+            path: string;
+            /** Tags */
+            tags: string[];
+            /** Title */
+            title: string;
+            /** Trashed */
+            trashed: boolean;
+        };
+        /** NoteGetInput */
+        NoteGetInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Note Id */
+            note_id: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteGetInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** NoteLink */
+        NoteLink: {
+            /** Context */
+            context: string;
+            /** Create Path */
+            create_path: string | null;
+            /** Fragment */
+            fragment: string;
+            /** Note Id */
+            note_id: string | null;
+            /** Path */
+            path: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: NoteLinkStatus;
+            /** Target */
+            target: string;
+            /** Wiki */
+            wiki: boolean;
+        };
+        /** NoteLinks */
+        NoteLinks: {
+            /** Backlinks */
+            backlinks: components["schemas"]["NoteLink"][];
+            /** Backlinks Total */
+            backlinks_total: number;
+            /** Outgoing */
+            outgoing: components["schemas"]["NoteLink"][];
+            /** Outgoing Total */
+            outgoing_total: number;
+        };
+        /** NoteLinksInput */
+        NoteLinksInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+            /** Note Id */
+            note_id: string;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteLinksInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** NoteMatch */
+        NoteMatch: {
+            /** Aliases */
+            aliases: string[];
+            /** Etag */
+            etag: string;
+            /** Note Id */
+            note_id: string;
+            /** Path */
+            path: string;
+            /** Snippet */
+            snippet: string;
+            /** Tags */
+            tags: string[];
+            /** Title */
+            title: string;
+            /** Trashed */
+            trashed: boolean;
+        };
+        /** NoteMoveInput */
+        NoteMoveInput: {
+            /** Expected Etag */
+            expected_etag: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Note Id */
+            note_id: string;
+            /** Path */
+            path: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteMoveInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** NotePage */
+        NotePage: {
+            /** Items */
+            items: components["schemas"]["NoteMatch"][];
+            /** Total */
+            total: number;
+        };
+        /** NoteRevisionInput */
+        NoteRevisionInput: {
+            /** Expected Etag */
+            expected_etag: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Note Id */
+            note_id: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteRevisionInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** NoteSearchInput */
+        NoteSearchInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Query
+             * @default
+             */
+            query: string;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteSearchInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Trash
+             * @default false
+             */
+            trash: boolean;
+        };
+        /** NoteSummary */
+        NoteSummary: {
+            /** Aliases */
+            aliases: string[];
+            /** Etag */
+            etag: string;
+            /** Note Id */
+            note_id: string;
+            /** Path */
+            path: string;
+            /** Tags */
+            tags: string[];
+            /** Title */
+            title: string;
+            /** Trashed */
+            trashed: boolean;
+        };
+        /** NoteUpdateInput */
+        NoteUpdateInput: {
+            /** Body */
+            body: string;
+            /** Expected Etag */
+            expected_etag: string;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Note Id */
+            note_id: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: NoteUpdateInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
         };
         /**
          * OperationCallIn
@@ -10083,6 +10446,23 @@ export interface components {
         /**
          * TrackerGetInput
          * @example {
+         *       "include_graph": true,
+         *       "project_id": 1,
+         *       "response_mode": "compact",
+         *       "run_plan_id": 1
+         *     }
+         * @example {
+         *       "include_graph": true,
+         *       "project_id": 1,
+         *       "response_mode": "raw",
+         *       "run_plan_id": 1,
+         *       "ticket_keys": [
+         *         "workflow-1-verify-delivery",
+         *         "work-1",
+         *         "workflow-1-review-delivery"
+         *       ]
+         *     }
+         * @example {
          *       "include_graph": false,
          *       "page_size": 20,
          *       "project_id": 1,
@@ -10101,11 +10481,17 @@ export interface components {
          *     }
          * @example {
          *       "include_graph": false,
+         *       "page_size": 20,
          *       "project_id": 1,
-         *       "task_key": "telegram-comms",
+         *       "task_key": "workflow-1"
+         *     }
+         * @example {
+         *       "detail_field": "completion_evidence_json",
+         *       "include_graph": false,
+         *       "project_id": 1,
+         *       "task_key": "workflow-1",
          *       "ticket_keys": [
-         *         "telegram-ingress",
-         *         "telegram-reply"
+         *         "work-1"
          *       ]
          *     }
          */
@@ -10127,6 +10513,7 @@ export interface components {
             dependency_ticket_key: string | null;
             /**
              * Detail Field
+             * @description One top-level field such as completion_evidence_json. Use projection=full, include_graph=false, exact task_key and either one ticket_keys entry or task_index_only=true for the task. Omit paging. Continue with next_offset_bytes as detail_offset_bytes and sha256 as detail_sha256 until complete.
              * @default null
              */
             detail_field: string | null;
@@ -10157,6 +10544,7 @@ export interface components {
             idempotency_key: string | null;
             /**
              * Include Graph
+             * @description For a workflow overview use run_plan_id and check scope_complete and warnings. Use response_mode=raw with selected ticket_keys for dependencies[].dependency_type. A subset cannot prove plan-wide roots. Set false for pages, indexes and detail.
              * @default true
              */
             include_graph: boolean;
@@ -10164,11 +10552,13 @@ export interface components {
             metric_demand: components["schemas"]["TrackerMetricDemand"] | null;
             /**
              * Page Cursor
+             * @description Pass page.next_cursor with the same query and page_size until complete.
              * @default null
              */
             page_cursor: string | null;
             /**
              * Page Size
+             * @description 1-50 rows with include_graph=false and projection=full. Use task_index_only=true for tasks or one exact task_key for its tickets. Omit detail_field.
              * @default null
              */
             page_size: number | null;
@@ -10176,6 +10566,7 @@ export interface components {
             project_id: number;
             /**
              * Projection
+             * @description Keep the default full projection for pages, detail and workflow graphs. For UI use task_index_only=true and include_graph=false or an exact task_key.
              * @default full
              * @enum {string}
              */
@@ -10203,12 +10594,13 @@ export interface components {
             statuses: components["schemas"]["TrackerItemStatus"][] | null;
             /**
              * Task Index Only
-             * @description Return every matching task with whole-task agent_stats and an aggregate ticket summary while skipping ticket, dependency, link, and graph hydration. Pair with include_graph=false. This is intended for operator task indexes before one focused graph is loaded.
+             * @description Return matching tasks with whole-task agent_stats and ticket summaries. Use include_graph=false and omit run_plan_id and ticket filters.
              * @default false
              */
             task_index_only: boolean;
             /**
              * Task Key
+             * @description Exact task key. Required for ticket pages and field reads.
              * @default null
              */
             task_key: string | null;
@@ -10225,6 +10617,7 @@ export interface components {
             ticket_ids: number[] | null;
             /**
              * Ticket Keys
+             * @description Filter by ticket keys. For one execution brief use tracker.brief with ticket_key and response_mode=raw.
              * @default null
              */
             ticket_keys: string[] | null;
@@ -11947,9 +12340,37 @@ export interface components {
              */
             run_id: number | null;
         };
+        /** WriteEnvelope[HostAccountsView] */
+        WriteEnvelope_HostAccountsView_: {
+            data: components["schemas"]["HostAccountsView"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
         /** WriteEnvelope[LocalAgentChatMessageOut] */
         WriteEnvelope_LocalAgentChatMessageOut_: {
             data: components["schemas"]["LocalAgentChatMessageOut"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
+        /** WriteEnvelope[NoteSummary] */
+        WriteEnvelope_NoteSummary_: {
+            data: components["schemas"]["NoteSummary"];
             /**
              * Project Id
              * @default null
@@ -12422,6 +12843,7 @@ export type SchemaAccountEnrollmentInput = components['schemas']['AccountEnrollm
 export type SchemaAccountHostInput = components['schemas']['AccountHostInput'];
 export type SchemaAccountOut = components['schemas']['AccountOut'];
 export type SchemaAccountRefInput = components['schemas']['AccountRefInput'];
+export type SchemaAccountRemoveInput = components['schemas']['AccountRemoveInput'];
 export type SchemaAccountSelectInput = components['schemas']['AccountSelectInput'];
 export type SchemaAccountSessionOut = components['schemas']['AccountSessionOut'];
 export type SchemaAccountView = components['schemas']['AccountView'];
@@ -12561,6 +12983,19 @@ export type SchemaLocalAgentChatMessageOut = components['schemas']['LocalAgentCh
 export type SchemaMainAgentPreferences = components['schemas']['MainAgentPreferences'];
 export type SchemaMainRoleSettingsPatch = components['schemas']['MainRoleSettingsPatch'];
 export type SchemaMetricSnapshotOut = components['schemas']['MetricSnapshotOut'];
+export type SchemaNoteCreateInput = components['schemas']['NoteCreateInput'];
+export type SchemaNoteDetail = components['schemas']['NoteDetail'];
+export type SchemaNoteGetInput = components['schemas']['NoteGetInput'];
+export type SchemaNoteLink = components['schemas']['NoteLink'];
+export type SchemaNoteLinks = components['schemas']['NoteLinks'];
+export type SchemaNoteLinksInput = components['schemas']['NoteLinksInput'];
+export type SchemaNoteMatch = components['schemas']['NoteMatch'];
+export type SchemaNoteMoveInput = components['schemas']['NoteMoveInput'];
+export type SchemaNotePage = components['schemas']['NotePage'];
+export type SchemaNoteRevisionInput = components['schemas']['NoteRevisionInput'];
+export type SchemaNoteSearchInput = components['schemas']['NoteSearchInput'];
+export type SchemaNoteSummary = components['schemas']['NoteSummary'];
+export type SchemaNoteUpdateInput = components['schemas']['NoteUpdateInput'];
 export type SchemaOperationCallIn = components['schemas']['OperationCallIn'];
 export type SchemaOperationDescribeOut = components['schemas']['OperationDescribeOut'];
 export type SchemaOperationExampleOut = components['schemas']['OperationExampleOut'];
@@ -12747,7 +13182,9 @@ export type SchemaWriteEnvelopeDurableActionJobOut = components['schemas']['Writ
 export type SchemaWriteEnvelopeEnrollmentView = components['schemas']['WriteEnvelope_EnrollmentView_'];
 export type SchemaWriteEnvelopeFinanceCommitOut = components['schemas']['WriteEnvelope_FinanceCommitOut_'];
 export type SchemaWriteEnvelopeFinanceStatusOut = components['schemas']['WriteEnvelope_FinanceStatusOut_'];
+export type SchemaWriteEnvelopeHostAccountsView = components['schemas']['WriteEnvelope_HostAccountsView_'];
 export type SchemaWriteEnvelopeLocalAgentChatMessageOut = components['schemas']['WriteEnvelope_LocalAgentChatMessageOut_'];
+export type SchemaWriteEnvelopeNoteSummary = components['schemas']['WriteEnvelope_NoteSummary_'];
 export type SchemaWriteEnvelopePatternSummary = components['schemas']['WriteEnvelope_PatternSummary_'];
 export type SchemaWriteEnvelopeProjectCleanupResult = components['schemas']['WriteEnvelope_ProjectCleanupResult_'];
 export type SchemaWriteEnvelopeProjectFileOwnershipResult = components['schemas']['WriteEnvelope_ProjectFileOwnershipResult_'];
@@ -15936,6 +16373,11 @@ export enum AccountRefInputResponse_mode {
     standard = "standard",
     verbose = "verbose"
 }
+export enum AccountRemoveInputResponse_mode {
+    raw = "raw",
+    standard = "standard",
+    verbose = "verbose"
+}
 export enum AccountSelectInputResponse_mode {
     raw = "raw",
     standard = "standard",
@@ -16275,6 +16717,60 @@ export enum LocalAgentChatCreateMessageInputResponse_modeAnyOf0 {
 }
 export enum MainRoleSettingsPatchRole {
     main_agent = "main_agent"
+}
+export enum NoteCreateInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteGetInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteLinkStatus {
+    resolved = "resolved",
+    missing = "missing",
+    ambiguous = "ambiguous"
+}
+export enum NoteLinksInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteMoveInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteRevisionInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteSearchInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum NoteUpdateInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
 }
 export enum OperationDescribeOutIdempotency_policy {
     dispatcher = "dispatcher",
