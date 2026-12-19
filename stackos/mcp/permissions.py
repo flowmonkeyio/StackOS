@@ -36,6 +36,7 @@ from stackos.db.models import (
 )
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.workflows.run_plan_grants import (
+    NOTE_WRITE_TOOLS,
     RUN_PLAN_GRANTABLE_TOOL_NAMES,
     RUN_PLAN_OWNER_TOOL_NAMES,
     RunPlanMcpToolGrant,
@@ -76,6 +77,9 @@ _SAFE_CONTEXT_FIELDS: dict[str, frozenset[str]] = {
 
 _SYSTEM_TOOLS: frozenset[str] = frozenset(
     {
+        "note.search",
+        "note.get",
+        "note.links",
         "pattern.list",
         "pattern.get",
         "pattern.upsert",
@@ -343,7 +347,9 @@ _RUN_PLAN_STEP_BOUND_CONTROL_TOOLS: frozenset[str] = frozenset(
     }
 )
 _RUN_PLAN_CONTROLLER_TOOLS: frozenset[str] = _RUN_PLAN_CONTROL | _RUN_PLAN_DYNAMIC_TOOLS
-_RUN_PLAN_CONTROLLER_TOOLS |= frozenset({"pattern.list", "pattern.get"})
+_RUN_PLAN_CONTROLLER_TOOLS |= frozenset(
+    {"pattern.list", "pattern.get", "note.search", "note.get", "note.links"}
+)
 
 
 # The matrix proper. ``__system__`` is explicit bootstrap/setup authority, not
@@ -798,6 +804,21 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     what can be called.
     """
     skill_name = getattr(ctx, "skill_name", INVALID_SKILL)
+    if tool_name in NOTE_WRITE_TOOLS and skill_name != RUN_PLAN_CONTROLLER_SKILL:
+        # Only the authenticated local browser console may write outside a run.
+        # This scope comes from REST middleware, never from request arguments.
+        if (
+            skill_name == SYSTEM_SKILL
+            and ctx.run_token is None
+            and ctx.extras.get("surface") == "rest"
+            and ctx.extras.get("client_surface") == "rest"
+            and ctx.extras.get("auth_scope") == "ui-console-operation"
+        ):
+            return
+        raise ToolNotGrantedError(
+            "Note changes require an explicit grant on the running step.",
+            data={"tool_name": tool_name, "skill_name": skill_name},
+        )
     check_grant(tool_name, skill_name)
     if tool_name in RUN_PLAN_OWNER_TOOL_NAMES and skill_name != RUN_PLAN_CONTROLLER_SKILL:
         raise ToolNotGrantedError(

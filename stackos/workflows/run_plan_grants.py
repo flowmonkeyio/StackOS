@@ -29,8 +29,14 @@ RUN_PLAN_OWNER_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
+NOTE_WRITE_TOOLS = frozenset(
+    {"note.create", "note.update", "note.move", "note.trash", "note.restore"}
+)
+
+
 RUN_PLAN_GRANTABLE_TOOL_NAMES: frozenset[str] = RUN_PLAN_OWNER_TOOL_NAMES | frozenset(
     {
+        *NOTE_WRITE_TOOLS,
         "action.execute",
         "agentRequest.create",
         "artifact.archive",

@@ -30,6 +30,43 @@ _CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 _CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 
 
+def test_bound_project_notes_use_the_running_step(mcp_client: MCPClient, tmp_path: Path) -> None:
+    root = tmp_path / "bound-notes"
+    root.mkdir()
+    proxy, client = _scoped_bridge(mcp_client, cwd=str(root))
+    _initialize(proxy, client)
+    _tool_call(proxy, client, "workspace.startSession", {})
+    foreign = _create_project(mcp_client, "other-notes")
+    cross_project = _toolbox_call(proxy, client, "note.search", {"project_id": foreign})
+    assert cross_project["result"]["isError"]
+    assert _structured(_toolbox_call(proxy, client, "note.search"))["total"] == 0
+    args = {"path": "Demo.md", "body": "A [[reference]]"}
+    assert _toolbox_call(proxy, client, "note.create", args)["result"]["isError"]
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "bridge.note.run",
+        "title": "Bridge note",
+        "grants": {"step_tools": {"record": ["note.create"]}},
+        "steps": [{"id": "record", "title": "Record a note"}],
+    }
+    created = _structured(_toolbox_call(proxy, client, "runPlan.create", {"run_plan_json": plan}))
+    target = {"run_plan_id": created["data"]["id"]}
+    started = _structured(_toolbox_call(proxy, client, "runPlan.start", target))
+
+    def scoped(name, arguments):
+        request = {"tool_name": name, "arguments": arguments, "run_id": started["data"]["run_id"]}
+        return _tool_call(proxy, client, "toolbox.call", request)
+
+    scoped("runPlan.claimStep", {**target, "step_id": "record"})
+    assert scoped("note.create", {**args, "project_id": foreign})["result"]["isError"]
+    assert mcp_client.call_tool_structured("note.search", {"project_id": foreign})["total"] == 0
+    saved = _structured(scoped("note.create", args))
+    assert saved["project_id"] == proxy.scoped_project_id
+    selected = {"note_id": saved["data"]["note_id"]}
+    assert _structured(_toolbox_call(proxy, client, "note.get", selected))["body"] == args["body"]
+    assert _structured(_toolbox_call(proxy, client, "note.links", selected))["outgoing_total"] == 1
+
+
 @pytest.mark.parametrize("entry", ["bound", "global", "global-selected"])
 @pytest.mark.parametrize("response_mode", ["compact", "raw"])
 def test_pattern_discovery_pointer_without_startup_catalog_reads(

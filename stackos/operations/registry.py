@@ -139,6 +139,7 @@ def build_operation_registry() -> OperationRegistry:
         guides,
         integrations,
         maintenance,
+        notes,
         patterns,
         project_agents,
         project_bootstrap,
@@ -158,6 +159,8 @@ def build_operation_registry() -> OperationRegistry:
     from stackos.operations import tracker as tracker_operations
 
     registry = OperationRegistry()
+    for spec in notes.operation_specs():
+        registry.register(spec)
     for spec in patterns.operation_specs():
         registry.register(spec)
     for spec in desktop.operation_specs():

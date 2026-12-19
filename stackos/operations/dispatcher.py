@@ -34,10 +34,11 @@ from stackos.repositories.base import (
 )
 from stackos.repositories.runs import IdempotencyKeyRepository, effect_replay_conflict
 from stackos.validation_errors import safe_validation_errors
-from stackos.workflows.run_plan_grants import RUN_PLAN_OWNER_TOOL_NAMES
+from stackos.workflows.run_plan_grants import NOTE_WRITE_TOOLS, RUN_PLAN_OWNER_TOOL_NAMES
 
 _EFFECT_OPERATIONS = frozenset(
     {
+        *NOTE_WRITE_TOOLS,
         "action.run",
         "action.execute",
         "communication.send",
@@ -65,10 +66,15 @@ def _effect_request_digest(name: str, parsed: BaseModel, ctx: MCPContext) -> str
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def _effect_replay(cached: dict[str, Any], expected: str) -> dict[str, Any]:
+def _effect_replay(name: str, cached: dict[str, Any], expected: str) -> dict[str, Any]:
     saved = cached.get(_EFFECT_DIGEST_FIELD)
     if saved != expected:
-        raise effect_replay_conflict(unavailable=not saved) from None
+        conflict = effect_replay_conflict(unavailable=not saved)
+        if name in NOTE_WRITE_TOOLS:
+            conflict.data["hint"] = (
+                "No note was changed. Inspect the current revision with note.search or note.get."
+            )
+        raise conflict from None
     return {key: value for key, value in cached.items() if key != _EFFECT_DIGEST_FIELD}
 
 
@@ -135,7 +141,11 @@ class OperationDispatcher:
                         "requested_project_id": ctx.project_id,
                     },
                 )
-            if not trusted_local_admin or spec.name in RUN_PLAN_OWNER_TOOL_NAMES:
+            if (
+                not trusted_local_admin
+                or spec.name in RUN_PLAN_OWNER_TOOL_NAMES
+                or spec.name in NOTE_WRITE_TOOLS
+            ):
                 check_call_grant(spec.name, ctx, parsed)
             if (
                 not spec.read_only
@@ -233,7 +243,7 @@ class OperationDispatcher:
             cached = exc.data.get("response_json")
             if cached is not None and isinstance(cached, dict):
                 if effect_digest is not None:
-                    return _effect_replay(cached, effect_digest)
+                    return _effect_replay(operation_name, cached, effect_digest)
                 if operation_name in RUN_PLAN_OWNER_TOOL_NAMES:
                     from stackos.operations.runs import validate_owner_replay
 

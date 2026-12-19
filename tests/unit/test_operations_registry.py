@@ -49,7 +49,7 @@ def test_operation_registry_documents_core_operations() -> None:
     registry = build_operation_registry()
 
     names = {item.name for item in registry.all()}
-    assert len(names) == 274
+    assert len(names) == 282
     assert {
         "maintenance.prepareUpgrade",
         "maintenance.upgradeStatus",
@@ -115,6 +115,14 @@ def test_operation_registry_documents_core_operations() -> None:
         "workflowTemplate.describe",
         "resource.query",
         "resource.upsert",
+        "note.search",
+        "note.get",
+        "note.links",
+        "note.create",
+        "note.update",
+        "note.move",
+        "note.trash",
+        "note.restore",
         "artifact.create",
         "artifact.update",
         "artifact.archive",

@@ -387,8 +387,19 @@ project (`account.start`, secret storage and edits, sanitized auth tests, and
 revoke). Provider-auth route definitions own method validity inside that
 namespace. Mutating operation calls are allowed only when the operation's REST
 surface declares `browser_safe=True` for explicit local setup, the bounded
-human finance console contract described below, the task-content contract, or
-the bounded run abort control.
+human finance console contract described below, the task-content contract,
+project notes or the bounded run abort control.
+
+[Project notes](./operations.md#project-notes) permit direct local operator
+edits through the authenticated browser console. An agent needs a matching
+project run and an explicit grant on its sole running step for each mutation.
+Supplying a run token always uses run authorization, including retries. Note
+reads stay project-scoped. REST note responses disable caching. A successful
+write records the operation, project, note reference, revision, actor and
+applicable run and step IDs in the project timeline. Keep secrets out of
+notes, paths, metadata and idempotency keys. Write receipts contain the path,
+tags and aliases. The timeline contains no note text.
+
 `plugin.enable` is browser-safe for explicit local project setup through its
 registered operation. It validates one installed plugin and an available project;
 it neither provisions Finance files nor grants workflow execution. Finance file
