@@ -26,9 +26,10 @@ action contracts. They are the agent-visible map, so they must be precise.
   through safe fields and setup notes.
 - If a provider's docs require a special key type, account type, scope, callback,
   webhook, status poll, or rate limit, represent it in the manifest and tests.
-- Provider/vendor operations belong in plugin actions executed through
-  `action.execute`; do not add provider-specific direct MCP tools for normal
-  agents.
+- Run a provider action through `action.run` for an explicit direct call or
+  `action.execute` with an active run-step grant. Keep provider-specific
+  operations out of direct MCP tools. Check [discovery and readiness](../docs/action-executor.md#operation-surface)
+  separately from authorization.
 - Engineering, SEO, media buying, GTM, publishing, communications, and utilities
   are plugins. Core StackOS should stay generic.
 

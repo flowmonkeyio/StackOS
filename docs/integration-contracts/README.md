@@ -23,7 +23,7 @@ contract. The entries below route to the existing review for each scope.
 | [Connector Quality Gate](connector-quality.md) | Cross-connector validation, errors, pagination/status, budget, and verification matrix. |
 | [GTM CRM](gtm-crm.md) | HubSpot, Salesforce, and Pipedrive CRM/pipeline contracts. |
 | [HubSpot](hubspot.md) | HubSpot auth, actions, safe refs, readiness, ingress, and transactional delivery. |
-| [Linear](linear.md) | OAuth-only issue work through fixed GraphQL documents and account-bound refs. |
+| [Linear](linear.md) | OAuth and personal API keys for fixed GraphQL operations with account-bound refs. |
 | [Prospecting And Outbound](gtm-prospecting-outbound.md) | Apollo, Clay, Clearbit, Outreach, Salesloft, Google Workspace, and Microsoft 365. |
 | [Media Buying](media-buying.md) | Meta, Google Ads, Outbrain, Taboola, and project-local media tools. |
 | [Media Generation](media-generation.md) / [Runbook](media-generation-runbook.md) | Provider capability/source ledger and media implementation/verification requirements. |
@@ -33,11 +33,12 @@ contract. The entries below route to the existing review for each scope.
 | [ElevenLabs](elevenlabs.md) | Voice and audio capabilities and limits. |
 | [Google service accounts](google-service-accounts.md) | Shared Google service-account setup and access. |
 | [Google Indexing](google-indexing.md) | URL notifications and provider constraints. |
-| [Google Search Console](google-search-console.md) | Site access and search performance data. |
+| [Google Search Console](google-search-console.md) | Property access, search performance data and explicitly authorized sitemap submission. |
 | [Shopify](shopify.md) | Curated Admin GraphQL/ShopifyQL actions and their verification boundary. |
 | [Amazon S3](s3.md) / [FTP](ftp.md) | File-transfer contracts, path semantics, auth, and partial outcomes. |
 | [Cloudflare DNS](cloudflare-dns.md) | Zone/DNS actions and exact mutation contracts. |
 | [AIGNC](aignc.md) | Supplier-documented model discovery, explicit text/grounding, JPEG generation, and managed-audio analysis; no pricing integration or model routing. |
+| [CFOBooth](../auth-providers.md#rotation-repair-and-revocation) | Key verification, scoped action discovery, rotation and revocation. |
 | [Trackbooth](trackbooth.md) | Live catalog sync and generated action execution bridge. |
 
 Runtime availability comes from the installed manifests and project-aware

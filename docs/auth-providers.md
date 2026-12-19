@@ -1,3 +1,15 @@
+---
+id: stackos-accounts
+type: guide
+domain: auth
+status: active
+applies_to:
+  - stackos/operations/auth.py
+  - stackos/db/model_auth.py
+  - stackos/mcp/bridge/toolbox.py
+tags: [accounts, connections, oauth]
+---
+
 # StackOS Auth Providers
 
 StackOS treats Accounts as reusable daemon-owned infrastructure, not agent
@@ -6,6 +18,13 @@ can inspect sanitized provider state, test an Account, and pass opaque
 credential references into granted tools. They must never
 receive API keys, OAuth tokens, refresh tokens, encrypted payloads, or local
 setup secrets.
+
+For the [agent boundary](#agent-surface), check the [operation grants](../stackos/operations/auth.py)
+and [bridge tests](../tests/integration/test_mcp/test_mcp_bridge_agent_path.py)
+together. For setup, choose the [method](#choosing-a-method), then follow the
+[Account examples](./api-keys.md) or [OAuth registration](./oauth-provider-setup.md).
+Use the [provider matrix](#built-in-oauth-provider-matrix) to distinguish
+local scope enforcement from permissions checked by the provider.
 
 ## Protocol And Lifecycle Owners
 
@@ -91,7 +110,10 @@ Normal agents may not use:
 - `connection.attach` and `connection.detach`: project setup mutations.
 - plaintext credential setup routes or local UI admin mutations.
 
-The MCP bridge exposes these through `toolbox.call` in normal agent sessions.
+The [MCP bridge](../stackos/mcp/bridge/toolbox.py) checks grant policy before
+dispatch. Use `toolbox.call` for the permitted reads, Account tests and named
+session controls above. A registered operation with local-admin policy remains
+unavailable to the normal agent toolbox.
 Agents should prefer `toolProfile.resolve` when they already know which
 provider/Account they need; `connection.list` is still available for
 project-scoped diagnostics.
@@ -179,10 +201,12 @@ service-account keys for these media endpoints or switch them to Vertex AI.
 The [Google service-account contract](integration-contracts/google-service-accounts.md)
 records the complete provider matrix, official sources and verification limits.
 
+### Account fields and setup metadata
+
 Provider manifests declare `auth_methods`. Each method defines its fields,
 which fields are daemon-secret, whether the payload is raw or JSON, and whether
 setup is an interactive OAuth-style flow. The Connections UI renders this
-schema directly:
+schema directly.
 
 Provider manifests also declare safe self-service setup metadata under
 `config.setup`. It is not credential material. It may include
@@ -364,14 +388,15 @@ together:
 
 ### Rotation, Repair, And Revocation
 
-The CFOBooth provider expands its native `auth_catalog_ref`. With the public
-`stackos-connectors==0.2.8` dependency it is disabled, exposes no setup methods,
-and rejects Account setup/storage and dispatch. The separately qualified
-companion package supplies the native declaration, probe and catalog transport.
-Organization discovery requires the companion contract with an optional runtime
-organization field and URL/key setup fields.
-Malformed existing native metadata remains an error; it never becomes an
-anonymous or copied-schema fallback.
+The [CFOBooth manifest](../plugins/cfobooth/plugin.yaml) expands its native
+`auth_catalog_ref` through the [manifest loader](../stackos/plugins/manifest.py).
+The [pinned dependency](../pyproject.toml) supplies the `api_key` method and
+`cfobooth.catalog.sync` transport. Only a missing CFOBooth catalog entry
+disables that provider and removes setup methods. Invalid existing metadata
+fails validation. See the [Account tests](../tests/integration/test_repositories/test_cfobooth_auth.py)
+and [catalog tests](../tests/integration/test_repositories/test_cfobooth_catalog.py).
+Local contract coverage leaves issued-key, service and catalog parity to live
+verification.
 
 CFOBooth uses an explicit API-key Account. Enter the service URL and the key
 in the local Accounts form. The editable `https://cfobooth.com` placeholder
@@ -719,12 +744,12 @@ that an imported token bypasses the known-scope gate.
 
 | Provider | Current StackOS auth path | Provider-specific contract notes | Action scope gate |
 | --- | --- | --- | --- |
-| Google Ads | Interactive authorization code; manual refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `adwords` |
-| Google Workspace | Interactive authorization code; manual token compatible | Shared Google endpoints; PKCE supported; offline consent | Gmail send and Calendar events |
+| Google Ads | Interactive authorization code, explicit service account, manual refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `adwords` |
+| Google Workspace | Interactive authorization code, explicit service account, manual token compatible | Shared Google endpoints; PKCE supported; offline consent | Gmail send and Calendar events |
 | Google Search Console | Interactive authorization code, explicit service account; manual access/refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent; per-Account `access_mode` defaults to `readonly` | `webmasters.readonly`, or explicitly selected `sitemap_write` requesting `webmasters` |
 | Google Indexing | Service account only; no delegated subject | Shared Google JWT bearer exchange; `account.test` acquires a token only and leaves API/site/resource access unverified. [Setup and eligibility](integration-contracts/google-indexing.md). | Fixed `https://www.googleapis.com/auth/indexing` |
-| Google Analytics | Interactive authorization code; manual access/refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `analytics.readonly` |
-| Google Tag Manager | Interactive authorization code; manual access/refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `tagmanager.readonly` |
+| Google Analytics | Interactive authorization code, explicit service account, manual access/refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `analytics.readonly` |
+| Google Tag Manager | Interactive authorization code, explicit service account, manual access/refresh-token compatible | Shared Google endpoints; PKCE supported; offline consent | `tagmanager.readonly` |
 | Meta Ads | Interactive authorization code; existing user/system-user token compatible | Meta login exchange plus the required short-to-long-lived token exchange; imported-token permission evidence is unavailable | Interactive OAuth uses returned grants; imported tokens fail closed for scoped actions |
 | Microsoft 365 | Interactive authorization code; manual token compatible | Tenant-validated endpoints; PKCE required | Graph `Mail.Send` / `Calendars.ReadWrite` |
 | Outreach | Interactive authorization code; manual token compatible | Provider endpoints and consent scope | `sequenceStates.write` |

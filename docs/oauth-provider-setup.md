@@ -224,13 +224,17 @@ no separate relay-handoff route is part of the Pages design.
 The table separates user-consent OAuth from application-only client
 credentials and from providers with a supported non-OAuth alternative.
 
-| Provider | StackOS flow | Register an application? | Public callback? | Non-OAuth alternative |
+For Google services, [service accounts](./integration-contracts/google-service-accounts.md)
+use a separate authorization grant without a browser callback. Google Indexing
+uses only that method. The Google rows below cover the user-consent path.
+
+| Provider | StackOS flow | Register an application? | Public callback? | Other setup choices |
 | --- | --- | --- | --- | --- |
-| Google Ads | Authorization code | Yes | Yes | No; the developer token is additional, not a replacement for OAuth |
-| Google Workspace | Authorization code | Yes | Yes | No |
-| Google Search Console | Authorization code | Yes | Yes | No |
-| Google Analytics 4 | Authorization code | Yes | Yes | No |
-| Google Tag Manager | Authorization code | Yes | Yes | No |
+| Google Ads | Authorization code | Yes | Yes | Service account. Both paths also need a developer token |
+| Google Workspace | Authorization code | Yes | Yes | Service account |
+| Google Search Console | Authorization code | Yes | Yes | Service account |
+| Google Analytics 4 | Authorization code | Yes | Yes | Service account |
+| Google Tag Manager | Authorization code | Yes | Yes | Service account |
 | Meta Ads | Authorization code | Yes | Yes | No API-key alternative; existing user/system-user OAuth token input is fail-closed without trusted grant evidence |
 | Microsoft 365 | Authorization code | Yes | Yes | No |
 | Salesforce | Authorization code | Yes | Yes | No API-key alternative; manual OAuth token import remains compatible |
@@ -240,6 +244,8 @@ credentials and from providers with a supported non-OAuth alternative.
 | Taboola | Client credentials | Credentials are issued by Taboola | No | Not applicable |
 | Reddit | Client credentials | Approval and a confidential client are required | No StackOS callback | Not applicable |
 | HubSpot | Authorization code with capability-scoped optional consent | Yes for multi-account OAuth; no for a single-account private-app token | Yes for OAuth only | Private-app access token; StackOS probes returned scope/account facts before local scope-gated use |
+| [Linear](./integration-contracts/linear.md#oauth-contract) | Authorization code | For OAuth | For OAuth | [Personal API key](./integration-contracts/linear.md#personal-api-key-contract) |
+| [QuickBooks Online](./integration-contracts/quickbooks-online.md#accounts-and-company-binding) | Authorization code | For OAuth | For OAuth | Externally managed access token. Select environment and company realm for either method |
 | X API | Manual/deferred | Do not register for this delivery | No implemented callback | Deferred |
 | LinkedIn | Manual/deferred | Do not register for this delivery | No implemented callback | Deferred |
 
@@ -295,7 +301,7 @@ production verification before treating the connection as durable. See
 | --- | --- | --- |
 | Google Ads | `https://www.googleapis.com/auth/adwords` | Obtain a developer token from the Google Ads API Center in a manager account |
 | Google Workspace | `https://www.googleapis.com/auth/gmail.send`; `https://www.googleapis.com/auth/calendar.events` | `gmail.send` is sensitive; Workspace admin policy may restrict it |
-| Google Search Console | `https://www.googleapis.com/auth/webmasters.readonly` | The consenting user must have access to the required properties |
+| Google Search Console | `https://www.googleapis.com/auth/webmasters.readonly` by default, `https://www.googleapis.com/auth/webmasters` only for `access_mode=sitemap_write` | Confirm property access. Changing the mode requires [fresh consent](./integration-contracts/google-search-console.md#access-and-scope-evidence) |
 | Google Analytics 4 | `https://www.googleapis.com/auth/analytics.readonly` | The consenting user must have access to the required account/properties |
 | Google Tag Manager | `https://www.googleapis.com/auth/tagmanager.readonly` | The consenting user must have access to the required account/containers |
 

@@ -1,7 +1,23 @@
+---
+id: stackos-action-execution
+type: guide
+domain: actions
+status: active
+applies_to:
+  - stackos/operations/actions/
+  - stackos/action_availability.py
+  - stackos/actions/package_bridge.py
+tags: [discovery, grants, connectors]
+---
+
 # StackOS Action Executor
 
-The action executor is the daemon-side foundation for provider and utility
-calls. It is intentionally a substrate, not an agent decision layer.
+For provider and utility calls, start with [discovery](#operation-surface)
+and check [availability](#availability). Use the [connector boundary](#connector-boundary)
+to trace execution and [audit](#audit) to interpret results.
+[Action specs](../stackos/operations/actions/specs.py) and
+[MCP action tests](../tests/integration/test_mcp/test_mcp_actions.py)
+cover direct and granted calls.
 
 Agents and humans still decide what to do. StackOS only describes action
 contracts, validates explicit payloads, resolves daemon-held credentials, calls
@@ -377,13 +393,13 @@ Direct/read discovery operations:
 
 Use `action.list` before `action.describe` when the agent knows the plugin,
 provider, capability, executable state, or search term but does not yet know
-the exact `action_ref`. By default it returns actions visible in the current
-project state: executable local/no-credential actions plus external provider
-actions whose required integration is connected and runnable. Disconnected,
-deferred, project-local, missing-connector, and otherwise non-executable
-external-provider actions are hidden from normal discovery. Setup and admin
-flows can pass `include_unavailable_integrations=true` to inspect the full
-action inventory deliberately.
+the exact `action_ref`. [Discovery](../stackos/operations/actions/discovery.py)
+uses [exposure](../stackos/action_availability.py) to select rows visible by
+default. Check `availability.executable` separately. For example, an action with
+an available credential can remain visible as `external_blocked` when its
+budget is missing or blocked. Pass `executable=true` to select executable
+rows. For setup, pass `include_unavailable_integrations=true` and omit the
+executable filter to inspect hidden rows too. Discovery never grants a call.
 
 Generated provider inventories expose stable public refs only. Internal
 inventory storage keys and retired generated rows are not valid agent-facing

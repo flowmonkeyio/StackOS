@@ -162,8 +162,8 @@ The action tables use these compact boundary names:
 - `record-search`: bounded filters, sorts, selected properties, `limit <= 200`,
   and `after`; returns records with opaque account/type-bound safe refs and no
   reusable raw HubSpot IDs.
-- `batch-upsert`: a provider-verified unique `id_property`, at most 100
-  explicit property bags, safe-ref property values, and stable
+- `batch-upsert`: a provider-verified unique `id_property_ref` and `inputs`
+  with at most 100 explicit property bags, safe-ref property values, and stable
   request/idempotency context; relationship changes remain separate actions;
   returns per-row success/failure and safe refs.
 - `typed-association`: two opaque safe record refs plus one verified

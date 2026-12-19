@@ -7,8 +7,10 @@ modes.
 
 Scope reviewed: Apollo, Clay, Clearbit/Clearbit by HubSpot, Outreach,
 Salesloft, Gmail/Google Workspace, and Microsoft Graph for Microsoft 365
-mail/calendar. Current executable actions use one provider-specific connector
-file per provider under `stackos/actions`.
+mail/calendar. The [GTM manifest](../../plugins/gtm/plugin.yaml) owns declared
+inputs. The [connector registry](../../stackos/actions/__init__.py) wires these
+executable providers through [PackageActionConnector](../../stackos/actions/package_bridge.py).
+The package owns transport. StackOS owns Accounts, grants and audit.
 
 The shared credential lifecycle, method selection, readiness, and Connections
 UI are defined once in
@@ -50,14 +52,14 @@ Official sources used:
 - Microsoft Graph throttling guidance: https://learn.microsoft.com/en-us/graph/throttling
 - Microsoft Graph service throttling limits: https://learn.microsoft.com/en-us/graph/throttling-limits
 
-## Critical Findings
+## Provider boundaries
 
 - Apollo's official prospecting operation is People API Search for net-new people; it does not return email addresses or phone numbers, requires a master API key, and has a 50,000 displayed-record cap. Current action contracts therefore use `apollo.people.search`, `apollo.people.enrich`, `apollo.people.bulk_enrich`, `apollo.organization.enrich`, and `apollo.organization.bulk_enrich`.
-- `clay.enrichment.run` should not look like a normal synchronous API action. Clay's public docs say Clay does not have a traditional API for most customers. The generally documented integration path is table webhooks in, Clay workflow processing, then HTTP actions out. Enterprise-only People and Company API lookups need a contracted endpoint and schema before StackOS can model them as executable.
-- Clearbit standalone API docs are now partly support-oriented, while current Clearbit by HubSpot credit docs and HubSpot limits govern many customers. Current contracts name the active surface as `clearbit-by-hubspot.enrichment.run`.
+- Clay's public docs say Clay does not have a traditional API for most customers. The generally documented integration path is table webhooks in, Clay workflow processing, then HTTP actions out. Enterprise-only People and Company API lookups need a contracted endpoint and schema before StackOS can model them as executable.
+- Clearbit standalone API docs are now partly support-oriented, while current Clearbit by HubSpot credit docs and HubSpot limits govern many customers. The declaration `clearbit-by-hubspot.enrichment.run` remains deferred.
 - Outreach exposes JSON:API resources and relationships; adding a prospect to a sequence is modeled as creating a `sequenceState` resource, so the first-party contract is `outreach.sequence_state.create`.
 - Salesloft uses cadences and the relevant documented write is `POST /v2/cadence_memberships`, requiring `person_id` and `cadence_id` visible to the authenticated user. Current contracts use `salesloft.cadence_membership.create`.
-- `google-workspace.touchpoint.record` and `microsoft-365.touchpoint.record` blur internal audit recording with external provider writes. Gmail/Graph mail actions send email; Calendar/Graph calendar actions create events. StackOS touchpoint resources should be internal records created after a provider send/create result, not a provider action named "record" unless the connector only writes internal StackOS state.
+- Treat email and calendar writes as external effects. Record the outcome separately in a `gtm.touchpoint` resource under the required write grant.
 - Some executable schemas still allow provider-native property bags where the
   official API is itself extensible. Future expansions should tighten those
   surfaces with provider metadata discovery, static enums, and operation-specific
@@ -75,19 +77,19 @@ acquisition only. Existing OAuth and write-action authority remain unchanged.
 Apollo:
 
 - Auth: API key/Bearer token. Some operations require a master API key, including People API Search.
-- Safe auth method fields: `workspace_ref`, `api_plan_ref`, `master_key_allowed` boolean, `credit_budget_ref`, `default_page_size`.
+- The API-key method declares `access_scope`, `workspace_ref`, `api_plan_ref` and `credit_budget_ref`.
 - Do not store Apollo keys or raw usage responses in templates. Daemon-held credentials only.
 
 Clay:
 
 - Auth/setup: documented broad path is webhook endpoint per table plus optional outbound HTTP action from Clay. Enterprise People/Company API requires a customer-specific contract.
-- Safe auth method fields: `workspace_ref`, `table_ref`, `webhook_endpoint_ref`, `return_destination_ref`, `auto_delete_enabled`, `enterprise_api_enabled`.
+- The webhook method declares `webhook_url` and `workspace_ref`. Keep the destination in trusted setup. The submit action takes `table_ref` and `rows`.
 - Do not model Clay as a generic API-key enrichment service unless the project has enterprise endpoint docs and auth details.
 
 Clearbit/Clearbit by HubSpot:
 
 - Auth/setup: legacy Clearbit enrichment uses Clearbit platform credentials; many current customers are Clearbit by HubSpot/Breeze Intelligence with credits and HubSpot account linkage. HubSpot API calls have HubSpot rate and error behavior.
-- Safe auth method fields: `hubspot_portal_ref`, `clearbit_workspace_ref`, `credit_budget_ref`, `field_mapping_ref`, `processed_at_field_enabled`.
+- The declared API-key method includes `hubspot_portal_ref`, `credit_budget_ref` and `field_mapping_ref`.
 - Provider naming must disclose which contract is active: legacy Clearbit, Clearbit by HubSpot, or HubSpot-native enrichment.
 
 Outreach:
@@ -95,7 +97,7 @@ Outreach:
 - Auth: OAuth 2.0 authorization code for normal REST API access. Outreach production OAuth credentials require app publishing/review; development credentials are limited and should not be used for end users.
 - Current StackOS path: shared interactive authorization code plus the retained
   manual-token compatibility method; the core owns callback and renewal.
-- Safe auth method fields: `instance_ref`, `oauth_app_ref`, `scopes_ref`, `sequence_ref`, `mailbox_policy_ref`, `throttle_policy_ref`.
+- Both methods declare `mailbox_policy_ref`. Only the manual method also declares `instance_ref`, `oauth_app_ref` and `scopes_ref`.
 - Tokens and refresh tokens remain daemon-held. Templates should only carry safe refs.
 
 Salesloft:
@@ -108,7 +110,7 @@ Salesloft:
   therefore `unavailable`/`local_required`, while the static API key is
   `unavailable`/`provider_enforced`. Client credentials are not claimed by the
   current provider contract.
-- Safe auth method fields: `team_ref`, `oauth_app_ref`, `scopes_ref`, `cadence_ref`, `user_ref`, `send_policy_ref`.
+- The OAuth methods declare `cadence_policy_ref`. The imported token method also declares `instance_ref`, `oauth_app_ref` and `scopes_ref`.
 - Store only safe refs; no raw token, API key, or current-user payload is a
   reusable workflow value.
 
@@ -118,7 +120,7 @@ Google Workspace:
 - Current StackOS path: explicit service-account setup or shared interactive Google authorization code plus the
   retained manual-token compatibility method; both action scopes are enforced
   before connector dispatch.
-- Safe auth method fields: `workspace_ref`, `user_ref`, `calendar_ref`, `send_as_ref`, `oauth_client_ref`, `domain_wide_delegation_ref`, `quota_project_ref`.
+- The shared setup fields are `workspace_ref` and `send_policy_ref`. Only the service-account method declares `delegated_subject`.
 - Domain-wide delegation is a separate admin-approved setup and must be explicit.
 
 Microsoft 365:
@@ -127,7 +129,7 @@ Microsoft 365:
 - Current StackOS path: delegated interactive authorization code with required
   PKCE plus the retained manual-token compatibility method. Application
   credentials/permissions are not claimed by this provider contract.
-- Safe auth method fields: `tenant_ref`, `user_ref`, `mailbox_ref`, `calendar_ref`, `app_registration_ref`, `permission_mode`, `national_cloud_ref`.
+- Interactive setup uses `tenant`. The imported token method uses `tenant_ref` and `permission_mode_ref`.
 - Application permissions can send/create on behalf of users at much higher blast radius and should require explicit approval gates.
 
 ## Operation Contract Review
@@ -204,30 +206,27 @@ Microsoft Graph:
 
 ## Provider-Specific Action Refs
 
-Recommended refs before execution:
+The following keys are relative to `gtm`. Inspect the exact action with
+`action.describe` before execution. Template inputs and Account fields are
+different contracts.
 
-- `apollo.people.search` - read/cost depending on plan, returns candidates without email/phone.
-- `apollo.people.enrich` and `apollo.people.bulk_enrich` - cost, returns person enrichment.
-- `apollo.organization.enrich` and `apollo.organization.bulk_enrich` - cost, bulk capped per Apollo docs.
-- `clay.table.webhook.submit` - write/cost/asynchronous, sends rows to a specific table webhook.
-- `clay.workflow.result.ingest` - internal/callback import, records completed Clay results.
-- `clay.enterprise.person.lookup` and `clay.enterprise.company.lookup` - only if enterprise API docs and auth are attached.
-- `clearbit-by-hubspot.enrichment.run` or `hubspot.breeze-intelligence.enrichment.run` - choose one based on the contracted surface; do not use generic `clearbit-compatible`.
-- `outreach.prospect.upsert` - if creating/updating Outreach prospects is in scope.
-- `outreach.sequence_state.create` - creates an Outreach `sequenceState` resource for an approved prospect, sequence, and mailbox.
-- `salesloft.person.upsert` - if creating/finding people is in scope.
-- `salesloft.cadence_membership.create` - creates a Salesloft cadence membership.
-- `google-workspace.gmail.message.send` - external email send.
-- `google-workspace.calendar.event.create` - external calendar event create.
-- `microsoft-365.graph.mail.send` - external email send via Graph.
-- `microsoft-365.graph.calendar.event.create` - external calendar event create via Graph.
-- `stackos.touchpoint.record` - internal resource creation after provider action, not a Gmail/Graph provider action.
+| Purpose | Action keys and execution requirements |
+| --- | --- |
+| Apollo | The five [search and enrichment actions](#provider-boundaries) are classified as cost. |
+| Clay | `clay.table.webhook.submit` is a cost action with asynchronous results. `clay.workflow.result.ingest` remains deferred. |
+| Sequence enrollment | `outreach.sequence_state.create` requires `prospect_ref`, `sequence_ref` and `mailbox_ref`. `salesloft.cadence_membership.create` requires `person_ref` and `cadence_ref`. |
+| Email | `google-workspace.gmail.message.send` requires `message.raw`. `microsoft-365.graph.mail.send` requires `message` and permits `save_to_sent_items`. A Graph 202 records acceptance only. |
+| Calendar | `google-workspace.calendar.event.create` and `microsoft-365.graph.calendar.event.create` require an `event` with `start` and `end`. Google also requires `calendar_ref`. |
+
+Prospect and person upserts, enterprise Clay lookups and a HubSpot-native
+alternative to the deferred Clearbit enrichment would require separate
+contracts. Keep them out of executable plans until supported.
 
 ## Input and Output Principles
 
 - Inputs should use safe refs in reusable templates: `lead_ref`, `contact_ref`, `company_ref`, `account_ref`, `sequence_ref`, `cadence_ref`, `mailbox_ref`, `calendar_ref`, `body_ref`, `copy_ref`, `suppression_list_ref`, and `approval_ref`.
 - Executable run plans may resolve provider IDs inside the daemon, but templates should not require raw provider IDs.
-- Provider actions must be strict about required fields: Apollo filters and pagination; Salesloft `person_ref` and `cadence_ref`; Gmail/Graph body refs and recipient refs; Calendar/Graph start/end/time zone refs.
+- Review filters, pagination, audience, rendered content, calendar times and time zones before authorizing concrete inputs. Use the action schema above when translating approved refs.
 - Outputs should normalize to: `provider`, `action_ref`, `external_object_ref`, `status`, `status_detail`, `rate_limit`, `cost_or_credit_usage`, `idempotency_key`, `provenance`, and sanitized raw-response refs if stored as artifacts.
 - Do not store raw email bodies or PII-heavy provider payloads directly in broad resources when a `body_ref` or artifact ref is enough.
 
@@ -245,14 +244,18 @@ Recommended refs before execution:
 - Prospect search/enrichment can spend credits. Require cost/credit budget approval before Apollo enrichment, Clay workflow submission, and Clearbit/Clearbit by HubSpot enrichment.
 - Sequence/cadence adds can trigger outbound communication or scheduled tasks. Require approval of audience, copy refs, suppression checks, owner, send window, and provider-specific throttle policy.
 - Gmail and Microsoft Graph mail send are high-risk writes. Require explicit send approval and narrow scopes. A connector must support dry-run/render-only mode before send.
+  **Open requirement.** Neither send action declares a preview input. Do
+  not use a live send for verification or assume schema validation proves
+  rendering. Keep a send requiring this proof staged until the gap is closed.
 - Calendar event creation can notify guests and alter calendars. Require review of attendees, time zone, `sendUpdates`/notification behavior, and idempotency.
 - Credentials remain server-side. Agents may receive provider key, account/workspace/tenant refs, scope status, and safe diagnostics only.
 - Application-level Microsoft Graph permissions, Google domain-wide delegation, Outreach production app credentials, and Salesloft customer API keys are elevated setups and should be visible as setup status, not exposed secrets.
 
-## Executable Gaps Before Signoff
+## Verification requirements
 
-- Add real connectors under `stackos/actions` for each executable provider
-  operation, or keep every action in an explicit deferred execution mode.
+Check the following obligations for the exact provider and candidate. A
+registered action alone cannot establish coverage.
+
 - Replace generic schemas with provider-specific input/output schemas and validation tests.
 - Add provider grant tests for read, cost, write, send, and calendar-create risk levels.
 - Add auth tests for no-secret exposure, expired token refresh, refresh-token rotation, revoked credential behavior, and missing scope diagnostics.
@@ -262,14 +265,14 @@ Recommended refs before execution:
 - Add audit records for cost/credit usage, approval refs, request hashes, provider result refs, and sanitized response artifacts.
 - Attach official-doc comments or doc refs near connector implementations once they exist; do not paste large doc ledgers into runtime code.
 
-## Recommended Manifest and Template Corrections
+## Template ownership and open policy work
 
-- Keep Apollo endpoint-specific prospecting and enrichment actions; do not collapse them into one umbrella action.
-- Replace `clay.enrichment.run` with `clay.table.webhook.submit` plus `clay.workflow.result.ingest`; add Enterprise API lookup actions only for projects with contracted docs.
-- Keep the named Clearbit by HubSpot provider contract unless a project-specific HubSpot-native enrichment surface is documented.
-- Keep Salesloft-specific template language around cadences and cadence memberships.
-- Split `google-workspace.touchpoint.record` into `google-workspace.gmail.message.send` and `google-workspace.calendar.event.create`; keep `touchpoint` persistence as an internal StackOS resource operation.
-- Split `microsoft-365.touchpoint.record` into `microsoft-365.graph.mail.send` and `microsoft-365.graph.calendar.event.create`; represent Graph `202 Accepted` as accepted/submitted, not delivered.
-- Use `outreach.sequence_state.create` for Outreach sequence enrollment; it mirrors the verified JSON:API `sequenceStates` resource instead of a generic sequence-add abstraction.
-- Add auth method fields for budgets and policies: `credit_budget_ref`, `send_policy_ref`, `suppression_list_ref`, `mailbox_policy_ref`, `throttle_policy_ref`, and `approval_policy_ref`.
-- Update outbound templates so provider actions are optional execution steps behind review gates, while agent-authored sequence strategy remains in artifacts/resources and not inside tools.
+The [outbound template](../../plugins/gtm/workflows/outbound-sequence-preparation.yaml)
+declares optional execution routes with `sequence_review` approval. Preserve
+Salesloft cadence semantics, Outreach sequence states and separate send and
+calendar actions. Agents own sequence strategy in artifacts and resources.
+
+Verify where each applicable credit budget, send policy, suppression list,
+mailbox policy, throttle policy and approval policy is recorded. A future
+method may need `suppression_list_ref`, `throttle_policy_ref` or
+`approval_policy_ref`. Do not supply undeclared fields to an Account.

@@ -1,60 +1,21 @@
+---
+id: stackos-plugin-catalog
+type: guide
+domain: plugins
+status: active
+applies_to:
+  - stackos/plugins/manifest.py
+  - stackos/repositories/plugins.py
+  - plugins/
+tags: [manifests, enablement]
+---
+
 # Plugins
 
-## Recovering an unmapped historical Finance directory
-
-The local operator command `stackos finance-recover` is for a historical ledger
-that has no legacy access mapping and has never been initialized in managed
-storage. It is not an agent permission workaround and is not exposed through
-MCP or REST. It does not enable Finance, change grants, or fabricate a mapping.
-
-First obtain an inert preview:
-
-```bash
-stackos finance-recover --project-id PROJECT_ID --source /absolute/workspace/finance
-```
-
-Review the permanent project ID, workspace binding, source root identity, master
-hash and revision, all record counts, verified attachments, and destination.
-The source must be a dedicated directory below a uniquely most-specific workspace
-bound to that project. Generic ancestor bindings do not override a nearer binding;
-equal-root conflicts and another project's binding nested inside the source block
-recovery. Every original must pass custody checks. Symlinks, ambiguous
-bindings, existing target stores and any legacy mappings block this recovery.
-
-After reviewing the preview, stop StackOS (including its desktop app) and apply
-using the exact `confirmation_sha256` returned by the preview:
-
-```bash
-stackos stop
-stackos finance-recover --project-id PROJECT_ID --source /absolute/workspace/finance \
-  --apply --confirmation-sha256 REVIEWED_PREVIEW_SHA256
-stackos start
-```
-
-The command refuses apply while the daemon port is active. It pins the source
-under its existing writer lock, validates and copies the complete tree into
-private managed storage, checks bytes/counts again, and atomically publishes
-standard project custody metadata. Original files and their permissions are
-unchanged. New copies use private permissions. No financial record is rewritten
-and no empty ledger is initialized. Recovery provenance remains in project
-storage metadata. Preview opens the database read-only; apply briefly reserves
-the project admission fence in a rolled-back database transaction, preventing
-project cleanup from racing publication. It does not persist database changes.
-
-An exact repeat verifies and returns the already-applied result without replacing
-anything. A stopped publication with saved custody metadata can be resumed with the same command;
-changed sources, altered copies or another target's metadata block retry. Never
-delete a publication marker to bypass a blocked recovery. An interruption before
-custody metadata is saved leaves a marker-only state and requires operator repair;
-both normal Finance startup and this command fail closed rather than initialize
-an empty ledger. The source and staged copy remain available for inspection.
-Keep the preview and
-originals until the installed Finance view is verified. After successful recovery,
-open Finance from the project menu, enable it there, and verify the original record counts.
-
-Plugins are StackOS domain packages. They let the core stay generic while each
-domain brings its own capabilities, providers, resources, actions, workflow
-templates, and optional navigation.
+Plugins are StackOS domain packages. They contribute capabilities, providers,
+resources, actions, workflow templates and optional navigation. Start with
+the [manifest](#manifest) for package definitions, [enablement](#project-enablement)
+for project access and [tests](#tests) for verification.
 
 Read the canonical
 [`Product Contract`](./product-direction.md#product-contract) before adding a
@@ -68,7 +29,10 @@ not an activation step. Ordinary plugins are enabled by default unless explicitl
 disabled. Their badges show effective **Enabled** or **Disabled** state; this does
 not imply connected credentials or granted agent tools. Account setup remains in
 Accounts and Connections. Explicit plugin administration remains available through
-the existing plugin operations.
+the existing plugin operations. Disabled plugins stay in the catalog, while
+their services and actions are unavailable to the project. An empty service
+list on a disabled plugin says nothing about its service requirements. Prior
+run records remain available for historical inspection.
 
 Finance is always reachable from the project menu. Before enablement, its landing
 page explains the project-local storage and offers **Enable Finance** through the
@@ -86,61 +50,41 @@ host-owned files have their valid legacy access mapping; do not delete a mapping
 or manually create an empty master to clear a recovery error. Unmapped files
 outside managed storage are not automatically discovered or imported.
 
+For an unmapped historical Finance directory, follow the
+[dedicated recovery procedure](#recovering-an-unmapped-historical-finance-directory)
+before initializing any store. The [local command](../stackos/cli/finance_recovery_commands.py)
+and [recovery tests](../tests/integration/test_routes/test_finance_recovery.py)
+define the preview and apply boundary.
+
 ## Manifest
 
-Plugin manifests live at `plugins/<slug>/plugin.yaml`:
+For file-based packages, start at `plugins/<slug>/plugin.yaml`. The
+[manifest loader](../stackos/plugins/manifest.py) combines these with
+the Python definitions for `core` and `utils` in
+`get_builtin_plugin_manifest_snapshot`. Check the effective catalog
+after changing an editable manifest. Changes to code-defined and bundled
+wheel manifests require a process or package restart.
 
-```yaml
-slug: media-buying
-name: Media Buying
-version: 0.1.0
-description: Campaign, creative, budget, and reporting operations.
-capabilities:
-  - key: campaign-management
-    name: Campaign Management
-    kind: domain
-providers:
-  - key: meta-ads
-    name: Meta Ads
-    auth_type: oauth
-resources:
-  - key: campaign
-    name: Campaign
-    schema:
-      type: object
-      additionalProperties: true
-actions:
-  - key: meta.campaign.create
-    name: Create Meta Campaign
-    provider: meta-ads
-    capability: campaign-management
-    risk_level: write
-    input_schema:
-      type: object
-      additionalProperties: true
-    output_schema:
-      type: object
-      additionalProperties: true
-    config:
-      schema_version: stackos.action.v1
-      connector: meta-ads
-      operation: campaign.create
-      requires_credential: true
-      required_scopes:
-        - ads_management
-```
+For a complete example, follow [Media Buying](../plugins/media-buying/plugin.yaml)
+from the Meta Ads provider to `meta.campaign.create`. Inspect its exact input
+and output schemas, scope requirements and connector configuration together.
+Use the [extension guide](./extending.md#add-a-plugin) for new packages.
 
 ## Built-In Plugins
 
+These keys identify packages. Check project enablement, [action availability](./action-executor.md#availability)
+and permission for the exact call separately.
+
 - `core`: project memory, learnings, experiments, decisions, and shared context.
-- `communications`: Telegram bot, Slack bot, SMTP, IMAP, communication
+- `communications`: Telegram bot and user accounts, Slack bot, SMTP, IMAP, communication
   resources, and generic agent request triggers.
 - `engineering`: tracked delivery workflow, SDLC agent presets, and engineering
   decision/evidence records.
 - `agency`: minimal agency and client-project context setup, using declarative
   resources and the shared workflow orchestrator; no nested project runtime.
-- `finance`: independently usable external-record finance workflows and Stripe
-  transport; optional engagement attribution does not require agency setup.
+- `finance`: independently usable external-record finance workflows, Stripe
+  transport and QuickBooks Online reads. Engagement attribution is optional
+  and independent of agency setup.
 - `branding`: governed, evidence-grounded authority content production,
   canonical-first distribution, and outcome capture.
 - `gtm`: go-to-market and RevOps provider contracts, resources, and templates.
@@ -150,10 +94,14 @@ actions:
 - `publishing`: CMS publishing providers, post actions, and publication records.
 - `seo`: SEO content/search resources, providers, actions, and templates.
 - `support`: customer issue investigation and delivery handoff workflows.
+- [`shopify`](./integration-contracts/shopify.md) for the curated Admin API surface.
+- [`linear`](./integration-contracts/linear.md) for issue work with fixed GraphQL documents.
+- [`cfobooth`](./auth-providers.md#rotation-repair-and-revocation) for scoped organization catalog sync and generated actions.
 - `trackbooth`: Trackbooth Agent API action bridge for permission-filtered
   catalog discovery and explicit operation execution.
 - `utils`: reusable utility actions such as image generation and edits, web
-  retrieval, and the deferred video generation contract.
+  retrieval and provider-specific video generation. The generic video action
+  remains deferred. See the [media contracts](./integration-contracts/media-generation.md).
 
 ## Actions
 
@@ -270,7 +218,7 @@ workflow templates, readiness, or execution controls. `ui.page.description` is
 optional operator-facing page copy. The sidebar includes enabled plugins with at
 least one supported page section, plus Finance's existing console. `ui.nav`
 section labels or links alone do not create a domain destination. Integration-only
-packages (Trackbooth, Shopify and Linear) and Publishing contribute no redundant
+packages (Trackbooth, CFOBooth, Shopify and Linear) and Publishing contribute no redundant
 page; their providers, actions, credentials and setup remain available through
 Plugins and Connections. Existing saved information and files remain in Library,
 without migration. A direct plugin URL without a page links to setup and scoped
@@ -291,17 +239,13 @@ custom UI. When an action has external impact, the workflow must name its exact
 action ref, active-step grant, recovery path, and approval boundary rather than
 putting that business decision in the connector.
 
-## Enablement
-
-Plugins can be enabled per project. Disabled plugins remain visible in the
-project plugin catalog with a Disabled status, while their services and actions
-are unavailable to the project. An empty service list for a disabled plugin
-does not mean it requires no services. Historical records can still be
-displayed as part of prior run history.
-
 ## Tests
 
-Plugin changes should verify:
+Start with [manifest validation](../tests/unit/test_plugin_manifest.py),
+[catalog and project behavior](../tests/integration/test_repositories/test_plugins.py)
+and [MCP discovery](../tests/integration/test_mcp/test_mcp_plugins.py).
+Follow the [provider review checklist](./integration-contracts/AGENTS.md#signoff-checklist)
+for a connector change. Cover the following boundaries.
 
 - manifest validation
 - built-in catalog sync
@@ -309,3 +253,55 @@ Plugin changes should verify:
 - project enable/disable behavior
 - workflow template loading
 - generic UI rendering for plugin nav and resources
+
+## Recovering an unmapped historical Finance directory
+
+The local operator command `stackos finance-recover` is for a historical ledger
+that has no legacy access mapping and has never been initialized in managed
+storage. It is not an agent permission workaround and is not exposed through
+MCP or REST. It does not enable Finance, change grants, or fabricate a mapping.
+
+First obtain an inert preview:
+
+```bash
+stackos finance-recover --project-id PROJECT_ID --source /absolute/workspace/finance
+```
+
+Review the permanent project ID, workspace binding, source root identity, master
+hash and revision, all record counts, verified attachments, and destination.
+The source must be a dedicated directory below a uniquely most-specific workspace
+bound to that project. Generic ancestor bindings do not override a nearer binding;
+equal-root conflicts and another project's binding nested inside the source block
+recovery. Every original must pass custody checks. Symlinks, ambiguous
+bindings, existing target stores and any legacy mappings block this recovery.
+
+After reviewing the preview, stop StackOS (including its desktop app) and apply
+using the exact `confirmation_sha256` returned by the preview:
+
+```bash
+stackos stop
+stackos finance-recover --project-id PROJECT_ID --source /absolute/workspace/finance \
+  --apply --confirmation-sha256 REVIEWED_PREVIEW_SHA256
+stackos start
+```
+
+The command refuses apply while the daemon port is active. It pins the source
+under its existing writer lock, validates and copies the complete tree into
+private managed storage, checks bytes/counts again, and atomically publishes
+standard project custody metadata. Original files and their permissions are
+unchanged. New copies use private permissions. No financial record is rewritten
+and no empty ledger is initialized. Recovery provenance remains in project
+storage metadata. Preview opens the database read-only; apply briefly reserves
+the project admission fence in a rolled-back database transaction, preventing
+project cleanup from racing publication. It does not persist database changes.
+
+An exact repeat verifies and returns the already-applied result without replacing
+anything. A stopped publication with saved custody metadata can be resumed with the same command;
+changed sources, altered copies or another target's metadata block retry. Never
+delete a publication marker to bypass a blocked recovery. An interruption before
+custody metadata is saved leaves a marker-only state and requires operator repair;
+both normal Finance startup and this command fail closed rather than initialize
+an empty ledger. The source and staged copy remain available for inspection.
+Keep the preview and
+originals until the installed Finance view is verified. After successful recovery,
+open Finance from the project menu, enable it there, and verify the original record counts.

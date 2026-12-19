@@ -63,8 +63,8 @@ Implication: Google Ads needs separate actions for customer listing, campaign bu
 - Conversion import help: https://www.outbrain.com/help/advertisers/offline-conversions/
 
 Implication: Outbrain is beta/partner-gated and uses `OB-TOKEN-V1` tokens that
-expire after 30 days. The manifest now classifies this as `ob-token-v1` and
-stores an operator-supplied short-lived token with rotation diagnostics; it
+expire after 30 days. The [manifest](../../plugins/media-buying/plugin.yaml) separates
+method key `ob_token_v1` from auth type `ob-token-v1`. StackOS stores an operator-supplied short-lived token with rotation diagnostics; it
 does not claim an API-key or automatic login flow. Outbrain actions remain
 deferred. Outbrain entities are Marketer, Budget, Campaign, PromotedLink, and
 PerformanceBy*; there is no ad-set/ad-group equivalent.
@@ -91,19 +91,23 @@ is read-only.
 
 Implication: custom media-tool actions are project-local HTTP contracts, not provider APIs. They may adapt to a user's own campaign tooling, but must require static connector config, fixed host allowlisting, method/path/headers declared in metadata, daemon-side secret injection, idempotency keys for writes, timeout/retry policy, and response redaction before execution. Built-in StackOS must not ask for a vague "media webhook" credential; a project-local plugin owns the concrete service name, endpoint, and auth fields.
 
-## Current Scaffold Findings
+## Current action boundary
 
-- Good: Meta Ads, Google Ads, and Taboola now have provider-specific daemon connectors instead of one generic REST adapter.
-- Good: workflow templates separate approval gates from action contracts and keep secrets daemon-side.
-- Resolved in the scaffold: Google Ads now has customer, budget, campaign, ad group, asset, ad, reporting, conversion action, and conversion upload contracts, and the templates can reference Google explicitly.
-- Resolved in the scaffold: Taboola uses the core OAuth client-credentials
-  lifecycle, Outbrain has an explicit manual `ob-token-v1` method, Meta and
-  Google Ads use the shared interactive OAuth lifecycle, Meta budget updates
-  are split by campaign and ad-set surface, reports use provider-native
-  reporting refs, Meta conversions are represented, and custom media-tool refs
-  are media-specific.
-- Still deferred: Outbrain endpoint-level campaign/report contracts are partner/API-doc gated, and custom media tools need project-local static HTTP connector config.
-- Still required before expanding execution: stricter provider enum coverage, more mocked provider tests, rate-limit/error classification, and richer pagination handling. Conversion uploads require callers to pass already-normalized provider events; StackOS does not hash or normalize PII inside this connector.
+[Connector registration](../../stackos/actions/__init__.py) binds Meta Ads,
+Google Ads and Taboola through [PackageActionConnector](../../stackos/actions/package_bridge.py).
+The package owns provider transport. StackOS checks credentials and grants
+before dispatch. Workflow approval gates stay separate from action contracts.
+
+- Meta and Google Ads support interactive OAuth. Google Ads also supports
+  the [service-account method](./google-service-accounts.md). Taboola uses
+  the shared client-credentials lifecycle.
+- Meta campaign and ad-set budgets have distinct actions. Meta conversions,
+  Google conversion uploads and provider-specific reporting use their own
+  schemas. Supply normalized conversion events. The connector does not hash
+  or normalize PII for you.
+- Outbrain actions remain deferred pending partner documentation. Custom
+  tools require project-owned static configuration. Before expanding either,
+  verify enums, pagination, rate limits and error classification with mocks.
 
 ## Action Ref Recommendations
 
