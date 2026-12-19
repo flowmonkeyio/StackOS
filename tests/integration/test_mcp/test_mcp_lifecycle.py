@@ -47,6 +47,7 @@ EXPECTED_NAMESPACES = {
     "learning",
     "localAgentChat",
     "meta",
+    "note",
     "plugin",
     "operation",
     "pattern",
