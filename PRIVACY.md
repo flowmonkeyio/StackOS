@@ -1,8 +1,8 @@
 # Privacy
 
-StackOS is local-first. The daemon binds to loopback, stores its
-SQLite database under the local XDG data directory, and does not include
-telemetry or phone-home behavior.
+The StackOS [daemon](stackos/config.py) binds to loopback and stores its
+SQLite database locally. The daemon must not send telemetry or phone home.
+Local storage does not mean offline operation.
 
 ## Local Data
 
@@ -18,17 +18,25 @@ Telegram TDLib stores encrypted Account authorization and local session data
 under `~/.local/share/stackos/telegram-tdlib/` by default. Disconnect keeps
 that authorization for a later explicit Connect.
 
-Backups and restores copy local files only. Moving an install to another
-machine requires the database and matching `seed.bin`; without that seed,
-encrypted integration credentials and payload transit values cannot be
-decrypted.
+Backup and restore use the local filesystem. StackOS does not upload archives.
+Check whether your chosen folder syncs elsewhere.
+
+[Backups](docs/backups.md) include the database, seed, token, managed
+project files (including Finance and Notes) and enrolled external folders.
+Keep the recovery key separate. A restore writes a new directory and leaves
+the active installation in place. Follow the [move procedure](docs/upgrade.md#cross-machine-moves)
+before startup. The original seed is necessary to decrypt old credentials
+and transit values. Telegram's native authorization database is outside the
+archive.
+
+[Project Notes](docs/project-notes.md) are local Markdown files. The managed
+collection includes trashed notes. Exported copies have their own retention
+and backup needs.
 
 ## Outbound Calls
 
-StackOS only contacts external services when you configure and run the
-corresponding provider connection, action, communication route, job, or run
-plan. Depending on enabled plugins and configured credentials, those calls may
-include:
+Provider traffic depends on the connections, actions, routes, jobs and
+workflows you configure and run. Examples include the following services.
 
 - Communications providers such as Telegram through TDLib, Slack Web API, SMTP
   servers, and IMAP servers.
@@ -43,14 +51,27 @@ include:
 - Utility providers such as OpenAI Images for generated image assets.
 
 Live vendor calls are operator-triggered through configured credentials,
-scheduled jobs, or granted run-plan actions. The daemon does not send local project
-data to any vendor outside those explicit integration paths.
+scheduled jobs, or granted run-plan actions. The daemon must not send project
+data to vendors outside these explicit integration paths. Review what you pass to an agent host and
+which services that host uses. StackOS cannot control [external host
+telemetry or provider logs](docs/security.md#write-only-action-payload-transit).
+
+Other network requests can occur independently of a business workflow.
+
+- [Packaged desktop startup](desktop/src/main.js) requests [browser preparation](desktop/src/service.js).
+  An incomplete runtime can trigger a [Playwright download](stackos/install.py).
+- When enabled on macOS, the [update prompt](ui/src/composables/useDesktopUpdates.ts)
+  can check the configured feed when it mounts. The [updater](desktop/src/updates.js)
+  disables automatic package downloads.
+- [`guide.gettingStarted`](stackos/mcp/tools/guides.py) fetches public
+  Markdown with a user agent that includes the StackOS version.
 
 ## Browser UI
 
 The Vue UI is served by the same localhost daemon. REST and MCP requests
-require the per-install bearer token except for narrow bootstrap and
-OAuth callback routes documented in `docs/security.md`.
+use bearer authentication, with [specific exceptions](docs/security.md#public-auth-exceptions)
+for health, console token bootstrap, the OAuth callback and provider-verified
+Slack and HubSpot ingress. The browser uses a derived console token.
 
 ## Logs
 
@@ -61,7 +82,8 @@ intentionally written to logs.
 
 ## Removing Data
 
-`make uninstall` removes installed skills, MCP entries, and
-the optional launchd plist, but intentionally preserves the database,
-seed, and auth token. Delete the XDG data/state directories manually only
-when you are sure you no longer need the content or encrypted credentials.
+[Uninstall](docs/setup.md#uninstall) preserves the database, project files,
+seed and token. Check host registrations separately, particularly when using
+the Make target. Delete local data and state directories manually only when
+you are sure you no longer need the contents or encrypted credentials.
+Account for separate backup archives, recovery keys and exported copies.

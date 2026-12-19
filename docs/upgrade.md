@@ -70,18 +70,11 @@ The `stackos` desktop app updates through a custom generic update endpoint.
 The endpoint is a static HTTPS website path consumed by `electron-updater`.
 Upload/deploy mechanisms such as FTP are outside the app and must not be
 packaged into the runtime.
-After the app bundle is updated, the next launch reruns the idempotent install
-repair step for the new app version or new packaged payload build id:
 
-```bash
-stackos install --launchd --force
-stackos restart
-```
-
-This repairs assets, migrations, MCP registration, and launchd without rotating
-`seed.bin` or `auth.token`. See
-[`desktop-distribution.md`](./desktop-distribution.md) for endpoint metadata,
-payload, signing, and release-artifact requirements.
+After a package change the [desktop installer](desktop-distribution.md#installer-flow)
+repairs assets, migrations, MCP registration and launchd without rotating
+`seed.bin` or `auth.token`. The same guide covers endpoint metadata, payload,
+signing and release artifacts.
 
 For local desktop upgrade testing after development changes:
 
@@ -89,7 +82,8 @@ For local desktop upgrade testing after development changes:
 STACKOS_UPDATE_URL="http://127.0.0.1:8765/stackos/macos" \
 pnpm --dir desktop run dist:mac:dev
 stackos stop
-open desktop/dist/stackos-<version>-mac-arm64.dmg
+version=$(node -p "require('./desktop/package.json').version")
+open "desktop/dist/stackos-${version}-mac-arm64.dmg"
 ```
 
 Serve the generated update metadata and artifacts from the matching localhost
@@ -323,10 +317,12 @@ Telegram's native TDLib authorization database. User Accounts need a new
 Telegram sign-in after a move that copies only these files; bots can connect
 with their saved token.
 
-Without `seed.bin`, the daemon refuses to start and `doctor` reports a
-credential decrypt/seed problem. Restore the matching seed from backup, or
-recreate the affected provider credentials through the StackOS Connections UI.
-The DB itself stays intact, but encrypted provider credentials and payload
-transit values are unrecoverable without the original seed. Recreate lost
-payload values with `secret.set` and replace their opaque refs in any pending
-action input.
+Recover the matching seed **before starting the daemon**. Startup can
+[generate a new seed](../stackos/server.py) if the file is absent. It rejects
+an existing seed with the wrong mode. Successful startup does not prove
+that old credentials decrypt. Check [Doctor](setup.md#health-checks).
+
+If the original seed is lost, the database remains but encrypted provider
+credentials and payload transit values are unrecoverable. Recreate the
+affected provider credentials through Accounts. Recreate lost payload
+values with `secret.set` and replace their opaque refs in pending action inputs.

@@ -400,7 +400,7 @@ Prove default-off and persisted enable/disable, WAL and matching seed recovery,
 complete finance original/master custody, wrong-key/tamper/path rejection,
 busy/missing/changing sources, later key capture and public output denial.
 Verify the recovered policy is inert reference data. Use an isolated daemon
-and a Backups walkthrough, including the App footer with no projects; do not
+and a Backups walkthrough, including header navigation with no projects; do not
 enable backups or read production financial content for source signoff. The
 full `make signoff` includes these backup authority and recovery checks.
 
@@ -582,5 +582,6 @@ Before public desktop distribution, record the managed-update evidence:
 
 `doctor` may return daemon-down during first install before `make serve`; that
 is expected for setup checks and should be noted in the release notes if it is
-the only failing check. Plugin or managed skill drift is not expected; a doctor
-code `9` means install/upgrade did not refresh StackOS plugin assets correctly.
+the only failing check. Managed plugin or skill drift still blocks signoff.
+For Doctor code `9`, identify the failing [readiness check](setup.md#health-checks)
+before choosing a repair.

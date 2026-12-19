@@ -7,8 +7,9 @@ explains *what* is loosened, *why*, and *what* still defends the surface.
 ## Local Daemon Auth Posture
 
 Google service-account JSON keys use the existing encrypted Account backing.
-Only the explicit saved `service-account` method on the five reviewed providers
-can select signing. The daemon explicitly calls the installed connector package
+Only the explicit saved `service-account` method on an eligible provider
+can select signing. See the [provider matrix](./integration-contracts/google-service-accounts.md#provider-matrix-and-official-sources)
+and the [credential gate](../stackos/auth_providers/repository/credentials.py). The daemon explicitly calls the installed connector package
 to validate service-account identity and RSA keys, sign in memory, and exchange
 only at `https://oauth2.googleapis.com/token`
 without redirects or ambient credentials. Key-provided certificate URLs and

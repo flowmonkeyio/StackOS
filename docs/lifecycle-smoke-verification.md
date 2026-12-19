@@ -30,15 +30,22 @@ Notes:
 
 ## Manual Smokes
 
-Use a temporary home for uninstall and backup checks. Do not run destructive
-cleanup against the operator's real home during smoke verification.
+Use disposable HOME, data and state directories, unique ports and only
+processes owned by the fixture. A different app path, port or HOME does not
+isolate a user's launchd domain. For launchd tests use an isolated macOS
+account or VM, or explicitly coordinated maintenance. Never run destructive
+cleanup against the operator's real home.
 
 ### Install And Repair
 
 1. Stop the daemon from the supported lifecycle path.
 2. Run desktop or CLI repair/install through the public entrypoint under test.
-3. Confirm the daemon health endpoint returns OK.
-4. Confirm `stackos doctor --json` returns a parseable readiness envelope.
+3. For a CLI install without autostart, run `stackos start` if needed.
+   Confirm the daemon health endpoint returns OK.
+4. Run `stackos doctor --json` after health succeeds. Check both strict
+   and installation results against [the CLI contract](setup.md#health-checks).
+   Record whether the [desktop flow](desktop-distribution.md#installer-flow)
+   ran Doctor itself or this was a separate verification step.
 5. Confirm existing local DB, `seed.bin`, and `auth.token` are still present.
 
 Expected evidence:
@@ -52,10 +59,12 @@ Expected evidence:
 
 1. Run `node desktop/scripts/test-service-upgrade.cjs`.
 2. In a temp user-data directory, simulate payload A prepared successfully.
-3. Re-run with payload A and confirm it skips.
+3. Re-run with the same payload and path. Confirm it skips full installation
+   and still checks external registrations. Move the packaged command path
+   in a separate fixture and confirm repair even with unchanged payload A.
 4. Re-run with payload B and confirm it repairs.
-5. Simulate failed payload B repair and confirm payload A install-state remains
-   the last good state and the next launch retries.
+5. Start again from prepared payload A. Simulate a failed payload B repair.
+   Confirm payload A remains the last good state and the next launch retries.
 
 Expected evidence:
 
@@ -77,15 +86,16 @@ Test a pre-handshake source with admitted synthetic
 work: refusal names its owners, leaves the service running and changes no work.
 Only a coordinated quiescent bootstrap may install the feature there.
 
-Use disposable HOME/data/state, unique ports and exact owned processes. A
-same-user alternate app path or port does not isolate launchd. Full packaged
-install/repair and signed installed desktop update/relaunch require an isolated
-macOS user/VM or explicitly coordinated maintenance; mocked lifecycle tests and
-detached CLI fixtures do not satisfy that installed-app gate.
+Full packaged install/repair and signed desktop update/relaunch require the
+isolated macOS environment or maintenance window above. Mocked lifecycle
+tests and detached CLI fixtures cannot satisfy that installed-app gate.
 
 ### Uninstall
 
-Run both supported entrypoints in a temp home when either path changed:
+Test the [two removal paths](setup.md#uninstall) on **separate** populated
+disposable installations when either path changes. Recreate the fixture before
+the second command. A missing registration after the first run proves nothing
+about removal by the second. Keep launchd isolated as described above.
 
 ```bash
 STACKOS_HOME="$tmp_home" HOME="$tmp_home" .venv/bin/python -m stackos uninstall
@@ -95,10 +105,12 @@ STACKOS_HOME="$tmp_home" HOME="$tmp_home" make uninstall
 Confirm removed:
 
 - launchd plist
-- StackOS Codex and Claude skill mirrors
+- managed browser launcher and StackOS Codex and Claude skill mirrors
 - StackOS Codex plugin source
 - StackOS Codex plugin cache
-- StackOS MCP registrations
+- Managed StackOS MCP registrations via CLI. Check Codex CLI and Claude Code
+  explicitly for Make, which can ignore errors and does not cover every host.
+  Record any remaining registrations and report parity gaps.
 
 For host-lifecycle changes, also prove the canonical state matrix in a temp
 home:

@@ -521,18 +521,25 @@ That bypass is not valid public release evidence.
 
 ## Installer Flow
 
-The macOS app is distributed as a DMG and ZIP from electron-builder. On first
-launch for an app version or a newly built packaged payload, the shell runs:
+The macOS app ships as a DMG and ZIP from electron-builder.
+[Desktop startup](../desktop/src/main.js) delegates installation and explicit
+repair to the [service](../desktop/src/service.js). For a full install on
+macOS the desktop shell invokes the CLI in this order.
 
 ```bash
-stackos install --launchd --force
-stackos restart
+stackos install --launchd --force --skip-doctor
+stackos restart --timeout 20
 ```
 
-That keeps one installer contract. The desktop shell passes `--force` only for
-the app-managed launchd plist repair path, so replacing an older clone-mode
-plist with the packaged-app plist does not interrupt first launch. `stackos
-install` remains idempotent and
+The service checks daemon health after restart. Explicit repair runs
+`stackos doctor --json` separately and validates the installation result.
+Ordinary startup can open the UI without that extra check. The
+[managed upgrade postflight](upgrade.md#what-happens-during-upgrade) still
+requires Doctor for continuation. Verify both paths with the
+[service tests](../desktop/scripts/test-service-upgrade.cjs).
+
+The [installer](../stackos/cli/local_commands.py) uses `--force` to replace
+a differing launchd plist, including one from a clone. Repeating the install
 creates or repairs local state, migrations, plugin and skill mirrors, MCP
 registration, the browser launcher and launchd autostart. It does not rotate
 `auth.token` or `seed.bin`.
@@ -570,9 +577,12 @@ caller's working directory cannot shadow the packaged `stackos` module. Payload
 creation executes the generated CLI from an isolated, deliberately hostile
 Python environment before packaging. The macOS build repeats that smoke after
 electron-builder finishes the signed/notarized `.app` bundle and before the
-separate DMG notarization, metadata refresh, or stable artifact alias. The app records a composite install key from its
-app version plus packaged payload build info, so replacing a locally built app
-with the same public version still reruns install/repair once.
+separate DMG notarization, metadata refresh, or stable artifact alias.
+
+The app records a successful install using its version, payload version and
+build ID, command mode, command path and base arguments. A changed build or
+packaged executable path triggers repair even at the same public version.
+For an unchanged install, see [startup reconciliation](setup.md#macos-desktop-app).
 
 The macOS bundle icon is generated from the high-resolution desktop PNG:
 `desktop/assets/stackos-icon.png`. `desktop/scripts/build-icons.mjs` builds
@@ -635,7 +645,7 @@ The website download link and future packaged `update-config.json` should both
 use `https://stackos.flowmonkey.io/StackOS/`.
 
 After an app update, the next launch sees a new app version or new packaged
-payload build id and reruns `stackos install --launchd --force`, then restarts
+payload build id and repeats the [installer flow](#installer-flow) to restart
 the daemon so the running process uses the newly packaged code. Local DB,
 generated assets, `seed.bin`, `auth.token`, and provider credentials remain in
 the existing user-local StackOS state paths.
@@ -737,9 +747,11 @@ After building signed artifacts, verify signatures and stapling before sharing
 outside the build machine:
 
 ```bash
+version=$(node -p "require('./desktop/package.json').version")
+dmg="desktop/dist/stackos-${version}-mac-arm64.dmg"
 codesign --verify --deep --strict --verbose=2 desktop/dist/mac-arm64/StackOS.app
-spctl --assess --type open --context context:primary-signature --verbose desktop/dist/stackos-<version>-mac-arm64.dmg
-xcrun stapler validate desktop/dist/stackos-<version>-mac-arm64.dmg
+spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+xcrun stapler validate "$dmg"
 PYTHONHOME=/tmp/bad PYTHONPATH=/tmp/bad desktop/dist/mac-arm64/StackOS.app/Contents/Resources/stackos/bin/stackos --version
 ```
 
@@ -792,7 +804,7 @@ For a failure smoke, point `STACKOS_UPDATE_URL` at a missing or malformed local
 feed. The app should show a readable update error and leave local StackOS state
 unchanged.
 
-For a cold-start smoke of the packaged daemon path, run `stackos stop` before
-launching the desktop app. The app should run its packaged `stackos install
---launchd --force`, start the daemon through `stackos restart`, and then load
-the UI.
+For a cold-start smoke, stop the disposable daemon before launching the
+app. Verify service recovery, daemon health and UI load. To exercise the
+[full installer](#installer-flow), use a new payload or request repair.
+Stopping the daemon alone does not change the recorded payload identity.

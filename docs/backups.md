@@ -14,18 +14,18 @@ Restoring them preserves the identifiers in the files. Search and links are
 derived from those files when read. A downloaded copy outside managed storage
 has its own lifecycle and needs separate backup coverage.
 
-Automatic backups are disabled on fresh and upgraded installations. Setup is
-local operator administration through the CLI or the Local backups panel on
-Backups (`/setup`). Backups is always available in the sidebar's App footer,
-including when no projects exist. The panel manages this StackOS
-installation and enrolled folders across projects, regardless of which page is
-open. These controls are unavailable to ordinary MCP agents. Backup creation
-needs only a public key; recovery requires the separate private key.
+Automatic backups require explicit opt-in. A fresh installation starts with
+the schedule disabled and upgrading alone does not enable it. Local operators
+use the CLI or **App → Backups** (`/setup`) in the header, even with no projects.
+The panel manages the whole installation and enrolled folders across projects.
+Ordinary MCP agents cannot use these controls. Backup creation needs only a
+public key. Recovery requires the separate private key.
 
 ## Set up in the desktop app
 
-Open **Backups** in the App footer and choose **Enable backups**. Select a backup
-folder, then save your portable recovery key in a separate location. StackOS
+On the [Backups page](../ui/src/components/backups/BackupPanel.vue), choose
+**Enable backups**. Select a backup folder, then save your portable recovery
+key in a separate location. StackOS
 generates the key, saves an OS-encrypted convenience copy for future exports,
 enables the schedule, and creates the first encrypted backup. New setups use
 daily backups and keep 30 successful scheduled archives. Existing custom
@@ -41,9 +41,12 @@ file is kept and the app reports whether backups were enabled. A failed first
 backup keeps the configured key and schedule; use **Back up now** to retry.
 Existing setups never receive a new key automatically.
 
-The desktop also provides:
+Opening the page leaves an existing setup unchanged. Use **Manage → Backup
+settings** to adjust the schedule or pause automatic backups, then save.
+**Manage → Included data and history** shows coverage and previous results.
+The desktop also provides these controls.
 
-- **Open backup folder** to view saved archives.
+- **Manage → Open backup folder** to view saved archives.
 - **Export backup** to save a verified archive copy under a new filename.
 - **Export key** to save a portable copy separately from the archives.
   When the app copy is missing or cannot be decrypted, select the original key
@@ -51,7 +54,7 @@ The desktop also provides:
   protected app copy is saved for later exports; existing copies are not
   overwritten, including damaged copies. If it cannot save that copy, the app
   still reports the successful portable export and asks you to keep the original.
-- **Restore from backup** to select an archive, its recovery key and a new
+- **Restore backup** to select an archive, its recovery key and a new
   recovery folder name. Recovery verifies the archive into that fresh folder;
   it does not replace the current installation.
 
@@ -200,9 +203,9 @@ stackos backups configure --disabled
 ```
 
 A pure disable remains available when an enrolled source, lock or destination
-has become unsafe. In Setup, turn off automatic backups and save without other
-settings changes to use this action. Enabling or changing other settings still
-validates those paths.
+has become unsafe. In **Backup settings**, turn off automatic backups and
+save without other settings changes to use this action. Enabling or changing
+other settings still validates those paths.
 Scheduled history stores compact retention receipts, with at most 366 records
 (365 retained archives plus a newly published archive awaiting pruning). Older
 destinations and files that cannot be pruned cannot grow this metadata without

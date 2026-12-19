@@ -160,21 +160,10 @@ rejected before process control; repair the intended service with
 
 ## macOS Desktop App
 
-The macOS desktop app is named `StackOS`. It is an Electron shell around the
-same local daemon and UI. On first launch for an app version or packaged payload
-build id, it runs:
-
-```bash
-stackos install --launchd --force
-stackos restart
-```
-
-That means desktop installs converge on the same local state as package and
-clone installs: DB, `seed.bin`, `auth.token`, migrations, plugin assets,
-managed skill mirrors, MCP registrations, and daemon autostart. The desktop app
-does not store provider secrets and does not rotate `seed.bin` or `auth.token`
-on install or update. After install or repair, the desktop service consumes the
-same `stackos doctor --json` readiness envelope used by the CLI.
+The [macOS installer flow](desktop-distribution.md#installer-flow) uses
+the same local daemon, DB, migrations, managed assets, MCP registrations and
+autostart as the CLI. The Electron shell does not store provider secrets or
+rotate `seed.bin` or `auth.token`. Check daemon readiness and Doctor separately.
 
 When a source installation already exists, full install/repair prepares managed
 upgrade maintenance before changing migrations, shared assets or launchd. Restart
@@ -185,12 +174,11 @@ For staged upgrades and the initial quiescent bootstrap from pre-handshake
 Registration-only repairs remain lightweight. Automatic continuation does not
 resume unrelated stopped or failed work.
 
-When the app version and packaged payload are already prepared, desktop launch
-still runs a lightweight MCP registration reconciliation before the UI becomes
-ready. This covers late host installs, reset MCP config, and drag-and-drop app
-replacement without reinstalling the full local runtime, and prevents the first
-status report from racing stale pre-repair state. Optional host absence remains
-advisory and does not block startup.
+When the installation is current, desktop launch refreshes MCP registrations
+and the browser launcher before loading the UI. This covers late host installs
+and reset MCP configuration. A stale launchd job or a changed packaged command
+path, including after moving the app, can require a full repair and restart.
+Absent optional hosts do not block startup.
 
 After a Mac migration or restore, an Antigravity or Grok skill folder can have
 new filesystem identifiers. During registration, StackOS refreshes only the
@@ -390,9 +378,9 @@ preventing StackOS from opening. The shared host lifecycle supplies the same
 installation interpretation to bulk repair and Doctor. `doctor --json` retains
 its strict `ok`, `code`, checks, and host diagnostics, and also emits
 `installation: {"ok": true|false, "code": <exit code>}`. Normal CLI install
-postflight and desktop install/repair consume that installation result; desktop
-also requires successful restart, health, a complete valid Doctor envelope and
-the matching process exit status. An optional host requiring attention stays
+and explicit desktop repair use that installation result. Desktop repair
+also requires successful restart, health and a valid Doctor response matching
+the strict process exit status. An optional host requiring attention stays
 unready for execution even when installation succeeds.
 
 Failed shared bootstrap, failed host operations, unreadable configuration,
@@ -520,54 +508,28 @@ user-owned state:
 stackos uninstall
 ```
 
-From a clone checkout, the Makefile convenience target performs the same
-default-preserve cleanup:
+The [CLI](../stackos/cli/local_commands.py) removes the launchd job, managed
+browser launcher, Codex and Claude skill mirrors, Codex plugin source and
+cache, and marketplace registration. The [shared host service](../stackos/host_mcp/service.py)
+removes selected, managed MCP registrations. Check the result for failures.
 
-```bash
-make uninstall
-```
-
-It removes the launchd job, StackOS skill mirrors, StackOS Codex plugin source
-and cache entries, and Codex/Claude MCP registrations. It preserves the local
-database under `~/.local/share/stackos/` and daemon state under
+The clone's [`make uninstall`](../Makefile) target also removes launchd
+wiring, launcher and skill mirrors, but requests MCP removal only for Codex
+CLI and Claude Code. It can finish despite plugin or registration removal
+errors. Verify each affected host separately. Both paths preserve the
+database under `~/.local/share/stackos/` and state under
 `~/.local/state/stackos/`, including `seed.bin` and `auth.token`.
 
 ## Backup
 
-In the desktop app, open **Backups** in the App footer and choose **Enable
-backups**. Choose a backup folder, then save the recovery key using the native
-file dialog. StackOS enables automatic backups and creates the first encrypted
-archive. If that first backup fails, the setup remains in place; use **Back up
-now** to retry.
-
-An existing setup opens with its current key, destination, schedule, retention
-and enrolled folders intact. Opening the page does not change configuration.
-Use **Manage → Backup settings** to change the schedule or pause automatic
-backups, then save the changes. **Manage → Included data and history** shows
-coverage and previous backup details.
-
-Use **Export backup** and **Export key** to save your recovery materials, or
-**Manage → Open backup folder** to view the backup folder. Keep an archive and
-the recovery key somewhere accessible if this device is lost. Exporting a key
-for an older setup may ask you to select the original recovery key; it does not
-generate a replacement.
-
-**Restore backup** asks for the archive, recovery key, and a new output folder.
-It verifies recovery into that separate folder and leaves the live installation
-in place. Native setup, export and restore require the current desktop app.
-The browser console can inspect status, create a backup, and edit an existing
-schedule. See [backup and recovery](./backups.md) for advanced folder enrollment
-and local commands.
-
-Every new backup encrypts `stackos.db`, its matching `seed.bin`, `auth.token`,
-the manifest and every enrolled external folder. Files are private (`0600`).
-Automatic backups require explicit opt-in and start disabled. The Backups page
-and `stackos backups status` show coverage and the last success or failure.
-`stackos restore` verifies recovery into a fresh inert folder; it requires the
-separately stored private recovery key. It does not include TDLib's
-Account-owned native database; Telegram user Accounts need a new sign-in after
-archive-only recovery on another machine. An in-place upgrade preserves that
-native database. Existing plaintext ZIP backups remain plaintext.
+Use **App → Backups** in the header. Follow [backup and recovery](backups.md)
+for explicit opt-in, protected key storage, covered files, additional folders,
+scheduling and CLI recovery. Keep the private key separate from the archive.
+Restore into a fresh directory and follow the [move procedure](upgrade.md#cross-machine-moves)
+before adopting recovered files. Browser access alone cannot run native setup,
+export or restore. Existing plaintext ZIP files stay unencrypted. Archive-only
+recovery on another machine requires a new sign-in for Telegram user Accounts
+because the native TDLib database is excluded.
 
 ## First Run In The UI
 
@@ -796,7 +758,12 @@ Important exit codes:
 | 4 | Database migration head mismatch. Run migrations or restart the daemon. |
 | 7 | Auth token is missing or has the wrong file mode. |
 | 8 | Seed is missing, has the wrong mode, or credentials cannot decrypt. |
-| 9 | Installed StackOS plugin or managed skill assets are missing or stale. |
+| 9 | Inspect managed assets, required browser runtime, browser launcher and host registrations. |
+
+[Doctor](../stackos/cli/doctor_commands.py) reports the first failing group
+in order 8, 7, 4, 9, 1. The installation result checks each host’s
+`installation_ok` and allows desktop provisioning of the browser runtime.
+It still checks the launcher. A healthy installation can need follow-up in a host.
 
 Use JSON output for automation:
 
@@ -837,9 +804,9 @@ Default paths:
 | Codex plugin runtime cache | `~/.codex/plugins/cache/local-stackos/stackos/*` |
 | Plugin marketplace | `~/.agents/plugins/marketplace.json` |
 
-Moving an install to another machine requires copying the DB, `seed.bin`, and
-`auth.token` together. Without the original seed, encrypted provider
-credentials cannot be recovered.
+For [cross-machine moves](upgrade.md#cross-machine-moves), keep the DB,
+managed project files, `seed.bin` and `auth.token` together. Without the
+original seed, encrypted provider credentials cannot be recovered.
 
 ## Repair And Upgrade
 

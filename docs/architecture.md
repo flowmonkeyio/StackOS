@@ -382,33 +382,20 @@ arguments, UI JSON, or MCP responses.
 
 ## UI Architecture
 
-The desktop UI is a calm, agent-first operations console: humans observe,
-approve, troubleshoot, and own setup; agents do the work. The primary surfaces
-are goal-oriented — project Home (ticket state, connections, and workflows),
-Attention (what needs a human), Work (the tracker), and Activity (the project
-story). Configure links directly to Connections, Automation, Spend, and Plugins.
-The picker sits directly above project navigation. A separate App footer holds
-Overview (the root portfolio and local system status), Accounts, and Backups.
-The backup route remains `/setup`; there is no project Setup page. See
-[`ui-redesign-direction.md`](./ui-redesign-direction.md) for the direction.
+The desktop console lets humans observe, approve, troubleshoot and own
+setup. Keep strategy and agent execution with the acting host. The
+[desktop direction](./ui-redesign-direction.md) defines actor boundaries.
+The [layout map](./ui-page-layout-map.md#route-and-wrapper-ownership)
+maps [router entries](../ui/src/router.ts) to shells and views.
+Home and Work expose tracker state. Automations includes scheduled runs.
+Library brings together saved information, files and project Notes.
 
-Underneath, those surfaces still render generic StackOS primitives:
-
-- project readiness and the durable event timeline
-- run / run plan detail
-- plugin catalog
-- workflow template detail
-- generic resource record pages
-- [project notes](./project-notes.md) in Library
-- artifact preview
-- provider/auth status
-- action-call audit ledger
-- context and learning views
-
-The raw audit/registry tables live in a demoted Developer area, not the
-primary lanes. Plugin nav points to generic renderers with plugin/resource
-keys. New domains should not require bespoke top-level pages unless a
-specialized editor is clearly justified.
+Keep setup in context. Project setup is a child of project Home, while
+Backups and Patterns apply across the installation. Use the
+[component inventory](./ui-component-inventory.md) for reusable readers
+and plugin renderers. A backend operation, resource or audit row does not
+imply a standalone page. New domains should reuse the shared renderers
+unless a specialized editor is justified.
 
 ### Project notes
 
