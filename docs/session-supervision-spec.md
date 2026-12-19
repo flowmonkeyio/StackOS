@@ -10,6 +10,16 @@ and links to the workflow/run/step. Agents and humans must inspect those same
 facts. Feedback and verified learning remain integral to the intended process;
 the [follow-on contract](./feedback-resolution-spec.md) phases their implementation.
 
+## Implementation boundary
+
+[Migration 0034](../stackos/db/migrations/versions/0034_work_item_ownership.py)
+and the [ownership operations](./operations.md#canonical-ownership-operations)
+cover durable work-item ownership. Reserving the owner does not launch a
+worker. Check the [transition tests](../tests/unit/test_ownership_transitions.py)
+and [MCP contract](../tests/integration/test_mcp/test_mcp_ownership.py).
+These checks leave the detached deadline, host controls, publication boundary
+and pilot proof below as separate acceptance obligations.
+
 ## What has actually happened
 
 The previous revision listed **19** scenarios. Only configuration/access blocking
@@ -338,14 +348,17 @@ count, duplicate work/effects, first-review acceptance, recovery time and actual
 token/provider cost. Compare with a similar unsupervised baseline before claiming
 improvement; missing data is unknown. One synthetic run proves no improvement.
 
-Native `workspace.resolve` now succeeds: project 14, repository binding 14,
+### Historical pilot evidence and stop conditions
+
+The following observations apply to the original pilot only.
+`workspace.resolve` succeeded for project 14, repository binding 14,
 daemon reachable and project-scoped tools usable. `workspace.startSession`
 reused that binding and registered bridge session 2440 without creating a
 project, binding or run plan. The saved registration uses this repo's venv
 bridge with `--runtime codex`; the missing package was repaired earlier.
 
 Native reads resolved `engineering.tracked-delivery` v0.4.0 with no project
-extension, and its main-agent preset v0.4.1 matches local guidance. Missing
+extension, and its main-agent preset v0.4.1 matched the local guidance at that time. Missing
 framework/content-model profile hints are advisory, not access blockers.
 Earlier catalog-only checks incorrectly treated direct tools as unavailable;
 the actual native calls supersede that assessment. Those initial setup reads

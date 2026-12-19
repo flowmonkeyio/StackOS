@@ -1,6 +1,8 @@
 # StackOS Product Direction
 
-Last reviewed: 2026-07-26
+Direction established 2026-07-26. The priorities below express product intent.
+Consult the linked implementation guides for delivered behavior and the
+[tracker](./task-tracker.md) for current delivery state.
 
 This is the canonical product direction and roadmap for StackOS. The Product
 Thesis, Product Contract, and Product Principles define what the product is and
@@ -85,6 +87,12 @@ StackOS uses one connected operating model:
 7. **Tracker, resources, artifacts, and audit**: durable navigation, evidence,
    and recovery across sessions without turning chat or scratch files into
    hidden state.
+
+[Project Notes](./project-notes.md) hold editable, searchable Markdown within
+one project. Cite governing repository documentation and its revision when
+capturing cross-team context. A note cannot change a requirement, authorize an
+operation or replace the tracker. The shared `documentation-at-the-source`
+pattern explains placement. Documentation requires no special workflow.
 
 The local installation also owns one shared **Patterns** catalog for reusable
 recommendations. Patterns are Markdown guidance with freeform tags, independent
@@ -270,27 +278,19 @@ Desktop / CLI
 -> tracker and audit evidence
 ```
 
-Current Phase 1 checkpoint:
+#### Lifecycle implementation and remaining proof
 
-The tracker is the source of truth for live status. This table is a dated
-planning checkpoint that keeps the public roadmap aligned with the current
-sequence without turning the document into a live board.
+[Setup](./setup.md), [upgrade](./upgrade.md), [backups](./backups.md) and
+[lifecycle verification](./lifecycle-smoke-verification.md) cover the local
+readiness, repair, state preservation and recovery baseline. Further doctor
+grouping and repair UX remain hardening. Keep destructive cleanup explicit.
 
-| Action item | Status | Tracker key | Notes |
-| --- | --- | --- | --- |
-| Lifecycle inventory and baseline | Done | `phase1-lifecycle-inventory` | Existing install, repair, upgrade, uninstall, desktop, and doctor foundations have been audited. |
-| Public roadmap status tracking | Done | `phase1-roadmap-statuses` | This roadmap now carries the lifecycle contract and action-item status table. |
-| Local readiness and repair loop v0 | Done | `phase1-install-first-run` | Doctor exposes provider-readiness guidance, desktop repair consumes the readiness envelope, and launchd-aware restart/stop behavior has manual and automated coverage. |
-| Detailed repair/doctor UX | Later | `phase1-repair-doctor` | Keep deeper doctor grouping and repair UX as hardening after the v0 loop is stable. |
-| Upgrade and desktop update lifecycle | Done | `phase1-upgrade-update` | Desktop install-state now has coverage for app/payload upgrade triggers, idempotent skips, forced reruns, failed first install, and failed upgrade preservation/retry behavior. |
-| Uninstall and state preservation | Done | `phase1-uninstall-preserve` | Default uninstall removes launchd, agent-client registrations, skill mirrors, plugin source/cache artifacts, and preserves DB, seed, and token; destructive full cleanup remains explicit future scope. |
-| Backup/export before risky changes | Done | `phase1-backup-restore` | `stackos backup` encrypts DB, seed, token, manifest and explicitly enrolled external folders. Automatic execution is opt-in; recovery verifies into a fresh inert directory. See [backups](./backups.md). |
-| Public signing and managed update hardening | In progress | `workflow-128` / `managed-desktop-updates` | Static HTTPS electron-updater feed, signing/notarization, local env-based update smoke, and release signoff are being planned under the managed desktop update workflow. FTP is a future upload/deploy transport only; the app consumes HTTPS. |
-| Lifecycle smoke verification | Done | `phase1-lifecycle-verification` | Public smoke checklist now covers targeted automation, temp-HOME manual smokes, lifecycle evidence, and closeout expectations. |
-
-`Not started` means the product-grade delivery ticket is open. It does not mean
-there is no existing foundation in the repository. `Later` means the item is
-tracked and relevant, but it should not block the core local lifecycle.
+[Desktop distribution](./desktop-distribution.md) owns signing, notarization
+and the managed HTTPS feed. The [3.0.2 receipt](../reports/releases/stackos-3.0.2/verification.md)
+covers signed distribution, isolated install and repair, feed checks and
+download to the installation prompt. A signed update through relaunch remains
+unverified by that receipt. The app consumes HTTPS regardless of upload
+transport. Check fresh release evidence before claiming that path.
 
 ### 2. Agent Guidance Activation And Workflow Reliability
 
@@ -300,20 +300,12 @@ templates, agent presets, skill presets, host-local agents, and host-local
 orchestrator guidance. Runtime tools should activate and point to that guidance
 without overfeeding every tool response.
 
-Needed work:
-
-- One canonical native agent happy path:
-
-  ```text
-  workspace.startSession
-  -> discover operation/action/workflow choices
-  -> readiness.check
-  -> direct action or workflow run plan
-  -> runPlan.claimStep
-  -> action.execute / resource writes / artifact writes
-  -> runPlan.recordStep
-  -> tracker.verify
-  ```
+The [workflow path](./agent-operating-model.md#workflow-path) and
+[direct action path](./agent-operating-model.md#direct-action-path) describe
+the operating contract. For a selected workflow, the following reliability
+requirements apply throughout discovery, validation, execution and recovery.
+Check the [agent flow matrix](./release-signoff.md#agent-flow-matrix) for
+test coverage.
 
 - Guidance activation that stays compact:
   - workflow templates name required/recommended roles
@@ -347,7 +339,11 @@ The desktop app should be the normal way to run and inspect StackOS on macOS.
 It should help humans supervise agent work without turning humans into manual
 workflow operators.
 
-Needed work:
+[Desktop task alerts](../desktop/src/notifications.js) already cover task
+completion, failure and stopped delivery. See the [notification tests](../desktop/scripts/test-notifications.cjs).
+Use the [layout map](./ui-page-layout-map.md) for today's navigation.
+The broader goals below describe supervision needs. They do not prescribe
+additional routes.
 
 - Native macOS notifications for credential setup, approval needed, blocked
   runs, completed runs, daemon down, upgrade available, provider auth expired,
@@ -568,8 +564,8 @@ The clean framing is local-first with optional continuity.
   scheduling and verified inert recovery before risky lifecycle changes.
   Automated live adoption, secret migration and cloud continuity come later.
 - Add smoke proofs for the delivered lifecycle slices.
-- Keep signed/notarized distribution and a managed update feed as public-release
-  hardening unless broad distribution requires them immediately.
+- Maintain signed and notarized public distribution and verify the managed
+  update path for the candidate being released.
 
 ### Phase 2: Prove Agent Guidance Activation
 
@@ -581,7 +577,7 @@ The clean framing is local-first with optional continuity.
 
 ### Phase 3: Make The Desktop Console Useful Daily
 
-- Native macOS notifications.
+- Extend task notifications to the remaining supervision events.
 - In-app notification center.
 - Work Queue view.
 - Better run detail and tracker navigation.

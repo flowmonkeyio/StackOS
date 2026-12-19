@@ -14,6 +14,13 @@ tracks this scope under MYB-71 and is blocked by
 [MYB-100's bounded validation](https://linear.app/mybrickstack/issue/MYB-100/validate-the-bounded-stackos-supervision-slice).
 The first-milestone signal remains with MYB-93; this link grants no execution.
 
+Use [Learn during current delivery](#learn-during-current-delivery) with the
+[current engineering guidance](../.codex/orchestrator/sdlc-delivery-orchestrator.md).
+The deferred supervision scenarios below remain proposed work. Check the
+[implementation boundary](./session-supervision-spec.md#implementation-boundary)
+before relying on automation. The external issue relationships record the
+planning state at revision 0.3.
+
 ## Phase boundary
 
 The first supervision slice emits one bounded signal through existing audit/

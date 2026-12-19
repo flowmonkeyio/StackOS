@@ -86,6 +86,23 @@ http://127.0.0.1:5173/
 
 The Vite app proxies `/api` and `/mcp` to the daemon on port `5180`.
 
+### Moving a checkout
+
+Get operator approval before moving a checkout or changing its remote or
+host registrations. Preserve Git history and the previous remote until all
+refs and downstream integrations are verified. The checkout name can differ
+from the package, CLI, plugin and MCP name `stackos`.
+
+Stop the old Serena wrapper before moving. Check the wrapper path and
+`SERENA_PROJECT` in `.codex/config.toml` and `.mcp.json` in the new checkout.
+Restart the affected host sessions. Serena starts on demand through the
+[repository wrapper](../.mcp/serena-mcp-wrapper.py). Keep it out of launchd.
+Repair stale absolute bridge registrations through the normal host setup.
+Check `workspace.resolve` before starting work in the new location. Confirm
+the original project identity and follow the [binding rules](./agent-instructions.md#workspace-and-project-selection)
+if unresolved. An existing binding cannot be redirected from the session.
+For an approved reinstall use `make install`, then verify with `make signoff`.
+
 ## Package Or Operator Setup
 
 After the pinned connector version is published separately, build the StackOS

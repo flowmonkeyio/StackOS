@@ -12,7 +12,7 @@ payloads. They must not become hidden workflow logic or competing state owners.
 ## Resources
 
 A resource is a plugin-declared schema, such as `core.learning`,
-`seo.keyword-opportunity`, `media-buying.campaign-brief`, or
+`seo.keyword-opportunity`, `marketing.campaign-brief`, or
 `utils.generated-image`.
 
 Resource schemas live in plugin manifests and are synced into the catalog. They
@@ -135,7 +135,8 @@ tokens, API keys, passwords, authorization headers, and credentials.
 
 ## Shared UI readers
 
-Library also has [Notes](./project-notes.md). The notes reader uses the
+`core.project-note` is a schema used through `resource.*`. Editable Markdown
+in [Library → Notes](./project-notes.md) uses `note.*`. The notes reader uses the
 project's managed Markdown collection. It has its own full-text query and
 does not add drafts to the artifact inventory or the saved information counts.
 

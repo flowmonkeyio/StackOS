@@ -1,14 +1,15 @@
 # StackOS Documentation Index
 
-Use this index before editing StackOS. The goal is to make the right source
-obvious without loading every document.
+Start with the [product contract](./product-direction.md#product-contract) and
+[repository rules](../AGENTS.md). Use the [task map](#read-this-when) to find
+the applicable technical owner. Check the implementation, tests and nearest
+instructions before editing. For live delivery state use the [tracker](./task-tracker.md).
+The [roadmap](./product-direction.md#sequencing) describes intent. A release
+receipt proves only the version and checks it names.
 
 ## Where to document a change
 
-Start with the [product contract](./product-direction.md#product-contract)
-and [repository instructions](../AGENTS.md). Follow the rows below for the
-affected capability and open the nearest applicable guide. A change to a
-note operation, for example, starts with the [operation contract](./operations.md#project-notes)
+A note operation change starts with the [operation contract](./operations.md#project-notes)
 and [storage rules](../stackos/repositories/AGENTS.md). Check the
 [adapter tests](../tests/integration/test_mcp/test_mcp_notes.py) and the
 [user guide](./project-notes.md) when behavior changes.
@@ -16,7 +17,10 @@ and [storage rules](../stackos/repositories/AGENTS.md). Check the
 Keep the rule at its existing owner and update the route with the change.
 Use a descriptive filename, a short summary and standard relative Markdown
 links. Keep a decision's identity, amendments and supersession history
-together. Preserve existing links and heading destinations. Label proposals
+together. When retiring a route, move unique decisions and unresolved proof
+obligations to their owner, then update links, host instructions, tests and
+generators directly. Check relative paths, fragments, assets and casing.
+Label proposals
 and historical material so a search result cannot be mistaken for current
 guidance. Use [project Notes](./project-notes.md#choose-the-right-record)
 for broader context, and cite the repository revision when it matters.
@@ -53,15 +57,15 @@ approved change. Keep the actual decision and amendment history with it.
 | Adding, repairing, or explaining ChatGPT, Codex, Claude, Antigravity, Grok, or Hermes host connections | [`setup.md`](./setup.md), [`upgrade.md`](./upgrade.md), [`lifecycle-smoke-verification.md`](./lifecycle-smoke-verification.md) |
 | Investigating a stuck host launch, bridge failure, uncertain outcome, or unavailable backend trace | [`bridge-failure-diagnostics.md`](./bridge-failure-diagnostics.md), [`Internal Diagnostics workflow`](../plugins/support/workflows/internal-diagnostics.yaml), [`run-plans.md`](./run-plans.md) |
 | Building the macOS desktop app or installer | [`desktop-distribution.md`](./desktop-distribution.md), [`setup.md`](./setup.md), [`upgrade.md`](./upgrade.md), [`security.md`](./security.md), [`release-signoff.md`](./release-signoff.md) |
-| Renaming this repository for release | [`repository-rename.md`](./repository-rename.md), [`setup.md`](./setup.md), [`upgrade.md`](./upgrade.md) |
-| Understanding the product model | [`product-direction.md`](./product-direction.md), [`architecture.md`](./architecture.md), [`operations.md`](./operations.md), [`agent-operating-model.md`](./agent-operating-model.md) |
-| Product roadmap priorities | [`product-direction.md`](./product-direction.md), [`architecture.md`](./architecture.md) |
-| Auditing agent-facing flows and release clarity | [`agent-operating-model.md`](./agent-operating-model.md), [`workflow-templates.md`](./workflow-templates.md), [`operations.md`](./operations.md); use [`agent-experience-audit.md`](./agent-experience-audit.md) only as the May 2026 historical baseline |
+| Moving an approved checkout | [Local identity and host registrations](./setup.md#moving-a-checkout) |
+| Auditing agent-facing flows | [Operating model](./agent-operating-model.md), [release checks by flow](./release-signoff.md#agent-flow-matrix) |
 | Setting up generic agents or workflow roles | [`agent-presets.md`](./agent-presets.md), [`agent-operating-model.md`](./agent-operating-model.md), [`workflow-templates.md`](./workflow-templates.md), [`task-tracker.md`](./task-tracker.md) |
 | Sharing approved project guidance across agents, workflows, or resumed work | [Canonical project guidance consumption](./agent-operating-model.md#canonical-project-guidance-consumption), [`agent-presets.md`](./agent-presets.md), [Project extensions](./workflow-templates.md#built-in-and-project-templates) |
-| Adding or changing callable behavior | [`operations.md`](./operations.md), [`action-executor.md`](./action-executor.md), [`extending.md`](./extending.md) |
+| Registering an operation, shaping compact results or checking MCP, REST and CLI parity | [Registration](./extending.md#add-a-callable-operation), [operations](./operations.md), [registry tests](../tests/unit/test_operations_registry.py), [entrypoint parity](./integration-testing.md#entrypoint-parity) |
+| Adding an action | [Action executor](./action-executor.md), [action contract](./extending.md#add-an-action) |
 | Passing a tenant/customer secret in an action payload | [`action-executor.md`](./action-executor.md), [`security.md`](./security.md) |
 | Adding or using browser automation | [`browser-automation.md`](./browser-automation.md), [`operations.md`](./operations.md), [`setup.md`](./setup.md), [`security.md`](./security.md) |
+| Reading a complete task or ticket inventory with `tracker.get` | [Page controls and completeness](./tracker-inventory.md#bounded-agent-inventory-and-exact-detail), [pagination and revision tests](../tests/integration/test_repositories/test_tracker_bounded_reads.py) |
 | Adding or changing task/ticket tracking | [`task-tracker.md`](./task-tracker.md), [`run-plans.md`](./run-plans.md), [`operations.md`](./operations.md) |
 | Designing bounded session supervision | [`session-supervision-spec.md`](./session-supervision-spec.md) |
 | Designing feedback, resolution and verified learning | [`feedback-resolution-spec.md`](./feedback-resolution-spec.md) |
@@ -73,6 +77,7 @@ approved change. Keep the actual decision and amendment history with it.
 | Manage expenses/income, originals, corrections, reports or reviewed agent analysis | [Finance console](../plugins/finance/README.md#manage-finance-in-the-local-console), [invoice reporting and verification](finance-reporting-readiness.md), [project Finance file contract](../plugins/finance/references/local-workspace-contract.md#local-management-console), [actual host/result handoff](../plugins/finance/references/workflow-handoffs.md#management-review-request-and-result) |
 | Changing resources or artifacts | [`resources-and-artifacts.md`](./resources-and-artifacts.md), [`project-memory.md`](./project-memory.md) |
 | Writing, linking, exporting or recovering local project notes | [Project notes](./project-notes.md), [Backups](./backups.md) |
+| Choosing navigation or adding a Settings page | [Route and wrapper ownership](./ui-page-layout-map.md#route-and-wrapper-ownership), [router](../ui/src/router.ts), [route tests](../ui/src/router.spec.ts) |
 | Changing UI | [UI instructions](../ui/AGENTS.md), [design direction](./ui-redesign-direction.md), [design system](./ui-design-system.md), [component inventory](./ui-component-inventory.md), [page layout](./ui-page-layout-map.md) |
 | Verifying changes across adapters and the desktop | [Integration tests](./integration-testing.md#select-proof-for-a-stackos-change), [internal diagnostics](./internal-diagnostics.md) |
 | Connecting an account or maintaining the callback relay | [Account and Connection setup](./api-keys.md), [callback relay](../workers/oauth-callback-relay/README.md) |
@@ -84,111 +89,21 @@ approved change. Keep the actual decision and amendment history with it.
 | Selecting or integrating image/video generation providers | [`integration-contracts/media-generation.md`](./integration-contracts/media-generation.md), [`action-executor.md`](./action-executor.md) |
 | Before-commit or release validation | [`release-signoff.md`](./release-signoff.md), [`lifecycle-smoke-verification.md`](./lifecycle-smoke-verification.md) |
 
-## Proposals and history
+## Scope and verification
 
-The [consistency proposal](./ui-consistency-spec.md), [early wireframes](./ui-redesign-wireframes.md)
-and [screen studies](./ui-screen-redesign.md) record design alternatives.
-For past evidence, see the [documentation audit and archive index](../reports/engineering/documentation-audit.md).
-Use the current guidance above for implementation.
+The [consistency proposal](./ui-consistency-spec.md) records open design
+questions. Use the [current layout map](./ui-page-layout-map.md) for routes.
+For historical comparisons, open the relevant dated record in
+[reports](../reports/) or [audits](../audits/) by subject and revision.
+Keep archived evidence out of live instructions.
 
-## Canonical Rules
+The [getting-started guide](https://stackos.flowmonkey.io/getting-started)
+owns public onboarding. The desktop links to it and agents fetch the same
+material through `guide.gettingStarted`. Keep the technical setup contract
+separate.
 
-- The Product Thesis, Product Contract, and Product Principles in
-  [`product-direction.md`](./product-direction.md) are the canonical
-  product-level direction. Read them before solution design; the other docs
-  define the implementation contracts for their layers.
-- StackOS stores project state, validates explicit inputs, resolves
-  daemon-held credentials, executes configured calls, and records audit.
-- Agents and operators make strategy decisions. In StackOS docs, an agent is
-  the MCP/tool consumer; repository filesystem access is a separate host
-  capability, not something StackOS grants. Tools and connectors stay
-  decision-free.
-- Register callable behavior once as an operation or plugin action contract;
-  expose it through MCP, REST, CLI, and UI docs from that contract.
-- The public [getting-started guide](https://stackos.flowmonkey.io/getting-started)
-  is the user-facing source of truth after installation. The desktop app links
-  to that page, and agents fetch its Markdown through `guide.gettingStarted`
-  and send people back to the same page. Do not maintain a second onboarding
-  walkthrough in desktop UI, skills, or technical docs.
-- Direct MCP tools are only for generic StackOS primitives. Provider/vendor
-  calls belong in plugin actions executed through `toolbox.call` for
-  `action.run` on one explicit action, or through `action.execute` inside a
-  granted run-plan step.
-- Provider credentials stay daemon-held; agents receive only safe provider
-  keys, account refs, auth status, scopes, diagnostics, and opaque
-  `credential_ref` values. Authorized non-auth string payload values use the
-  write-only MCP `secret.set` operation and exact `$secret_ref` action markers,
-  never a second provider Connection.
-- OAuth, API keys, private-app tokens, and other provider-declared auth methods
-  use the one-brain lifecycle in [`auth-providers.md`](./auth-providers.md):
-  manifests declare method/evidence facts, the auth repository owns encrypted
-  lifecycle and readiness, and connectors apply only saved-method transport.
-- Agents should resolve known provider targets with `toolProfile.resolve`
-  before broad auth/profile discovery.
-- Communications are provider-neutral state plus explicit provider actions. Use
-  one-brain ingress, surface intent/data-scope metadata, allowlisted invokers,
-  named targets, and route policy instead of provider-specific bot decisions.
-- Task tracking is project-scoped work state for agents and human navigation.
-  Workflow runs mirror into tasks/tickets automatically, and manual agent work
-  uses `tracker.*` operations. The tracker stores state; agents decide the work.
-- Project bootstrap is MCP-native. Agents start with `workspace.startSession`;
-  when a reliable repo/directory identity exists, it creates or reuses one
-  project for that workspace root and records the daemon-owned binding without
-  writing repo files. For a known folderless session, start with
-  `global_session=true` and pass the chosen project ID on every scoped call.
-  A named workspace can instead bind at startup via an existing
-  `workspace_alias`. `workspace.resolve` remains the read-only
-  diagnostic path, and `project.*` discovery is available through
-  `toolbox.call` for intentional setup. Confirmed permanent deletion uses the
-  registered project operation with exact target/slug confirmation; bound agents
-  retain injected-project scope and console catalog access remains explicit.
-- Agent presets are generic role contracts for MCP/tool consumers. They must be
-  adapted to project rules, stack, tracker workflow, references, and signoff
-  before use. Workflow templates can recommend host-side skills such as
-  `stackos:stackos` to teach StackOS MCP, workflows, run plans, tasks, tickets,
-  dependencies, and evidence.
-- Engineering, branding, marketing, SEO, media buying, GTM, publishing,
-  communications, and utilities are plugins. Core StackOS remains
-  domain-agnostic.
-
-## Verification Commands
-
-For changes that touch setup, actions, operation adapters, MCP, REST, CLI, UI
-wiring, provider contracts, or agent-facing docs, use the canonical signoff:
-
-```bash
-make signoff
-```
-
-See [`release-signoff.md`](./release-signoff.md) for the agent-flow test matrix,
-faster targeted slices, and setup smoke commands.
-
-For documentation-only edits:
-
-```bash
-git diff --check
-rg "StackOS" AGENTS.md README.md docs plugins -n
-rg "stackos" docs README.md plugins/stackos -n
-```
-
-Run targeted tests when documentation changes command contracts, generated API
-expectations, operation examples, or UI integration notes:
-
-```bash
-uv run pytest tests/unit/test_operations_registry.py tests/unit/test_cli_ops.py -q
-pnpm --dir ui type-check
-```
-
-For macOS desktop packaging changes, run the lightweight scaffold check during
-iteration:
-
-```bash
-make desktop-doctor
-```
-
-## Cleanup Rule
-
-Do not keep temporary planning docs, migration audits, or old workflow notes in
-the active docs set after their current state has been merged into canonical
-docs. If historical context is needed, move only the durable facts into the
-relevant canonical document.
+Run `git diff --check` and the documentation test above. Check commands
+and examples against their source. Use the
+[verification matrix](./integration-testing.md#select-proof-for-a-stackos-change)
+and [signoff rules](./release-signoff.md) for affected runtime and agent
+contracts. Store detailed audit receipts outside the maintained guide tree.

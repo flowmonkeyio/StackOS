@@ -199,24 +199,14 @@ The [shared documentation pattern](./docs/operations.md#shared-patterns)
 helps an agent choose where a change belongs.
 
 See also [Claude instructions](./CLAUDE.md), [privacy](./PRIVACY.md),
-the [changelog](./CHANGELOG.md) and the [former plan](./PLAN.md).
+and the [changelog](./CHANGELOG.md).
 
 Installed StackOS and deciding what to do next? Use the public
 [getting-started guide](https://stackos.flowmonkey.io/getting-started). It is
 the same guide linked by the desktop app and fetched by StackOS-aware agents.
 
-Useful technical entrypoints:
-
-- [`docs/setup.md`](./docs/setup.md)
-- [`docs/architecture.md`](./docs/architecture.md)
-- [`docs/operations.md`](./docs/operations.md)
-- [`docs/action-executor.md`](./docs/action-executor.md)
-- [`docs/auth-providers.md`](./docs/auth-providers.md)
-- [`docs/plugins.md`](./docs/plugins.md)
-- [`docs/workflow-templates.md`](./docs/workflow-templates.md)
-- [`docs/run-plans.md`](./docs/run-plans.md)
-- [`docs/extending.md`](./docs/extending.md)
-- [`docs/repository-rename.md`](./docs/repository-rename.md)
+For technical work, choose a [capability and its verification route](./docs/README.md#read-this-when).
+Check the [release requirements](./docs/release-signoff.md) before signoff.
 
 ## Clean-Cut Rule
 

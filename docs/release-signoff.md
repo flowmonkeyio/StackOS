@@ -167,59 +167,20 @@ The 2026-10-26 audit removed these costs while retaining distinct failure checks
 | Repeated migration and GraphQL test preparation | Reuse pristine pre-upgrade schema bytes and one schema for fixed-document validation; tested upgrades, failure paths, ciphertext and schema-drift variants remain independent. |
 | Process state leaking between isolated tests | Reset host rate buckets between integration cases and restore crypto configuration after temporary migration setup; repository cases bind their own seed before use. |
 
-### Historical Evidence And Serial Verification
+### Reproduce serial verification
 
-Before integrating `origin/main` at `7884de2`, serial signoff for the task
-branch based on `c76238b` passed in **536.476s (8m 56s)** against a saved
-1,350.936s (22m 31s) baseline. The verified code candidate, rewritten as
-`c1d0ccc`, passed 4,017 Python tests with no skips and 427 UI tests in 101 files,
-plus lint, formatting, mypy and the production build. Make ran sequentially,
-pytest used `-n0`, and Vitest used one worker. The baseline's Python run was
-serial; its UI runner used the prior default settings. A separate default-worker
-gate (automatic, capped at six) at `2d09580` passed in 120.395s. These timings
-and case counts do not establish results for the merged candidate.
-
-After integrating current main `7884de2`, complete serial signoff at `9e7503d`
-passed in **578.586s (9m 39s)**, down from the saved **631.888s (10m 32s)**
-checkpoint. It passed **5,427 Python tests with no skips** and **675 UI tests in
-113 files**, plus lint, formatting, mypy and the production build. This is the
-accepted serial audit result; the default uses the worker caps above.
-
-Final default parallel signoff passed in **130.481s (2m 10s)** with **5,433
-Python tests and 675 UI tests**, plus all static checks and the production
-build. The run recorded exactly six Python workers; Vitest used its configured
-six-worker cap. The six additional Python cases verify crypto-state restoration
-after temporary migration setup succeeds or fails. This fixture repair and the
-UI pool bounds were verified by the final parallel gate; the serial measurement
-above remains pinned to its original candidate.
-
-| Serial suite | Cases | Seconds |
-| --- | ---: | ---: |
-| MCP | 680 | 161.934 |
-| Repositories | 1,985 | 148.630 |
-| REST | 306 | 66.571 |
-| Unit | 1,940 | 65.996 |
-| Migrations/schema | 28 | 22.068 |
-| Connectors | 426 | 20.064 |
-| Install/packaging | 45 | 17.398 |
-| Lifecycle, jobs and backup recovery | 17 | 2.025 |
-| Complete Python runner | 5,427 | 506.863 |
-| UI runner | 675 | 45.720 |
-
-Suite rows sum individual case durations; runner and complete-gate times also
-include their own overhead. The complete gate includes dependency preparation,
-static checks and the production build. Reproduce serial verification with:
+For a serial comparison, run Make sequentially and use one worker per suite.
+The default parallel gate and a serial measurement have different timing
+baselines. Include dependency preparation, static checks and the production
+build when measuring end-to-end time.
 
 ```bash
 PYTEST_ADDOPTS='-n0 --junitxml=/tmp/stackos-serial.xml' make -j1 signoff UI_TEST_ARGS='--maxWorkers=1 --no-file-parallelism'
 ```
 
-Detailed measurements, case/file timings, profiles, logs and the history-rewrite
-map are saved outside Git at
-`/Users/sergeyrura/.local/share/tpf/stackos-test-audit-20261026/`.
-Use saved results to analyze the historical candidate; changed code or gate
-scope requires new verification. Keep generated timing dumps out of repository
-history.
+Save profiles, timing dumps and logs outside Git. Record the source, worker
+settings and scope. A prior result applies only to that candidate. Verify
+again after a relevant code or gate change.
 
 ## Included Contract Coverage
 
@@ -264,6 +225,10 @@ credentials. Synthetic lifecycle proof does not replace the operator's check
 after installing a local test build.
 
 ## Agent Flow Matrix
+
+For a regression comparison only, the [May 2026 interaction baseline](../reports/engineering/agent-interactions-2026-05-26.md)
+preserves 30 simulated flows and observed failure modes. Verify current
+behavior against this matrix and candidate-specific evidence.
 
 For agency/setup package changes, include
 `tests/unit/test_agency_plugin.py` and

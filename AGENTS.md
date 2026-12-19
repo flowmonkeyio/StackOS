@@ -41,18 +41,13 @@ working across boundaries. Follow the guides for
 [provider contracts](./docs/integration-contracts/AGENTS.md) and
 [UI](./ui/AGENTS.md).
 
-| Work | Read |
-| --- | --- |
-| Understanding the product or evaluating a new product direction | [`docs/product-direction.md`](./docs/product-direction.md), [`docs/architecture.md`](./docs/architecture.md), [`docs/agent-operating-model.md`](./docs/agent-operating-model.md) |
-| Setup, local start, autostart, or repair | [`docs/setup.md`](./docs/setup.md), [`docs/upgrade.md`](./docs/upgrade.md), [`docs/security.md`](./docs/security.md) |
-| Architecture or execution model | [`docs/architecture.md`](./docs/architecture.md), [`docs/operations.md`](./docs/operations.md), [`docs/agent-operating-model.md`](./docs/agent-operating-model.md) |
-| Engineering planning and delivery readiness | [Main planning guidance](./.codex/orchestrator/sdlc-delivery-orchestrator.md), [planning](./.codex/agents/sdlc-planning.toml), [test design](./.codex/agents/sdlc-test-designer.toml), [independent review](./.codex/agents/sdlc-delivery-reviewer.toml) |
-| Callable operations or action execution | [`docs/operations.md`](./docs/operations.md), [`docs/action-executor.md`](./docs/action-executor.md), [`docs/extending.md`](./docs/extending.md) |
-| Provider auth or credentials | [`docs/auth-providers.md`](./docs/auth-providers.md), [`docs/security.md`](./docs/security.md) |
-| Plugins, resources, templates, runs, tasks, agent presets | [`docs/plugins.md`](./docs/plugins.md), [`docs/workflow-templates.md`](./docs/workflow-templates.md), [`docs/agent-presets.md`](./docs/agent-presets.md), [`docs/run-plans.md`](./docs/run-plans.md), [`docs/task-tracker.md`](./docs/task-tracker.md) |
-| Provider contract reviews | [`docs/integration-contracts/AGENTS.md`](./docs/integration-contracts/AGENTS.md), [`docs/integration-contracts/`](./docs/integration-contracts/) |
-| UI work | [`docs/ui-design-system.md`](./docs/ui-design-system.md), [`docs/ui-component-inventory.md`](./docs/ui-component-inventory.md) |
-| Before-commit/release signoff | [`docs/release-signoff.md`](./docs/release-signoff.md) |
+Choose the [capability and its tests](./docs/README.md#read-this-when).
+For engineering planning and readiness, apply the
+[main orchestration guide](./.codex/orchestrator/sdlc-delivery-orchestrator.md)
+and the applicable [planning](./.codex/agents/sdlc-planning.toml),
+[test design](./.codex/agents/sdlc-test-designer.toml) and
+[independent review](./.codex/agents/sdlc-delivery-reviewer.toml) contracts.
+Before committing or releasing, follow [signoff](./docs/release-signoff.md).
 
 ## Workflow Guidance Activation
 
