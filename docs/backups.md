@@ -8,6 +8,12 @@ folder selection or backup enrollment is required. Each permanent project ID
 has its own private data directory; renames do not move it, and retained files
 from disabled or deleted projects remain covered without attaching to another project.
 
+Managed [project notes](./project-notes.md) under
+`data/projects/<project-id>/notes/` include active and trashed Markdown files.
+Restoring them preserves the identifiers in the files. Search and links are
+derived from those files when read. A downloaded copy outside managed storage
+has its own lifecycle and needs separate backup coverage.
+
 Automatic backups are disabled on fresh and upgraded installations. Setup is
 local operator administration through the CLI or the Local backups panel on
 Backups (`/setup`). Backups is always available in the sidebar's App footer,

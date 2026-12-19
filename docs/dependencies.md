@@ -101,6 +101,9 @@ counted once.
 | `pytest-xdist` | dev | 3.8.0 | 3.9.0 |
 | `ruff` | dev | 0.17.3 | 0.17.7 |
 
+Project Notes uses the already locked `markdown-it-py` 4.3.0 directly for
+Markdown tokens, including recognition of code blocks and inline code.
+
 ## Vue console
 
 The console and website move from the individual Vue Flow packages to
