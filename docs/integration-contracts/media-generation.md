@@ -1,21 +1,26 @@
 # Media Generation Provider Shortlist
 
-Status: shortlist plus executable deliveries, researched 2026-06-09 and
-updated during connector delivery. `utils.image.generate` / `utils.image.edit`
-(OpenAI), provider-specific Reve image actions
-`utils.reve.image.generate`, `utils.reve.image.edit`, and
-`utils.reve.image.remix`, and provider-specific xAI Imagine actions
-`utils.xai.image.generate`, `utils.xai.image.edit`, and
-`utils.xai.video.generate`, plus Google Gemini image actions and Google Veo
-video action
-`utils.google.image.generate` and `utils.google.image.edit`, plus Ideogram
-image actions `utils.ideogram.image.generate` and
-`utils.ideogram.image.remix`, plus BytePlus Seedream image actions
-`utils.byteplus.image.generate` and `utils.byteplus.image.edit`, plus
-provider-specific video actions `utils.google.video.generate`,
-`utils.byteplus.video.generate`, `utils.alibaba.video.generate`, and
-`utils.kling.video.generate`, are executable. Provider-neutral
-`utils.video.generate` remains deferred (`deferred-video-backend-selection`).
+The selection, prices, regional prerequisites, model comparisons and rankings
+below are research from 2026-06-09. Verify current vendor terms and account
+access before relying on them. The [utils manifest](../../stackos/plugins/manifest.py)
+and [action registry](../../stackos/actions/__init__.py) determine the available
+implementations. A declared action still requires readiness, authority and
+provider access. See [open verification](#open-verification-items-for-deep-review).
+
+| Account provider | Action references on this shortlist |
+| --- | --- |
+| `openai-images` | `utils.image.generate`, `utils.image.edit` |
+| `reve` | `utils.reve.image.generate`, `utils.reve.image.edit`, `utils.reve.image.remix` |
+| `xai-imagine` | `utils.xai.image.generate`, `utils.xai.image.edit`, `utils.xai.video.generate` |
+| `google-gemini-image` | `utils.google.image.generate`, `utils.google.image.edit` |
+| `google-veo` | `utils.google.video.generate` |
+| `ideogram` | `utils.ideogram.image.generate`, `utils.ideogram.image.remix` |
+| `byteplus-ark` | `utils.byteplus.image.generate`, `utils.byteplus.image.edit`, `utils.byteplus.video.generate` |
+| `alibaba-wan` | `utils.alibaba.video.generate` |
+| `kling` | `utils.kling.video.generate` |
+
+The neutral `video-generation` provider's `utils.video.generate` remains
+deferred (`deferred-video-backend-selection`).
 
 Shape of the list: the top four per category by leaderboard rank and API
 maturity, plus operator-requested additions (Seedream and Grok on images,
@@ -33,58 +38,14 @@ Selection rules applied:
 
 ## StackOS Integration Shape
 
-Media generation uses provider-specific actions with reusable provider
-modules underneath. The provider module owns the vendor API contract; the
-StackOS action connector owns validation, credential resolution handoff,
-budget estimate, generated-asset persistence, and action audit metadata.
-Follow [`media-generation-runbook.md`](./media-generation-runbook.md) for the
-delivery checklist, gate order, capability metadata requirements, and
-verification signoff for every media-generation tool.
-
-Use this split for each delivery:
-
-- `StackOSConnectors/src/stackos_connectors/connectors/<provider>/`: native
-  provider protocol, named actions, schemas, fixed resources, docs and icons.
-  It receives resolved authentication and explicit inputs, returns provider
-  request/job facts, and writes plain files into the supplied output directory.
-- `stackos/actions/<provider>.py`: host adapter from the utils action manifest
-  to the package. It owns host input defaults and asset resolution, budget
-  estimates, generated-file registration and safe public output. It must not
-  choose strategy or silently downgrade unsupported modes. The shared executor
-  owns credentials, permissions and action-call audit.
-- `stackos/plugins/manifest.py`: one provider manifest and independent action
-  entries per provider operation. Agents discover what is possible from action
-  schemas and capability metadata, not from hidden connector logic.
-- The package catalog index and StackOS action/probe registries: explicit
-  registration only after native implementation, host adapter, tests, docs and
-  changelog are delivered together.
-
-Keep the provider-neutral `video-generation` provider and
-`utils.video.generate` action only as the deferred placeholder. Concrete video
-delivery uses per-vendor providers/actions such as `google-veo`,
-`byteplus-seedance`, `alibaba-wan`, `kling`, and `xai-imagine`.
-
-Each media action must list `capability_metadata` in its config:
-
-- `modalities`: text, image, video, audio inputs accepted by that action.
-- `modes`: generation/editing modes such as `text-to-image`,
-  `image-to-image`, `text-to-video`, `image-to-video`, `reference-to-video`,
-  `video-edit`, and `video-extend`.
-- `models`: model ids with per-model supported sizes, aspect ratios,
-  resolutions, durations, reference limits, output formats, and pricing unit.
-- `execution`: `sync` for image endpoints, `async` for video job endpoints,
-  including submit/poll/download/persist requirements and output URL expiry.
-- `safety`: watermark/SynthID behavior, person/face restrictions, commercial
-  caveats, and moderation/error fields.
-- `unsupported_provider_features`: official provider features that exist but
-  this StackOS action intentionally does not expose yet.
-- `docs`: official provider URLs used for the contract review.
-
-Each provider integration is delivered as its own evidence-backed commit:
-contract review, connector code, manifest/action metadata, tests,
-documentation, independent verifier signoff, and tracker closeout for that
-provider. Do not mix multiple providers in one delivery commit unless the
-operator explicitly approves a grouped release.
+Use the [tool runbook](./media-generation-runbook.md#required-delivery-shape)
+for the package and host responsibilities. Keep provider protocol and
+downloads in the package. The host adapter validates inputs, resolves assets,
+estimates budget, registers files and reports safe audit metadata.
+Follow the [capability contract](./media-generation-runbook.md#capability-metadata)
+and [per-provider commit policy](./media-generation-runbook.md#commit-policy).
+Keep unsupported features explicit. Record independent review and tracker
+closeout for each provider.
 
 ## Registration Map
 
@@ -684,18 +645,16 @@ Moonvalley (waitlist).
 
 ## Integration Readiness Notes
 
-How the shortlist maps onto the StackOS pattern when integration starts:
-
-- Each platform becomes a provider manifest in the utils plugin with an
-  `api_key` auth method (all shortlisted platforms use bearer/API-key auth),
-  mirroring `openai-images`. Google needs a note that the key comes from AI
-  Studio with Cloud billing attached; Alibaba keys are region-locked; BytePlus
-  requires organization verification before keys are issued; Kling requires a
-  separate paid API plan.
-- Provider shape: register per-vendor providers and actions. The
-  provider-neutral `video-generation` provider remains only as a deferred
-  placeholder until concrete video backends are delivered.
-- Candidate video APIs are async job APIs; connectors use submit → poll →
+- The shortlisted providers use the `api_key` method except Kling, whose
+  `access_key_secret` method uses connector `kling-video`. BytePlus Seedance
+  and Seedream share the `byteplus-ark` Account and budget kind but use
+  different connectors, `byteplus-seedance` and `byteplus-seedream` respectively.
+  See [registration](#registration-map) for prerequisites.
+- The [capability requirements](./media-generation-runbook.md#capability-metadata)
+  still apply. The two Ideogram and two BytePlus Seedream actions currently
+  omit `safety` from their capability metadata. The deferred neutral video
+  action lacks `unsupported_provider_features`. Treat these as open gaps.
+- Video connectors use submit → poll →
   download → persist-to-generated-assets, with provider job ids recorded in
   action audit metadata. xAI, Google Veo, BytePlus Seedance, Alibaba Wan, and
   Kling are executable through provider-specific actions. WAN and Seedance
@@ -708,10 +667,9 @@ How the shortlist maps onto the StackOS pattern when integration starts:
   request parameter, Veo always embeds invisible SynthID, Nano Banana always
   embeds SynthID, and Kling exposes `watermark_info.enabled`. Record
   per-provider behavior in the contract review before expanding actions.
-- Budget kinds: one per platform (`google-veo`, `byteplus-ark`,
-  `alibaba-wan`, `kling`, `xai-imagine`, `reve`, `ideogram`) following the
-  `openai-images` budget pattern, since pricing units differ (per second by
-  resolution vs per image by quality).
+- Budget kinds follow the provider keys in the table. Keep different pricing
+  units separate when estimating cost by image quality or video resolution
+  and duration.
 
 ## Open Verification Items For Deep Review
 

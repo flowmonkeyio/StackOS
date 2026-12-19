@@ -37,9 +37,7 @@ until StackOS intentionally adds a provider-neutral abstraction. Do not wire
 workflow execution through the neutral placeholder when provider-specific
 actions exist.
 
-Commit one provider delivery at a time. A provider commit must contain that
-provider's contract updates, connector code, manifest/action metadata, tests,
-docs/changelog changes, tracker closeout, and independent signoff evidence.
+Use the [commit policy](#commit-policy) and the detail checklist below.
 
 Provider commit detail checklist:
 
@@ -93,9 +91,10 @@ details needed to review that provider end to end:
 - tests,
 - integration-contract docs,
 - action-executor/quality-matrix/changelog updates, and
-- independent verifier signoff notes.
+- independent verifier signoff notes and tracker closeout.
 
-Do not mix multiple provider integrations in one commit. Shared scaffolding may
+Keep provider integrations separate unless the operator explicitly approves
+a grouped release. Shared scaffolding may
 be committed separately only when it is provider-neutral and required by more
 than one provider. Documentation-only shortlist or runbook maintenance can be a
 separate commit when it does not make a provider executable.
@@ -148,12 +147,13 @@ Every media action must include `config.capability_metadata` with:
 
 - `modalities`: input and output media types.
 - `modes`: the exact modes this StackOS action exposes.
-- `execution`: sync/deferred/async, provider endpoint, polling behavior, and
-  generated-asset persistence.
+- `execution`: sync/deferred/async, provider endpoint, submit, polling,
+  download, output URL expiry and generated-asset persistence.
 - `models`: model ids and model-specific limits for size, aspect, resolution,
-  duration, fps, input media, output format, count, quality, and fidelity.
-- `safety`: moderation, watermark/provenance, person-generation, and terms
-  caveats relevant to agents.
+  duration, fps, input media, reference limits, output format, count,
+  quality, fidelity and pricing unit.
+- `safety`: moderation and error fields, watermark and SynthID behavior,
+  person and face restrictions, commercial terms and other use constraints.
 - `unsupported_provider_features`: official provider features that exist but
   this StackOS action does not expose.
 - `docs`: official docs links used for the action contract.

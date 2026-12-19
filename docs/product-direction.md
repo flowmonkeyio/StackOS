@@ -283,10 +283,14 @@ Desktop / CLI
 [Setup](./setup.md), [upgrade](./upgrade.md), [backups](./backups.md) and
 [lifecycle verification](./lifecycle-smoke-verification.md) cover the local
 readiness, repair, state preservation and recovery baseline. Further doctor
-grouping and repair UX remain hardening. Keep destructive cleanup explicit.
+grouping and repair UX remain hardening (`phase1-repair-doctor`).
+Both [uninstall paths](./setup.md#uninstall) preserve user state under
+`phase1-uninstall-preserve`. Explicit destructive full cleanup remains
+future work.
 
 [Desktop distribution](./desktop-distribution.md) owns signing, notarization
-and the managed HTTPS feed. The [3.0.2 receipt](../reports/releases/stackos-3.0.2/verification.md)
+and the managed HTTPS feed (`workflow-128`, `managed-desktop-updates`).
+The [3.0.2 receipt](../reports/releases/stackos-3.0.2/verification.md)
 covers signed distribution, isolated install and repair, feed checks and
 download to the installation prompt. A signed update through relaunch remains
 unverified by that receipt. The app consumes HTTPS regardless of upload
