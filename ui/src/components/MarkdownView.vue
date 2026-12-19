@@ -36,8 +36,9 @@ function rewriteCitations(html: string): string {
 const rendered = computed<string>(() => {
   const trimmed = props.source.trim()
   if (trimmed.length === 0) return ''
+  // Leading spaces can mark a code block. Preserve them for the note resolver.
   const cited = props.renderMarkdown
-    ? props.renderMarkdown(trimmed)
+    ? props.renderMarkdown(props.source)
     : rewriteCitations(marked.parse(trimmed, { async: false, gfm: true, breaks: false }))
   return DOMPurify.sanitize(cited, {
     USE_PROFILES: { html: true },

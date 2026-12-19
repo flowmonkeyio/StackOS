@@ -139,6 +139,23 @@ describe('project notes in Library', () => {
     expect(view.get<HTMLInputElement>('input[aria-label="Note path"]').element.value).toBe('Video.md')
   })
 
+  it('preserves a leading indented code block in the reader and draft preview', async () => {
+    const body = '    [[Video]]\n\n[[Video]]'
+    call.mockImplementation(async name => {
+      if (name === 'note.search') return { items: [brief], total: 1 }
+      if (name === 'note.links') return links
+      return { ...brief, body }
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    expect(view.get('article').findAll('button')).toHaveLength(1)
+    expect(view.get('article pre code').text()).toBe('[[Video]]')
+    await click('Edit')
+    await click('Preview')
+    expect(view.get('form pre code').text()).toBe('[[Video]]')
+    expect(view.find('form [data-note-index]').exists()).toBe(false)
+  })
+
   it('uses the resolved destination directory for missing relative Markdown links', async () => {
     call.mockImplementation(async name => {
       if (name === 'note.search') return { items: [brief], total: 1 }
