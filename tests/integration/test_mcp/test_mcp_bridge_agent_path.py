@@ -30,41 +30,89 @@ _CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo"
 _CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 
 
-def test_bound_project_notes_use_the_running_step(mcp_client: MCPClient, tmp_path: Path) -> None:
+def test_bound_project_notes_use_the_running_step(
+    mcp_client: MCPClient, mcp_settings: Settings, tmp_path: Path
+) -> None:
+    import re
+
+    from stackos.repositories.notes import NoteRepository
+
     root = tmp_path / "bound-notes"
     root.mkdir()
     proxy, client = _scoped_bridge(mcp_client, cwd=str(root))
     _initialize(proxy, client)
     _tool_call(proxy, client, "workspace.startSession", {})
+
+    def call(name, **arguments):
+        result = _toolbox_call(proxy, client, name, arguments)
+        assert not result["result"].get("isError"), result
+        return _structured(result)
+
+    article = call("pattern.get", key="documentation-at-the-source")
+    assert article["source"] == "stackos"
+    (example,) = re.findall(r"^```json\n(.*?)^```$", article["body"], re.M | re.S)
+    (body,) = re.findall(r"^```markdown\n(.*?)^```$", article["body"], re.M | re.S)
+    plan = json.loads(example)
+    args = {"path": "Decisions/Import.md", "body": body}
     foreign = _create_project(mcp_client, "other-notes")
     cross_project = _toolbox_call(proxy, client, "note.search", {"project_id": foreign})
-    assert cross_project["result"]["isError"]
-    assert _structured(_toolbox_call(proxy, client, "note.search"))["total"] == 0
-    args = {"path": "Demo.md", "body": "A [[reference]]"}
+    assert _is_bridge_scope_error(cross_project)
     assert _toolbox_call(proxy, client, "note.create", args)["result"]["isError"]
-    plan = {
-        "schema_version": "stackos.run-plan.v1",
-        "key": "bridge.note.run",
-        "title": "Bridge note",
-        "grants": {"step_tools": {"record": ["note.create"]}},
-        "steps": [{"id": "record", "title": "Record a note"}],
-    }
-    created = _structured(_toolbox_call(proxy, client, "runPlan.create", {"run_plan_json": plan}))
+    assert call("note.search")["total"] == 0
+
+    # The cited research already exists. The separate save covers only the proposal.
+    with Session(mcp_client.test_client.app.state.engine) as session:
+        notes = NoteRepository(session, mcp_settings, proxy.scoped_project_id)
+        trial = notes.create("Research/Trial.md", "## Findings\nSee #imports/mobile")
+    assert call("note.search", query="#imports")["total"] == 0
+    assert call("note.search", query=args["path"])["total"] == 0
+    validation = call("runPlan.validate", run_plan_json=plan, response_mode="compact")["data"]
+    assert validation["valid"] and not validation["warnings"]
+    (step,) = validation["plan"]["steps"]
+    assert step["id"] == "record" and step["allowed_tools"] == ["note.create"]
+    created = call("runPlan.create", run_plan_json=plan)
     target = {"run_plan_id": created["data"]["id"]}
-    started = _structured(_toolbox_call(proxy, client, "runPlan.start", target))
+    run_id = call("runPlan.start", **target)["data"]["run_id"]
 
     def scoped(name, arguments):
-        request = {"tool_name": name, "arguments": arguments, "run_id": started["data"]["run_id"]}
+        request = {"tool_name": name, "arguments": arguments, "run_id": run_id}
         return _tool_call(proxy, client, "toolbox.call", request)
 
-    scoped("runPlan.claimStep", {**target, "step_id": "record"})
-    assert scoped("note.create", {**args, "project_id": foreign})["result"]["isError"]
+    step_args = {**target, "step_id": "record"}
+    claim = _structured(scoped("runPlan.claimStep", step_args))["data"]
+    assert claim["status"] == "running" and claim["allowed_tools"] == ["note.create"]
+    assert _is_bridge_scope_error(scoped("note.create", {**args, "project_id": foreign}))
     assert mcp_client.call_tool_structured("note.search", {"project_id": foreign})["total"] == 0
     saved = _structured(scoped("note.create", args))
-    assert saved["project_id"] == proxy.scoped_project_id
+    assert saved["project_id"] == proxy.scoped_project_id and saved["run_id"] == run_id
     selected = {"note_id": saved["data"]["note_id"]}
-    assert _structured(_toolbox_call(proxy, client, "note.get", selected))["body"] == args["body"]
-    assert _structured(_toolbox_call(proxy, client, "note.links", selected))["outgoing_total"] == 1
+    edit = {**selected, "expected_etag": saved["data"]["etag"], "body": "Overwritten"}
+    denied = scoped("note.update", edit)
+    assert denied["result"]["isError"]
+    assert _structured(denied)["data"]["reason"] == "not_granted_to_active_step"
+    note = call("note.get", **selected, response_mode="raw")
+    assert note["body"] == body and note["etag"] == saved["data"]["etag"]
+    assert note["path"] == args["path"] and note["title"] == "Import"
+    (heading,) = note["headings"]
+    assert heading != note["title"] and f"# {heading}\n" in body
+    (match,) = call("note.search", query="#imports")["items"]
+    assert match["title"] == "Import" and match["note_id"] == note["note_id"]
+    assert match["etag"] == note["etag"]
+    (link,) = call("note.links", **selected)["outgoing"]
+    assert link["status"] == "resolved" and link["note_id"] == trial["note_id"]
+    assert link["fragment"] in call("note.get", note_id=link["note_id"])["headings"]
+    (backlink,) = call("note.links", note_id=trial["note_id"])["backlinks"]
+    assert backlink["note_id"] == note["note_id"]
+
+    result = {**selected, "etag": note["etag"]}
+    recorded = scoped(
+        "runPlan.recordStep", {**step_args, "status": "success", "result_json": result}
+    )
+    assert _structured(recorded)["data"]["status"] == "completed"
+
+    handoff = call("runPlan.getStep", **step_args, response_mode="raw")["result_json"]
+    assert handoff == result
+    assert call("note.get", note_id=handoff["note_id"], response_mode="raw") == note
 
 
 @pytest.mark.parametrize("entry", ["bound", "global", "global-selected"])
