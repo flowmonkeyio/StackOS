@@ -33,13 +33,23 @@ existing owner and reuse the shared primitives for presentation.
 | `UiCard` | density compact/comfortable; optional padding; no nested cards |
 | `UiPanel` | flat alt-surface; for sub-sections |
 | `UiCallout` | info/warning/danger/success |
-| `UiEmptyState` | icon + title + body + primary action |
+| `UiEmptyState` | icon, title, body, primary action and optional framed treatment |
+| `UiBreadcrumbs` | Compact page path with optional navigation |
+| `UiCountBadge` | Numeric count chip |
+| `UiDescriptionItem` | Rich term and value within a description list |
+| `UiMetadataStrip` | Compact inline facts for dense detail headers |
+| `UiJsonSection` | Labelled payload block |
+| `UiAdvancedJsonPanel` | Secondary JSON disclosure |
+| `UiMedallion` | Tone-tinted round or square icon |
+| `UiSparkline` | Small trend line for numeric series |
+| `UiReorderHandle` | Reordering control and accessible menu |
+| `UiFilterChipStrip` | Measured chip overflow and anchored editors |
 | `UiLoadingState` | Named status with inline, rows, detail or summary presentation |
 | `UiSkeleton` | Shape-matched placeholders with reduced motion support |
 | `UiToast` | Shared queue, status or alert according to severity |
 | `UiBadge` | status, neutral; sm/md |
 | `UiProgressBar` | determinate + indeterminate |
-| `UiScoreMeter` | radial 0–100 |
+| `UiScoreMeter` | Circular or linear, configurable maximum (default 100) and automatic thresholds (40 and 70) |
 | `UiCodeBlock` | copy button |
 | `UiJsonBlock` | folding optional |
 | `UiDiffBlock` | unified + side-by-side |
@@ -190,6 +200,11 @@ scroll region so it cannot add a second scroll range to the popover.
 
 | Component | Notes |
 |---|---|
+| `ActivityItem` | Single project event |
+| `RunAbortAction` | Entry point for run cancellation |
+| `RunAbortDialog` | Confirmation, outcome and retry state for stopping a run |
+| `TaskDeliveryStop` | Stopped delivery reason and status |
+| `WorkTime` | Work duration and execution detail |
 | `ProjectPageHeader` | project-aware title, breadcrumbs, utility action slot, and route chrome |
 | `ProviderMark` | Canonical provider mark backed by `provider-presentation.json`. An optional fallback slot lets the inline services control show a decorative icon instead of extra text. Other uses keep initials. |
 | `TicketProgress` | `ActiveTaskRow`, `TrackerBoardPanel` and `TaskTrackerCommandPanel` share a tabular completed/total fraction and a continuous 6px track. Announce both counts. Show a track only for positive totals. |
@@ -241,7 +256,14 @@ sums receipts or polls rows.
 | `DataTable` | Generic accessible table with sorting, selection, cursor pagination, sticky desktop header, mobile card rendering, row click support, `selected-id` highlighting for master/detail pages, and optional `max-height` for dense ledgers/catalogs. |
 | `TabBar` | Accessible grouped tab navigation; currently available for richer route/tab shells. |
 | `SubNav` | Accessible section rail/strip for dense goal-oriented console pages; vertical on desktop, horizontal on narrow screens. |
-| `KvList` | Compact key/value list for dense read-only metadata. |
+| `ProjectOrder` | Drag and keyboard ordering |
+| `ProjectSwitcher` | Current project selection |
+| `ProjectDeleteDialog` | Explicit project removal confirmation |
+| `ProjectRenameDialog` | Project name edit |
+| `ShellService` | Help and local service controls |
+| `ShellSearch` | Search and Needs attention |
+| `DesktopUpdatePrompt` | Desktop update prompt |
+| `InspectableDetailDrawer` | Object detail side panel and empty state |
 | `MarkdownView` | Sanitized markdown display. |
 | `StatusBadge` | Domain-aware lifecycle/status tone mapping. Use for project, run, tracker, action-call, step, and connection states. |
 
@@ -249,6 +271,7 @@ sums receipts or polls rows.
 
 | Component | Notes |
 |---|---|
+| `SourceDetailRenderer` | Source data for a resource |
 | `PluginNavRenderer` | renders core/plugin nav sections from static route descriptors or plugin `manifest_json.ui.nav` contributions |
 | `TemplateRenderer` | renders reusable workflow template setup, contracts, context requirements, policies, approvals, and learning hooks |
 | `RunPlanRenderer` | renders concrete run-plan steps, allowed tools, approvals, run context, and redacted action calls |
@@ -279,7 +302,7 @@ disabled and explained in the browser.
 
 `HomeWorkSummary` and the Filter dialog share the same status choices. All is
 selected on entry. In progress, Stopped, Failed and Waiting each select one
-group. The [Home task projection](./task-tracker.md#home-active-task-reads)
+group. The [Home task projection](./tracker-status.md#home-active-task-reads)
 keeps counts, badges and status search aligned. `DeliveryCapacityControl`
 owns Task queues independently. The wide Overview summary links first-review
 acceptance to Usage and shows the accepted and reviewed counts. Project Home
@@ -761,7 +784,7 @@ Use these shared primitives when changing an existing view.
 | Hand-styled primary button | `UiButton variant="primary"` |
 | Ad-hoc badge spans with lifecycle/status colors | `StatusBadge` or `UiBadge` with a tone from `resolveStatus()` in `status.ts` |
 | Sectioned drawer/detail facts built from repeated custom grids | `UiFactGroups` |
-| Simple ungrouped metadata rows | `UiDescriptionList` or `KvList`, depending on density |
+| Simple ungrouped metadata rows | `UiDescriptionList` for rows or `UiMetadataStrip` for inline facts |
 | `<input class="border rounded px-2 py-1">` with separate label/error divs | `UiFormField` + `UiInput` |
 | Custom modal with backdrop + dialog box | `UiDialog` |
 | Custom dropdown built from `<select>` styled to look rich | `UiDropdownMenu` |

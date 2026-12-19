@@ -5,8 +5,7 @@ Status: canonical product contract for the desktop redesign
 Use the [page layout map](./ui-page-layout-map.md) for current navigation,
 route ownership and first-screen hierarchy. The [console design guide](../ui/src/design/DESIGN.md)
 and [component inventory](./ui-component-inventory.md) cover implementation.
-[Early frames](./ui-redesign-wireframes.md) and [screen studies](./ui-screen-redesign.md)
-remain historical records.
+The current layout replaces the early frames, screen studies and usability audit.
 
 This document defines what the StackOS desktop app is, what it is not, which
 actors own each action, the user flows the app must support, and the boundaries
@@ -25,8 +24,6 @@ Authoritative foundations:
   MCP/tool consumer; the agent decides what should happen.
 - [`product-direction.md`](./product-direction.md): humans set up, approve,
   inspect, and repair; agents execute.
-- [`ui-usability-audit.md`](./ui-usability-audit.md): the UI is an inspection
-  and local-admin setup surface, not the workflow engine.
 - [`ui-design-system.md`](./ui-design-system.md): the product UI is calm,
   dense, predictable, observer-first, and operational rather than promotional.
 
@@ -108,6 +105,9 @@ lifecycle responsibilities:
 - create and edit local project notes, move them, send them to trash and
   restore them through the project-scoped note operations. A draft grants no
   workflow authority. Export saves a standalone Markdown copy;
+- maintain shared Patterns through the installation catalog. Keep a project
+  note scoped to its project. The [agent write rules](./project-notes.md)
+  still apply to tools used by agents.
 - connect, test, refresh, or revoke provider credentials;
 - configure static communication profiles, surfaces, targets, routes, and
   ingress when the UI is the approved local-admin surface;
@@ -167,6 +167,8 @@ The current UI write surfaces are classified as follows:
 | Ingress configure, refresh, and sync | Local administrator | Keep as connectivity setup and repair |
 | Tracker task status mutation | Agent or run-plan controller | Removed from the task drawer |
 | Task description and additional input | Human operator | `tracker.updateTaskContent` only: description edit and appended input, with revision and conflict protection |
+| Project Notes | Project operator | Edit managed Markdown and recover trashed notes through [Library](./project-notes.md) |
+| Shared Patterns | Installation operator | Edit reusable guidance through [Patterns](./operations.md#shared-patterns) |
 | Tracker, run, request, catalog, and execution-context reads | Observer | Keep read-only |
 
 `ui/src/read-only-ui.spec.ts` keeps raw writes centralized in the project/auth
@@ -209,6 +211,10 @@ repair infrastructure, or review evidence.
 
 Each flow identifies the initiating actor, the desktop job, and the source of
 truth. Empty, partial, error, recovery, and deep-link states are required.
+These are acceptance scenarios. Check the [route map](./ui-page-layout-map.md)
+for available views. Approval notifications, human requests and action
+inspection below express required outcomes wherever supported. Route
+availability and signed-off coverage must be verified separately.
 
 ### F1. Install and first launch
 
@@ -293,7 +299,7 @@ human asks the AI host for multi-step work
 -> agent checks readiness and adapts required presets
 -> agent validates, creates, and starts a run plan through MCP
 -> workflow steps mirror into tracker state
--> desktop Home / Work / Activity update
+-> task state is visible in Home and Work
 ```
 
 Desktop role: observe the concrete state, explain it, and link to technical
@@ -343,8 +349,8 @@ task totals and current/Last execution; Work and audit provide technical depth.
 
 ```text
 agent reaches an approval gate or high-risk action
--> durable approval request + native notification
--> Attention opens exact context
+-> durable approval request and notification where enabled
+-> authorized decision surface opens the exact context
 -> human sees requested action, reason, scope, target, risk, and consequence
 -> approve or deny through the registered approval operation
 -> agent observes the decision and continues or stops
@@ -357,7 +363,7 @@ decision audit.
 
 ```text
 agent creates a request for human input
--> Attention groups it as a question, not a failure
+-> present the question with its request context, separately from failures
 -> human reads full context and responds through the supported channel/path
 -> request status changes durably
 -> agent resumes through its host/session
@@ -369,7 +375,7 @@ Source of truth: agent request and related project/run/tracker refs.
 
 ```text
 run, credential, action, daemon, or MCP registration fails
--> notification and Attention item
+-> show the affected record and any applicable alert
 -> desktop classifies ownership:
    human setup / lifecycle repair OR agent execution repair
 -> show exact evidence and safe next action
@@ -385,8 +391,8 @@ the operation contract and human intent permitting it.
 
 ```text
 agent completes work
--> completed notification
--> Activity milestone and Work result state
+-> record terminal task state and notify when eligible
+-> inspect task results in Work
 -> human opens outputs, artifacts, decisions, affected resources, action calls,
    cost, and verification evidence
 -> technical audit remains one click away
@@ -399,8 +405,8 @@ claim that is absent from durable evidence.
 ### F12. Browse what agents can use
 
 ```text
-Catalog
--> plugins / capabilities / workflow templates / operations / presets
+Plugins and workflow details, or agent contract discovery
+-> inspect the selected plugin, workflow, operation or preset
 -> availability, required provider, readiness, grants, example request,
    expected outputs, and contract detail
 -> open exact setup surface OR copy/open a starter request in the AI host
@@ -447,14 +453,13 @@ questions:
 2. **Work** — What work have agents created, what is active or blocked, and
    where are the results?
 3. **Automations** — What recurring work is configured and what ran?
-4. **Library** — What saved information and files belong to this project?
+4. **Library** — What information, files and notes belong to this project?
 
 The project picker sits immediately above project navigation. The masthead
 holds Overview, Accounts, Backups and Patterns in an App group, available
 without a project. Overview opens the workspace dashboard with AI tools,
-active tasks, delivery activity and Usage. Projects has its
-own directory at `/?view=projects`. Backups retains `/setup` and Patterns
-uses `/patterns`.
+active tasks, delivery activity and Usage. The [route map](./ui-page-layout-map.md#route-and-wrapper-ownership)
+owns project selection, global destinations and their URLs.
 
 **Setup** contains Connections, Spend, Agents and Plugins. On desktop,
 **Enabled plugins** starts open and links directly to enabled domain pages.
@@ -482,7 +487,8 @@ not authorization to restore removed destinations.
 | Home | What work is in progress in this project? | Open task graphs, inspect existing Usage and connected tools, manage connections |
 | Work | What agent-created work exists and what state is it in? | Inspect, filter, navigate; explicit operator override only if authorized |
 | Automations | What recurring work is configured? | Inspect/edit schedules and inspect their recorded runs |
-| Library | What saved information and files exist? | Filter and inspect source records/files with exact typed identity |
+| Library | What information, files and notes belong to the project? | Inspect records and files by typed identity. Write, search, export and recover project notes. |
+| Patterns | Which guidance can be reused across projects? | Find, read, add, edit and delete shared recommendations. |
 | Backups | Is this installation and its enrolled data covered? | Inspect coverage and configure automatic backups through local-admin controls |
 | Accounts | Which saved accounts are available across projects? | Set up, test, manage and revoke an account |
 | Connections | Which services and messaging accounts can this project use? | Add, attach, manage, detach and repair connections |
@@ -617,7 +623,10 @@ worktree, repeat its rollout waves or pause unrelated work.
 
 ### Flow proof
 
-- F1-F14 each have happy, empty, partial, error, recovery, and deep-link cases.
+- Verify F1-F14 for happy, empty, partial, error, recovery and deep-link cases.
+  On project changes, retain applicable view modes, clear stale object IDs
+  and verify data is fetched for the destination. Preserve partial results,
+  failed decision context, actor identity and credential-safe diagnostics.
 - First launch proves MCP client registration and real workspace binding.
 - Provider setup proves credentials stay daemon-side and the agent can resume.
 - Workflow and direct-action flows start in an AI host and appear in desktop

@@ -1,6 +1,23 @@
+---
+id: desktop-page-layout
+type: design
+domain: desktop
+status: active
+applies_to:
+  - ui/src/router.ts
+  - ui/src/App.vue
+  - ui/src/router.spec.ts
+---
+
 # StackOS Desktop Page Layout Map
 
-Status: layout contract for every routed desktop page.
+Use the [route table](#route-and-wrapper-ownership) for navigation and
+[desktop direction](./ui-redesign-direction.md) for actor and permission
+boundaries. Check the [router](../ui/src/router.ts) and
+[route tests](../ui/src/router.spec.ts) together. Settings, Diagnostics,
+Inbox, Activity and standalone Runs are retired destinations. Place a new
+setting with its current owner. Schedules and their runs belong to Automations.
+The masthead supplies search and Needs attention.
 
 ## Shared contract
 
