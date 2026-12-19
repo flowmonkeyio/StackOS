@@ -1,5 +1,7 @@
 # Communications Plugin Agent Notes
 
+Apply the [parent manifest rules](../AGENTS.md) to this package.
+
 This plugin defines StackOS communication provider contracts and resources. It
 does not run an assistant, classify intent, or decide workflows.
 

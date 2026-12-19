@@ -15,6 +15,9 @@ StackOS provider work has three states:
 
 ## Contract Reviews
 
+Read the [local review instructions](./AGENTS.md) before changing a provider
+contract. The entries below route to the existing review for each scope.
+
 | Contract | Canonical scope |
 | --- | --- |
 | [Connector Quality Gate](connector-quality.md) | Cross-connector validation, errors, pagination/status, budget, and verification matrix. |
@@ -26,6 +29,11 @@ StackOS provider work has three states:
 | [Media Generation](media-generation.md) / [Runbook](media-generation-runbook.md) | Provider capability/source ledger and media implementation/verification requirements. |
 | [Communications](communications.md) | Telegram, Slack, SMTP, IMAP, shared communication state, and agent-request handoff. |
 | [Stripe](stripe.md) | Invoice/customer/payment actions, business-detail reads, recovery, and known endpoint limits. |
+| [QuickBooks Online](quickbooks-online.md) | Accounting records, access and reconciliation boundaries. |
+| [ElevenLabs](elevenlabs.md) | Voice and audio capabilities and limits. |
+| [Google service accounts](google-service-accounts.md) | Shared Google service-account setup and access. |
+| [Google Indexing](google-indexing.md) | URL notifications and provider constraints. |
+| [Google Search Console](google-search-console.md) | Site access and search performance data. |
 | [Shopify](shopify.md) | Curated Admin GraphQL/ShopifyQL actions and their verification boundary. |
 | [Amazon S3](s3.md) / [FTP](ftp.md) | File-transfer contracts, path semantics, auth, and partial outcomes. |
 | [Cloudflare DNS](cloudflare-dns.md) | Zone/DNS actions and exact mutation contracts. |

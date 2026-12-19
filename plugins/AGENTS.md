@@ -1,5 +1,9 @@
 # Plugin Manifest Agent Notes
 
+Start with [repository instructions](../AGENTS.md). For work inside
+[communications](./communications/AGENTS.md) or [SEO](./seo/AGENTS.md),
+also read that package's rules.
+
 Plugin manifests define StackOS' static provider, auth, resource, template, and
 action contracts. They are the agent-visible map, so they must be precise.
 

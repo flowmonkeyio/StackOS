@@ -1,3 +1,14 @@
+---
+id: stackos-workflow-templates
+status: active
+type: guide
+domain: workflows
+applies_to:
+  - stackos/workflows/template_schema.py
+  - stackos/workflows/template_loader.py
+  - stackos/workflows/run_plan_template_builder.py
+tags: [templates, setup, workflows]
+---
 # Workflow Templates
 
 Workflow templates are reusable setup for agent work. They are not hidden

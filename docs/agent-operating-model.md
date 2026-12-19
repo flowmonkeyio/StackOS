@@ -25,6 +25,22 @@ executes explicit calls, stores durable state, and records audit.
 
 ## Decision Rule
 
+Documentation belongs to the agent doing the work. Use the shared pattern
+`documentation-at-the-source` when deciding where to record it.
+
+| What changed? | Where the agent works |
+| --- | --- |
+| An API guarantee, engineering decision, test command or implementation constraint | Follow the [repository routes](./README.md#where-to-document-a-change) to the governing document. Update it in the same change and verify the affected code. |
+| Cross-team context, research, a meeting summary or a reader's checklist | Search [project Notes](./project-notes.md) first. Reuse a relevant note and cite the approved source. |
+| A task outcome, approval, credential or authoritative project input | Use its existing owner. A summary in Notes cannot replace the original or grant access. |
+
+For a mixed request, change the code contract at its owner first. Add a
+broader note only when it helps the intended readers and is authorized.
+If a project note disagrees with a maintained contract, surface the conflict
+and check the source revision. A newer note alone cannot amend a decision.
+If the host lacks repository access, identify the missing evidence.
+Reading a pattern requires no new agent or run.
+
 Use a workflow template and run plan when the task has any of these traits:
 
 - more than one meaningful step

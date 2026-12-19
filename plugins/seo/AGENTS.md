@@ -1,5 +1,7 @@
 # SEO Plugin Agent Notes
 
+Apply the [parent manifest rules](../AGENTS.md) to this package.
+
 The SEO plugin is the first-party StackOS domain package for SEO work.
 
 - Own SEO catalog metadata here: capabilities, providers, actions, resources,

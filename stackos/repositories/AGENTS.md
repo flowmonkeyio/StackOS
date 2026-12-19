@@ -1,5 +1,9 @@
 # Repository Agent Notes
 
+Follow the [root instructions](../../AGENTS.md). For changes to note storage,
+check the [Notes contract](../../docs/operations.md#project-notes) and
+[storage tests](../../tests/integration/test_repositories/test_notes.py).
+
 Repositories are the daemon's durable-state boundary. Keep them boring,
 predictable, and fast.
 

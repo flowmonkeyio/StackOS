@@ -3,6 +3,44 @@
 Use this index before editing StackOS. The goal is to make the right source
 obvious without loading every document.
 
+## Where to document a change
+
+Start with the [product contract](./product-direction.md#product-contract)
+and [repository instructions](../AGENTS.md). Follow the rows below for the
+affected capability and open the nearest applicable guide. A change to a
+note operation, for example, starts with the [operation contract](./operations.md#project-notes)
+and [storage rules](../stackos/repositories/AGENTS.md). Check the
+[adapter tests](../tests/integration/test_mcp/test_mcp_notes.py) and the
+[user guide](./project-notes.md) when behavior changes.
+
+Keep the rule at its existing owner and update the route with the change.
+Use a descriptive filename, a short summary and standard relative Markdown
+links. Keep a decision's identity, amendments and supersession history
+together. Preserve existing links and heading destinations. Label proposals
+and historical material so a search result cannot be mistaken for current
+guidance. Use [project Notes](./project-notes.md#choose-the-right-record)
+for broader context, and cite the repository revision when it matters.
+
+For a maintained guide that governs specific code, the optional opening
+YAML block can identify its stable `id`, `status`, `type`, `domain`,
+repository-relative `applies_to` paths and `tags`. See the
+[operations guide](./operations.md). Search the path and its parent
+directories, then check the actual scope and status. A matching path is a
+discovery hint. It cannot supersede the contract.
+
+For example, to find the contract for note storage and check repository
+navigation, run these commands from the checkout.
+
+```bash
+rg -F 'stackos/repositories/notes.py' docs
+uv run pytest tests/unit/test_documentation_routes.py -q
+```
+
+Use `active`, `proposed`, `superseded` or `historical` for status. A replaced
+record keeps its ID and points to its successor with `superseded_by`.
+The successor lists the old ID in `supersedes`. These fields describe an
+approved change. Keep the actual decision and amendment history with it.
+
 ## Read This When
 
 | Work | Primary Docs |
@@ -35,11 +73,23 @@ obvious without loading every document.
 | Manage expenses/income, originals, corrections, reports or reviewed agent analysis | [Finance console](../plugins/finance/README.md#manage-finance-in-the-local-console), [invoice reporting and verification](finance-reporting-readiness.md), [project Finance file contract](../plugins/finance/references/local-workspace-contract.md#local-management-console), [actual host/result handoff](../plugins/finance/references/workflow-handoffs.md#management-review-request-and-result) |
 | Changing resources or artifacts | [`resources-and-artifacts.md`](./resources-and-artifacts.md), [`project-memory.md`](./project-memory.md) |
 | Writing, linking, exporting or recovering local project notes | [Project notes](./project-notes.md), [Backups](./backups.md) |
-| Changing UI | [`ui-design-system.md`](./ui-design-system.md), [`ui-component-inventory.md`](./ui-component-inventory.md), [`ui-page-layout-map.md`](./ui-page-layout-map.md), [`ui-screen-redesign.md`](./ui-screen-redesign.md) |
+| Changing UI | [UI instructions](../ui/AGENTS.md), [design direction](./ui-redesign-direction.md), [design system](./ui-design-system.md), [component inventory](./ui-component-inventory.md), [page layout](./ui-page-layout-map.md) |
+| Verifying changes across adapters and the desktop | [Integration tests](./integration-testing.md#select-proof-for-a-stackos-change), [internal diagnostics](./internal-diagnostics.md) |
+| Connecting an account or maintaining the callback relay | [Account and Connection setup](./api-keys.md), [callback relay](../workers/oauth-callback-relay/README.md) |
+| Editing plugin packages | [Plugin rules](../plugins/AGENTS.md), [communications](../plugins/communications/README.md), [Linear](../plugins/linear/README.md), [SEO](../plugins/seo/README.md) |
+| Maintaining the StackOS host plugin | [Package](../plugins/stackos/README.md), [operating skill](../plugins/stackos/skills/stackos/SKILL.md) |
+| Working on the public site | [Website](../website/README.md) |
 | Diagnosing slow desktop or local API loads | [`performance.md`](./performance.md), [`setup.md`](./setup.md) |
 | Reviewing provider contracts | [`integration-contracts/`](./integration-contracts/) |
 | Selecting or integrating image/video generation providers | [`integration-contracts/media-generation.md`](./integration-contracts/media-generation.md), [`action-executor.md`](./action-executor.md) |
 | Before-commit or release validation | [`release-signoff.md`](./release-signoff.md), [`lifecycle-smoke-verification.md`](./lifecycle-smoke-verification.md) |
+
+## Proposals and history
+
+The [consistency proposal](./ui-consistency-spec.md), [early wireframes](./ui-redesign-wireframes.md)
+and [screen studies](./ui-screen-redesign.md) record design alternatives.
+For past evidence, see the [documentation audit and archive index](../reports/engineering/documentation-audit.md).
+Use the current guidance above for implementation.
 
 ## Canonical Rules
 
@@ -84,9 +134,10 @@ obvious without loading every document.
 - Project bootstrap is MCP-native. Agents start with `workspace.startSession`;
   when a reliable repo/directory identity exists, it creates or reuses one
   project for that workspace root and records the daemon-owned binding without
-  writing repo files. Desktop/global hosts with no identity stay unbound until
-  the agent explicitly chooses an existing `workspace_alias` or supplies
-  business project metadata. `workspace.resolve` remains the read-only
+  writing repo files. For a known folderless session, start with
+  `global_session=true` and pass the chosen project ID on every scoped call.
+  A named workspace can instead bind at startup via an existing
+  `workspace_alias`. `workspace.resolve` remains the read-only
   diagnostic path, and `project.*` discovery is available through
   `toolbox.call` for intentional setup. Confirmed permanent deletion uses the
   registered project operation with exact target/slug confirmation; bound agents

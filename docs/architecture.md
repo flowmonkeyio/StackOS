@@ -1,3 +1,14 @@
+---
+id: stackos-architecture
+status: active
+type: design
+domain: runtime
+applies_to:
+  - stackos/server.py
+  - stackos/db/
+  - stackos/operations/registry.py
+tags: [architecture, runtime, boundaries]
+---
 # StackOS Architecture
 
 StackOS is a storage, execution, and audit layer for agent-operated tools. It is

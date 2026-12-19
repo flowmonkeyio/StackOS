@@ -163,6 +163,57 @@ def test_note_console_lifecycle_and_cli_scope(
         assert all("draft" not in str(e) for e in events)
 
 
+def test_cli_and_http_can_share_a_granted_note_revision(mcp_client, seeded_project, monkeypatch):
+    from typer.testing import CliRunner
+
+    import stackos.cli.operation_commands as cli_commands
+    from stackos.cli import app
+
+    project = seeded_project["data"]["id"]
+    run = mcp_client.call_tool_structured
+    plan = {
+        "schema_version": "stackos.run-plan.v1",
+        "key": "ops.note-clients.run",
+        "title": "Edit one note",
+        "grants": {"step_tools": {"save": ["note.create", "note.update"]}},
+        "steps": [{"id": "save", "title": "Save"}],
+    }
+    created = run("runPlan.create", {"project_id": project, "run_plan_json": plan})["data"]
+    scope = {"project_id": project, "run_plan_id": created["id"]}
+    token = run("runPlan.start", scope)["data"]["run_token"]
+    step = {**scope, "step_id": "save", "run_token": token}
+    run("runPlan.claimStep", step)
+    client = mcp_client.test_client
+    headers = {"Authorization": f"Bearer {mcp_client.auth_token}"}
+
+    def cli_transport(method, path, *, body=None, **kwargs):
+        cli = {**headers, "X-StackOS-Client-Surface": "cli"}
+        response = client.request(method, path, json=body, headers=cli)
+        response.raise_for_status()
+        return response.json()
+
+    monkeypatch.setattr(cli_commands, "_api_request", cli_transport)
+    result = CliRunner().invoke(
+        app,
+        ["ops", "call", "note.create", "--project", str(project), "--input", "-"],
+        input=json.dumps(
+            {"path": "Demo/Brief.md", "body": "Bring a video. #demo", "run_token": token}
+        ),
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0 and token not in result.stdout
+    note = json.loads(result.stdout)["data"]
+    selected = {"project_id": project, "note_id": note["note_id"]}
+    update = {**selected, "run_token": token, "expected_etag": note["etag"], "body": "Revised"}
+    route = "/api/v1/operations/note.update/call"
+    saved = client.post(route, headers=headers, json={"arguments": update})
+    assert saved.status_code == 200 and saved.json()["data"]["etag"] != note["etag"]
+    run("runPlan.recordStep", {**step, "status": "success"})
+    update.update(expected_etag=saved.json()["data"]["etag"], body="Too late")
+    assert client.post(route, headers=headers, json={"arguments": update}).status_code == 403
+    assert run("note.get", selected)["body"] == "Revised"
+
+
 def test_note_surface_parity():
     for surface in ("mcp", "rest", "cli"):
         specs = build_operation_registry().by_surface(surface)

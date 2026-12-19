@@ -1,5 +1,8 @@
 # Integration Contract Agent Notes
 
+Follow the [repository instructions](../../AGENTS.md) and use the
+[provider index](./README.md) to locate the affected contract.
+
 This directory is the review gate for StackOS integration contracts.
 
 Use [`../README.md`](../README.md) for the broader documentation map. This file

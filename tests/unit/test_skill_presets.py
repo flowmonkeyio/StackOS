@@ -38,24 +38,6 @@ def test_skill_preset_loader_lists_bundled_presets() -> None:
     assert by_key["stackos.workflow-orchestrator"].plugin_slug == "core"
 
 
-def test_project_documentation_is_main_agent_guidance_for_reviewed_writes() -> None:
-    loaded = SkillPresetLoader().describe_preset(key="stackos.documentation.orchestrator")
-    assert loaded.summary.plugin_slug == "core"
-    preset = loaded.preset
-    assert preset.applies_to_workflows == ["core.project-documentation"]
-    assert preset.metadata_json["boundary"]["not_a_subagent"] is True
-    assert {tool for tool in preset.recommended_tools if tool.startswith("note.")} == {
-        "note.search",
-        "note.get",
-        "note.links",
-        "note.create",
-        "note.update",
-    }
-    rules = " ".join(preset.operating_contract.must_do)
-    for term in ("candidate_ref", "expected_etag", "idempotency_key", "run_id", "note.links"):
-        assert term in rules
-
-
 def test_generic_workflow_orchestrator_keeps_the_normal_loop_small() -> None:
     loaded = SkillPresetLoader().describe_preset(key="stackos.workflow-orchestrator")
     contract = loaded.preset.operating_contract

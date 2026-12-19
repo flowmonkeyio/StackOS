@@ -585,7 +585,7 @@ def test_agent_preset_loader_lists_bundled_roles() -> None:
     listing = AgentPresetLoader().list_presets()
     keys = {item.key for item in listing.presets}
 
-    assert len(keys) == 56
+    assert len(keys) == 53
     assert "stackos.sdlc.requirements-flow-definer" in keys
     assert "stackos.sdlc.codebase-explorer" in keys
     assert "stackos.sdlc.rca-investigator" in keys
@@ -664,27 +664,10 @@ def test_bundled_agent_presets_explicitly_classify_role_execution_style() -> Non
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         bundles.extend(loaded.get("presets", []))
 
-    assert len(bundles) == 56
+    assert len(bundles) == 53
     assert all(item.get("role_class") in {"reasoning", "mechanical", "review"} for item in bundles)
     role_classes = {item["role_class"] for item in bundles}
     assert role_classes == {"reasoning", "mechanical", "review"}
-
-
-def test_documentation_specialists_read_notes_and_return_proposals_to_main() -> None:
-    loader = AgentPresetLoader()
-    for role, execution in [
-        ("author", "reasoning"),
-        ("curator", "reasoning"),
-        ("reviewer", "review"),
-    ]:
-        loaded = loader.describe_preset(key=f"stackos.documentation.{role}")
-        preset = loaded.preset
-        assert loaded.summary.plugin_slug == "core"
-        assert preset.role_class == execution
-        assert preset.applies_to_workflows == ["core.project-documentation"]
-        assert set(preset.recommended_tools) == {"note.search", "note.get", "note.links"}
-        assert preset.prompt_contract.handoff_inputs and preset.prompt_contract.handoff_outputs
-        assert preset.prompt_contract.success_criteria and preset.prompt_contract.self_check
 
 
 def test_finance_agent_presets_preserve_external_backend_and_role_boundaries() -> None:

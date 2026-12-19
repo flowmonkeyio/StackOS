@@ -1,5 +1,8 @@
 # Integration Wrapper Agent Notes
 
+Follow the [repository instructions](../../AGENTS.md). For action inputs and
+output handling, also check the [action rules](../actions/AGENTS.md).
+
 Integration wrappers are daemon-side vendor clients used by action connectors
 and auth tests.
 

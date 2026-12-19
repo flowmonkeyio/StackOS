@@ -1,5 +1,7 @@
 # StackOS UI Agent Guide
 
+Apply [repository instructions](../AGENTS.md) before the guidance below.
+
 This file scopes work under `ui/`. It is a router, not a second design system.
 
 ## Read first

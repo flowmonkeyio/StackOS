@@ -40,7 +40,9 @@ domains. The core product is the runtime underneath them.
 | Layer | Business Role |
 | --- | --- |
 | Project | The workspace for a company, site, product, or client. |
-| Workspace binding | The daemon-owned mapping from the current repository root to one StackOS project for MCP sessions. |
+| Workspace binding | A daemon-owned mapping from a chosen directory or named workspace to one project. Git is optional. |
+| Project Notes | Local Markdown for project context, with searchable tags, links and backlinks. |
+| Patterns | Reusable recommendations available across the installation. |
 | Plugin | A domain package such as SEO, media buying, GTM, publishing, or utilities. |
 | Account | A global named provider identity with daemon-held OAuth tokens, API keys, passwords, or other credential material that can be reused across projects. |
 | Connection | One project's explicit authorization to use a selected Account. Project communication profiles and webhooks remain project-bound. |
@@ -143,7 +145,7 @@ provider, plugin, and workflow operation at once.
 
 Communication reads are stored-state reads unless a provider-specific history
 action exists. `communicationContext.query` returns messages and interactions
-that StackOS sent, ingested, or otherwise recorded, and `resource_get` inspects
+that StackOS sent, ingested, or otherwise recorded, and `resource.get` inspects
 those stored records. It does not fetch arbitrary Slack channel history or
 backfill messages that were never delivered to StackOS. Telegram bots are more
 limited by the platform: they generally receive updates going forward through
@@ -189,6 +191,15 @@ agent-from-any-repo flow are in [`docs/setup.md`](./docs/setup.md).
 Start with [`docs/README.md`](./docs/README.md). It routes architecture,
 operations, auth, plugin, workflow, run-plan, UI, and integration-contract
 questions to the right canonical document.
+
+For code changes, follow [repository instructions](./AGENTS.md) and the
+nearest applicable guide. Update the governing document alongside its code.
+For broader project context, use [project Notes](./docs/project-notes.md).
+The [shared documentation pattern](./docs/operations.md#shared-patterns)
+helps an agent choose where a change belongs.
+
+See also [Claude instructions](./CLAUDE.md), [privacy](./PRIVACY.md),
+the [changelog](./CHANGELOG.md) and the [former plan](./PLAN.md).
 
 Installed StackOS and deciding what to do next? Use the public
 [getting-started guide](https://stackos.flowmonkey.io/getting-started). It is

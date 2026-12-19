@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add project-local Markdown notes with searchable tags, aliases, links,
+  backlinks, trash and revision checks across the console, MCP, CLI and HTTP.
+- Add a shared documentation pattern for choosing between a repository
+  guide and project Notes. Improve navigation and checks for repository docs.
+
 ## 2.1.47 - 2026-11-23
 
 - Track managed project setup and updates as ordinary workflows with preparation

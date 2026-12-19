@@ -100,6 +100,23 @@ lifecycle. It does not require leaving the browser open forever. Close only
 ticket-owned tabs; stop a shared session only within the agreed ownership and
 handoff, after other users' browser work is quiescent.
 
+## Measure StackOS shell layout
+
+Use a disposable project and the [Playwright fixtures](../ui/playwright/e2e/)
+for local layout checks. Avoid collecting session headers or real activity.
+
+1. At 320 × 400, trigger the stacked notices from the
+   [desktop notification test](../ui/playwright/e2e/desktop-task-notices.spec.ts).
+   Tab to the final action. Confirm the focused control is visible, scrolls
+   into view if necessary and can be activated with the keyboard.
+2. For [Home tool states](../ui/playwright/e2e/home-tool-states.spec.ts),
+   check widths of 1440, 1280, 960, 390 and 320 at a height of 925.
+   Wait for fonts to load. Delay the relevant read and record the position
+   of the heading, panel and first action before and after the response.
+3. Report the viewport, focus target and measured movement. Check for clipped
+   actions, unexpected jumps and horizontal overflow. Exercise the failing
+   viewport again after a fix.
+
 ## Continuity and failure handling
 
 If standalone `tabs` reports `EPERM` or `EACCES` accessing the local daemon,

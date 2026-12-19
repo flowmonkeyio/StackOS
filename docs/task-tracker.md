@@ -1,3 +1,14 @@
+---
+id: stackos-tracker
+status: active
+type: guide
+domain: tracker
+applies_to:
+  - stackos/repositories/tracker/
+  - stackos/operations/tracker/
+  - ui/src/views/task-tracker/
+tags: [tracker, delivery, recovery]
+---
 # Task Tracker
 
 The StackOS task tracker is project-scoped work state for agents and human
@@ -8,6 +19,13 @@ no-secret boundary as the rest of the platform.
 The tracker does not decide what work should happen. Agents decide strategy and
 use tracker operations to persist tasks, tickets, dependencies, ownership,
 status, provenance, and verification state.
+
+| If you need to… | Start here |
+| --- | --- |
+| Find a task or ticket without reading the entire board | [Bounded inventory](#bounded-agent-inventory-and-exact-detail) and [operations](#operations) |
+| Trace an automatic run or an interrupted attempt | [Automated delivery](#automated-task-delivery), [diagnosis](#diagnosing-interrupted-delivery) and [recovery](#delegated-work-and-recovery) |
+| Explain a status, dependency or board order | [Workflow mirrors](#workflow-mirroring), [graph projection](#graph-projection) and [order writes](#board-priority-and-order-writes) |
+| Change what an operator sees | [Notifications](#desktop-actionable-task-notifications), [preferences](#board-local-preferences) and [UI](#ui) |
 
 ## Model
 
@@ -2897,7 +2915,7 @@ parallel tracker endpoints for list behavior.
       "key": "manual-comms-schema",
       "title": "Add tracker schema",
       "completion_evidence_json": {
-        "changed_files": ["stackos/repositories/tracker.py"]
+        "changed_files": ["stackos/repositories/tracker/mutations.py"]
       }
     },
     {
@@ -2920,7 +2938,7 @@ parallel tracker endpoints for list behavior.
       "patch_json": {
         "status": "complete",
         "completion_evidence_json": {
-          "changed_files": ["stackos/repositories/tracker.py"],
+          "changed_files": ["stackos/repositories/tracker/mutations.py"],
           "summary": "Schema persisted and tested."
         }
       }

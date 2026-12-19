@@ -1,5 +1,8 @@
 # Action Connector Agent Notes
 
+Follow the [repository instructions](../../AGENTS.md). For provider transport
+changes, also check the [integration rules](../integrations/AGENTS.md).
+
 Action connectors are StackOS' provider execution adapters. They must stay
 decision-free.
 

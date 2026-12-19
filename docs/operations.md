@@ -1,3 +1,13 @@
+---
+id: stackos-operations
+status: active
+type: guide
+domain: operations
+applies_to:
+  - stackos/operations/
+  - stackos/cli/operation_commands.py
+tags: [operations, mcp, http, cli]
+---
 # StackOS Operations
 
 StackOS operations are the protocol-neutral callable layer. An operation is
@@ -8,6 +18,13 @@ Operations implement the explicit-execution boundary in the canonical
 [`Product Contract`](./product-direction.md#product-contract). They expose
 reusable behavior; they do not own agent strategy or workflow-specific
 business decisions.
+
+For a new call, start with the [registry](../stackos/operations/registry.py)
+and [operation inventory](#registered-core-operations). For an existing call,
+check [response modes](#response-modes), [HTTP](#generic-rest-calls),
+[CLI](#cli-calls) and [when a run is required](#direct-actions-vs-workflows).
+For documentation work, see [project notes](#project-notes) and
+[shared patterns](#shared-patterns).
 
 ```text
 OperationSpec
@@ -60,6 +77,22 @@ no direct write privilege. Use an `idempotency_key` to retry the same request
 within 24 hours. StackOS checks the grant again before returning a cached
 receipt. Changing the payload or execution scope with the same key conflicts.
 
+If an authorized step already grants `note.create`, check the destination
+and review the text first. To save it, choose one of these paths.
+
+- In a bound MCP session, pass
+  `{"tool_name":"note.create","run_id":17,"arguments":{"path":"Demo/Brief.md","body":"Bring a video. #demo"}}`
+  to `toolbox.call`. Replace 17 with the active run ID. The bridge supplies
+  the run token.
+- With the CLI, use `stackos ops call note.create --project 42 --input -`
+  with a flat JSON object containing `path`, `body` and `run_token` on stdin.
+- With an authenticated HTTP client, POST to
+  `/api/v1/operations/note.create/call`. Put `project_id`, `path`, `body` and
+  `run_token` inside the request's `arguments` object.
+
+Use the actual project ID and supply the active run token privately in
+direct clients. Keep tokens out of command lines, notes and receipts.
+
 ## Shared Patterns
 
 `pattern.list`, `pattern.get`, `pattern.upsert` and `pattern.delete` use one
@@ -80,6 +113,11 @@ preserve intentional project choices, keep entry ID/key and revision in an exist
 plan/decision when useful, and treat server-derived provenance as information,
 never higher authority. Empty/no-match results are normal and grant no reason
 to block unrelated work or authority to install, scaffold, edit or change setup.
+
+For documentation, use `pattern.list(query="documentation", limit=5)`.
+Read `pattern.get(key="documentation-at-the-source")` for how to choose
+the record, preserve its history and verify the change. For module boundaries,
+follow `linked-agent-ownership-guides`. Neither pattern authorizes a write.
 
 For example, when a loader loses children from a large result, call
 `pattern.list(query="batch", tags=["engineering"], limit=10)` and inspect the
