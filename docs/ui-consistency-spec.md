@@ -3,6 +3,7 @@ id: desktop-consistency-options
 type: design
 domain: desktop
 status: proposed
+tags: [desktop, consistency]
 applies_to:
   - ui/src/components/DataTable.vue
   - ui/src/components/ui/

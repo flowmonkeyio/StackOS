@@ -800,7 +800,7 @@ instruction superseding an earlier
 preparation hold. Keep builds/tests and all proof outside a named exception
 required. Report current selected source and retained native source separately;
 source edits do not replace the resumed session's developer instructions or
-history. See the [occurrence contract](./task-tracker.md#automated-task-delivery).
+history. See the [occurrence contract](./task-tracker.md#workflow-entry-and-assignment-context).
 After independent source/local review, the main agent may explicitly adopt
 selected Codex source references through local-admin REST-only
 `tracker.configureDelivery` using expected-digest preview/write/readback.

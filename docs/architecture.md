@@ -109,7 +109,7 @@ up to three repair passes after the initial delivery, using the same native
 delivery/review sessions and a separate descendant source commit for each pass.
 Explicit requeue preserves the consumed repair count and historical sessions;
 integration-origin corrections follow the existing
-[repair-budget contract](task-tracker.md#automated-task-delivery). Workflow mirrors
+[repair-budget contract](tracker-delivery-results.md#evidence-and-repair-limits). Workflow mirrors
 execute frozen contracts through existing selected roles after accepted children;
 RunPlanRepository alone records mirror/plan/run lifecycle. Child approval never
 substitutes for integration proof.

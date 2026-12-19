@@ -13,7 +13,9 @@ decision-free.
   provider contract notes in
   [`../../docs/integration-contracts/`](../../docs/integration-contracts/)
   before adding executable network behavior.
-- Keep one provider connector per file.
+- Check the [connector registry](./__init__.py) first. Keep one native
+  provider connector per file. Package-backed actions share the
+  [package bridge](./package_bridge.py). Keep their transport in the package.
 - Validate the exact provider/action input contract before any network call.
 - Resolve credentials only through `ActionConnectorRequest.credential`.
 - Never return, log, or store secret payload values in agent-visible output.
@@ -51,6 +53,10 @@ surface through the provider module, and verify the old import paths in focused
 tests.
 
 ## Test Checklist
+
+Use the provider fixtures under [integration tests](../../tests/integration/test_integrations/)
+and the [entrypoint parity cases](../../docs/integration-testing.md#entrypoint-parity).
+Exercise both direct `action.run` and granted `action.execute` where supported.
 
 - Validation rejects missing required fields and invalid provider enums/limits.
 - Execution sends the documented method, URL, headers, query params, and body.

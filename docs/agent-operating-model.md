@@ -139,7 +139,7 @@ setup and scheduled launches separately resolve `delivery.main_agent` through
 the existing main-preference owner. Both paths use the shared host capabilities
 for validation and native arguments. Admitted task/request settings and resumed
 native sessions stay frozen after defaults or source edits. See the
-[selection contract](task-tracker.md#automated-task-delivery).
+[selection contract](task-tracker.md#handoff-and-admission).
 Native settings cannot expand execution authority.
 StackOS passes the frozen contract to the harness and follows the
 generic dependency traversal. Source changes and repairs create separate scoped

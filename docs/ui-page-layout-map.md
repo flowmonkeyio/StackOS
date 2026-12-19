@@ -3,6 +3,7 @@ id: desktop-page-layout
 type: design
 domain: desktop
 status: active
+tags: [desktop, navigation, settings]
 applies_to:
   - ui/src/router.ts
   - ui/src/App.vue

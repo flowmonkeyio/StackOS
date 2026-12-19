@@ -6,6 +6,12 @@ output handling, also check the [action rules](../actions/AGENTS.md).
 Integration wrappers are daemon-side vendor clients used by action connectors
 and auth tests.
 
+Trace the [action registration](../actions/__init__.py) to its transport.
+For a package-backed call inspect the [adapter](../actions/package_bridge.py)
+and the pinned package contract. Check the matching
+[provider fixtures](../../tests/integration/test_integrations/) and
+[shared execution tests](../../tests/integration/test_mcp/test_mcp_actions.py).
+
 ## Expectations
 
 - Read [`../../docs/auth-providers.md`](../../docs/auth-providers.md),

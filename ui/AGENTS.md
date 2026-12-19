@@ -8,6 +8,7 @@ This file scopes work under `ui/`. It is a router, not a second design system.
 
 | Work | Source of truth |
 |---|---|
+| Navigation, first viewport or a new route | [Layout map](../docs/ui-page-layout-map.md#route-and-wrapper-ownership), [router](./src/router.ts), [route tests](./src/router.spec.ts) |
 | Product/UI principles, tokens, accessibility, responsive behavior | [`../docs/ui-design-system.md`](../docs/ui-design-system.md) |
 | Component inventory, migration map, and view decomposition pattern | [`../docs/ui-component-inventory.md`](../docs/ui-component-inventory.md) |
 | Local token/class usage and component implementation notes | [`src/design/DESIGN.md`](src/design/DESIGN.md) |

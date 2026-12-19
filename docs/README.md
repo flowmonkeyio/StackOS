@@ -26,8 +26,11 @@ guidance. Use [project Notes](./project-notes.md#choose-the-right-record)
 for broader context, and cite the repository revision when it matters.
 
 For a maintained guide that governs specific code, the optional opening
-YAML block can identify its stable `id`, `status`, `type`, `domain`,
-repository-relative `applies_to` paths and `tags`. See the
+YAML block records a stable `id`, `status`, `type`, `domain` and verified
+repository-relative `applies_to` paths. Add `tags` only when they improve
+retrieval. Choose `guide`, `design`, `decision`, `requirement`, `contract`
+or `evidence` for the type. Keep host, publication and template formats intact.
+See the
 [operations guide](./operations.md). Search the path and its parent
 directories, then check the actual scope and status. A matching path is a
 discovery hint. It cannot supersede the contract.
@@ -40,8 +43,9 @@ rg -F 'stackos/repositories/notes.py' docs
 uv run pytest tests/unit/test_documentation_routes.py -q
 ```
 
-Use `active`, `proposed`, `superseded` or `historical` for status. A replaced
-record keeps its ID and points to its successor with `superseded_by`.
+Use `active`, `proposed`, `superseded` or `historical` for status. If an
+original decision needs to stay, keep its ID and identify its replacement
+with `superseded_by`.
 The successor lists the old ID in `supersedes`. These fields describe an
 approved change. Keep the actual decision and amendment history with it.
 
