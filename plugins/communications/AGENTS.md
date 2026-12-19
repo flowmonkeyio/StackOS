@@ -1,179 +1,81 @@
-# Communications Plugin Agent Notes
+# Communications plugin instructions
 
-Apply the [parent manifest rules](../AGENTS.md) to this package.
+Apply the [parent manifest rules](../AGENTS.md). This package owns transport,
+resources and triggers. Agents decide intent, workflows and responses.
+Start with the [provider contract](../../docs/integration-contracts/communications.md)
+and [manifest](plugin.yaml). Follow [operations](../../docs/operations.md),
+[actions](../../docs/action-executor.md), [auth](../../docs/auth-providers.md)
+and [resource rules](../../docs/resources-and-artifacts.md) for the affected layer.
 
-This plugin defines StackOS communication provider contracts and resources. It
-does not run an assistant, classify intent, or decide workflows.
+## Setup and delivery
 
-## Read First
+- Use the [graph operations](../../docs/integration-contracts/communications-operations.md#communication-platform-operations)
+  for profiles, surfaces, contacts, memberships, targets, routes and stored
+  context. Configure with `communicationProfile.upsert`. Inspect with
+  `communicationProfile.get` and `communicationProfile.list`.
+  Never bypass setup with raw resource writes. Profiles own project identity,
+  default guidance and structured command intents with guidance or config.
+- Give each surface an audience, intent, agent guidance, data scope and safe
+  external refs. Keep secrets out. These guide the agent. Require target and
+  route policy before forwarding. New routes default to deny.
+- Use `communication.send` for explicit named targets, `communication.reply`
+  for the inbound origin and `communication.sendBatch` for approved Telegram
+  recipient lists. Bind inbound replies to their request so the provider
+  action carries `source_agent_request_id`. Same-origin permission cannot
+  authorize proactive sends. `communicationTarget.resolve` is read-only.
+  Check `policy_profile_ref` when debugging a default actor.
+- `communicationContext.query` reads stored history only. For explicit
+  provider actions use direct `action.run` or a granted `action.execute` step.
+  See [reading provider content](README.md#reading-provider-content).
+- Store local chat through [`localAgentChat.createMessage`](../../docs/integration-contracts/communications-examples.md#direct-local-agent-chat).
+  Replies use `direction=outbound`, the same thread, a fresh message key and
+  `create_request=false`. Never invoke a model or select a workflow here.
 
-- [`../../docs/integration-contracts/communications.md`](../../docs/integration-contracts/communications.md)
-- [`../../docs/action-executor.md`](../../docs/action-executor.md)
-- [`../../docs/auth-providers.md`](../../docs/auth-providers.md)
-- [`../../docs/resources-and-artifacts.md`](../../docs/resources-and-artifacts.md)
-- [`../../docs/operations.md`](../../docs/operations.md)
+## Ingress and provider boundaries
 
-## Rules
+- Adapters authenticate and normalize. The [shared processor](../../stackos/communications/processor.py)
+  evaluates policy, stores records, applies click patches, deduplicates and
+  creates requests. Visibility can permit observation. Activation requires a
+  matching trigger and approved invoker. Never substitute a channel allowlist.
+  Only trusted ingress or a granted step may create communication requests.
+- Use `ingressEndpoint.configure`, `ingressEndpoint.refresh` and
+  `ingressEndpoint.sync` for project HTTP ingress. Inspect with
+  `ingressEndpoint.routes` and `ingressEndpoint.status`. Local tunnel settings belong under `driver_config`.
+- Bind each Telegram profile to one explicitly attached global Account by
+  `credential_ref`. Never fall back to another Account or shared token.
+  Application, auth, proxy and native state stay with the Account. Its single
+  managed TDLib session routes updates only to enabled project profiles.
+  Keep native paths and transport state out of profile setup. No HTTP route.
+  `read` and `unread` are local attention only.
+- Slack signed HTTP ingress has one inbound-enabled profile owner per Account.
+  Resolve supplied `profile_ref` server-side and reject a mismatch with
+  `provider_facets.slack-bot.credential_ref`. Keep signing secrets, bearer
+  tokens, `response_url` and `trigger_id` out of storage and agent output.
+  Socket Mode awaits app-token lifecycle, reconnects and envelope ACKs.
+- Store button state as [`communication-interaction`](../../docs/integration-contracts/communications-resources.md#communication-interaction)
+  keyed by profile, provider message and Telegram callback token or Slack
+  block ID, action ID and value. Use opaque non-secret values only. Telegram
+  `callback_data` is 1–64 bytes. Exclude prompts, credentials and decisions.
+  Treat clicks as untrusted until linked project, run, resource and interaction
+  context is checked. Bot-only `telegram.callback.answer` clears a loading
+  indicator. Claim completion only after the responsible agent or run finishes.
+- SMTP acceptance establishes no delivery, inbox placement or engagement.
+  IMAP uses UIDs and UIDVALIDITY. Preserve preview completeness and the
+  [host-only evidence handoff](../finance/references/imap-host-handoff-contract.md).
+  Mail OAuth/XOAUTH2 awaits provider refresh, scope diagnostics and safe auth tests.
+- Default to previews or selected fields. For authorized full selected Slack
+  history request `include_content=true` and inspect the sanitized response file.
+  Avoid duplicate bodies or artifacts just to read results.
 
-- Provider operations are plugin actions executed through `action.run` for one
-  explicit direct call or `action.execute` inside a granted run-plan step.
-- Do not add provider-specific MCP tools for Telegram, Slack, SMTP, or IMAP.
-- Keep Telegram, Slack, SMTP, and IMAP connectors in separate provider files.
-- Treat communications as a provider-neutral graph. Use
-  `communicationProfile.*`, `communicationSurface.*`,
-  `communicationContact.*`, `communicationMembership.*`,
-  `communicationTarget.*`, `communicationRoute.*`, and
-  `communicationContext.query` for generic setup and stored-context reads.
-  Use `communication.send` and `communication.reply` as the normal delivery
-  path. Provider-specific actions still exist as explicit action refs, but they
-  are the lower-level escape hatch for discovery/custom payload work.
-- Set surface intent before using a channel for real work. A
-  `communication-channel` should describe its `audience`, `intent`,
-  `agent_guidance`, `data_scope`, and safe `external_context` when it can
-  contain internal, customer, partner, vendor, public, or mixed data. Do not put
-  credentials, tokens, private headers, or raw provider secrets in those fields.
-- Treat surface intent and data scope as agent guidance, not daemon business
-  logic. The agent still decides the workflow and must use target/route policy
-  through `communication.send`/`communication.reply` before sending or forwarding
-  anything.
-- `communicationTarget.resolve` is not a send abstraction. It is a read-only
-  planning/debug helper that returns static allow/deny state plus provider
-  defaults. It evaluates policy with the same target/default actor profile that
-  `communication.send` uses when `from` is omitted and returns
-  `policy_profile_ref`. Normal agents should not use it as the default delivery
-  flow.
-- `communicationContext.query` returns stored StackOS history only. Live Slack
-  history, Telegram updates, IMAP fetches, or future Gmail/Graph reads must be
-  separate provider actions with scopes, pagination, rate-limit handling, and
-  audit.
-- New send/handoff routes are default-deny until a communication target/route
-  and policy explicitly allow them. Do not infer cross-channel permission from
-  a same-origin reply policy.
-- Local agent chat is a communication transport, not a model runner hidden in
-  the daemon. Store messages/interactions, create generic agent requests, and
-  let the selected agent runner decide the response.
-- Use `localAgentChat.createMessage` for local chat ingress. It stores
-  communication resources and optionally creates a generic agent request; it
-  must not invoke a model or select a workflow. For a local agent response,
-  call it with `direction=outbound`, the same `thread_key`, a new
-  `message_key`, and `create_request=false`.
-- Telegram Accounts are global and reusable. Telegram behavior is project-scoped
-  through `communication-profile` records. Accounts store daemon-held
-  application/auth material, optional proxy configuration, and native session
-  state only.
-- Generic communication profiles store identity, default agent guidance, and
-  optional structured command intents. Commands are not plain strings; each
-  command may carry guidance/configuration for the operating agent. Telegram
-  profile facets store only safe Telegram-specific refs/settings such as
-  `credential_ref`, account kind, and provider id maps. Telegram Accounts own
-  one managed TDLib session; the session's native updates enter the shared
-  processor. Normal profile setup must not supply transport paths or native
-  runtime state.
-- Each Telegram communication profile binds to one global Account through
-  `credential_ref`. The Account must be explicitly attached to the profile's
-  project; never fall back to another Account or a provider-wide token.
-- Slack HTTP ingress has one inbound-enabled profile owner per Account. A
-  Telegram Account's TDLib session routes each native update only to its
-  enabled project profiles; profile binding remains explicit and never falls
-  back to another Account.
-- Create and update communication profiles through `communicationProfile.upsert`.
-  Inspect them through `communicationProfile.get` and
-  `communicationProfile.list`. These are setup operations shared by REST,
-  CLI, MCP, and UI; do not bypass them with raw resource writes in product code.
-- Use `ingressEndpoint.configure`, `ingressEndpoint.refresh`,
-  `ingressEndpoint.routes`, `ingressEndpoint.sync`, and
-  `ingressEndpoint.status` for project-level HTTP ingress setup. The endpoint
-  is generic; local tunnel provider settings belong only under `driver_config`.
-  Telegram does not register an ingress route because TDLib owns its native
-  connection and update stream.
-- Visibility is not activation. A communication profile may observe/store messages from
-  any reachable chat/channel as context, but StackOS creates an `agent_request`
-  or sends a reply only when trigger policy matches and invoker access policy
-  allows that user.
-- Agents never receive bot tokens, SMTP passwords, IMAP passwords, webhook
-  secrets, OAuth tokens, refresh tokens, or raw authorization headers.
-- Telegram inline buttons must use opaque `callback_data` only. Keep it within
-  Telegram's 1-64 byte limit and never place secrets, prompts, credentials, or
-  business decisions in it.
-- Store button/callback state as `communication-interaction` resources keyed by
-  communication profile, provider message ref, and callback token. Treat callback payloads
-  as untrusted routing hints until the agent has read the linked project, run,
-  resource, and interaction context.
-- Outbound replies that are tied to inbound work should include
-  `source_agent_request_id` so response policy can enforce the originating
-  communication profile, chat, thread, and message.
-- Proactive sends to explicit `communication-target` records are governed by
-  target/send policy. Do not force those sends through reply-origin policy.
-- `telegram.callback.answer` may clear Telegram's client-side loading state for
-  an eligible bot Account. It rejects user-Account calls and must not claim a
-  workflow was completed unless the responsible agent or granted run actually
-  completed it.
-- Telegram `read` and `unread` are StackOS-local attention states only.
-- Slack Web API identity, message send/delete, conversation discovery,
-  membership sync, native message reactions, and signed HTTP Events
-  API/Interactivity ingress are executable through the `slack-bot` connector and
-  `/api/v1/ingress/slack/{project_id}/{profile_key}`.
-- When Slack actions include `profile_ref`, the connector must resolve the
-  `communication-profile` server-side and reject mismatches between
-  `provider_facets.slack-bot.credential_ref` and the daemon-resolved Account.
-  The Account is reusable across projects, while the profile and signed ingress
-  URL remain project-bound.
-- Slack Socket Mode remains deferred until a daemon runner owns app-token
-  connection lifecycle, reconnects, and envelope ACKs.
-- Slack Block Kit buttons must use opaque non-secret values only. Store button
-  state as `communication-interaction` resources keyed by communication profile,
-  message ref, block id, action id, and value.
-- Slack `response_url`, `trigger_id`, bearer tokens, and signing secrets must
-  never be persisted or returned to agents.
-- SMTP acceptance is not delivery, inbox placement, read, open, click, or reply.
-- IMAP message operations must use UIDs and UIDVALIDITY; do not model
-  sequence-number-only actions.
-- OAuth/XOAUTH2 for SMTP or IMAP stays deferred until provider-specific refresh,
-  scope diagnostics, and safe auth tests exist.
-- Message bodies may contain private data. Default to previews/selected fields;
-  explicitly request Slack history `include_content=true` when authorized work
-  needs full selected content, then inspect the normal sanitized response file.
-  Do not create artifacts or duplicate full bodies just to read action output.
-  IMAP previews must retain completeness facts; original receipt evidence uses
-  the existing host-only export contract and its external owner.
-- `agent_requests` are generic core queue records. Communications can create
-  them only through trusted ingestion or granted run-plan steps.
-- All communication ingress must follow one-brain processing. Provider adapters
-  verify transport auth and normalize payloads; shared communication code is
-  responsible for static policy evaluation, resource storage, stable request
-  dedupe, and agent-request creation. Button/callback click-state updates must
-  be normalized as shared processor patches, not committed directly inside
-  provider ingress.
-- Shared inbound policy separates visibility from activation. A bot can observe
-  configured visible channels or DMs, while only approved users may create agent
-  work or trigger responses. Do not reintroduce channel/chat allowlists as the
-  primary answer restriction in provider adapters.
+## Adding or changing a provider
 
-## Adding A Communication Provider
-
-For Slack-like, Telegram-like, email, or future chat providers:
-
-1. Add typed auth setup and safe auth tests; never expose credential payloads.
-2. Add provider facets to `communication-profile` instead of a provider-specific
-   global setup path.
-3. Store channels, DMs, mailboxes, and rooms as `communicationSurface.*` records
-   with audience, intent, data scope, and safe external context.
-4. Normalize inbound provider payloads into the shared communication processor;
-   provider adapters should stop after transport verification and field mapping.
-5. Expose sends, live history reads, discovery, and membership sync as explicit
-   plugin actions with manifest entries, mocked connector tests, pagination,
-   rate-limit handling, and audit.
-6. Use named `communicationTarget.*` records for outbound destinations and
-   `communicationRoute.*` for cross-surface handoff guidance.
-7. Do not add provider-specific MCP tools or daemon-side workflow decisions.
-
-## Implementation Checklist
-
-- Update this plugin manifest and the integration contract together.
-- Add connector comments linking official provider docs beside each provider
-  call.
-- Add mocked provider tests before marking any action executable.
-- Prove no-secret output for auth status, auth tests, action calls, resources,
-  artifacts, and UI-visible metadata.
-- Keep workflow templates generic. Templates may describe setup, context,
-  approvals, and expected outputs; concrete action payloads belong in run plans.
+1. Keep connectors in separate provider files. Update the manifest and
+   integration contract together. Use typed auth, profile facets and the
+   [shared resources](../../docs/integration-contracts/communications-resources.md).
+   Link official provider docs in comments beside each provider call.
+2. Expose sends, live reads, discovery and membership sync as explicit plugin
+   actions with pagination, rate-limit handling and audit. Never add provider
+   MCP tools. Keep templates generic and concrete payloads in run plans.
+3. Before marking actions executable, use mocked connector and auth tests.
+   Prove secrets stay out of auth status and tests, action calls, resources,
+   artifacts and UI metadata. Follow the [verification routes](README.md#routing-and-verification).
