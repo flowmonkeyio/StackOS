@@ -117,7 +117,7 @@ def test_hermes_client_exit_holds_restart_and_explicit_rehandoff(
     assert "gateway" in held["reason"] and not new.jobs
     assert held["continuation_intent"]["host_key"] == "hermes"
     with pytest.raises(ValidationError, match="retiring"):
-        task_delivery._retain_reservation(held, "new-generation")
+        task_delivery._retain_reservation(held)
     assert (
         repo.brief(project_id=project_id, ticket_key="first").ticket.completion_evidence_json[
             "automatic_delivery"
@@ -164,8 +164,9 @@ def test_missed_authorized_launch_requeues_once_without_accepting_late_callback(
 
 
 @pytest.mark.parametrize("excluded", ["legacy", "stopped", "complete"])
-def test_startup_never_rewrites_historical_or_terminal_admission(
-    session, project_id, tmp_path, excluded
+@pytest.mark.parametrize("reserved", [True, False])
+def test_startup_preserves_history_and_releases_only_interrupted_closed_slots(
+    session, project_id, tmp_path, excluded, reserved
 ):
     prepared_task(session, project_id)
     old = QueuedScheduler()
@@ -173,6 +174,7 @@ def test_startup_never_rewrites_historical_or_terminal_admission(
     repo = TrackerRepository(session)
     task = repo.get(project_id=project_id, task_key="deliver").tasks[0]
     metadata = deepcopy(task.metadata_json)
+    metadata["delivery"]["slot_reserved"] = reserved
     if excluded == "legacy":
         metadata["delivery"].pop("continuation_intent")
     else:
@@ -183,7 +185,12 @@ def test_startup_never_rewrites_historical_or_terminal_admission(
     )
     before = state(session, project_id)
     startup(session, QueuedScheduler())
-    assert state(session, project_id) == before
+    after = state(session, project_id)
+    if excluded != "legacy" and reserved:
+        # This queued callback never spawned. Only retirement fields may change.
+        assert after == {**before, "slot_reserved": False, "updated_at": after["updated_at"]}
+    else:
+        assert after == before
 
 
 def test_scheduler_start_event_uses_the_same_queue_owner(
@@ -520,17 +527,13 @@ def test_retired_phase_resumes_exact_session_while_unsafe_owners_hold(
                                 == 1
                             )
                             with pytest.raises(Exception, match="still retiring"):
-                                task_delivery._retain_reservation(
-                                    state(session, project_id), task_delivery._admission_id(later)
-                                )
+                                task_delivery._retain_reservation(state(session, project_id))
                             if control == "surviving":
                                 processes[0].terminate()
                                 processes[0].wait(timeout=3)
                                 # Only an explicit later handoff can reconcile
                                 # this exact, now-retired owner; no auto retry.
-                                task_delivery._retain_reservation(
-                                    state(session, project_id), task_delivery._admission_id(later)
-                                )
+                                task_delivery._retain_reservation(state(session, project_id))
                                 assert not later.jobs
                     before_late = deepcopy(
                         repo.brief(

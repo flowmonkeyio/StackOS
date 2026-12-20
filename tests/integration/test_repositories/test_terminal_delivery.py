@@ -240,4 +240,4 @@ def test_imported_terminal_task_cannot_claim_directory(
     ).data.task
     assert imported.metadata_json["delivery"]["status"] == "stopped"
     next_task = repo.create_task(project_id=project_id, key="next", title="Next").data.task
-    _require_delivery_directory(session, next_task, tmp_path, "generation")
+    _require_delivery_directory(session, next_task, tmp_path)

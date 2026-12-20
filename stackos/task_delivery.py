@@ -1268,7 +1268,7 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
                 k: v for k, v in native.items() if k not in {"thread_id", "agent_snapshot"}
             } != expected:
                 raise ValidationError("Original native session settings or route changed")
-    _require_delivery_directory(session, task, directory, state["admission_id"])
+    _require_delivery_directory(session, task, directory)
     return phase, evidence
 
 
@@ -2092,12 +2092,12 @@ def _retain_mcp_config(state: dict[str, Any], reference: dict[str, str] | None) 
         raise ValidationError("Task delivery must retain its accepted MCP configuration identity")
 
 
-def _retain_reservation(previous: dict[str, Any], admission_id: str) -> None:
+def _retain_reservation(previous: dict[str, Any]) -> None:
     intent = previous.get("continuation_intent") or {}
     held = intent.get("status") == "held"
     if held and _native_retired(previous, intent.get("phase"), intent):
         return
-    if previous.get("slot_reserved") and (previous.get("admission_id") == admission_id or held):
+    if previous.get("slot_reserved"):
         raise ValidationError(
             "The previous delivery callback is still retiring; "
             "retry after its capacity is released.",
@@ -2459,28 +2459,20 @@ def _prepare_review_replacement(session, repo, project_id, task, previous, reque
     }
 
 
+def _reserved_delivery():
+    """A generation change or reopening cannot discharge a worker reservation."""
+    return func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved") == 1
+
+
 def _held_reservation():
     return and_(
-        func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved") == 1,
+        _reserved_delivery(),
         func.json_extract(TrackerTask.metadata_json, "$.delivery.continuation_intent.status")
         == "held",
     )
 
 
-def _reserved_delivery(admission_id):
-    """Directory exclusion and capacity must count the same retiring writers."""
-    return and_(
-        func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved") == 1,
-        or_(
-            func.json_extract(TrackerTask.metadata_json, "$.delivery.admission_id") == admission_id,
-            func.json_extract(TrackerTask.metadata_json, "$.delivery.continuation_intent.status")
-            == "held",
-            col(TrackerTask.status).in_(TERMINAL_TRACKER_STATUSES),
-        ),
-    )
-
-
-def _require_delivery_directory(session, task, directory, admission_id):
+def _require_delivery_directory(session, task, directory):
     """Shared directory exclusion for ordinary and checkpoint admission."""
     active_directories = session.exec(
         select(func.json_extract(TrackerTask.metadata_json, "$.delivery.project_dir")).where(
@@ -2492,7 +2484,7 @@ def _require_delivery_directory(session, task, directory, admission_id):
                         ("queued", "running", "pausing", "manual")
                     ),
                 ),
-                _reserved_delivery(admission_id),
+                _reserved_delivery(),
             ),
         )
     ).all()
@@ -2554,7 +2546,7 @@ def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_
                 raise ValidationError("Task already has automatic delivery for a different scope")
             session.rollback()
             return previous, False
-        _retain_reservation(previous, changes["admission_id"])
+        _retain_reservation(previous)
         _workflow_scope(
             repo,
             project_id,
@@ -2567,7 +2559,7 @@ def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_
             _validate_start_placement(task, workflow=changes.get("run_plan_id") is not None)
         # Directory ownership spans this daemon's task jobs. Git metadata is
         # deliberately absent from this identity; non-Git directories work too.
-        _require_delivery_directory(session, task, directory, changes["admission_id"])
+        _require_delivery_directory(session, task, directory)
         if replacement is not None:
             changes.update(
                 _prepare_review_replacement(session, repo, project_id, task, previous, replacement)
@@ -3926,7 +3918,7 @@ def control_delivery(
                 _capture_interruption(db, task, state, generation, outcomes)
             if target == "manual":
                 _require_control_quiescence(db, state)
-                _require_delivery_directory(db, task, Path(state["project_dir"]), generation)
+                _require_delivery_directory(db, task, Path(state["project_dir"]))
             if expected_status == "manual":
                 state["continuation_intent"]["manual_intervention"] = True
             handoff = uuid4().hex
@@ -4129,21 +4121,25 @@ def _held_owner(intent, execution):
 def _reconcile_closed_deliveries(session, *, generation=None):
     """Repair only interrupted terminal dispatch or an outstanding native hold."""
     metadata = TrackerTask.metadata_json
-    reserved = func.json_extract(metadata, "$.delivery.slot_reserved") == 1
-    held = _held_reservation()
-    candidates = held
+    candidates = _held_reservation()
     if generation is not None:
+        status = func.json_extract(metadata, "$.delivery.status")
+        # Reopening changes tracker status but does not end the old worker.
+        # A crash before the callback's finally can strand either kind of row.
         candidates = or_(
-            held,
+            candidates,
             and_(
-                col(TrackerTask.status).in_(TERMINAL_TRACKER_STATUSES),
+                func.json_extract(metadata, "$.delivery.admission_id").is_distinct_from(generation),
                 or_(
-                    reserved,
-                    func.json_extract(metadata, "$.delivery.status").in_(
-                        ("queued", "running", "pausing", "paused", "manual")
+                    and_(_reserved_delivery(), status.in_(("stopped", "complete"))),
+                    and_(
+                        col(TrackerTask.status).in_(TERMINAL_TRACKER_STATUSES),
+                        or_(
+                            _reserved_delivery(),
+                            status.in_(("queued", "running", "pausing", "paused", "manual")),
+                        ),
                     ),
                 ),
-                func.json_extract(metadata, "$.delivery.admission_id").is_distinct_from(generation),
             ),
         )
     repo = TrackerRepository(session)
@@ -4171,12 +4167,12 @@ def _settle_reservation(repo, task, hold, *, commit=True):
         )
 
 
-def reconcile_delivery_holds(session_factory):
+def reconcile_delivery_holds(session_factory, scheduler):
     """An explicit admission can observe a previously uncertain worker's exit."""
     with managed_launch_lock, session_factory() as session:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if not ManagedUpgradeRepository(session).active():
-            _reconcile_closed_deliveries(session)
+            _reconcile_closed_deliveries(session, generation=_admission_id(scheduler))
             session.commit()
 
 
@@ -4240,7 +4236,7 @@ def delivery_capacity(
             func.json_extract(TrackerTask.metadata_json, "$.delivery.status") == "pausing",
             col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
         )
-        reserved = _reserved_delivery(identity)
+        reserved = _reserved_delivery()
         queued = and_(
             col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
             func.json_extract(TrackerTask.metadata_json, "$.delivery.admission_id") == identity,
@@ -4586,7 +4582,8 @@ def start_delivery(
     _resolved_settings is daemon-internal and absent from operation input schemas.
     It carries source settings already validated for this project and directory.
     """
-    reconcile_delivery_holds(session_factory)
+    reconcile_delivery_holds(session_factory, scheduler)
+    session.expire_all()
     repo = TrackerRepository(session)
     task = _task(repo, project_id, task_key)
     previous = (task.metadata_json or {}).get("delivery", {})
@@ -4695,7 +4692,7 @@ def start_delivery(
     # Reject an already owned tree before native configuration preflight can
     # obscure that ownership with a different project's route/binding error.
     # The queue owner repeats this check atomically when admitting the task.
-    _require_delivery_directory(session, task, directory, _admission_id(scheduler))
+    _require_delivery_directory(session, task, directory)
     # Omission on rehandoff preserves the frozen route, including its digest.
     mcp_config_ref = mcp_config_ref or previous.get("mcp_config_ref")
     if mcp_config_ref is not None:
@@ -4732,7 +4729,7 @@ def start_delivery(
         if (previous.get("run_plan_id"), previous.get("step_id")) != (run_plan_id, step_id):
             raise ValidationError("Task already has automatic delivery for a different scope")
         return _receipt(task_key, previous)
-    _retain_reservation(previous, _admission_id(scheduler))
+    _retain_reservation(previous)
     _workflow_scope(repo, project_id, task, run_plan_id, step_id, starting=True)
     _validate_start_placement(task, workflow=run_plan_id is not None)
     snapshot = repo.get(project_id=project_id, task_key=task_key, include_graph=False)

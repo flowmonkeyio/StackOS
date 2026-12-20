@@ -540,7 +540,7 @@ No priority policy is added; native sessions, candidate evidence and repair
 allowance are retained.
 Abort keeps its reservation until native termination/prevention is confirmed or
 the original callback retires. Queue registration failures cannot skip native
-cancellation. A stopped handoff with an outstanding reservation in this daemon
+cancellation. A stopped handoff with an outstanding reservation
 cannot be replaced or share its working directory; inspect its delivery state
 and retry after that reservation is released. Retired handoffs release only
 their own reservation, so a late return cannot release a replacement's slot.
@@ -1050,8 +1050,8 @@ reservation on confirmed cancellation, callback retirement or a missed launch.
 Successful completion still requires the controller or workflow mirror to
 accept the result. A terminal status alone never supplies that evidence.
 
-On startup StackOS reconciles interrupted terminal handoffs before resuming
-eligible work. A released slot or a confirmed unstarted job needs no worker
+On startup StackOS checks outstanding reservations before resuming eligible
+work, including any left behind when a task was reopened. A released slot or a confirmed unstarted job needs no worker
 restart. A potentially surviving worker keeps its reservation until its
 original process and group are confirmed gone. A new admission rechecks
 held identities. Time elapsed never releases a directory. If identity is

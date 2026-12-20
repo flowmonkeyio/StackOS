@@ -1,5 +1,6 @@
 """Directory ownership follows the exact writer through cancellation and restart."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -8,15 +9,48 @@ from sqlmodel import Session, select
 
 from stackos import task_delivery as td
 from stackos.db.models import TrackerItemStatus, TrackerTask, TrackerTicket
+from stackos.host_mcp.result import AgentRunResult
 from stackos.repositories.base import ConflictError, ValidationError
+from stackos.repositories.tracker import TrackerRepository
 from tests.integration.test_repositories.test_managed_upgrade import prepare
 from tests.integration.test_repositories.test_runtime_continuation import startup, state
 from tests.integration.test_repositories.test_task_delivery import (
     QueuedScheduler,
+    generic_result,
     native_source_fixtures,  # noqa: F401
     prepared_task,
     submit,
 )
+
+
+@pytest.mark.parametrize("other", ["aborted", "skipped", "deferred", "failed", "complete"])
+def test_successful_last_ticket_retires_mixed_rollup(
+    session, project_id, tmp_path, monkeypatch, other
+):
+    calls = []
+
+    def native(*args, **kwargs):
+        phase = json.loads(args[3])["phase"]
+        calls.append(phase)
+        return AgentRunResult(0, thread_id=phase, result=generic_result())
+
+    monkeypatch.setattr(td, "run_agent", native)
+    scheduler = QueuedScheduler()
+    prepared_task(session, project_id)
+    submit(session, project_id, tmp_path, scheduler)
+    repo = TrackerRepository(session)
+    repo.update_ticket(
+        project_id=project_id,
+        ticket_key="second",
+        patch_json={"status": other, "blocker_reason": "fixture"},
+    )
+    scheduler.run()
+    current = state(session, project_id)
+    assert calls == ["delivery", "review"]
+    assert repo.get(project_id=project_id, task_key="deliver").tasks[0].status == other
+    assert current["status"] == ("complete" if other == "complete" else "stopped")
+    assert current["slot_reserved"] is False
+    submit(session, project_id, tmp_path, scheduler, task_key="unrelated")
 
 
 def _historical(session, project_id, directory, terminal, **overrides):
@@ -60,8 +94,9 @@ def test_recover_released_historical_owner_once(session, project_id, tmp_path, t
 
 
 @pytest.mark.parametrize("observation", ["running", "unknown", "stopped"])
+@pytest.mark.parametrize("reopen", [False, True])
 def test_terminal_worker_uses_exact_identity_until_stopped(
-    session, project_id, tmp_path, monkeypatch, observation
+    session, project_id, tmp_path, monkeypatch, observation, reopen
 ):
     old = _historical(
         session, project_id, tmp_path, "aborted", status="running", ticket_key="first"
@@ -85,6 +120,10 @@ def test_terminal_worker_uses_exact_identity_until_stopped(
     }
     session.add_all([task, ticket])
     session.commit()
+    if reopen:
+        TrackerRepository.for_direct_write(session, project_id).reopen_task(
+            project_id=project_id, task_key="deliver", reason="New assignment"
+        )
     observations = []
 
     def observe(value):
@@ -97,6 +136,9 @@ def test_terminal_worker_uses_exact_identity_until_stopped(
     assert observations and all(v == identity for v in observations)
     assert state(session, project_id)["status"] == "stopped"
     if observation != "stopped":
+        if reopen:
+            with pytest.raises(ValidationError, match="still retiring"):
+                submit(session, project_id, tmp_path, new)
         old.run()  # Late callbacks do not release a hold created during recovery.
         new = QueuedScheduler()
         startup(session, new)
@@ -109,7 +151,10 @@ def test_terminal_worker_uses_exact_identity_until_stopped(
     assert td.delivery_capacity(session, new)["projects"][0]["running_count"] == 1
 
 
-def test_uncertain_owner_survives_old_generation_and_late_missed_job(session, project_id, tmp_path):
+@pytest.mark.parametrize("reopen", [False, True])
+def test_uncertain_owner_survives_old_generation_and_late_missed_job(
+    session, project_id, tmp_path, reopen
+):
     old = _historical(
         session,
         project_id,
@@ -119,6 +164,10 @@ def test_uncertain_owner_survives_old_generation_and_late_missed_job(session, pr
         continuation_intent=None,
         ticket_key="first",
     )
+    if reopen:
+        TrackerRepository.for_direct_write(session, project_id).reopen_task(
+            project_id=project_id, task_key="deliver", reason="New assignment"
+        )
     new = QueuedScheduler()
     startup(session, new)
     old.run()
