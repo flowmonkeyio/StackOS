@@ -8,7 +8,7 @@ import NoteEditor from './NoteEditor.vue'
 import NoteReader from './NoteReader.vue'
 import NotesList from './NotesList.vue'
 import type { SchemaNoteDetail as NoteDetail, SchemaNoteLink as NoteLink, SchemaWriteEnvelopeNoteSummary } from '@/api'
-import { markdownPath } from './viewModel'
+import { markdownPath, noteLabel } from './viewModel'
 import { useDraftGuard } from './useDraftGuard'
 
 // Library remounts this entire workspace when the project changes.
@@ -94,6 +94,13 @@ async function allNotes(search?: string) {
   if (await confirmDiscard()) await showList(search)
 }
 
+async function filterTag(tag: string) {
+  if (!await confirmDiscard() || !note.value) return
+  list.value?.filter('#' + tag, note.value.trashed)
+  // In the single-pane layout, the results replace the reader.
+  if (moving.value || !list.value?.focus()) await showList()
+}
+
 async function create(target = '') {
   if (!await confirmDiscard()) return
   clear()
@@ -157,8 +164,15 @@ async function commit(action: 'create' | 'update' | 'move' | 'trash' | 'restore'
   } catch (err) {
     if (err instanceof ApiError && [401, 403].includes(err.status)) denied()
     else {
-      conflict.value = err instanceof ApiError && err.status === 409
       problem.value = err instanceof ApiError ? err.detail : 'Could not confirm the change. Check the saved version before retrying.'
+      if (err instanceof ApiError && err.status === 409 && err.data && typeof err.data === 'object') {
+        const data = err.data
+        conflict.value = action === 'update' && 'code' in data && data.code === 'stale_revision'
+        if (action === 'move' && 'path' in data && 'target' in data &&
+          typeof data.path === 'string' && typeof data.target === 'string') {
+          problem.value += ' Check the link to “' + data.target + '” in ' + data.path + '.'
+        }
+      }
     }
   } finally {
     saving.value = false
@@ -252,7 +266,7 @@ defineExpose({ loading, saving, editing, refresh, create })
                 class="text-lg font-semibold"
                 tabindex="-1"
               >
-                {{ note.title }}
+                {{ noteLabel(note.title) }}
               </h2>
               <div class="text-xs text-fg-muted">
                 {{ note.trashed ? 'Trash / ' : '' }}{{ note.path }}
@@ -347,6 +361,8 @@ defineExpose({ loading, saving, editing, refresh, create })
             :project-id="projectId"
             :fragment="fragment"
             @navigate="navigate"
+            @filter-tag="filterTag"
+            @reload="open(note.note_id, fragment)"
             @denied="denied"
           />
         </template>
@@ -400,6 +416,7 @@ defineExpose({ loading, saving, editing, refresh, create })
   padding: clamp(16px, 2cqi, 28px);
   border-left: 1px solid var(--line);
 }
+.sheet :deep(.cs-markdown :is(h1,h2,h3,h4,h5,h6)) { line-height: 1.25; text-wrap: balance; }
 .all-notes { display: none; }
 @container notes (max-width: 670px) {
   .selected .workspace { display: block; min-height: 0; }

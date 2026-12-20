@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Page } from '@playwright/test'
 
 import { createProject, expect, expectHttpError, operation, test } from '../helpers'
 
@@ -7,9 +8,14 @@ test.use({ reducedMotion: 'reduce' })
 
 type Match = { note_id: string; path: string; etag: string }
 
+function buttons(page: Page) {
+  // Note rows and backlinks include their readable excerpt in the accessible name.
+  return (name: string) => page.getByRole('button', { name, exact: !/^(Open |Backlink from )/.test(name) })
+}
+
 test('Notes shares Automations spacing and keeps keyboard focus when the sheet closes', async ({ daemon, page }) => {
   const project = await createProject(daemon, { name: 'Notebook', slug: 'notebook', domain: 'notebook.example.com' })
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const button = buttons(page)
   const tabGap = async () => {
     await page.evaluate(() => document.fonts.ready)
     const description = await page.locator('.ui-page-header__description').boundingBox()
@@ -48,7 +54,7 @@ test('a local brief links to its answer and stays in one project', async ({ daem
   const project = await createProject(daemon, { name: 'Rehearsal', slug: 'demo', domain: 'demo.example.com' })
   const other = await createProject(daemon, { name: 'Elsewhere', slug: 'other', domain: 'other.example.com' })
   const library = (id: number) => '/projects/' + id + '/library?tab=notes'
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const button = buttons(page)
   const search = (project_id: number) =>
     operation<{ items: Match[]; total: number }>(daemon, 'note.search', { project_id, query: 'airplane' })
 
@@ -130,7 +136,7 @@ test('a local brief links to its answer and stays in one project', async ({ daem
 test('a second writer cannot erase the draft or overwrite the saved revision', async ({ daemon, page, context }) => {
   const project = await createProject(daemon, { name: 'Studio', slug: 'studio', domain: 'studio.example.com' })
   const library = '/projects/' + project.id + '/library?tab=notes'
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const button = buttons(page)
   const source = page.getByLabel('Markdown', { exact: true })
   await page.goto(library)
   await button('New note').click()
@@ -147,7 +153,7 @@ test('a second writer cannot erase the draft or overwrite the saved revision', a
     if (response.status() >= 400) failures.push(new URL(response.url()).pathname)
   })
   await other.goto(library)
-  const second = (name: string) => other.getByRole('button', { name, exact: true })
+  const second = buttons(other)
   await second('Open Demo/Brief.md').click()
   await second('Edit').click()
   await other.getByLabel('Markdown', { exact: true }).fill('---\naliases: [Showcase]\n---\nOther revision.')
@@ -183,7 +189,7 @@ test('a second writer cannot erase the draft or overwrite the saved revision', a
 test('tag search matches properties and inline tags separately from ordinary text', async ({ daemon, page }) => {
   const project = await createProject(daemon, { name: 'Planning', slug: 'planning', domain: 'planning.example.com' })
   await page.goto('/projects/' + project.id + '/library?tab=notes')
-  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const button = buttons(page)
   for (const [path, body] of [
     ['Brief', '---\ntags: [research, launch]\n---\nFirst draft.'],
     ['Interviews', 'Follow up on findings. #Research #launch/mobile'],
@@ -207,4 +213,40 @@ test('tag search matches properties and inline tags separately from ordinary tex
   await check('#launch', ['Brief'])
   await check('#launch/mobile', ['Interviews'])
   await check('research', ['Archive', 'Brief', 'Interviews'])
+})
+
+test('a reader can jump to repeated headings and filter notes by tag on desktop and phone', async ({ daemon, page }) => {
+  const project = await createProject(daemon, { name: 'Design', slug: 'design', domain: 'design.example.com' })
+  await page.goto('/projects/' + project.id + '/library?tab=notes')
+  const button = buttons(page)
+  const field = page.getByRole('searchbox', { name: 'Search notes' })
+  const row = button('Open Product/Why-project-notes.md')
+  await button('New note').click()
+  await page.getByLabel('Note path', { exact: true }).fill('Product/Why-project-notes')
+  await page.getByLabel('Markdown', { exact: true }).fill(
+    '---\ntags: [notes, agents]\naliases: [Notes rationale]\n---\n# Decisions\n\n## Sources\n\nThe first choice.\n\n## Sources\n\nThe second choice.',
+  )
+  await button('Save note').click()
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    const choice = button('Sources').nth(1)
+    await choice.press('Enter')
+    const target = page.getByRole('article').getByRole('heading', { name: 'Sources' }).nth(1)
+    await expect(target).toBeFocused()
+    await expect(target).toBeInViewport()
+    await expect(choice).toHaveAttribute('aria-current', 'location')
+    const tag = button('Filter by #agents')
+    if (width === 320) await tag.press('Enter')
+    else await tag.click()
+    await expect(field).toBeFocused()
+    await expect(field).toHaveValue('#agents')
+    await expect(row).toContainText('Why project notes')
+    await expect(row).toContainText('The first choice.')
+    await expect(row).not.toContainText('aliases:')
+    await expect(row).not.toContainText('---')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+    await button('Clear input').click()
+    await expect(field).toHaveValue('')
+    await row.click()
+  }
 })

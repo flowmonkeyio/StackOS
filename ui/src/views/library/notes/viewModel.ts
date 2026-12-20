@@ -3,7 +3,11 @@ import type { SchemaNoteLink as NoteLink, SchemaNotePage as NotePage } from '@/a
 
 export function markdownPath(input: string) {
   const path = input.trim()
-  return path && !/\.md$/i.test(path) ? path + '.md' : path
+  return path ? path.replace(/\.md$/i, '') + '.md' : ''
+}
+
+export function noteLabel(title: string) {
+  return title.replace(/(\p{L})[-_](?=\p{L})/gu, '$1 ')
 }
 
 export function groupNotes(items: NotePage['items']) {
@@ -28,13 +32,22 @@ export function splitProperties(source: string) {
     : { properties: '', markdown: source }
 }
 
-// Only unfiltered excerpts are guaranteed to start at the top of the file.
-export function notePreview({ snippet, tags }: NotePage['items'][number]) {
-  if (!snippet) return ''
+// Search excerpts and backlink context are plain text. Keep abbreviated Markdown
+// legible in a two-line preview without rendering interactive or remote content.
+export function excerpt(text: string) {
+  return text
+    .replace(/^ {0,3}#{1,6}[ \t]+/gm, '')
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\[\[(?:[^\]|]+\|)?([^\]]+)\]\]/g, '$1')
+    .replace(/\s+/g, ' ').trim()
+}
+
+export function notePreview({ snippet = '', tags, title }: NotePage['items'][number]) {
   const { markdown } = splitProperties(snippet)
-  // A short excerpt can end before the closing properties delimiter.
-  if (markdown === snippet && /^---\r?\n/.test(snippet)) return tags.map(tag => '#' + tag).join(' ')
-  return markdown.replace(/^ {0,3}#{1,6}[ \t]+/gm, '').trim()
+  const text = markdown === snippet && /^---\r?\n/.test(snippet) ? '' : markdown.trim()
+  const first = text.split('\n', 1)[0]
+  const preview = excerpt(excerpt(first) === title ? text.slice(first.length) : text)
+  return preview || tags.map(tag => '#' + tag).join(' ')
 }
 
 /**

@@ -3,10 +3,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/lib/client'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { callOperation } from '@/lib/operations'
 import LibraryView from '../../LibraryView.vue'
 
 vi.mock('@/lib/operations', () => ({ callOperation: vi.fn() }))
+vi.mock('@/lib/clipboard', () => ({ copyTextToClipboard: vi.fn() }))
 const call = vi.mocked(callOperation)
 const brief = {
   note_id: 'n1', path: 'Plan/Brief.md', title: 'Brief', etag: 'v1',
@@ -31,7 +33,8 @@ async function open() {
   wrappers.push(view)
   await flushPromises()
   const click = async (name: string) => {
-    const button = view.findAll('button').find(el => (el.attributes('aria-label') || el.text()) === name)
+    const button = view.findAll('button').find(el => (el.attributes('aria-label') || el.text()) === name
+      || (el.classes().includes('note-item') && 'Open ' + el.attributes('title') === name))
     expect(button, name).toBeTruthy()
     await button!.trigger('click')
     await flushPromises()
@@ -46,11 +49,11 @@ afterEach(() => {
 })
 
 describe('project notes in Library', () => {
-  it('previews prose or tags when unfiltered and preserves the matching snippet on search', async () => {
-    const snippet = '---\ntags: [demo]\naliases: [Walkthrough]\n---\n\n# Brief\n\nNext steps'
+  it('shows prose and readable names instead of raw metadata even on a tag or alias match', async () => {
+    const snippet = '---\ntags: [demo]\naliases: [Walkthrough]\n---\n\n# Brief\n\nNext [steps](Plan%20A.md)'
     const page = { items: [
       { ...brief, snippet },
-      { ...brief, note_id: 'n2', path: 'Outline.md', snippet: '---\naliases: [Incomplete' },
+      { ...brief, note_id: 'n2', path: 'Why-project-notes.md', title: 'Why-project-notes', snippet: '---\naliases: [Incomplete' },
     ], total: 2 }
     call.mockResolvedValue(page)
     const { view } = await open()
@@ -59,10 +62,145 @@ describe('project notes in Library', () => {
     expect(list.text()).toContain('Next steps')
     expect(list.text()).not.toMatch(/aliases:|---|# Brief/)
     expect(list.text()).toContain('#demo')
+    expect(list.get('[title="Why-project-notes.md"]').text()).toContain('Why project notes')
     await list.get('input').setValue('Walkthrough')
     await list.get('form').trigger('submit')
     await flushPromises()
-    expect(list.get('[aria-label="Open Plan/Brief.md"]').text()).toContain('aliases: [Walkthrough]')
+    expect(list.get('[title="Plan/Brief.md"]').text()).toContain('Next steps')
+    expect(list.text()).not.toMatch(/aliases:|---|# Brief|%20/)
+  })
+
+  it.each([false, true])('applies a clicked tag to the right collection and returns focus (trash %s)', async trashed => {
+    const tag = 'a'.repeat(512)
+    const saved = { ...brief, trashed, tags: [tag] }
+    call.mockImplementation(async name => {
+      if (name === 'note.search') return { items: [saved], total: 1 }
+      if (name === 'note.links') return links
+      return saved
+    })
+    const { view, click } = await open()
+    if (trashed) await click('Trash')
+    await click('Open Plan/Brief.md')
+    await click('Filter by #' + tag)
+    const field = view.get<HTMLInputElement>('input[type=search]')
+    expect(field.element.value).toBe('#' + tag)
+    expect(document.activeElement).toBe(field.element)
+    expect(call.mock.lastCall?.[1]).toMatchObject({ query: '#' + tag, trash: trashed, offset: 0 })
+    await click('Clear input')
+    expect(field.element.value).toBe('')
+  })
+
+  it('selects the right duplicate heading and copies a scoped reference with a manual fallback', async () => {
+    const saved = { ...brief, headings: ['Plan', 'Results', 'Results'], body: '# Plan\n\n## Results\n\nA\n\n## Results\n\nB' }
+    call.mockImplementation(async name => {
+      if (name === 'note.search') return { items: [saved], total: 1 }
+      if (name === 'note.links') return links
+      return saved
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    const results = view.findAll('button').filter(button => button.text() === 'Results')
+    await results[1].trigger('click')
+    const target = view.findAll('article h2')[1]
+    expect(document.activeElement).toBe(target.element)
+    expect(results[1].attributes('aria-current')).toBe('location')
+    expect(target.attributes('data-current')).toBeDefined()
+    const copy = vi.mocked(copyTextToClipboard).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await click('Copy reference')
+    const ref = copy.mock.lastCall![0]
+    for (const value of ['project_id', '1', 'n1', 'Plan/Brief.md', 'Results', 'v1']) expect(ref).toContain(value)
+    expect(view.text()).toContain(ref)
+    await click('Copy reference')
+    expect(view.text()).toContain('Reference copied')
+    expect(view.text()).not.toContain(ref)
+  })
+
+  it.each([0, 1])('retires link actions when the selected note changed on page offset %i', async offset => {
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') return { items: [brief], total: 1 }
+      if (name === 'note.links') return { ...links, source_etag: args.offset === offset ? 'v2' : 'v1', outgoing_total: 2 }
+      return brief
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    if (offset) await click('Load more links')
+    expect(view.text()).toContain('This note changed')
+    expect(view.find('[data-note-index]').exists()).toBe(false)
+    expect(view.text()).not.toContain('Create Video')
+    expect(view.find('[aria-label="Create Video"]').exists()).toBe(false)
+    await click('Reload note')
+    expect(call.mock.calls.filter(([name]) => name === 'note.get')).toHaveLength(2)
+  })
+
+  it('shows where a backlink points and warns if the requested section is gone', async () => {
+    const broken = { ...missing, target: 'Target', note_id: 'n2', path: 'Target.md', create_path: null, fragment: 'Absent' }
+    const backlink = { ...broken, note_id: brief.note_id, path: brief.path, context: 'Read [this](Target.md#Absent)' }
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') return { items: [brief], total: 1 }
+      if (name === 'note.links') return args.note_id === brief.note_id
+        ? { ...links, outgoing: [broken] }
+        : { outgoing: [], outgoing_total: 0, backlinks_total: 1, backlinks: [backlink] }
+      return args.note_id === brief.note_id ? { ...brief, body: '[[Target#Absent]]' }
+        : { ...brief, note_id: 'n2', path: 'Target.md', body: '# Here', headings: ['Here'] }
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    await view.get('article [data-note-index]').trigger('click')
+    await flushPromises()
+    expect(view.get('article').text()).toContain('Could not find the heading “Absent”')
+    expect(view.get('aside[aria-label="Note navigation"]').text()).toContain('Missing heading “Absent”')
+    const link = view.findAll('aside button').find(row => row.text().includes('Backlink from'))!
+    expect(link.text()).toContain('Read this')
+    expect(link.text()).not.toContain('Target.md#')
+    await link.trigger('click')
+    await flushPromises()
+    expect(view.get('article').text()).not.toContain('Could not find the heading')
+    expect(call.mock.calls.filter(([name]) => name === 'note.get').at(-1)?.[1].note_id).toBe(brief.note_id)
+  })
+
+  it('refreshes the loaded results without dropping a later selected note', async () => {
+    const items = Array.from({ length: 110 }, (_, i) => ({
+      ...brief, note_id: 'id' + i, title: 'Note ' + i, path: 'Note ' + i + '.md',
+    }))
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') {
+        const start = Number(args.offset)
+        return { items: items.slice(start, start + Number(args.limit)), total: items.length }
+      }
+      if (name === 'note.links') return links
+      return items[105]
+    })
+    const { view, click } = await open()
+    await click('Load more')
+    await click('Load more')
+    await click('Open Note 105.md')
+    await click('Refresh Library')
+    expect(view.get('[title="Note 105.md"]').attributes('aria-current')).toBe('true')
+    expect(view.findAll('.note-item')).toHaveLength(110)
+  })
+
+  it('reports the affected link when a move is refused and does not suggest a copy for a storage error', async () => {
+    call.mockImplementation(async name => {
+      if (name === 'note.search') return { items: [brief], total: 1 }
+      if (name === 'note.links') return links
+      if (name === 'note.move') throw new ApiError('Move would break links.', 409, { detail: 'Move would break links.', data: { path: 'Origin.md', target: 'Brief' } })
+      if (name === 'note.update') throw new ApiError('Project notes exceed the collection size limit.', 409, {})
+      return brief
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    await click('Move')
+    await view.get('input:not([type=search])').setValue('Elsewhere')
+    await click('Save path')
+    expect(view.text()).toContain('Origin.md')
+    await view.get('input:not([type=search])').setValue('Plan/Brief.md')
+    await click('Cancel')
+    await click('Edit')
+    await view.get('textarea').setValue('Keep me')
+    await click('Save note')
+    expect(view.text()).toContain('collection size limit')
+    expect(view.text()).not.toContain('Save a copy')
+    expect(view.get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep me')
   })
 
   it('distinguishes the pending read, failure and empty list with working recovery', async () => {
@@ -151,7 +289,7 @@ describe('project notes in Library', () => {
     call.mockImplementation(async name => {
       if (name === 'note.search') return { items: [brief], total: 1 }
       if (name === 'note.links') return links
-      if (name === 'note.update') throw new ApiError('Stale revision', 409, {})
+      if (name === 'note.update') throw new ApiError('Stale revision', 409, { detail: 'Stale revision', data: { code: 'stale_revision', etag: 'v2' } })
       return brief
     })
     const { view, click } = await open()
@@ -180,7 +318,7 @@ describe('project notes in Library', () => {
     expired = true
     await click(denied === 'note.update' ? 'Save note' : 'Refresh Library')
     expect(view.get<HTMLTextAreaElement>('textarea').element.value).toBe('Personal draft')
-    expect(view.find('[aria-label="Open Plan/Brief.md"]').exists()).toBe(false)
+    expect(view.find('[title="Plan/Brief.md"]').exists()).toBe(false)
     expect(view.text()).toContain('Access changed')
   })
 
@@ -208,9 +346,9 @@ describe('project notes in Library', () => {
     const { view, click } = await open()
     await click('Open Plan/Brief.md')
     expect(view.get('article').find('img,a,script,[src],[href]').exists()).toBe(false)
-    expect(view.get('article').findAll('button')).toHaveLength(1)
+    expect(view.get('article').findAll('[data-note-index]')).toHaveLength(1)
     expect(view.get('article code').text()).toBe('[[Video]]')
-    await view.get('article button').trigger('click')
+    await view.get('article [data-note-index]').trigger('click')
     await flushPromises()
     expect(view.get<HTMLInputElement>('input[aria-label="Note path"]').element.value).toBe('Video.md')
   })
@@ -224,7 +362,7 @@ describe('project notes in Library', () => {
     })
     const { view, click } = await open()
     await click('Open Plan/Brief.md')
-    expect(view.get('article').findAll('button')).toHaveLength(1)
+    expect(view.get('article').findAll('[data-note-index]')).toHaveLength(1)
     expect(view.get('article pre code').text()).toBe('[[Video]]')
     await click('Edit')
     await click('Preview')
@@ -243,7 +381,7 @@ describe('project notes in Library', () => {
     })
     const { view, click } = await open()
     await click('Open Plan/Brief.md')
-    await view.get('article button').trigger('click')
+    await view.get('article [data-note-index]').trigger('click')
     await flushPromises()
     expect(view.get<HTMLInputElement>('input[aria-label="Note path"]').element.value).toBe('Plan/My video.md')
   })

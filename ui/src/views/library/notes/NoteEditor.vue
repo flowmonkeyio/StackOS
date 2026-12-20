@@ -37,7 +37,7 @@ function suggest(event: Event) {
   resetOptions()
   const start = el.selectionStart
   if (start !== el.selectionEnd) return
-  const match = /\[\[([^\][\n|#]{0,200})$/.exec(el.value.slice(0, start))
+  const match = /\[\[([^\][\n|#]{0,240})$/.exec(el.value.slice(0, start))
   if (!match) return
   const query = match[1].trim().toLowerCase()
   cursor.value = start

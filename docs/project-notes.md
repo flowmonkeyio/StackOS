@@ -58,30 +58,55 @@ changes how that link reads. The destination stays the same. A Markdown
 link such as `[checklist](Checklist.md)` is relative to the current note.
 If a name matches multiple notes, choose the target by its folder and name.
 Use the full path including `.md` in a wikilink to identify an exact file.
-Search matches text anywhere in the path or body, including properties,
-without regard to case. Search for `#demo` to match that specific tag.
+Search matches paths, aliases and text in the note, including properties,
+without regard to case. The list shows a readable name and a short excerpt.
+Hover over a result or open it to see its exact path.
+
+## Read and share a section
+
+**Outline** lists the headings in the open note. Choose a heading to focus
+and highlight that section, even if it is already on screen. When a heading
+appears twice, each entry leads to its own occurrence. On narrow screens
+choose **Outline** above the note to reach the list of headings.
+
+Use **Copy reference** to share the project ID, note ID, path and revision
+with an agent. Choose a heading first to include its name and position in
+the outline. If copying fails, select the displayed reference manually.
+Share a reference only with someone who should have access to the project.
+
+**Links** opens destinations mentioned in this note. **Backlinks** opens
+the notes that reference it. A missing heading warning means the file still
+exists but the link needs updating. If the open note changes before its
+links load, choose **Reload note** to read the new revision.
 
 ## Find notes by tag
 
 Write `#research` in a paragraph or put `tags: [research, launch]` between
-the YAML delimiters at the top of the note. Save and type `#research` into
-**Search notes**. Both forms match, including `#Research`. Inline code and
+the YAML delimiters at the top of the note. Save and select **#research**
+above the note, or type `#research` into **Search notes**. Use the clear
+button in the search field to see the full list again. Both forms match,
+including `#Research`. Inline code and
 code blocks are ignored for tags. Search for `research` without the hash to
 include ordinary mentions, even in code.
 
 Use `#launch/mobile` to group related work under a specific name. Enter the
 whole tag to find it. A search for `#launch` finds only notes explicitly
 tagged `launch`. The search box filters the current project's active notes.
-Switch to **Trash** to search deleted notes separately.
+Switch to **Trash** to search deleted notes separately. Selecting a tag on
+a deleted note searches Trash.
 
 ## Edit and recover
 
 The daemon checks the saved revision before a change. If someone else has
 saved a newer revision, choose **Save a copy**, check its path and choose
 **Save note**. Open the original to compare the two. A move that would break references can
-be refused. Update the links before retrying. Moving a note to trash removes
-it from normal search. Use **Restore** in the trash list to bring it back.
-Move a conflicting note out of the way first if its former path is occupied.
+be refused. Check the source path and target in the warning and update
+the links before retrying. Moving a note to Trash removes it from normal
+search. If a linked note is missing, check Trash before creating a replacement.
+Reusing its path can redirect existing links to a different note.
+Choose **Restore** in Trash to bring the original back. If another note
+occupies that path, check its backlinks before moving it. Update those
+references first if necessary.
 
 StackOS manages the files under `<data_dir>/projects/<project_id>/notes/`.
 Use the editor or the note operations for changes. An export contains the
@@ -112,9 +137,14 @@ If nothing helps, continue with the governing sources.
 You can read project notes without starting a run. In a bound project, pass
 `{"tool_name":"note.search","arguments":{"query":"airplane"}}` to
 `toolbox.call`. Try a path or use `#demo` for an exact tag. The title comes
-from the filename. Pass the returned `note_id` to `note.get` with
+from the filename. Check `total` and page with `offset` if the first
+page does not contain the right result. Pass the returned `note_id` to `note.get` with
 `response_mode="raw"` for the full text and headings. Use `note.links` to
-check references in both directions.
+check references in both directions. Compare each page’s `source_etag` with
+the selected note’s `etag`. If they differ, read the note and links again.
+Check the target’s own revision separately. When a copied reference has
+`heading_number`, count from one in `headings` at the cited revision to
+distinguish repeated names.
 
 Cite the project ID, note ID, path, heading and `etag` where the next reader
 needs the passage. Open the note by ID even if it moved. Check its revision

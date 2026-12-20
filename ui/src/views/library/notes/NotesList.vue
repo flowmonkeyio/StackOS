@@ -4,7 +4,7 @@ import { UiButton, UiCallout, UiEmptyState, UiIcon, UiInput } from '@/components
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { SchemaNotePage as NotePage } from '@/api'
-import { groupNotes, notePreview } from './viewModel'
+import { groupNotes, noteLabel, notePreview } from './viewModel'
 
 const props = defineProps<{ projectId: number; selected?: string; disabled: boolean }>()
 const emit = defineEmits<{ select: [id: string]; denied: [] }>()
@@ -13,8 +13,9 @@ const filtered = computed(() => !!query.value.trim())
 const trash = ref(false)
 const page = ref<NotePage>()
 const groups = computed(() => {
-  const items = page.value?.items ?? []
-  return groupNotes(filtered.value ? items : items.map(item => ({ ...item, snippet: notePreview(item) })))
+  const items = (page.value?.items ?? []).map(item => ({ ...item, snippet: notePreview(item) }))
+  // Preserve the server's ranking across folders for search results.
+  return filtered.value && items.length ? [['', items] as const] : groupNotes(items)
 })
 const loading = ref(false)
 const error = ref('')
@@ -39,12 +40,24 @@ async function load(more = false) {
   const { signal } = controller = new AbortController()
   loading.value = true
   error.value = ''
-  const previous = more ? page.value?.items ?? [] : []
+  const previous = page.value?.items ?? []
+  const items = more ? [...previous] : []
+  // Refresh as much as the reader has already opened. Otherwise refreshing
+  // after a save drops the selected row whenever it was on a later page.
+  const wanted = more ? items.length + 50 : Math.max(previous.length, 50)
   try {
-    const result = await callOperation<NotePage>('note.search', {
-      project_id: props.projectId, query: query.value.trim(), trash: trash.value, limit: 50, offset: previous.length,
-    }, { signal })
-    if (!signal.aborted) page.value = { ...result, items: [...previous, ...result.items] }
+    while (items.length < wanted) {
+      const result = await callOperation<NotePage>('note.search', {
+        project_id: props.projectId, query: query.value.trim(), trash: trash.value,
+        limit: Math.min(100, wanted - items.length), offset: items.length,
+      }, { signal })
+      if (signal.aborted) return
+      items.push(...result.items)
+      if (!result.items.length || items.length >= result.total || items.length >= wanted) {
+        page.value = { ...result, items }
+        break
+      }
+    }
   } catch (err) {
     if (signal.aborted) return
     if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
@@ -69,7 +82,9 @@ function filter(text: string, trashed: boolean, immediate = true) {
 }
 
 function focus() {
-  form.value?.querySelector('input')?.focus()
+  const input = form.value?.querySelector('input')
+  input?.focus()
+  return input === document.activeElement
 }
 
 function clearSearch() {
@@ -104,8 +119,8 @@ defineExpose({ loading, load, filter, retire, focus })
         <UiInput
           :model-value="query"
           type="search"
-          maxlength="200"
-          :placeholder="trash ? 'Search trash' : 'Search notes'"
+          maxlength="513"
+          :placeholder="trash ? 'Search trash' : 'Search notes or #tag'"
           :aria-label="trash ? 'Search trash' : 'Search notes'"
           @update:model-value="filter(String($event ?? ''), trash, false)"
         >
@@ -189,15 +204,16 @@ defineExpose({ loading, load, filter, retire, focus })
           type="button"
           :disabled="disabled"
           :aria-current="selected === entry.note_id ? 'true' : undefined"
-          :aria-label="'Open ' + entry.path"
+          :title="entry.path"
           @click="emit('select', entry.note_id)"
         >
-          <UiIcon
-            name="file-text"
-            class="mt-0.5 size-4 shrink-0 text-fg-muted"
-          />
           <span class="min-w-0">
-            <span class="block font-medium">{{ entry.title }}</span>
+            <span class="sr-only">Open {{ entry.path }} </span>
+            <span class="block font-medium">{{ noteLabel(entry.title) }}</span>
+            <span
+              v-if="filtered && entry.path.includes('/')"
+              class="block text-xs text-fg-muted"
+            >{{ entry.path }}</span>
             <span
               v-if="entry.snippet"
               class="mt-1 text-xs text-fg-muted line-clamp-2"
@@ -246,11 +262,12 @@ defineExpose({ loading, load, filter, retire, focus })
   padding: 10px;
   gap: 8px;
   border-radius: 10px;
-  font-size: 13px;
+  font-size: 14px;
   text-align: left;
   cursor: pointer;
 }
 .note-item:hover { background: var(--hover); }
+.note-item:hover .font-medium { text-decoration: underline; text-underline-offset: 3px; }
 .note-item[aria-current] { background: var(--soft); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .note-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 </style>

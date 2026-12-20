@@ -155,7 +155,11 @@ selection and draft local to the current project. Leaving a changed draft
 requires confirmation. The notes list stays mounted while searching,
 including when there are no matches. Opening a note or starting a draft
 adds a sheet beside the list. At a workspace width of 670px or less, the
-sheet occupies the column and **All notes** returns to search.
+sheet occupies the column and **All notes** returns to search. Tag buttons
+focus the filtered list, keeping the reader alongside it where space permits.
+The outline moves focus to the selected heading. At 950px of workspace
+width the navigation sits beside the article. Below that width a shortcut
+above the text leads to the outline beneath it.
 
 Switching projects preserves reusable filters and
 domain/workflow identity, clearing selected record/file/task/ticket/request IDs.
