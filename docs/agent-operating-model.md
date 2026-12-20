@@ -711,6 +711,10 @@ no setup files are written into the repo. The bridge then injects its project
 ID. A first `workspace.startSession({"workspace_alias":"acme"})` can instead
 reuse an existing named binding. Both forms protect that scope for the session.
 
+A selected project’s `inbox_unread_count` is a snapshot. See [Check the
+receiving project](./project-inbox.md#check-the-receiving-project) when
+triage is relevant. Startup leaves the messages unread.
+
 For a known global chat, use one of these first calls:
 
 ```javascript

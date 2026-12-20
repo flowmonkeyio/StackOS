@@ -162,9 +162,11 @@ The outline moves focus to the selected heading. At 950px of workspace
 width the navigation sits beside the article. Below that width a shortcut
 above the text leads to the outline beneath it.
 
-The `tab=inbox` view keeps message selection and filters within the current
-project. It reuses Library refresh. Neither a project switch nor a late
-response can carry a message into another project.
+The [Inbox tab](./project-inbox.md#check-the-receiving-project) shows the
+project unread total throughout Library. The `tab=inbox` view filters by
+folder, kind and sender. **Refresh Library** keeps the selected message
+open while it still matches. A project switch clears selection and filters.
+Late responses cannot carry messages or counts into another project.
 
 Switching projects preserves reusable filters and
 domain/workflow identity, clearing selected record/file/task/ticket/request IDs.

@@ -321,7 +321,7 @@ The daemon dispatcher requires:
 - matching `project_id`
 - an explicit grant for the requested tool/action/resource/context fields
 
-For [Inbox writes](./project-inbox.md#operation-contract), declare each
+For [Inbox writes](./project-inbox.md#grant-a-workflow-permission-to-send), declare each
 mutation on the step that uses it. A send grant names the destination
 project, independent of the project that owns the run.
 
