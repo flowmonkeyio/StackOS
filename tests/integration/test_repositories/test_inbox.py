@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, select
 
 from stackos.config import Settings
@@ -163,6 +164,62 @@ def test_sender_filters_use_delivery_identity_before_paging(inbox):
         ]
     assert recipient.list(sender_query="New", from_project_id=other.id).items == []
     assert recipient.list(count_only=True, kind="feedback").unread_count == 4
+
+
+@pytest.mark.parametrize("change", ["mark_read", "arrival", "after_cursor"])
+def test_list_uses_a_single_snapshot_during_concurrent_changes(inbox, change):
+    s, _, a, b = inbox
+    sender, recipient = InboxRepository(s, a.id), InboxRepository(s, b.id)
+    original = send(sender, b.id) if change != "arrival" else None
+    cursor = None
+    if change == "after_cursor":
+        cursor = send(sender, b.id, "boundary").message_id
+        recipient.mark_read(cursor)
+    engine = s.get_bind()
+    writes = []
+
+    def interleave(_conn, _cursor, statement, *_args):
+        if writes or "inbox_messages" not in statement.lower():
+            return
+        if change == "after_cursor" and "inbox_messages.message_id =" not in statement:
+            return
+        writes.append(change)
+        with Session(engine) as other:
+            if original:
+                InboxRepository(other, b.id).mark_read(original.message_id)
+            else:
+                send(InboxRepository(other, a.id), b.id)
+
+    event.listen(engine, "after_cursor_execute", interleave)
+    try:
+        page = recipient.list(cursor=cursor)
+    finally:
+        event.remove(engine, "after_cursor_execute", interleave)
+    assert writes == [change]
+    assert not s.connection().connection.driver_connection.in_transaction
+    assert page.unread_count == len(page.items) == (1 if original else 0)
+    assert all(row.read_at is None for row in page.items)
+    assert recipient.list(cursor=cursor).unread_count == (0 if original else 1)
+
+
+def test_list_preserves_caller_transaction_and_releases_snapshot_on_error(inbox):
+    s, _, a, b = inbox
+    recipient = InboxRepository(s, b.id)
+    db = s.connection().connection.driver_connection
+    assert not db.in_transaction
+    with pytest.raises(ValidationError, match="cursor"):
+        recipient.list(cursor="a" * 32)
+    assert not db.in_transaction
+    row = s.get(Project, a.id)
+    row.name = "Pending"
+    s.flush()
+    assert db.in_transaction
+    assert recipient.list().unread_count == 0
+    with pytest.raises(ValidationError, match="cursor"):
+        recipient.list(cursor="a" * 32)
+    assert db.in_transaction and s.get(Project, a.id).name == "Pending"
+    s.rollback()
+    assert s.get(Project, a.id).name == a.name
 
 
 def test_discovery_and_cleanup_fences(inbox):

@@ -228,6 +228,9 @@ class InboxRepository:
     def unread_count(self) -> int:
         """Return the recipient's total without loading message rows or sender details."""
         self._projects.require_available(self._project_id)
+        return self._unread_count()
+
+    def _unread_count(self) -> int:
         return self._s.exec(
             select(func.count())
             .select_from(InboxMessage)
@@ -237,6 +240,23 @@ class InboxRepository:
                 col(InboxMessage.archived_at).is_(None),
             )
         ).one()
+
+    @contextmanager
+    def _page_snapshot(self) -> Iterator[None]:
+        # SQLite's legacy driver does not start transactions for SELECT. Keep
+        # count, cursor and rows on one WAL snapshot without reserving a writer.
+        connection = self._s.connection()
+        driver = connection.connection.driver_connection
+        assert driver is not None
+        if connection.dialect.name != "sqlite" or driver.in_transaction:
+            yield
+            return
+        with self._s.no_autoflush:
+            connection.exec_driver_sql("BEGIN")
+            try:
+                yield
+            finally:
+                connection.exec_driver_sql("ROLLBACK")
 
     def list(
         self,
@@ -260,10 +280,10 @@ class InboxRepository:
             _validate_text(sender_query, 200)
         if count_only and cursor is not None:
             raise ValidationError("Omit cursor for count-only Inbox requests")
-        count = self.unread_count()
         if count_only:
-            return InboxPage(items=[], next_cursor=None, unread_count=count)
+            return InboxPage(items=[], next_cursor=None, unread_count=self.unread_count())
 
+        self._projects.require_available(self._project_id)
         owned = InboxMessage.project_id == self._project_id
         unread = col(InboxMessage.read_at).is_(None)
         archived = col(InboxMessage.archived_at).is_not(None)
@@ -288,15 +308,17 @@ class InboxRepository:
             stmt = stmt.where(
                 col(InboxMessage.from_project_name).contains(sender_query, autoescape=True)
             )
-        if cursor is not None:
-            # A message remains a valid page boundary even after it leaves this folder.
-            anchor = self._s.exec(
-                select(InboxMessage.id).where(owned, InboxMessage.message_id == cursor)
-            ).one_or_none()
-            if anchor is None:
-                raise ValidationError("Invalid Inbox cursor")
-            stmt = stmt.where(col(InboxMessage.id) < anchor)
-        rows = self._s.exec(stmt.order_by(col(InboxMessage.id).desc()).limit(limit + 1)).all()
+        with self._page_snapshot():
+            count = self._unread_count()
+            if cursor is not None:
+                # A message remains a valid boundary even after it leaves this folder.
+                anchor = self._s.exec(
+                    select(InboxMessage.id).where(owned, InboxMessage.message_id == cursor)
+                ).one_or_none()
+                if anchor is None:
+                    raise ValidationError("Invalid Inbox cursor")
+                stmt = stmt.where(col(InboxMessage.id) < anchor)
+            rows = self._s.exec(stmt.order_by(col(InboxMessage.id).desc()).limit(limit + 1)).all()
         return InboxPage(
             items=[InboxSummary.model_validate(row) for row in rows[:limit]],
             next_cursor=rows[limit - 1].message_id if len(rows) > limit else None,
