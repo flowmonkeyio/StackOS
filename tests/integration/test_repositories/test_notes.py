@@ -63,9 +63,9 @@ def test_projection_cache_reuses_only_unchanged_content(notes, settings, project
     calls = []
     original = note_store.parse
 
-    def tracked(body):
+    def tracked(body, **kwargs):
         calls.append(body)
-        return original(body)
+        return original(body, **kwargs)
 
     monkeypatch.setattr(note_store, "parse", tracked)
     assert notes.get(note["note_id"])["tags"] == ["example"]
@@ -95,6 +95,147 @@ def test_move_trash_collision_and_recovery(notes):
     restored = notes.restore(key, trash["etag"])
     assert restored["path"] == moved["path"]
     assert notes.get(key)["body"] == "hello"
+
+
+def test_search_prefers_exact_identity_and_readable_previews(notes):
+    body = (
+        "---\ntags: [launch]\naliases:\n  - >-\n    New\n    plan\nstage: draft\n---\n"
+        "# Introduction\n\nRead [the **brief**](Research.md#First%20steps) and "
+        "[[Launch|the timeline]].\n\n" + "context " * 40 + "The final observation."
+    )
+    saved = notes.create("Plan/Alpha", body)
+    for query in ("", "#launch", "Plan/Alpha.md", "New plan", "stage: draft"):
+        (match,) = notes.search(query)["items"]
+        assert match["title"] == "Alpha"
+        assert match["snippet"].startswith("Read the brief and the timeline.")
+        assert len(match["snippet"]) <= 180
+    assert "final observation" in notes.search("FINAL")["items"][0]["snippet"]
+    assert notes.get(saved["note_id"])["body"] == body
+    for n in range(6):
+        notes.create(f"A{n}", "Have a look at Plan/Alpha.md or New plan.")
+    for query in ("plan/alpha.md", "ALPHA", "new plan"):
+        page = notes.search(query, limit=1)
+        assert page["total"] == 7
+        assert page["items"][0]["note_id"] == saved["note_id"]
+        assert notes.search(query, limit=1, offset=1)["items"][0]["path"] == "A0.md"
+    assert notes.search(limit=1)["items"][0]["path"] == "A0.md"
+
+
+def test_search_limits_cover_accepted_paths_and_tags(notes):
+    tag = "x" * 512
+    path = "a" * 237 + ".md"
+    saved = notes.create(path, f"---\ntags: [{tag}]\n---\n")
+    for query in (path, "#" + tag):
+        (hit,) = notes.search(query)["items"]
+        assert hit["note_id"] == saved["note_id"] and "tags:" not in hit["snippet"]
+        assert len(hit["snippet"]) <= 180
+    with pytest.raises(ValidationError):
+        notes.search("#" + tag + "x")
+
+
+@pytest.mark.parametrize("prefix", ["ß", "e\u0301"])
+def test_search_excerpt_uses_original_offsets_after_unicode_folding(notes, prefix):
+    notes.create("Words", prefix * 200 + " Find this passage.")
+    assert "Find this passage." in notes.search("FIND THIS")["items"][0]["snippet"]
+
+
+def test_spaced_yaml_closer_keeps_existing_files_and_revisions(notes, settings, project_id):
+    valid = "---\ntags: [Alpha]\n---  \t\n# Review\n\nUseful context"
+    invalid = "---\ntags: [broken\n---  \nReadable old text"
+    folder = settings.data_dir / "projects" / str(project_id) / "notes"
+    # Older writers stored these bodies verbatim after the managed identity block.
+    first = notes.create("Legacy")
+    second = notes.create("Old")
+    for note, body in ((first, valid), (second, invalid)):
+        path = folder / note["path"]
+        original = path.read_bytes() + body.encode()
+        path.write_bytes(original)
+        saved = notes.get(note["note_id"])
+        assert saved["body"] == body and path.read_bytes() == original
+        moved = notes.move(note["note_id"], saved["etag"], "New/" + note["path"])
+        assert notes.get(note["note_id"])["etag"] == moved["etag"]
+    assert notes.get(first["note_id"])["headings"] == ["Review"]
+    assert notes.search("#alpha")["items"][0]["snippet"] == "Useful context"
+    new = notes.create("Fresh", valid)
+    assert new["tags"] == ["Alpha"] and notes.get(new["note_id"])["body"] == valid
+    with pytest.raises(ValidationError):
+        notes.create("Invalid", invalid)
+
+
+@pytest.mark.parametrize("field", ["tags", "aliases"])
+def test_invalid_yaml_name_in_old_wrapped_text_does_not_block_the_project(
+    notes, settings, project_id, field
+):
+    body = f'---\n{field}: ["\\uD800"]\n---   \nhello'
+    old = notes.create("Legacy")
+    neighbor = notes.create("Neighbor", "Find this")
+    path = settings.data_dir / "projects" / str(project_id) / "notes" / old["path"]
+    original = note_store._serialize(project_id, old["note_id"], body, frontmatter=False)
+    path.write_bytes(original)
+    saved = notes.get(old["note_id"])
+    assert saved["body"] == body and not saved[field]
+    assert notes.search("Find this")["items"][0]["note_id"] == neighbor["note_id"]
+    with pytest.raises(ValidationError, match="UTF-8"):
+        notes.create("Invalid", body)
+    assert path.read_bytes() == original
+    moved = notes.move(saved["note_id"], saved["etag"], "Moved")
+    assert notes.get(moved["note_id"])["body"] == body
+    fixed = notes.update(moved["note_id"], moved["etag"], body.replace("\\uD800", "Alpha"))
+    assert fixed[field] == ["Alpha"]
+
+
+def test_yaml_document_opener_does_not_end_inline_properties(notes, settings, project_id):
+    body = "---\n# comment\n---   \ntags: [Alpha]\n---\nHello"
+    old = notes.create("Legacy")
+    path = settings.data_dir / "projects" / str(project_id) / "notes" / old["path"]
+    original = note_store._serialize(project_id, old["note_id"], body, frontmatter=True)
+    path.write_bytes(original)
+    saved = notes.get(old["note_id"])
+    assert saved["tags"] == ["Alpha"] and saved["headings"] == []
+    assert saved["body"] == body and path.read_bytes() == original
+    moved = notes.move(saved["note_id"], saved["etag"], "Moved")
+    updated = notes.update(moved["note_id"], moved["etag"], body + " again")
+    assert updated["tags"] == ["Alpha"]
+    assert notes.search("#alpha")["items"][0]["snippet"] == "Hello again"
+    # An ordinary Markdown horizontal rule after the note text remains in the body.
+    other = notes.create("Other", "---\ntags: [Beta]\n---   \nStart\n\n---\nEnd")
+    assert other["tags"] == ["Beta"]
+    assert notes.search("#beta")["items"][0]["snippet"] == "Start End"
+
+
+def test_link_context_tracks_each_occurrence_and_the_selected_revision(notes):
+    target = notes.create("Target", "# First\n## Last")
+    body = (
+        "early " * 42
+        + "read [first report](Target.md#First) "
+        + "middle " * 44
+        + "see [[Target#Last|final report]]."
+    )
+    source = notes.create("Source", body)
+    for selected, direction in ((target, "backlinks"), (source, "outgoing")):
+        for index, label in enumerate(("first report", "final report")):
+            page = notes.links(selected["note_id"], offset=index, limit=1)
+            assert page["source_etag"] == selected["etag"]
+            (link,) = page[direction]
+            assert label in link["context"] and len(link["context"]) <= 180
+            assert "Target" not in link["context"]
+    updated = notes.update(source["note_id"], source["etag"], "Links removed.")
+    empty = notes.links(source["note_id"])
+    assert empty["source_etag"] == updated["etag"] != source["etag"]
+    assert empty["outgoing"] == []
+
+
+def test_trash_does_not_invite_replacing_a_linked_note(notes):
+    note = notes.create("Docs/Plan", "---\naliases: [Roadmap]\n---\n# Scope")
+    source = notes.create("Brief", "[plan](Docs/Plan.md#Scope) [[Roadmap]] [[Unwritten]]")
+    deleted = notes.trash(note["note_id"], note["etag"])
+    links = notes.links(source["note_id"])["outgoing"]
+    assert all(link["status"] == "missing" and link["note_id"] is None for link in links)
+    assert [link["create_path"] for link in links] == [None, None, "Unwritten.md"]
+    assert notes.links(note["note_id"])["source_etag"] == deleted["etag"]
+    assert notes.search("Roadmap", trash=True)["items"][0]["note_id"] == note["note_id"]
+    notes.restore(note["note_id"], deleted["etag"])
+    assert notes.links(source["note_id"])["outgoing"][0]["note_id"] == note["note_id"]
 
 
 def test_link_projection_and_resolution_change(notes):

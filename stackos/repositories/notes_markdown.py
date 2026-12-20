@@ -3,22 +3,26 @@
 import posixpath
 import re
 import unicodedata
+from bisect import bisect_left
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import unquote
 
 import yaml
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline import StateInline
+from markdown_it.token import Token
 
 from stackos.artifacts.redaction import redact_secret_text
 from stackos.repositories.base import ValidationError
 
-_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---(?:\r?\n|\Z)", re.S | re.M)
+_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---([ \t]*)(?:\r?\n|\Z)", re.S | re.M)
+_EXACT_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---(?:\r?\n|\Z)", re.S | re.M)
 _WIKI = re.compile(r"\[\[([^\[\]\r\n]{1,512})\]\]")
 _TAG = re.compile(r"(?<![\w#])#([\w/-]+)")
 _SCHEME = re.compile(r"^[A-Za-z][\w+.-]*:|^//")
+_EXCERPT = 180
 
 
 def _wiki(state: StateInline, silent: bool) -> bool:
@@ -26,7 +30,10 @@ def _wiki(state: StateInline, silent: bool) -> bool:
     if not match:
         return False
     if not silent:
-        state.push("wikilink", "", 0).content = match[1].partition("|")[0].strip()
+        token = state.push("wikilink", "", 0)
+        target, _, label = match[1].partition("|")
+        token.content = target.strip()
+        token.meta["label"] = label.strip() or token.content
     state.pos = match.end()
     return True
 
@@ -37,6 +44,21 @@ _PARSER.inline.ruler.before("link", "wikilink", _wiki)
 
 def folded(text: str) -> str:
     return unicodedata.normalize("NFC", text.casefold())
+
+
+def _excerpt(text: str, position: int = 0) -> str:
+    start = max(0, min(position - _EXCERPT // 3, len(text) - _EXCERPT))
+    return " ".join(text[start : start + _EXCERPT].split())
+
+
+def _visible(part: Token) -> str:
+    if part.type == "wikilink":
+        return part.meta["label"]
+    if part.type in {"softbreak", "hardbreak"}:
+        return " "
+    if part.type in {"text", "code_inline", "image"}:
+        return part.content
+    return ""
 
 
 def _properties(source: str) -> dict:
@@ -93,22 +115,75 @@ class Metadata:
     headings: list[str]
     references: list[Reference]
     frontmatter: bool
+    text: str
+    preview: str
+
+    def snippet(self, term: str) -> str:
+        if term and not term.startswith("#"):
+            normalized = folded(self.text)
+            position = normalized.find(term)
+            if position >= 0:
+                # A folded offset is not a source offset after e.g. ß -> ss.
+                if len(normalized) != len(self.text):
+                    position = bisect_left(
+                        range(len(self.text) + 1),
+                        position,
+                        key=lambda end: len(folded(self.text[:end])),
+                    )
+                return _excerpt(self.text, position)
+        return self.preview
 
 
-def parse(body: str) -> Metadata:
+def parse(body: str, *, wrapped: bool = False) -> Metadata:
     front = _FRONTMATTER.match(body)
+    if wrapped and front and front[2]:
+        # Older files kept a separate identity block when the closing rule had
+        # spaces. Keep that layout (including its etag) until the next edit.
+        try:
+            return replace(_project(body, front), frontmatter=False)
+        except ValidationError:
+            # An old plain-text note can start with a rule and invalid YAML.
+            # New writes always validate properties, even for identical text.
+            return _project(body, None)
+    if (
+        front
+        and front[2]
+        and all(
+            not line.strip() or line.lstrip().startswith(("#", "%"))
+            for line in front[1].splitlines()
+        )
+    ):
+        # A spaced rule after a YAML preamble can open the document inside
+        # an existing properties block. Preserve its original bare closer.
+        front = _EXACT_FRONTMATTER.match(body) or front
+    return _project(body, front)
+
+
+def _project(body: str, front: re.Match[str] | None) -> Metadata:
     properties = _properties(front[1]) if front else {}
     aliases = _names(properties.get("aliases"))
     tags = dict.fromkeys(name.removeprefix("#") for name in _names(properties.get("tags")))
     headings: list[str] = []
     references: list[Reference] = []
+    text: list[str] = []
+    prose: list[str] = []
     blocks = _PARSER.parse(body[front.end() :] if front else body)
     for index, block in enumerate(blocks):
+        if block.type in {"code_block", "fence"}:
+            text.append(block.content)
         if block.type != "inline" or not block.children:
             continue
+        parts = [_visible(part) for part in block.children]
+        line = "".join(parts)
+        text.append(line)
         if index and blocks[index - 1].type == "heading_open":
             headings.append("".join(part.content for part in block.children).strip())
-        for part in block.children:
+        elif line.strip():
+            prose.append(line)
+        offset = 0
+        for part, visible in zip(block.children, parts, strict=True):
+            position = offset
+            offset += len(visible)
             if part.type == "text":
                 for tag in _TAG.findall(part.content):
                     if not tag.isdecimal():
@@ -123,16 +198,24 @@ def parse(body: str) -> Metadata:
                     target, fragment = unquote(target), unquote(fragment)
                 if len(target) > 240 or len(fragment) > 240:
                     raise ValidationError("Internal link destination or heading is too long.")
-                references.append(Reference(target, fragment, block.content[:180], wiki))
+                references.append(Reference(target, fragment, _excerpt(line, position), wiki))
 
     if len(references) > 256 or len(headings) > 128 or sum(map(len, headings)) > 4096:
         raise ValidationError("Too many links or headings for one note.")
     for names in (list(tags), aliases):
-        if len(names) > 32 or sum(len(name.encode()) for name in names) > 512:
+        try:
+            size = sum(len(name.encode()) for name in names)
+        except UnicodeEncodeError:
+            raise ValidationError("Use valid UTF-8 text in tags and aliases.") from None
+        if len(names) > 32 or size > 512:
             raise ValidationError("Limit tags and aliases to 32 names and 512 bytes each.")
         if any(redact_secret_text(name) != name for name in names):
             raise ValidationError("Remove sensitive values from tags and aliases.")
-    return Metadata(list(tags), aliases, headings, references, front is not None)
+    plain = unicodedata.normalize("NFC", " ".join(text))
+    preview = " ".join(prose) or plain or " ".join("#" + tag for tag in tags)
+    return Metadata(
+        list(tags), aliases, headings, references, front is not None, plain, _excerpt(preview)
+    )
 
 
 @dataclass(frozen=True)
@@ -164,11 +247,11 @@ class Note:
 class Destinations:
     """Build one lookup for a collection. Short names only resolve if unique."""
 
-    def __init__(self, notes: list[Note]):
+    def __init__(self, notes: list[Note], *, trashed: bool = False):
         self.paths: dict[str, Note] = {}
         self.names: dict[str, dict[str, Note]] = defaultdict(dict)
         for note in notes:
-            if note.trashed:
+            if note.trashed != trashed:
                 continue
             self.paths[folded(note.path)] = note
             for name in (note.title, *note.metadata.aliases):
