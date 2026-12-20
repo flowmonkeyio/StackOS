@@ -26,10 +26,14 @@ function escapeText(value: string) {
 }
 
 export function splitProperties(source: string) {
-  const header = /^---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m.exec(source)
-  return header?.index === 0
-    ? { properties: header[1].trim(), markdown: source.slice(header[0].length) }
-    : { properties: '', markdown: source }
+  let header = /^---\r?\n([\s\S]*?)^---([ \t]*)(?:\r?\n|$)/m.exec(source)
+  if (header?.index !== 0) return { properties: '', markdown: source }
+  // As in notes_markdown.parse, a spaced rule after comments or directives
+  // can start a YAML document inside a block with its own bare closing rule.
+  if (header[2] && header[1].split('\n').every(line => !line.trim() || /^\s*[#%]/.test(line))) {
+    header = /^---\r?\n([\s\S]*?)^---(?:\r?\n|$)/m.exec(source) ?? header
+  }
+  return { properties: header[1].trim(), markdown: source.slice(header[0].length) }
 }
 
 // Search excerpts and backlink context are plain text. Keep abbreviated Markdown

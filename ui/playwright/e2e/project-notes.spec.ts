@@ -224,13 +224,14 @@ test('a reader can jump to repeated headings and filter notes by tag on desktop 
   await button('New note').click()
   await page.getByLabel('Note path', { exact: true }).fill('Product/Why-project-notes')
   await page.getByLabel('Markdown', { exact: true }).fill(
-    '---\ntags: [notes, agents]\naliases: [Notes rationale]\n---\n# Decisions\n\n## Sources\n\nThe first choice.\n\n## Sources\n\nThe second choice.',
+    '---\ntags: [notes, agents]\naliases: [Notes rationale]\n---\n# Decisions\n\n## Sources\n\nThe first choice.\n\n#\n\n## Sources\n\nThe second choice.',
   )
   await button('Save note').click()
   for (const width of [1440, 320]) {
     await page.setViewportSize({ width, height: 800 })
     const choice = button('Sources').nth(1)
     await choice.press('Enter')
+    await expect(button('Untitled section')).toHaveCount(0)
     const target = page.getByRole('article').getByRole('heading', { name: 'Sources' }).nth(1)
     await expect(target).toBeFocused()
     await expect(target).toBeInViewport()

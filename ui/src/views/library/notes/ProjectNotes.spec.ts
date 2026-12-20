@@ -115,6 +115,35 @@ describe('project notes in Library', () => {
     expect(view.text()).not.toContain(ref)
   })
 
+  it.each([
+    { before: '#\n\n', headings: ['Result', 'Final'], number: 1 },
+    { before: '## ![](image.png)\n\n', headings: ['', 'Result', 'Final'], number: 2 },
+    { before: '---\n# comment\n---   \ntags: [Alpha]\n---\n', headings: ['Result', 'Final'], number: 1 },
+    { before: '---\r\n%YAML 1.2\r\n--- \r\ntags: [Alpha]\r\n---\r\n', headings: ['Result', 'Final'], number: 1 },
+    { before: '---\ntags: [Alpha]\n---   \nText\n\n---\n', headings: ['Result', 'Final'], number: 1 },
+  ])('navigates and cites the saved heading after $before', async ({ before, headings, number }) => {
+    const target = { ...missing, target: 'Target', note_id: 'n2', path: 'Target.md', create_path: null, fragment: 'Result', status: 'resolved' }
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') return { items: [brief], total: 1 }
+      if (name === 'note.links') return { ...links, outgoing: [target] }
+      return args.note_id === brief.note_id ? { ...brief, body: '[[Target#Result]]' }
+        : { ...brief, note_id: 'n2', path: 'Target.md', body: before + '## Result\n\n## Final', headings }
+    })
+    const { view, click } = await open()
+    await click('Open Plan/Brief.md')
+    await view.get('article [data-note-index]').trigger('click')
+    await flushPromises()
+    expect(document.activeElement?.textContent).toBe('Result')
+    expect(view.findAll('aside section:first-child button').map(node => node.text())).toEqual(['Result', 'Final'])
+    if (before.includes('Alpha')) expect(view.get('article details').text()).toContain('tags: [Alpha]')
+    if (before.includes('Text')) expect(view.get('article .cs-markdown').text()).toContain('Text')
+    await click('Final')
+    await click('Result')
+    const copy = vi.mocked(copyTextToClipboard).mockResolvedValueOnce(true)
+    await click('Copy reference')
+    expect(JSON.parse(copy.mock.lastCall![0])).toMatchObject({ heading: 'Result', heading_number: number })
+  })
+
   it.each([0, 1])('retires link actions when the selected note changed on page offset %i', async offset => {
     call.mockImplementation(async (name, args) => {
       if (name === 'note.search') return { items: [brief], total: 1 }

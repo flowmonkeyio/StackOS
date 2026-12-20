@@ -21,7 +21,7 @@ const more = computed(() => links.value && (
 ))
 const article = ref<HTMLElement>()
 const nav = ref<HTMLElement>()
-const outline = ref<{ name: string; level: number }[]>([])
+const outline = ref<{ name: string; level: number; sourceIndex: number | undefined }[]>([])
 const current = ref<number>()
 const missingHeading = ref('')
 const content = computed(() => splitProperties(props.note.body))
@@ -69,6 +69,7 @@ function follow(ev: MouseEvent) {
 
 function headings() {
   return Array.from(article.value?.querySelectorAll<HTMLElement>('.cs-markdown :is(h1,h2,h3,h4,h5,h6)') ?? [])
+    .filter(node => node.textContent?.trim())
 }
 
 // Resolving link labels can replace the rendered Markdown. Keep the selected
@@ -76,9 +77,18 @@ function headings() {
 function readOutline() {
   const nodes = headings()
   const base = Math.min(...nodes.map(el => Number(el.tagName[1])))
+  // Markdown parsers can omit blank headings or keep an empty entry. Skip
+  // invisible anchors in both lists but preserve the saved citation number.
+  const saved = props.note.headings.flatMap((name, i) => name.trim() ? [i] : [])
   outline.value = nodes.map((el, index) => {
     el.toggleAttribute('data-current', current.value === index)
-    return { name: el.textContent?.trim() || 'Untitled section', level: Number(el.tagName[1]) - base }
+    const name = el.textContent!.trim()
+    let sourceIndex: number | undefined = saved[index]
+    if (saved.length !== nodes.length) {
+      const match = props.note.headings.indexOf(name)
+      sourceIndex = match >= 0 && match === props.note.headings.lastIndexOf(name) ? match : undefined
+    }
+    return { name, sourceIndex, level: Number(el.tagName[1]) - base }
   })
 }
 
@@ -98,10 +108,11 @@ function jump(index: number) {
 const copied = ref('')
 async function copyReference() {
   const index = current.value
+  const sourceIndex = index === undefined ? undefined : outline.value[index]?.sourceIndex
   const reference = JSON.stringify({
     project_id: props.projectId, note_id: props.note.note_id, path: props.note.path,
-    heading: index !== undefined ? props.note.headings[index] ?? outline.value[index].name : undefined,
-    heading_number: index !== undefined ? index + 1 : undefined,
+    heading: sourceIndex === undefined ? undefined : props.note.headings[sourceIndex],
+    heading_number: sourceIndex === undefined ? undefined : sourceIndex + 1,
     etag: props.note.etag,
   })
   const ok = await copyTextToClipboard(reference)
@@ -114,8 +125,8 @@ onMounted(async () => {
   if (!props.note.trashed) await load()
   if (props.fragment && current.value === undefined && !request.signal.aborted) {
     const key = props.fragment.normalize().toUpperCase()
-    const index = outline.value.findIndex(({ name }, i) =>
-      (props.note.headings[i] ?? name).normalize().toUpperCase() === key)
+    const index = outline.value.findIndex(({ name, sourceIndex }) =>
+      (sourceIndex === undefined ? name : props.note.headings[sourceIndex]).normalize().toUpperCase() === key)
     if (index >= 0) jump(index)
     else missingHeading.value = props.fragment
   }
