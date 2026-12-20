@@ -218,3 +218,26 @@ def test_mirror_lifecycle_without_runtime_cleanup(session, project_id, action):
         reopened = repo.get(project_id=project_id, task_key=key).tasks[0]
         assert reopened.status == "in-progress"
         assert_stopped(reopened, original)
+
+
+@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize("has_job", [True, False])
+def test_imported_terminal_task_cannot_claim_directory(
+    session, project_id, tmp_path, status, has_job
+):
+    from stackos.task_delivery import _require_delivery_directory
+
+    repo = TrackerRepository.for_direct_write(session, project_id)
+    legacy = {"status": status, "project_dir": str(tmp_path)}
+    if has_job:
+        legacy["job_ref"] = "task-delivery:fixture"
+    imported = repo.create_task(
+        project_id=project_id,
+        key="past",
+        title="Past",
+        status="aborted",
+        metadata_json={"delivery": legacy},
+    ).data.task
+    assert imported.metadata_json["delivery"]["status"] == "stopped"
+    next_task = repo.create_task(project_id=project_id, key="next", title="Next").data.task
+    _require_delivery_directory(session, next_task, tmp_path, "generation")

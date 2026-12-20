@@ -259,6 +259,14 @@ class TrackerMutationMixin:
         )
         if status in TERMINAL_TRACKER_STATUSES:
             row.lane_key = "done"
+            # Creation has no prior status event. An imported legacy snapshot
+            # must obey the same closure rule before its first board placement.
+            delivery = (row.metadata_json or {}).get("delivery")
+            if isinstance(delivery, dict):
+                row.metadata_json = {
+                    **row.metadata_json,
+                    "delivery": self.terminal_delivery(row, delivery, now=now),
+                }
         initial_column = task_columns(self._s, [row])[row.id]
         row.order_index = next_task_position(
             self._s, tracker.id, status, board_column=initial_column

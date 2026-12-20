@@ -136,7 +136,7 @@ class TrackerEventMixin:
         status = state.get("status")
         if not accepted_workflow and (
             status not in ("queued", "running", "pausing", "paused", "manual")
-            or not (state.get("handoff_id") or state.get("job_ref"))
+            or not (state.get("handoff_id") or state.get("job_ref") or state.get("project_dir"))
         ):
             return state
         if (
