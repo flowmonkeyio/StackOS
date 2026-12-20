@@ -3,14 +3,15 @@ import type { LibrarySource, LibrarySourceKind } from '@/lib/librarySources'
 import type { SourcePageState } from '@/lib/sourcePager'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
 
-export interface LibraryQuery { tab: 'saved' | 'files' | 'notes'; plugin: string; type: string; item: string }
+export interface LibraryQuery { tab: 'saved' | 'files' | 'notes' | 'inbox'; plugin: string; type: string; item: string }
 const first = (value: unknown) => String(Array.isArray(value) ? value[0] ?? '' : value ?? '')
 
 export function parseLibraryQuery(query: LocationQuery): LibraryQuery {
-  if (first(query.tab) === 'notes') return { tab: 'notes', plugin: '', type: '', item: '' }
+  const tab = first(query.tab)
+  if (tab === 'notes' || tab === 'inbox') return { tab, plugin: '', type: '', item: '' }
   const item = first(query.item)
   return {
-    tab: first(query.tab) === 'files' ? 'files' : 'saved',
+    tab: tab === 'files' ? 'files' : 'saved',
     plugin: first(query.plugin), type: first(query.type),
     item: /^(resource_record|decision|learning|experiment|artifact):[1-9]\d*$/.test(item) ? item : '',
   }

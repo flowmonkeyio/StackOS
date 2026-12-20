@@ -13,7 +13,7 @@ const reads = new Set([
   'communicationRoute.list', 'communicationSurface.list', 'communicationTarget.list',
   'context.snapshot', 'executionContext.artifact.list', 'executionContext.list',
   'finance.status', 'hostMcp.status', 'ingressEndpoint.status', 'integration.list',
-  'note.search', 'note.get', 'note.links',
+  'inbox.list', 'inbox.get', 'note.search', 'note.get', 'note.links',
   'pattern.get', 'pattern.list', 'project.get', 'project.portfolio', 'projectAgent.list', 'projectAgent.get',
   'projectSetup.get', 'schedule.runs', 'tracker.activeTasks', 'tracker.activeTasksAll',
   'tracker.agentStats', 'tracker.agentStatsAll', 'tracker.deliveryCapacity', 'tracker.get',
@@ -28,6 +28,7 @@ export function fixtureRequest(method: string, path: string): boolean {
   if (/^\/api\/v1\/projects\/\d+\/connections\/accounts\/[\w.-]+$/.test(path)) return method === 'POST'
   const operation = path.match(/^\/api\/v1\/operations\/([\w.]+)\/call$/)?.[1]
   return method === 'POST' && !!operation && (reads.has(operation) || [
+    'inbox.send', // Test setup only. The browser can never send.
     'tracker.createTask', 'tracker.createTicket', 'tracker.updateTicket', 'tracker.updateTask', 'tracker.status', 'tracker.configureDelivery',
   ].includes(operation))
 }

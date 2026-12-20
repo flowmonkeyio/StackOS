@@ -6,6 +6,7 @@ import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import { UiButton, UiIconButton, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import LibraryBrowser from './library/LibraryBrowser.vue'
+import ProjectInbox from './library/inbox/ProjectInbox.vue'
 import ProjectNotes from './library/notes/ProjectNotes.vue'
 import { libraryLocation, parseLibraryQuery, type LibraryQuery } from './library/viewModel'
 
@@ -16,10 +17,23 @@ const { projectId, isValid } = useProjectRouteScope(route)
 const query = computed(() => parseLibraryQuery(route.query))
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const notes = ref<InstanceType<typeof ProjectNotes>>()
-const tabs = [{ key: 'saved', label: 'Saved information' }, { key: 'files', label: 'Files' }, { key: 'notes', label: 'Notes' }]
+const inbox = ref<InstanceType<typeof ProjectInbox>>()
+const active = computed(() => notes.value ?? inbox.value ?? browser.value)
+const tabs = [
+  { key: 'saved', label: 'Saved information' },
+  { key: 'files', label: 'Files' },
+  { key: 'notes', label: 'Notes' },
+  { key: 'inbox', label: 'Inbox' },
+]
+const descriptions = {
+  saved: 'Find decisions, learnings, experiments and records from this project.',
+  files: 'Inspect saved files, original references and earlier versions.',
+  notes: 'Write and link local Markdown notes for this project.',
+  inbox: 'Review messages sent to this project. Changes apply to everyone.',
+}
 
 function changeTab(tab: string) {
-  if (tab === 'notes') update({ tab, plugin: '', type: '', item: '' })
+  if (tab === 'notes' || tab === 'inbox') update({ tab, plugin: '', type: '', item: '' })
   else update({ tab: tab === 'files' ? 'files' : 'saved', type: '', item: '' })
 }
 
@@ -66,20 +80,16 @@ onBeforeUnmount(() => { guard(); remove() })
     <ProjectPageHeader
       :project-id="projectId"
       title="Library"
-      :description="query.tab === 'notes'
-        ? 'Write and link local Markdown notes for this project.'
-        : query.tab === 'files'
-          ? 'Inspect saved files, original references and earlier versions.'
-          : 'Find decisions, learnings, experiments and records from this project.'"
+      :description="descriptions[query.tab]"
     >
       <template #actions>
         <UiIconButton
           icon-left="refresh"
           aria-label="Refresh Library"
           title="Refresh Library"
-          :loading="notes?.loading || browser?.loading"
-          :disabled="notes?.saving"
-          @click="query.tab === 'notes' ? notes?.refresh() : browser?.refresh()"
+          :loading="active?.loading"
+          :disabled="notes?.saving || inbox?.saving"
+          @click="active?.refresh()"
         />
         <UiButton
           v-if="query.tab === 'notes'"
@@ -91,7 +101,7 @@ onBeforeUnmount(() => { guard(); remove() })
           New note
         </UiButton>
         <UiButton
-          v-else
+          v-else-if="query.tab !== 'inbox'"
           icon-left="puzzle"
           :href="`/projects/${projectId}/plugins`"
         >
@@ -100,6 +110,7 @@ onBeforeUnmount(() => { guard(); remove() })
       </template>
     </ProjectPageHeader>
     <TabBar
+      class="library-tabs"
       :tabs="tabs"
       :active-key="query.tab"
       aria-label="Library"
@@ -116,6 +127,12 @@ onBeforeUnmount(() => { guard(); remove() })
         ref="notes"
         :project-id="projectId"
       />
+      <ProjectInbox
+        v-else-if="query.tab === 'inbox'"
+        :key="projectId"
+        ref="inbox"
+        :project-id="projectId"
+      />
       <LibraryBrowser
         v-else
         ref="browser"
@@ -127,3 +144,16 @@ onBeforeUnmount(() => { guard(); remove() })
     </div>
   </UiPageShell>
 </template>
+
+<style scoped>
+@media (max-width: 440px) {
+  .library-tabs :deep(.ui-tabs) { width: 100%; }
+  .library-tabs :deep([role='tab']) {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-inline: 5px;
+    font-size: 13px;
+  }
+  .library-tabs :deep([role='tab'] span) { white-space: normal; }
+}
+</style>

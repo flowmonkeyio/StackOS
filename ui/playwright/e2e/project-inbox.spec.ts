@@ -1,0 +1,70 @@
+import { createProject, expect, operation, test } from '../helpers'
+
+test('a project can inspect and triage incoming messages without replying or following embedded URLs', async ({ daemon, page }) => {
+  const sender = await createProject(daemon, { slug: 'studio', name: 'Studio', domain: 'studio.example.com' })
+  const recipient = await createProject(daemon, { slug: 'demo', name: 'Demo', domain: 'demo.example.com' })
+  const list = (project_id: number, folder = 'inbox') =>
+    operation<{ unread_count: number; items: { subject: string }[] }>(daemon, 'inbox.list', { project_id, folder })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const send = (kind: string, subject: string, body: string) =>
+    operation(daemon, 'inbox.send', {
+      project_id: sender.id, to_project_id: recipient.id, kind, subject, body, idempotency_key: kind,
+    })
+
+  await page.goto('/projects/' + recipient.id + '/library?tab=notes')
+  await button('New note').click()
+  await page.getByLabel('Markdown', { exact: true }).fill('Keep my draft')
+  const tab = page.getByRole('tab', { name: 'Inbox' })
+  await tab.press('Enter')
+  await button('Keep editing').click()
+  await expect(page.getByLabel('Markdown', { exact: true })).toHaveValue('Keep my draft')
+  await tab.click()
+  await button('Discard changes').click()
+  await expect(page.getByText('No messages yet')).toBeVisible()
+  await expect(page).toHaveURL(/library\?tab=inbox$/)
+
+  const subject = 'Import stopped ' + 'x'.repeat(140)
+  await send('failure', subject, '**Row 8 failed.** [Source](https://example.test) ![Image](https://example.test/image)\n\n<img src="https://example.test/raw">\n\n' + 'w'.repeat(490))
+  await send('feedback', 'Workspace layout', 'The new reader works.')
+  await button('Refresh Library').press('Enter')
+  await expect(button('Unread 2')).toBeVisible()
+  await page.getByRole('combobox', { name: 'Message kind' }).click()
+  await page.getByRole('option', { name: 'Failure', exact: true }).click()
+  await expect(page.getByText('Workspace layout')).toHaveCount(0)
+  const open = page.getByRole('button', { name: /Import stopped/ })
+  const reader = page.getByRole('article', { name: 'Received message' })
+  for (const width of [1440, 960, 768, 720, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    const tabs = page.getByRole('tablist', { name: 'Library tabs' })
+    await expect.poll(() => tabs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    if (width === 1440) {
+      const folders = await button('Unread 2').boundingBox()
+      const kind = await page.getByRole('combobox', { name: 'Message kind' }).boundingBox()
+      expect(Math.abs(folders!.y - kind!.y)).toBeLessThan(10)
+    }
+    await expect(open).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await open.press('Enter')
+    await expect(reader).toBeFocused()
+    await expect(reader.getByText('Row 8 failed.', { exact: true })).toBeVisible()
+    await expect(reader.locator('img, a')).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    if (width <= 720) await expect(open).toBeHidden()
+    await button('All messages').press('Enter')
+    await expect(open).toBeFocused()
+  }
+  expect((await list(recipient.id)).unread_count).toBe(2)
+  await open.press('Enter')
+  await button('Mark read').press('Enter')
+  await expect(button('Mark read')).toHaveCount(0)
+  expect((await list(recipient.id)).unread_count).toBe(1)
+  await button('Archive').press('Enter')
+  await expect(page.getByText('No matching messages')).toBeVisible()
+  await expect(button('Unread 1')).toBeVisible()
+  await button('Archived').press('Enter')
+  await open.click()
+  await expect(reader.getByText('Row 8 failed.', { exact: true })).toBeVisible()
+  await expect(button('Archive')).toHaveCount(0)
+  expect((await list(recipient.id, 'archived')).items.map(item => item.subject)).toEqual([subject])
+  expect((await list(sender.id)).items).toEqual([])
+})
