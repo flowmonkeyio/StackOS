@@ -123,6 +123,8 @@ def test_pause_fences_queued_callback_and_manual_reconciles_next_ticket(
         "mirror_added",
         "mirror_requeued",
         "mirror_bound",
+        "mirror_registration",
+        "mirror_dequeued",
     ],
 )
 def test_takeover_retires_worker_and_resumes_exact_phase(
@@ -307,6 +309,60 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
                 patch_json={"status": "complete", "outcome": "Manually completed and reviewed"},
             )
             control(session, project_id, generation, "pause")
+        if phase in {"mirror_registration", "mirror_dequeued"}:
+            registering, pausing = Event(), Event()
+            retiring, release = Event(), Event()
+            dispatched = []
+            remove = generation.remove_job
+            retire = task_delivery.release_delivery
+
+            def fail_registration(callback, **options):
+                registering.set()
+                assert pausing.wait(5)
+                if phase == "mirror_dequeued":
+                    dispatched.append(pool.submit(callback, **options["kwargs"]))
+                    assert retiring.wait(5)
+                raise RuntimeError("Fixture registration failed")
+
+            def wait_before_release(**kwargs):
+                retiring.set()
+                assert release.wait(5)
+                retire(**kwargs)
+
+            def acknowledge_pause(*args, **kwargs):
+                pausing.set()
+                return remove(*args, **kwargs)
+
+            def resume():
+                with Session(delivery_engine) as db:
+                    try:
+                        control(db, project_id, generation, "resume", key=key, run_id=run_id)
+                        if phase == "mirror_dequeued":
+                            assert retiring.is_set()
+                            db.expire_all()
+                            task = (
+                                TrackerRepository(db)
+                                .get(project_id=project_id, task_key=key)
+                                .tasks[0]
+                            )
+                            assert task.metadata_json["delivery"]["slot_reserved"]
+                    finally:
+                        release.set()
+
+            with monkeypatch.context() as registration, ThreadPoolExecutor(max_workers=2) as pool:
+                registration.setattr(generation, "add_job", fail_registration)
+                registration.setattr(generation, "remove_job", acknowledge_pause)
+                registration.setattr(task_delivery, "release_delivery", wait_before_release)
+                job = pool.submit(resume)
+                assert registering.wait(5)
+                paused = control(session, project_id, generation, "pause", key=key, run_id=run_id)
+                job.result(timeout=5)
+                for callback_job in dispatched:
+                    callback_job.result(timeout=5)
+            assert paused["status"] == "paused" and not generation.jobs
+            snapshot = repo.get(project_id=project_id, task_key=key).tasks[0]
+            assert not snapshot.metadata_json["delivery"]["slot_reserved"]
+            assert snapshot.metadata_json["delivery"]["ticket_key"] == ticket_key
         assert (
             control(session, project_id, generation, "resume", key=key, run_id=run_id)["status"]
             == "queued"

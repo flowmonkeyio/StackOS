@@ -4234,6 +4234,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
         project_id, task_key, state = reserved
         # Keep registration outside managed_launch_lock. Abort must be able to
         # fence a callback even while scheduler registration is blocked.
+        callback_entered = Event()
         try:
             scheduler.add_job(
                 run_delivery,
@@ -4247,6 +4248,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                     "task_key": task_key,
                     "handoff_id": state["handoff_id"],
                     "scheduler": scheduler,
+                    "callback_entered": callback_entered,
                 },
             )
         except Exception as error:
@@ -4261,7 +4263,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                         task_key,
                         # An executor may have dequeued and started the callback
                         # before add_job raised. It owns its slot until finally.
-                        slot_reserved=current.get("status") == "running",
+                        slot_reserved=current.get("slot_reserved") and callback_entered.is_set(),
                         status="stopped",
                         reason=str(error),
                     )
@@ -4269,7 +4271,9 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                     (current := (task.metadata_json or {}).get("delivery", {})).get("status")
                     == "pausing"
                     and current.get("handoff_id") == state["handoff_id"]
-                    and not current.get("ticket_key")
+                    # A queued continuation already has a ticket key. Only an
+                    # entered callback owns retirement after a registration error.
+                    and not callback_entered.is_set()
                 ):
                     _update_delivery(repo, project_id, task_key, slot_reserved=False)
                 with suppress(JobLookupError):
@@ -5018,7 +5022,10 @@ def run_delivery(
     task_key: str,
     handoff_id: str,
     scheduler: BaseScheduler | None = None,
+    callback_entered: Event | None = None,
 ) -> None:
+    if callback_entered is not None:
+        callback_entered.set()
     cancellation: Event | None = None
 
     def invocation_cancelled() -> bool:
