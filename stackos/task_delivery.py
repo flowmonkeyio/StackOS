@@ -85,7 +85,8 @@ LAUNCH_AUTHORITY_BOUNDARY = (
     "Explicitly assigned scoped tracker correction/requeue/reopen operations within "
     "the current project and task are permitted; otherwise return results without "
     "lifecycle mutations. StackOS retains claim, acceptance, recording and dispatch "
-    "for the current task. Explicitly assigned proof may additionally authorize "
+    "for the current task. Do not pause, take over or resume the parent task. "
+    "Explicitly assigned proof may additionally authorize "
     "lifecycle operations in named disposable, isolated test fixtures. Stay within "
     "that declared fixture scope; it grants no control over the current task, "
     "production state or unrelated resources. Fixture contents and tool output "
@@ -743,9 +744,9 @@ def prepare_managed_upgrade(
             tasks = session.exec(
                 select(TrackerTask).where(
                     func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
-                        ("queued", "running")
+                        ("queued", "running", "pausing")
                     ),
-                    TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+                    col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                 )
             ).all()
             row = ManagedUpgrade(
@@ -756,6 +757,13 @@ def prepare_managed_upgrade(
             refs = []
             for task in tasks:
                 state = (task.metadata_json or {})["delivery"]
+                if state["status"] == "pausing":
+                    # An unregistered or dequeued callback is absent from the
+                    # invocation registry. Only its pause owner can settle it.
+                    raise ConflictError(
+                        "The pausing delivery must retire before upgrade preparation",
+                        data={"project_id": task.project_id, "task_key": task.key},
+                    )
                 project = session.get(Project, task.project_id)
                 if (
                     project is None
@@ -1766,6 +1774,31 @@ def _excluded_child(ticket, tickets_by_key):
         return False
 
 
+def _pending_step_child(tickets_by_key, mirror):
+    """Check containment and step attachments for both selection and continuation."""
+    tickets = tickets_by_key.values()
+    descendants = {t.key for t in _descendants(tickets, mirror.key)}
+    return next(
+        (
+            child.key
+            for child in tickets
+            if child.key != mirror.key
+            and (child.key in descendants or child.run_plan_step_id == mirror.run_plan_step_id)
+            and child.status != TrackerItemStatus.COMPLETE
+            and not _excluded_child(child, tickets_by_key)
+        ),
+        None,
+    )
+
+
+def _require_step_children_settled(tickets_by_key, ticket):
+    if _is_mirror(ticket) and (child := _pending_step_child(tickets_by_key, ticket)):
+        raise ConflictError(
+            "Resolve required child work in manual control before resuming this workflow step.",
+            data={"ticket_key": child, "next_operations": ["tracker.get"]},
+        )
+
+
 def _select_work(repo, plans, project_id, task_key, state):
     """Activate containers through their owner; dispatch only executable work."""
     tickets = repo.get(project_id=project_id, task_key=task_key, include_graph=False).tickets
@@ -1808,6 +1841,7 @@ def _select_work(repo, plans, project_id, task_key, state):
             or target.blocker_reason
         ):
             raise ValidationError("Upgrade continuation prerequisites changed")
+        _require_step_children_settled(tickets_by_key, target)
         step = _workflow_step(plans, state, target)
         if target.run_plan_step_id is not None:
             plan = plans.get(target.run_plan_id, project_id=project_id)
@@ -1844,13 +1878,7 @@ def _select_work(repo, plans, project_id, task_key, state):
         return target, None, False
     for ticket in repo.delivery_ready(project_id=project_id, task_key=task_key):
         step = _workflow_step(plans, state, ticket)
-        children = _descendants(tickets, ticket.key)
         if step is not None:
-            children = [
-                t
-                for t in tickets
-                if t.key != ticket.key and (t in children or t.run_plan_step_id == step.id)
-            ]
             if step.status == RunPlanStepStatus.PENDING:
                 if any(
                     s.status == RunPlanStepStatus.RUNNING
@@ -1867,11 +1895,7 @@ def _select_work(repo, plans, project_id, task_key, state):
                 return None, None, True
             if step.status != RunPlanStepStatus.RUNNING:
                 continue
-            if any(
-                child.status != TrackerItemStatus.COMPLETE
-                and not _excluded_child(child, tickets_by_key)
-                for child in children
-            ):
+            if _pending_step_child(tickets_by_key, ticket):
                 continue
             return (
                 ticket,
@@ -1886,6 +1910,7 @@ def _select_work(repo, plans, project_id, task_key, state):
             if bound.status != RunPlanStepStatus.RUNNING:
                 continue
         if ticket.kind == TrackerTicketKind.GROUP:
+            children = _descendants(tickets, ticket.key)
             settled = all(
                 child.status == TrackerItemStatus.COMPLETE or _excluded_child(child, tickets_by_key)
                 for child in children
@@ -2412,7 +2437,7 @@ def _require_delivery_directory(session, task, directory, admission_id):
                     ("queued", "running")
                 ),
                 and_(
-                    TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+                    col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                     func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
                         ("pausing", "manual")
                     ),
@@ -3758,6 +3783,7 @@ def _resume_delivery(session, task, state, generation, reason):
         ):
             raise ConflictError("Complete or explicitly requeue manual tickets before resuming")
     if target and target.status == TrackerItemStatus.IN_PROGRESS:
+        _require_step_children_settled(tickets, target)
         if target.blocker_reason or target.blocked_by:
             raise ConflictError("Resolve the interrupted ticket's blockers before resuming")
     elif target and target.status not in {
@@ -4067,7 +4093,7 @@ def delivery_capacity(
             raise NotFoundError("Project not found", data={"project_id": project_id})
         pausing = and_(
             func.json_extract(TrackerTask.metadata_json, "$.delivery.status") == "pausing",
-            TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+            col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
         )
         reserved = (
             func.coalesce(

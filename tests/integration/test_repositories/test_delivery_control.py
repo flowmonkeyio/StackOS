@@ -14,6 +14,7 @@ from stackos.host_mcp.result import AgentRunResult
 from stackos.repositories.base import ConflictError, ValidationError
 from stackos.repositories.run_plans import RunPlanRepository
 from stackos.repositories.tracker import TrackerRepository
+from tests.integration.test_repositories.test_managed_upgrade import finish, prepare
 from tests.integration.test_repositories.test_runtime_continuation import startup, state
 from tests.integration.test_repositories.test_task_delivery import (
     QueuedScheduler,
@@ -24,6 +25,7 @@ from tests.integration.test_repositories.test_task_delivery import (
     prepared_task,
     submit,
     use_codex_native,
+    workflow_task,
 )
 from tests.integration.test_repositories.test_task_delivery import (
     delivery_engine as delivery_engine,
@@ -96,6 +98,8 @@ def test_pause_fences_queued_callback_and_manual_reconciles_next_ticket(
 
     def execute(_root, _instructions, prompt, _schema, **kwargs):
         request = json.loads(prompt)
+        boundary = "Do not pause, take over or resume the parent task."
+        assert boundary in _instructions and boundary in request["lifecycle"]
         calls.append((request["brief"]["ticket"]["key"], request["phase"]))
         return AgentRunResult(0, thread_id=request["phase"], result=generic_result(outputs={}))
 
@@ -109,7 +113,17 @@ def test_pause_fences_queued_callback_and_manual_reconciles_next_ticket(
 
 
 @pytest.mark.parametrize(
-    "phase", ["delivery", "review", "mirror", "changed_review", "manual_complete"]
+    "phase",
+    [
+        "delivery",
+        "review",
+        "mirror",
+        "changed_review",
+        "manual_complete",
+        "mirror_added",
+        "mirror_requeued",
+        "mirror_bound",
+    ],
 )
 def test_takeover_retires_worker_and_resumes_exact_phase(
     delivery_engine, project_id, tmp_path, monkeypatch, phase
@@ -123,11 +137,8 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
     calls, workers = [], []
     ready = Event()
     scheduler = QueuedScheduler()
-    interrupt = {
-        "changed_review": "review",
-        "mirror": "delivery",
-        "manual_complete": "delivery",
-    }.get(phase, phase)
+    mirror = phase.startswith("mirror")
+    interrupt = "review" if phase in {"review", "changed_review"} else "delivery"
 
     def execute(_dir, _instructions, prompt, _schema, *, on_session, process_control, **kwargs):
         request = json.loads(prompt)
@@ -148,14 +159,10 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
             ready.set()
             process.wait(timeout=10)
             # Even a buffered valid late success cannot accept a superseded turn.
-        if (
-            current == "delivery"
-            and phase != "mirror"
-            and (not workers or kwargs.get("resume_thread_id"))
-        ):
+        if current == "delivery" and not mirror and (not workers or kwargs.get("resume_thread_id")):
             commit(root, "valid repair")
         result = generic_result(
-            outputs={} if phase == "mirror" else {"commit_sha": git(root, "rev-parse", "HEAD")}
+            outputs={} if mirror else {"commit_sha": git(root, "rev-parse", "HEAD")}
         )
         return AgentRunResult(0, thread_id=session_id, result=result)
 
@@ -165,7 +172,7 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
         plans = RunPlanRepository(session)
         scope = {}
         run_id = None
-        if phase == "mirror":
+        if mirror:
             plan = plans.create(
                 project_id=project_id,
                 run_plan_json={
@@ -179,6 +186,21 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
             plans.claim_step(run_plan_id=plan.id, run_id=run_id, step_id="work")
             scope = {"run_plan_id": plan.id, "step_id": "work"}
             key, ticket_key = f"workflow-{plan.id}", f"workflow-{plan.id}-work"
+            child = dict(
+                project_id=project_id,
+                task_key=key,
+                key="added",
+                title="Required work",
+                parent_ticket_key=None if phase == "mirror_bound" else ticket_key,
+                dependency_keys=[ticket_key],
+                run_plan_id=plan.id,
+                run_plan_step_id=plans.get_step(plan.id, "work").id,
+            )
+            if phase == "mirror_requeued":
+                repo.create_ticket(**child)
+                repo.update_ticket(
+                    project_id=project_id, ticket_key="added", patch_json={"status": "complete"}
+                )
         else:
             key, ticket_key = "deliver", "first" if phase == "manual_complete" else "second"
             prepared_task(session, project_id)
@@ -231,7 +253,48 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
         generation = QueuedScheduler()
         startup(session, generation)
         assert not generation.jobs
+        if phase in {"mirror_added", "mirror_requeued", "mirror_bound"}:
+            if phase == "mirror_requeued":
+                for status in ("in-progress", "not-started"):
+                    repo.update_ticket(
+                        project_id=project_id, ticket_key="added", patch_json={"status": status}
+                    )
+            else:
+                repo.create_ticket(**child)
+            with pytest.raises(ConflictError, match="required child"):
+                control(session, project_id, generation, "resume", key=key, run_id=run_id)
+            assert not generation.jobs and plans.get_step(plan.id, "work").status == "running"
+            assert (
+                repo.get(project_id=project_id, task_key=key).tasks[0].delivery.status == "manual"
+            )
+            if phase == "mirror_added":
+                repo.update_ticket(
+                    project_id=project_id, ticket_key="added", patch_json={"status": "skipped"}
+                )
+                repo.update_ticket(
+                    project_id=project_id,
+                    ticket_key="added",
+                    patch_json={
+                        "metadata_json": {
+                            "delivery_scope": {
+                                "disposition": "excluded",
+                                "parent_ticket_key": ticket_key,
+                                "reason": "Scope withdrawn by operator",
+                                "source_ref": "operator:scope",
+                            }
+                        }
+                    },
+                )
+            else:
+                repo.update_ticket(
+                    project_id=project_id, ticket_key="added", patch_json={"status": "complete"}
+                )
         if phase == "changed_review":
+            dirty = root / "unreviewed.txt"
+            dirty.write_text("local changes")
+            with pytest.raises(ValidationError, match="dirty"):
+                control(session, project_id, generation, "resume", key=key)
+            dirty.unlink()
             commit(root, "manual")
             with pytest.raises(ValidationError):
                 control(session, project_id, generation, "resume", key=key)
@@ -250,6 +313,14 @@ def test_takeover_retires_worker_and_resumes_exact_phase(
         )
         queued = repo.get(project_id=project_id, task_key=key).tasks[0].metadata_json["delivery"]
         assert queued["reason"] == "Inspect the current work"
+        if phase == "review":
+            callback, options = generation.jobs[0]
+            control(session, project_id, generation, "pause")
+            assert not generation.jobs
+            control(session, project_id, generation, "resume")
+            callback(**options["kwargs"])
+            assert state(session, project_id)["slot_reserved"]
+            assert len(generation.jobs) == 1
         generation.run()
         session.expire_all()
         final = repo.brief(project_id=project_id, ticket_key=ticket_key).ticket
@@ -288,6 +359,12 @@ def test_dequeued_callback_must_retire_before_takeover(session, project_id, tmp_
         with pytest.raises(ConflictError, match="retirement"):
             control(session, project_id, scheduler, "take_over")
     assert state(session, project_id)["status"] == "pausing"
+    restart = QueuedScheduler()
+    startup(session, restart)
+    assert not restart.jobs
+    assert state(session, project_id)["status"] == "pausing"
+    with pytest.raises(ConflictError, match="retire"):
+        prepare(session, scheduler)
     with pytest.raises(ConflictError):
         control(session, project_id, scheduler, "resume")
     fn(**options["kwargs"])
@@ -305,6 +382,44 @@ def test_dequeued_callback_must_retire_before_takeover(session, project_id, tmp_
         control(session, project_id, scheduler, "resume")
     submit(session, project_id, tmp_path, scheduler, task_key="unrelated")
     assert len(scheduler.jobs) == 1
+
+
+def test_acknowledged_pause_survives_upgrade_and_manual_abort_cannot_resume(
+    session, project_id, tmp_path
+):
+    plan_id = workflow_task(session, project_id)
+    key = f"workflow-{plan_id}"
+    scheduler = QueuedScheduler()
+    submit(
+        session,
+        project_id,
+        tmp_path,
+        scheduler,
+        task_key=key,
+        run_plan_id=plan_id,
+        step_id="deliver",
+    )
+    callback, options = scheduler.jobs[0]
+    control(session, project_id, scheduler, "pause", key=key)
+    prepared = prepare(session, scheduler)
+    assert prepared["checkpoint_refs"] == []
+    with pytest.raises(ConflictError, match="fenced"):
+        control(session, project_id, scheduler, "resume", key=key)
+    successor = QueuedScheduler()
+    assert finish(session, successor, prepared)["status"] == "continued"
+    assert not successor.jobs
+    manual = control(session, project_id, successor, "take_over", key=key)
+    env, cancellation = task_delivery.abort_run_plan(
+        session, run_plan_id=plan_id, project_id=project_id, scheduler=successor
+    )
+    assert env.data.status == "aborted" and cancellation["status"] == "state_only"
+    with pytest.raises(ConflictError):
+        control(session, project_id, successor, "resume", key=key, expected=manual)
+    callback(**options["kwargs"])
+    startup(session, successor)
+    task = TrackerRepository(session).get(project_id=project_id, task_key=key).tasks[0]
+    assert not successor.jobs and task.delivery.status == "stopped"
+    assert not task.delivery.allowed_actions
 
 
 def test_manual_transfer_waits_for_running_actions_and_preserves_step(
