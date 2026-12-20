@@ -100,6 +100,9 @@ export const boardColumnStatus = defineStatuses({
 });
 
 export const deliveryStatus = defineStatuses({
+  pausing: { label: 'Pausing', tone: 'warning', icon: 'loader', dot: true, inFlight: true },
+  paused: { label: 'Paused', tone: 'neutral', icon: 'pause' },
+  manual: { label: 'Manual control', tone: 'info', icon: 'user' },
   queued: { label: 'Delivery queued', tone: 'neutral', icon: 'clock' },
   running: { label: 'Delivering', tone: 'info', icon: 'loader', dot: true, inFlight: true },
   stopped: { label: 'Delivery stopped', tone: 'warning', icon: 'pause' },

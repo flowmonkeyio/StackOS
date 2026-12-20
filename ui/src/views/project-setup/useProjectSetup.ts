@@ -213,6 +213,7 @@ export function useProjectSetup(projectId: Ref<number>, options: { retainReminde
     if (execution) {
       if (execution.run_status === 'aborted') return 'cancelled'
       if (execution.delivery_status === 'queued' || execution.delivery_status === 'running') return execution.delivery_status
+      if (execution.delivery_status === 'manual' || execution.delivery_status === 'paused' || execution.delivery_status === 'pausing') return execution.delivery_status
       if (current.question?.answer_state === 'pending') return 'needs_input'
       if (execution.run_status === 'failed') return 'failed'
       if (execution.delivery_status === 'stopped') return 'interrupted'

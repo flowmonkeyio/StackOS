@@ -3,7 +3,7 @@ import { computed, nextTick, provide, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import DeliveryCapacityControl from './home/DeliveryCapacityControl.vue'
-import { UiButton, UiCallout, UiEmptyState, UiIcon, UiIconButton, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
+import { UiButton, UiCallout, UiConfirmDialog, UiEmptyState, UiIcon, UiIconButton, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
 import { ApiError, formatApiError } from '@/lib/client'
 import { patchUsageSnapshot, patchUsageAfter, usageCheckpoint } from '@/lib/usageUpdates'
@@ -33,6 +33,7 @@ import { buildAssigneeOptions, buildTaskProgressRows, buildWorkflowOptions, grou
 import { boardFiltersFromEntry, clearBoardFilters, readBoardFilters, removeBoardFilter, saveBoardFilters, updateBoardDisplay, updateBoardFilter } from './task-tracker/boardFilters'
 import type { BoardFilterClause, BoardFilterField, BoardFilterState } from './task-tracker/boardFilters'
 import { useTaskBoardEdits } from './task-tracker/useTaskBoardEdits'
+import { useTaskDeliveryControl } from './task-tracker/useTaskDeliveryControl'
 import { currentFocusedDetail } from './task-tracker/detailUtils'
 
 const route = useRoute()
@@ -72,6 +73,7 @@ function inspectResult(source: LibrarySource): void {
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
+const control = reactive(useTaskDeliveryControl({ tasks, projectId: viewProjectId, currentScope, refresh: refreshRun }))
 const reconcileRun = provideTaskRunAbort(tasks, refreshRun, () => {
   if (!currentScope()) return
   if (detailTaskKey.value) taskDialog.value?.focusTitle?.()
@@ -435,6 +437,7 @@ function clearInspection() {
 
 function retireWork(cause: ApiError) {
   if (!currentScope()) return
+  control.retire()
   accessGeneration++
   loadSequence++
   loadController?.abort()
@@ -583,6 +586,7 @@ function confirmInspectionLeave() {
 }
 
 onBeforeRouteUpdate((to, from) => {
+  if (to.fullPath !== from.fullPath) control.close()
   const sameTask = to.path === from.path && Boolean(from.query.detail)
     && ['detail', 'view', 'task'].every((key) => to.query[key] === from.query[key])
   if (sameTask && to.query.ticket !== from.query.ticket) {
@@ -765,6 +769,30 @@ useProjectScopedLoader({
     :aria-hidden="detailTaskKey || detailTicketKey ? true : undefined"
   >
     <RunAbortDialog />
+    <UiConfirmDialog
+      :model-value="!!control.selected"
+      :title="control.issue ? 'Check delivery status' : control.prompt?.label + '?'"
+      :description="control.selected?.title"
+      :confirm-label="control.issue ? 'Close' : control.prompt?.label"
+      :hide-cancel="!!control.issue"
+      :loading="control.pending"
+      @confirm="control.confirm()"
+      @update:model-value="!$event && control.close()"
+    >
+      <UiCallout
+        v-if="control.issue"
+        tone="warning"
+        role="alert"
+      >
+        {{ control.issue }}
+      </UiCallout>
+      <p
+        v-else
+        class="text-sm text-fg-muted"
+      >
+        {{ control.prompt?.description }}
+      </p>
+    </UiConfirmDialog>
     <ProjectPageHeader
       :project-id="projectId"
       title="Work"
@@ -836,6 +864,7 @@ useProjectScopedLoader({
       :task-automated="isAutomaticDeliveryTask(activeTaskRow?.task)"
       :task-delivery="taskDeliveryState(activeTaskRow?.task)"
       :abort-target="taskRunAbortTarget(activeTaskRow?.task)"
+      :delivery-actions="control.items(activeTaskRow?.task)"
       @refresh="load()"
       @task-select="selectMapTask"
       @update:filter="updateFilter($event)"
@@ -887,6 +916,7 @@ useProjectScopedLoader({
       </p>
       <TrackerBoardPanel
         ref="boardPanel"
+        :delivery-actions="control.items"
         metric-demand-enabled
         :metrics-active="viewMode === 'board'"
         :rows="boardEdits.rows.value"
@@ -975,6 +1005,7 @@ useProjectScopedLoader({
     </template>
     <TrackerTaskDetailDialog
       ref="taskDialog"
+      :delivery-actions="control.items(detailTask)"
       :model-value="Boolean(detailTaskKey || detailTicketKey)"
       :task="detailTask"
       :tickets="detailTickets"

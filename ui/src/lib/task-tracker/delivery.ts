@@ -1,5 +1,12 @@
+import type { TaskDeliveryStateOutAllowed_actions, TaskDeliveryStateOutStatus } from '@/api'
+import { isTerminalTrackerStatus } from './status'
+
+export type DeliveryAction = TaskDeliveryStateOutAllowed_actions
+
 export interface TaskDeliveryState {
-  status: 'queued' | 'running' | 'stopped' | 'complete'
+  status: `${TaskDeliveryStateOutStatus}`
+  handoff_id?: string | null
+  allowed_actions?: DeliveryAction[] | null
   ticketKey: string | null
   reason: string | null
   stop_context?: TaskDeliveryStopContext | null
@@ -70,12 +77,20 @@ export function isAutomaticDeliveryTask(task: DeliveryTask | null | undefined): 
   return taskDeliveryState(task) !== null
 }
 
+/** A historical automated handoff still owns usage, even during manual work. */
+export function deliveryControlStatus(status: string, delivery?: { status: string } | null) {
+  if (isTerminalTrackerStatus(status)) return null
+  const value = delivery?.status
+  return value === 'manual' || value === 'paused' || value === 'pausing' ? value : null
+}
+
 /** Execution state is separate from the task and workflow lifecycle. */
 export function taskDeliveryState(task: DeliveryTask | null | undefined): TaskDeliveryState | null {
   if (!task?.delivery) return null
   const { stop_context: raw, ...delivery } = task.delivery
   const context = delivery.status === 'stopped' ? stopContext(raw) : null
-  return { ...delivery, reason: delivery.status === 'stopped' ? safeReason(delivery.reason) : null, ...(context ? { stop_context: context } : {}) }
+  const reason = ['stopped', 'manual', 'paused', 'pausing'].includes(delivery.status) ? safeReason(delivery.reason) : null
+  return { ...delivery, reason, ...(context ? { stop_context: context } : {}) }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -32,6 +32,7 @@ const heading = computed(() => {
   if (attemptStatus.value === 'prepared') return 'Project preparation is complete'
   if (attemptStatus.value === 'verifying') return 'Your agent is verifying workflow readiness'
   const headings: Record<string, string> = {
+    pausing: 'Setup is pausing', paused: 'Setup is paused', manual: 'Setup is under manual control',
     queued: 'Setup is queued', running: 'Setup is running', preparing: 'Your agent is preparing the project', needs_input: 'Your agent needs your input',
     unfinished: 'Workflow readiness needs attention', partial: 'Setup is partly complete', failed: 'Setup could not finish',
     interrupted: 'Setup stopped', cancelled: 'Setup was cancelled', ready: 'Your project is ready',
@@ -200,6 +201,12 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
             </p>
             <p v-else-if="attemptStatus === 'queued'">
               Waiting for available agent capacity. This attempt will start when a slot is free.
+            </p>
+            <p v-else-if="attemptStatus === 'pausing'">
+              Open Work to check whether the automated agent has stopped before making changes.
+            </p>
+            <p v-else-if="attemptStatus === 'paused' || attemptStatus === 'manual'">
+              Open Work to resume automated delivery when you’re ready.
             </p>
             <p v-else-if="attempt?.status === 'success' && preparationOnly">
               Preparation was requested. Workflow activation has not been verified. Set up the project to finish when needed.

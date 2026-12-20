@@ -130,10 +130,11 @@ describe('restricted UI write contract', () => {
     expect(text).toContain("method: 'POST'")
   })
 
-  it('keeps tracker calls limited to the bounded task content, Board and capacity owners', () => {
+  it('keeps tracker calls limited to the bounded task content, Board, delivery and capacity owners', () => {
     const allowedOperations = new Map([
       [TASK_CONTENT_CONTROLLER, ['tracker.updateTaskContent']],
       [TASK_BOARD_CLIENT, ['tracker.updateTaskPriority', 'tracker.reorderTask', 'tracker.placeTask']],
+      [join(ROOT, 'views', 'task-tracker', 'useTaskDeliveryControl.ts'), ['tracker.pauseDelivery', 'tracker.takeOverDelivery', 'tracker.resumeDelivery']],
       [CAPACITY_CONTROL, ['tracker.deliveryCapacity', 'tracker.setDeliveryCapacity']],
       [join(ROOT, 'views', 'agents', 'useRoleSettings.ts'), ['tracker.configureDelivery', 'tracker.configureDelivery']],
     ])

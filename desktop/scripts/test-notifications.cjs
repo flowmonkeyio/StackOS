@@ -62,6 +62,10 @@ async function unitTests() {
     approval_status: "pending", requires_input: true })), null);
   assert.equal(notificationType(change(1, "in-progress", "in-progress", {
     before_delivery_status: "running", after_delivery_status: "stopped" })), "stopped");
+  for (const [before, after] of [["running", "pausing"], ["pausing", "paused"], ["paused", "manual"], ["manual", "queued"]]) {
+    assert.equal(notificationType(change(1, "in-progress", "in-progress", {
+      before_delivery_status: before, after_delivery_status: after })), null);
+  }
   assert.equal(notificationType(change(1, "in-progress", "failed", {
     before_delivery_status: "stopped", after_delivery_status: "stopped" })), null);
   assert.equal(notificationType(change(1, "failed", "failed", {

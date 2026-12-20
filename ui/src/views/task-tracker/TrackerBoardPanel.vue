@@ -9,10 +9,10 @@ import ActiveExecutionLine from '@/components/domain/ActiveExecutionLine.vue'
 import TicketProgress from '@/components/domain/TicketProgress.vue'
 import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import { taskRunAbortTarget } from '@/composables/useRunAbort'
-import type { BoardColumn } from '@/lib/task-tracker/types'
+import type { BoardColumn, TrackerTask } from '@/lib/task-tracker/types'
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
 import { canPlaceTask, type BoardPlacement } from './useTaskBoardEdits'
-import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
+import { deliveryControlStatus, isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { activeExecutionTitle, executionStatus } from '@/lib/task-tracker/execution'
 import { sanitizeForDisplay } from '@/lib/stackos/json'
 import { humanLabel } from '@/views/library/viewModel'
@@ -23,10 +23,11 @@ import type { BoardMove } from './useTaskBoardEdits'
 
 const props = withDefaults(defineProps<{
   rows: TaskProgressRow[]; selectedTaskKey?: string; hideEmptyColumns?: boolean
+  deliveryActions?: (task: TrackerTask) => DropdownItem[]
   editPending?: boolean; editPendingColumns?: string[]; editError?: string | null; interactionKey?: string
   metricsActive?: boolean
   metricDemandEnabled?: boolean
-}>(), { metricsActive: true, selectedTaskKey: undefined, editPendingColumns: undefined, editError: null, interactionKey: undefined })
+}>(), { metricsActive: true, selectedTaskKey: undefined, editPendingColumns: undefined, editError: null, interactionKey: undefined, deliveryActions: () => [] })
 const emit = defineEmits<{
   (e: 'openTask', key: string): void; (e: 'refresh'): void
   (e: 'openGraph', key: string): void
@@ -125,6 +126,7 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
   return [
     { key: 'task', label: 'Task details', icon: 'file-text', onSelect: () => emit('openTask', row.key) },
     { key: 'graph', label: 'View graph', icon: 'git-branch', onSelect: () => emit('openGraph', row.key) },
+    ...props.deliveryActions(row.task),
     {
       key: 'priority', label: 'Change priority', disabled: columnPending(row.task.board_column!),
       onSelect: () => {
@@ -218,7 +220,7 @@ function taskActions(row: TaskProgressRow, moves: DropdownItem[]): DropdownItem[
                   </template>
                 </UiDropdownMenu>
                 <UiBadge
-                  v-if="isAutomaticDeliveryTask(row.task)"
+                  v-if="isAutomaticDeliveryTask(row.task) && !deliveryControlStatus(row.task.status, row.task.delivery)"
                   class="tracker-board__automated"
                   title="Automated"
                   aria-label="Automated task delivery"

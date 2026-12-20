@@ -7,7 +7,7 @@ import TicketProgress from '@/components/domain/TicketProgress.vue'
 import WorkTime from '@/components/domain/WorkTime.vue'
 import { UiBadge, UiButton, UiIcon, UiIconButton, UiSidePanel } from '@/components/ui'
 import TaskPriorityBadge from '@/views/task-tracker/TaskPriorityBadge.vue'
-import { isAutomaticDeliveryTask } from '@/lib/task-tracker/delivery'
+import { deliveryControlStatus, isAutomaticDeliveryTask } from '@/lib/task-tracker/delivery'
 import { homeTaskState } from './activeTaskFilters'
 
 const props = defineProps<{ task: SchemaActiveTaskOut; global?: boolean }>()
@@ -54,13 +54,13 @@ const preview = ref(false)
           <span class="active-task-row__id">#{{ task.id }}</span>
         </span>
         <span
-          v-if="automated"
+          v-if="automated && !deliveryControlStatus(task.status, task.delivery)"
           class="active-task-row__automated"
         >Automated</span>
       </span>
       <span
         class="active-task-row__goal"
-        :class="{ 'text-warning-fg': state.reason }"
+        :class="{ 'text-warning-fg': state.reason && (state.scope === 'stopped' || state.scope === 'failed') }"
         :title="subtitle"
       >{{ subtitle }}</span>
     </div>
