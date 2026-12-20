@@ -118,6 +118,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "experiment_variants",
         "experiments",
         "idempotency_keys",
+        "inbox_messages",
         "integration_budgets",
         "integration_credentials",
         "learnings",
@@ -685,7 +686,7 @@ def test_global_account_backing_repair_is_a_healthy_noop(
             == before
         )
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0053_revision_delivery_index",
+            "0054_project_inbox",
         )
     finally:
         conn.close()
@@ -1798,7 +1799,7 @@ def test_alembic_upgrade_creates_expected_stackos_tables(isolated_alembic: Path)
     assert not (tables & LEGACY_TABLES)
     with sqlite3.connect(isolated_alembic) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0053_revision_delivery_index",)
+            ("0054_project_inbox",)
         ]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert {"order_index", "cleanup_json", "primary_workspace_binding_id"} <= _table_columns(
@@ -2473,6 +2474,7 @@ def test_generic_delivery_migration_preserves_settings_and_history(isolated_alem
     _run_alembic(["upgrade", "head"])
     with sqlite3.connect(isolated_alembic) as conn:
         assert _list_tables(isolated_alembic) == tables_before | {
+            "inbox_messages",
             "task_delivery_capacity",
             "managed_upgrades",
             "patterns",

@@ -27,8 +27,36 @@ from stackos.db.model_enums import (
 )
 
 
+class InboxMessage(SQLModel, table=True):
+    """One recipient-owned message. Sender identity survives source deletion."""
+
+    __tablename__ = "inbox_messages"
+    __table_args__ = (
+        UniqueConstraint("from_project_id", "key_digest", name="uq_inbox_sender_key"),
+        Index("ix_inbox_project_order", "project_id", "id"),
+        Index("ix_inbox_project_state", "project_id", "archived_at", "read_at"),
+        CheckConstraint("archived_at IS NULL OR read_at IS NOT NULL", name="ck_inbox_archive_read"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    message_id: str = Field(max_length=32, unique=True)
+    project_id: int = Field(
+        sa_column=Column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    )
+    from_project_id: int
+    from_project_name: str = Field(max_length=200)
+    key_digest: str = Field(max_length=64)
+    request_digest: str = Field(max_length=64)
+    kind: str = Field(max_length=32)
+    subject: str = Field(max_length=160)
+    body: str = Field(sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(default_factory=_utcnow, sa_type=DateTime)
+    read_at: datetime | None = Field(default=None, sa_type=DateTime)
+    archived_at: datetime | None = Field(default=None, sa_type=DateTime)
+
+
 class AgentRequest(SQLModel, table=True):
-    """Generic project inbox item that agents can claim and turn into runs.
+    """Generic project request that agents can claim and turn into runs.
 
     Provider plugins may feed this queue through trusted ingestion or granted
     run-plan steps. The table remains core and provider-agnostic so Telegram,

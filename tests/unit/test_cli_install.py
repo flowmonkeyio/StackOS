@@ -58,7 +58,7 @@ from stackos.repositories.plugins import PluginRepository
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.secrets import PayloadSecretRepository
 
-HEAD_REVISION = "0053_revision_delivery_index"
+HEAD_REVISION = "0054_project_inbox"
 
 
 @pytest.fixture
