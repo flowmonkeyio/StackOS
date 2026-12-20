@@ -80,7 +80,7 @@ a report since your last check. Refresh before relying on the count.
 | `inbox.send` | Requires `to_project_id`, `kind`, `subject`, `body` and `idempotency_key`. The receipt identifies the delivery without exposing read or archive state. |
 | `inbox.list` | Optional `folder` (`inbox`, `unread`, `archived`), `kind`, `limit` and `cursor`. Returns summaries and the project's unread count. The default folder includes active read and unread messages. |
 | `inbox.get` | Takes `message_id`. Returns a single received message with its Markdown body. |
-| `inbox.markRead` | Takes `message_id`. Marks the message read without moving it out of its current folder. |
+| `inbox.markRead` | Takes `message_id`. Marks the message read for the project. It leaves Unread and stays in Inbox unless already archived. |
 | `inbox.archive` | Takes `message_id`. Moves the message out of the active Inbox. Repeating either state change is safe. |
 
 Choose `failure`, `feature_request`, `feedback` or `message`. Keep the
