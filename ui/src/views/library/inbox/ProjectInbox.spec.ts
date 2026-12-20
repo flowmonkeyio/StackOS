@@ -193,6 +193,38 @@ describe('Library Inbox', () => {
     expect(view.get('#cs-tab-inbox').text()).toContain('1')
   })
 
+  it.each(['Inbox', 'Unread'])('retires a displaced message when the last %s page no longer contains it', async folder => {
+    const report = { ...row, body: 'First message' }
+    call.mockResolvedValueOnce(page)
+    if (folder === 'Unread') call.mockResolvedValueOnce(page)
+    call.mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({ items: [second], unread_count: 2, next_cursor: second.message_id })
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({ ...empty, unread_count: 1 })
+    const { view, click } = await open()
+    if (folder === 'Unread') await click('Unread')
+    await click(row.subject)
+    await click('Refresh Library')
+    expect(view.get('article').text()).toContain('First message')
+    await click('Load more')
+    expect(view.find('article').exists()).toBe(false)
+    expect(view.text()).not.toMatch(/Mark read|Load more/)
+    expect(view.get('[data-message]').text()).toContain(second.subject)
+    expect(view.get('#cs-tab-inbox').text()).toContain('1')
+  })
+
+  it('preserves a valid selection on an earlier page when Load more exhausts the list', async () => {
+    call.mockResolvedValueOnce({ ...page, next_cursor: row.message_id })
+      .mockResolvedValueOnce({ ...row, body: 'First message' })
+      .mockResolvedValueOnce({ ...page, items: [second] })
+    const { view, click } = await open()
+    await click(row.subject)
+    await click('Load more')
+    expect(view.get('article').text()).toContain('First message')
+    expect(view.get('[aria-current="true"]').text()).toContain(row.subject)
+    expect(call).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps content inert, state explicit and the selected message out of the URL', async () => {
     const body = '**Evidence** [site](https://example.test) ![image](https://example.test/a) <img src="/b"> [^1] [[Note]]'
     call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...row, body })

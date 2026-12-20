@@ -93,15 +93,17 @@ export function useInbox(projectId: number) {
         items.push(...result.items)
         cursor = result.next_cursor
       } while (cursor && items.length < target)
-      // A new arrival may move the open message past the refreshed page.
-      // Its sender and kind are immutable. Recheck just its folder membership.
+      // New arrivals can displace an open row beyond the refreshed pages.
+      // Leave earlier rows alone on append, but reconcile a displaced reader
+      // until its row returns or the last page confirms it left this folder.
       const selected = selection.value
-      const row = (append ? result.items : items).find(item => item.message_id === selected)
-      const displaced = selected && !append && !row && cursor ? await detail(selected) : undefined
+      const retained = append && previous?.items.some(item => item.message_id === selected)
+      const row = items.find(item => item.message_id === selected)
+      const displaced = selected && !row && cursor ? await detail(selected) : undefined
       if (!request.isCurrent()) return
       page.value = { ...result, items }
       count.replace(result.unread_count)
-      if (selected && selected === selection.value && (!append || row)) {
+      if (selected && selected === selection.value && !retained) {
         const current = row ?? displaced
         if (!current || !inFolder(current)) close()
         else if (displaced) {
