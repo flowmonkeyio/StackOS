@@ -23,6 +23,13 @@ Completed and failed plans reject this override. To retire a failed workflow,
 use [run abort](./run-plans.md#explicit-run-abort) directly to retain failed
 steps and ticket evidence. Completed workflows cannot be aborted.
 
+Rejection closes automated dispatch. StackOS can stop only the task's own
+registered workers. A conflict with `cancellation.status = stop_unconfirmed`
+means the abort committed while retirement remained uncertain. Read
+`tracker.get` before retrying. Check the [directory ownership rules](./task-tracker.md#directory-ownership-after-a-task-change)
+before starting other work in the same tree. Use pause or takeover when
+the goal is to continue the task.
+
 `tracker.linkRunPlan` is a provenance link only and does not transfer lifecycle
 ownership from tracker to the run plan.
 

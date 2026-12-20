@@ -532,14 +532,25 @@ async def tracker_reject_task(
                     "next_operations": ["runPlan.get", "runPlan.checkConsistency"],
                 },
             )
-    env = TrackerRepository(ctx.session).reject_task(
-        project_id=inp.project_id,
-        task_key=inp.task_key,
-        run_plan_id=workflow_run_plan_id,
-        reason=reason,
-        actor=inp.actor,
-        allow_workflow_reject=workflow_run_plan_id is not None,
-    )
+        env = TrackerRepository(ctx.session).reject_task(
+            project_id=inp.project_id,
+            task_key=inp.task_key,
+            run_plan_id=workflow_run_plan_id,
+            reason=reason,
+            actor=inp.actor,
+            allow_workflow_reject=True,
+        )
+    else:
+        from stackos.task_delivery import reject_delivery_task
+
+        env = reject_delivery_task(
+            ctx.session,
+            project_id=inp.project_id,
+            task_key=inp.task_key,
+            reason=reason,
+            actor=inp.actor,
+            scheduler=ctx.extras.get("scheduler"),
+        )
     return WriteEnvelope[TrackerMutationOut](
         data=env.data,
         run_id=ctx.run_id,

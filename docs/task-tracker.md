@@ -554,7 +554,9 @@ existing delivery metadata. Each native phase retains its frozen settings,
 authority, attempt, candidate and observed native session.
 The existing invocation receipt records the actual owned PID, process group and
 process start identity before consuming native output; it contains no argv or
-environment. No historical admission or stopped/failed task is migrated.
+environment. Only eligible active work can resume. The
+[terminal ownership check](#directory-ownership-after-a-task-change)
+can retire stale reservations without replaying a task.
 
 The existing scheduler startup entrypoint considers eligible prior-generation
 queued/running handoffs once. A missed queued launch after sleep uses the same
@@ -1027,6 +1029,34 @@ replay through the old upgrade. Settled work cannot be replayed. Transaction
 failure rolls back admission. Startup alone does not re-admit work or replace
 native sessions. Desktop/CLI update callers must explicitly run
 the prepare/target-postflight/finish protocol; this operation adds no installer.
+
+### Directory ownership after a task change
+
+The [tracker status transition](../stackos/repositories/tracker/events.py)
+closes dispatch in the same transaction as a terminal decision. This covers
+rejection, ticket rollup and workflow mirroring. Reopening work cannot revive
+the previous handoff. A late usage or cancellation receipt cannot change
+the task's status.
+
+| State | What can still own the directory |
+|---|---|
+| Queued or running | The admitted task, including a task waiting for capacity |
+| Pausing or manual | The task retains its directory during transfer or terminal work |
+| Paused | The confirmed pause releases the directory |
+| Aborted, failed, deferred, skipped or complete | Only a callback or worker whose retirement remains outstanding |
+
+The [delivery controller](../stackos/task_delivery.py) releases the matching
+reservation on confirmed cancellation, callback retirement or a missed launch.
+Successful completion still requires the controller or workflow mirror to
+accept the result. A terminal status alone never supplies that evidence.
+
+On startup StackOS reconciles interrupted terminal handoffs before resuming
+eligible work. A released slot or a confirmed unstarted job needs no worker
+restart. A potentially surviving worker keeps its reservation until its
+original process and group are confirmed gone. A new admission rechecks
+held identities. Time elapsed never releases a directory. If identity is
+missing or ambiguous, inspect the task and its retained execution receipts
+before attempting recovery. Do not clear the slot by editing metadata.
 
 ### Workflow abort and callback identity
 

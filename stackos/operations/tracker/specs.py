@@ -1167,7 +1167,10 @@ def operation_specs() -> list[OperationSpec]:
                 "ticket closes as aborted with rejection outcome and metadata so there is "
                 "one clear terminal state. Workflow-backed rejection applies only before "
                 "the run plan completes or fails; completed/failed run plans remain "
-                "canonical and should get follow-up tracker work instead."
+                "canonical and should get follow-up tracker work instead. "
+                "Rejection stops managed delivery. If cancellation reports stop_unconfirmed, "
+                "read tracker.get before retrying. The abort may already be committed and "
+                "the working directory remains protected until the worker retires."
             ),
             examples=(
                 OperationExample(
