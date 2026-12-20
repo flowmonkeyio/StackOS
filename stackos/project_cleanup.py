@@ -239,7 +239,8 @@ class ProjectCleanupService:
         tasks = s.exec(select(TrackerTask).where(TrackerTask.project_id == project_id)).all()
         deliveries = [(t.metadata_json or {}).get("delivery") or {} for t in tasks]
         if any(
-            delivery.get("status") in {"queued", "running", "pausing"}
+            delivery.get("slot_reserved")
+            or delivery.get("status") in {"queued", "running", "pausing"}
             or (
                 delivery.get("status") in {"paused", "manual"}
                 and task.status in {"not-started", "in-progress"}

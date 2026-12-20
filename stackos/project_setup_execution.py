@@ -278,9 +278,15 @@ def start_managed(
     from stackos.repositories.project_setup import ProjectSetupRepository
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.run_plans import RunPlanRepository
-    from stackos.task_delivery import resolve_delivery_settings, start_delivery
+    from stackos.task_delivery import (
+        reconcile_delivery_holds,
+        resolve_delivery_settings,
+        start_delivery,
+    )
     from stackos.workflows.run_plan_schema import run_plan_from_template
 
+    # Check the retained worker before deciding to attach to existing work.
+    reconcile_delivery_holds(session_factory)
     with managed_launch_lock, session_factory() as session:
         ManagedUpgradeRepository(session).require_unfenced()
         repo = ProjectSetupRepository(session)
@@ -625,8 +631,9 @@ def continue_managed(
     from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
     from stackos.repositories.project_setup import SetupAnswer, SetupAttempt
     from stackos.repositories.run_plans import RunPlanRepository
-    from stackos.task_delivery import start_delivery
+    from stackos.task_delivery import reconcile_delivery_holds, start_delivery
 
+    reconcile_delivery_holds(session_factory)
     with managed_launch_lock, session_factory() as session:
         ManagedUpgradeRepository(session).require_unfenced()
         row = AgentRequestRepository(session)._fetch(project_id=project_id, request_id=request_id)

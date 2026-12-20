@@ -14,7 +14,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 import typer
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import and_, create_engine, func, or_, select
 from sqlmodel import Session, col
 
 from stackos.config import Settings, get_settings
@@ -84,13 +84,21 @@ def _offline_state(settings: Settings):
             pending = (
                 ManagedUpgradeRepository(session).status() if "managed_upgrades" in tables else None
             )
-            tasks = session.execute(
-                select(col(TrackerTask.project_id), col(TrackerTask.key)).where(
-                    func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
-                        ("queued", "running", "pausing")
+            # A quiesced checkpoint retains the queued/running label. A worker
+            # reservation, even on a terminal task, still requires retirement.
+            owners = func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved") == 1
+            if not pending or pending.get("status") != "quiesced":
+                owners = or_(
+                    owners,
+                    and_(
+                        func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
+                            ("queued", "running", "pausing")
+                        ),
+                        col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                     ),
-                    col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                 )
+            tasks = session.execute(
+                select(col(TrackerTask.project_id), col(TrackerTask.key)).where(owners)
             ).all()
             blockers = [f"project {project_id} task {key}" for project_id, key in tasks]
             for item in ProjectSetupRepository(session).managed_admissions():
@@ -130,6 +138,12 @@ def prepare_for_upgrade(settings: Settings, target_identity: str, *, only_if_cha
                 _fail(
                     f"upgrade {pending['upgrade_id']} remains {pending['status']}; "
                     "inspect maintenance.upgradeStatus before retrying this target."
+                )
+            if blockers:
+                _fail(
+                    "worker reservations remain after preparation: "
+                    + "; ".join(blockers)
+                    + ". Restore the source daemon and verify retirement before retrying."
                 )
             return pending
         if blockers:

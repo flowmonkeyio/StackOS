@@ -27,6 +27,7 @@ from stackos.db.models import (
     DurableActionJobStatus,
     Project,
     RunKind,
+    TrackerItemStatus,
     TrackerTask,
     WorkspaceBinding,
 )
@@ -348,7 +349,19 @@ async def test_active_action_durable_and_admitted_delivery_are_blockers(fixture)
         "admitted_delivery"
         in (await service.delete(target.id, confirmation=confirmation(target))).blockers
     )
-    task.metadata_json = {"delivery": {"status": "stopped"}}
+    task.status = TrackerItemStatus.ABORTED
+    stopped = {
+        "status": "stopped",
+        "slot_reserved": True,
+        "continuation_intent": {"status": "held"},
+    }
+    task.metadata_json = {"delivery": stopped}
+    s.add(task)
+    s.commit()
+    blocked = await service.delete(target.id, confirmation=confirmation(target))
+    assert "admitted_delivery" in blocked.blockers
+    assert task.metadata_json["delivery"] == stopped
+    task.metadata_json = {"delivery": {**stopped, "slot_reserved": False}}
     s.add(task)
     s.commit()
     assert (await service.delete(target.id, confirmation=confirmation(target))).status == "deleted"
