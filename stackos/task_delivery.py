@@ -1152,6 +1152,7 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
     if (
         not completed_between_calls
         and phase is None
+        and not checkpoint.get("resume_selected")
         and evidence.get("delivery", {}).get("validated_outcome") == "success"
     ):
         phase = "review"
@@ -1179,7 +1180,11 @@ def _validate_upgrade_checkpoint(session, task, state, checkpoint, *, consumed=F
         if phase == "review" and evidence.get("candidate", {}).get("kind") == "archives":
             archive_candidate(str(directory), evidence["candidate"])
         role = state.get("agent_assignments", {}).get(checkpoint["ticket_key"], "delivery_agent")
-        if ticket.status != TrackerItemStatus.IN_PROGRESS or ticket.blocked_by:
+        if (
+            ticket.status != TrackerItemStatus.IN_PROGRESS
+            or ticket.blocked_by
+            or ticket.blocker_reason
+        ):
             raise ValidationError("Checkpoint ticket prerequisites or lifecycle changed")
         mirror = _workflow_step(RunPlanRepository(session), state, ticket) is not None
         selected_role = role if mirror or phase == "delivery" else "review_agent"
@@ -1792,8 +1797,16 @@ def _select_work(repo, plans, project_id, task_key, state):
             return reconciled, None, False
     cursor = state.get("upgrade_continuation") or state.get("runtime_continuation") or {}
     target = tickets_by_key.get(cursor.get("ticket_key"))
-    if cursor.get("handoff_id") == state.get("handoff_id") and target and cursor.get("phase"):
-        if target.status != TrackerItemStatus.IN_PROGRESS or target.blocked_by:
+    if (
+        cursor.get("handoff_id") == state.get("handoff_id")
+        and target
+        and (cursor.get("phase") or (state.get("continuation_intent") or {}).get("resume_selected"))
+    ):
+        if (
+            target.status != TrackerItemStatus.IN_PROGRESS
+            or target.blocked_by
+            or target.blocker_reason
+        ):
             raise ValidationError("Upgrade continuation prerequisites changed")
         step = _workflow_step(plans, state, target)
         if target.run_plan_step_id is not None:
@@ -2399,6 +2412,12 @@ def _require_delivery_directory(session, task, directory, admission_id):
                     ("queued", "running")
                 ),
                 and_(
+                    TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+                    func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
+                        ("pausing", "manual")
+                    ),
+                ),
+                and_(
                     func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved") == 1,
                     or_(
                         func.json_extract(TrackerTask.metadata_json, "$.delivery.admission_id")
@@ -2440,6 +2459,7 @@ def _queue_delivery(session: Session, repo: TrackerRepository, project_id, task_
         session.expire_all()
         task = _task(repo, project_id, task_key)
         previous = (task.metadata_json or {}).get("delivery", {})
+        _require_ordinary_handoff(previous)
         replacement = changes.pop("replace_review", None)
         reconciliation = changes.pop("reconcile_candidate", None)
         if reconciliation is not None:
@@ -3591,6 +3611,278 @@ def _admission_id(scheduler: BaseScheduler) -> str:
         return identity
 
 
+def _require_ordinary_handoff(state):
+    if state.get("status") in {"pausing", "paused", "manual"}:
+        raise ConflictError(
+            "Automatic delivery is suspended. Inspect tracker.get before tracker.resumeDelivery.",
+            data={"status": state["status"], "next_operations": ["tracker.get"]},
+        )
+
+
+def _control_task(session, project_id, task_key, handoff, status, controller_run_id, action):
+    """Serialize the identity check with the same writer used for queue admission."""
+    from stackos.repositories.projects import ProjectRepository
+
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    ManagedUpgradeRepository(session).require_unfenced()
+    ProjectRepository(session).require_available(project_id)
+    task = _task(TrackerRepository(session), project_id, task_key)
+    state = deepcopy((task.metadata_json or {}).get("delivery") or {})
+    if (
+        not task.delivery
+        or action not in task.delivery.allowed_actions
+        or not handoff
+        or state.get("handoff_id") != handoff
+        or state.get("status") != status
+        or state.get("job_ref") != f"task-delivery:{project_id}:{task.id}:{handoff}"
+        or not state.get("project_dir")
+        or not state.get("admission_id")
+        or _upgrade_checkpoint(task, handoff)
+        or (status in {"manual", "paused"} and not state.get("continuation_intent"))
+    ):
+        raise ConflictError(
+            "Delivery changed or is no longer controllable. Refresh the task.",
+            data={"next_operations": ["tracker.get"]},
+        )
+    if controller_run_id is not None and controller_run_id != state.get("controller_run_id"):
+        raise ValidationError("Delivery controller run does not match the task")
+    _workflow_scope(
+        TrackerRepository(session), project_id, task, state.get("run_plan_id"), state.get("step_id")
+    )
+    if state.get("run_plan_id"):
+        RunPlanRepository(session).validate_delivery_controller(
+            run_plan_id=state["run_plan_id"],
+            project_id=project_id,
+            run_id=state["controller_run_id"],
+        )
+    return task, state
+
+
+def _require_control_quiescence(session, state):
+    """Stopping a worker does not roll back a delegated action."""
+    if state.get("run_plan_id"):
+        plans = RunPlanRepository(session)
+        plan = plans._fetch_plan(state["run_plan_id"])
+        for step in plans._step_rows(plan.id):
+            if step.status == RunPlanStepStatus.RUNNING:
+                plans._ensure_no_running_step_actions(plan, step)
+
+
+def _capture_interruption(session, task, state, generation, outcomes):
+    """Retain the exact in-flight phase. Callback retirement also covers pre-launch gaps."""
+    intent = state.get("continuation_intent") or {}
+    current_ticket = state.get("ticket_key")
+    evidence = _upgrade_evidence(session, task, state)
+    selected = intent.get("ticket_key") != current_ticket
+    phase = None if selected else intent.get("phase")
+    if cursor := state.get("upgrade_continuation"):
+        phase = cursor.get("phase")
+        intent = _runtime_checkpoint(session, task, state, evidence, phase=phase)
+        intent["native_never_spawned"] = state["upgrade_checkpoint"].get(
+            "native_never_spawned", False
+        )
+        selected = False
+        state["upgrade_checkpoint"]["continuation_settled_handoff_id"] = cursor["handoff_id"]
+        state["upgrade_continuation"] = None
+    receipt = evidence.get(phase, {})
+    execution = receipt.get("execution") or {}
+    outcome = outcomes.get(execution.get("invocation_id"))
+    retirement = (execution.get("process_retirement") or {}).get("outcome")
+    # A restart can lose the in-memory handle. Observe the original group only,
+    # without signalling a PID or assuming that a missing handle proves exit.
+    uncertain = (
+        phase
+        and not outcome
+        and not receipt.get("validated_outcome")
+        and not intent.get("native_never_spawned")
+        and retirement not in {"stopped", "prevented"}
+        and not (execution.get("finished") and not retirement)
+        and not (receipt.get("delivery_interrupted") and not execution)
+        and (
+            _retained_lifetime_error(state, phase, execution)
+            or ManagedProcessControl.observe_identity(execution.get("process_identity"))
+            != "stopped"
+        )
+    )
+    if (
+        uncertain
+        or "unconfirmed" in outcomes.values()
+        or (state.get("slot_reserved") and state.get("admission_id") == generation)
+    ):
+        raise ConflictError(
+            "Delivery retirement is unconfirmed. Refresh the task and retry the control.",
+            data={
+                "status": "pausing",
+                "task_key": task.key,
+                "handoff_id": state["handoff_id"],
+                "next_operations": ["tracker.get"],
+            },
+        )
+    # If a repair was accepted between native calls, normal assignment owns its
+    # next counted attempt. Never replay the previous review as an interruption.
+    selected = selected or receipt.get("validated_outcome") == "repair"
+    if not intent or selected:
+        intent = _runtime_checkpoint(session, task, state, evidence, phase=None)
+        intent["resume_selected"] = bool(current_ticket)
+    else:
+        intent["evidence_digest"] = _upgrade_evidence_digest(evidence)
+        if (
+            outcome == "prevented"
+            or retirement == "prevented"
+            or (receipt.get("delivery_interrupted") and not execution)
+        ):
+            intent["native_never_spawned"] = True
+    state["continuation_intent"] = intent
+    state["runtime_continuation"] = None
+
+
+def _resume_delivery(session, task, state, generation, reason):
+    """Reuse the runtime cursor unless main explicitly completed or requeued its work."""
+    repo = TrackerRepository(session)
+    intent = state["continuation_intent"]
+    if state.get("slot_reserved") or _upgrade_settings_digest(state) != intent.get(
+        "settings_digest"
+    ):
+        raise ConflictError("Delivery ownership or frozen settings changed")
+    snapshot = repo.get(project_id=task.project_id, task_key=task.key, include_graph=False)
+    tickets = {ticket.key: ticket for ticket in snapshot.tickets}
+    target = tickets.get(intent.get("ticket_key"))
+    if intent.get("ticket_key") and not target:
+        raise ConflictError("The interrupted ticket is missing")
+    for ticket in snapshot.tickets:
+        if (
+            ticket.status == TrackerItemStatus.IN_PROGRESS
+            and ticket.kind == TrackerTicketKind.TICKET
+            and ticket.key != intent.get("ticket_key")
+            and not _is_mirror(ticket)
+        ):
+            raise ConflictError("Complete or explicitly requeue manual tickets before resuming")
+    if target and target.status == TrackerItemStatus.IN_PROGRESS:
+        if target.blocker_reason or target.blocked_by:
+            raise ConflictError("Resolve the interrupted ticket's blockers before resuming")
+    elif target and target.status not in {
+        TrackerItemStatus.COMPLETE,
+        TrackerItemStatus.NOT_STARTED,
+    }:
+        raise ConflictError("Resolve the interrupted ticket before resuming")
+    elif state["status"] == "manual" or intent.get("manual_intervention"):
+        # Accepted or explicitly reset work belongs to the dependency selector.
+        # Do not re-run it as an interrupted phase or refresh its saved agents.
+        state["ticket_key"] = None
+        intent = _runtime_checkpoint(session, task, state, {}, phase=None)
+    phase, evidence = _validate_upgrade_checkpoint(
+        session, task, {**state, "status": "queued"}, intent
+    )
+    intent.pop("manual_intervention", None)
+    _queue_continuation(
+        repo, task, state, intent, phase, evidence, generation, "explicit_resume", reason=reason
+    )
+
+
+def control_delivery(
+    *,
+    session,
+    session_factory,
+    scheduler,
+    project_id,
+    task_key,
+    action,
+    expected_handoff_id,
+    expected_status,
+    reason,
+    controller_run_id=None,
+):
+    """Stop dispatch first. Grant manual control only after the exact callback has retired."""
+    if action not in {"pause", "take_over", "resume"}:
+        raise ValidationError("Unknown delivery action")
+    target = {"pause": "paused", "take_over": "manual", "resume": "queued"}[action]
+    generation = _admission_id(scheduler)
+    key = partial(
+        _control_task,
+        project_id=project_id,
+        task_key=task_key,
+        handoff=expected_handoff_id,
+        controller_run_id=controller_run_id,
+        action=action,
+    )
+    with managed_launch_lock, session_factory() as db:
+        task, state = key(db, status=expected_status)
+        if action == "resume":
+            _require_control_quiescence(db, state)
+            _resume_delivery(db, task, state, generation, reason)
+        elif expected_status in {"queued", "running", "pausing"}:
+            if expected_status != "pausing":
+                _update_delivery(
+                    TrackerRepository(db), project_id, task_key, status="pausing", reason=reason
+                )
+            # No later registration, launch or acceptance can pass _delivery_active.
+            calls = quiesce_task_invocations(project_id, task_key)
+
+    if action != "resume":
+        outcomes = {}
+        if expected_status not in {"manual", "paused"}:
+            expected_status = "pausing"
+            try:
+                scheduler.remove_job(state["job_ref"], jobstore="memory")
+            except JobLookupError:
+                pass  # A dequeued or registering callback must acknowledge retirement itself.
+            except Exception:
+                # A broken scheduler cannot relieve the worker retirement obligation.
+                # The outstanding slot will keep the transfer fenced.
+                import logging
+
+                logging.getLogger(__name__).exception("Could not remove delivery job")
+            else:
+                _release_delivery_slot(
+                    session_factory=session_factory,
+                    project_id=project_id,
+                    task_key=task_key,
+                    handoff_id=expected_handoff_id,
+                )
+            for call in calls:
+                outcome = retire_invocation(call)
+                outcomes[call.invocation_id] = outcome if call.retired.wait(2) else "unconfirmed"
+            deadline = monotonic() + 2
+            while state.get("slot_reserved") and state["admission_id"] == generation:
+                with session_factory() as db:
+                    state = db.get(TrackerTask, task.id).metadata_json["delivery"]
+                if not state.get("slot_reserved") or monotonic() >= deadline:
+                    break
+                sleep(0.02)
+        with managed_launch_lock, session_factory() as db:
+            task, state = key(db, status=expected_status)
+            if expected_status == "pausing":
+                _capture_interruption(db, task, state, generation, outcomes)
+            if target == "manual":
+                _require_control_quiescence(db, state)
+                _require_delivery_directory(db, task, Path(state["project_dir"]), generation)
+            if expected_status == "manual":
+                state["continuation_intent"]["manual_intervention"] = True
+            handoff = uuid4().hex
+            state.update(
+                status=target,
+                slot_reserved=False,
+                reason=reason,
+                handoff_id=handoff,
+                job_ref=f"task-delivery:{project_id}:{task.id}:{handoff}",
+            )
+            state["continuation_intent"].update(
+                handoff_id=handoff, settings_digest=_upgrade_settings_digest(state)
+            )
+            _update_delivery(TrackerRepository(db), project_id, task_key, **state)
+    session.expire_all()
+    _request_delivery_drain(session_factory, scheduler)
+    if action == "resume":
+        with session_factory() as db:
+            current = db.get(TrackerTask, task.id).metadata_json["delivery"]
+            if current["handoff_id"] == state["handoff_id"] and current["status"] == "stopped":
+                raise ConflictError(
+                    "Resumed delivery stopped. Refresh the task for details.",
+                    data={"status": "stopped", "next_operations": ["tracker.get"]},
+                )
+    return {"task_key": task_key, "status": state["status"], "handoff_id": state["handoff_id"]}
+
+
 def _continue_delivery_task(session, task, scheduler, *, event):
     """Rebind one explicitly admitted cursor, using the existing checkpoint rules."""
     repo = TrackerRepository(session)
@@ -3612,7 +3904,7 @@ def _continue_delivery_task(session, task, scheduler, *, event):
     try:
         if intent.get("handoff_id") != state.get("handoff_id"):
             raise ValidationError("Continuation handoff changed")
-        if phase:
+        if phase and (state.get("status") == "running" or not state.get("runtime_continuation")):
             receipt = evidence.get(phase, {})
             execution = receipt.get("execution", {})
             intent["process_identity"] = execution.get("process_identity")
@@ -3675,10 +3967,17 @@ def _continue_delivery_task(session, task, scheduler, *, event):
             handoff_id=uuid4().hex,
         )
         return
+    _queue_continuation(repo, task, state, intent, phase, evidence, generation, event)
+
+
+def _queue_continuation(
+    repo, task, state, intent, phase, evidence, generation, event, *, reason=None
+):
+    """Rebind the validated cursor through the regular task queue."""
     handoff = uuid4().hex
     state.update(
         status="queued",
-        reason=None,
+        reason=reason,
         slot_reserved=False,
         admission_id=generation,
         handoff_id=handoff,
@@ -3709,7 +4008,7 @@ def _continue_delivery_task(session, task, scheduler, *, event):
         actor=ACTOR,
         commit=False,
     )
-    session.commit()
+    repo._s.commit()
 
 
 def continue_delivery(*, session_factory, scheduler):
@@ -3766,6 +4065,10 @@ def delivery_capacity(
         projects = session.execute(query).all()
         if project_id is not None and not projects:
             raise NotFoundError("Project not found", data={"project_id": project_id})
+        pausing = and_(
+            func.json_extract(TrackerTask.metadata_json, "$.delivery.status") == "pausing",
+            TrackerTask.status.notin_(TERMINAL_TRACKER_STATUSES),
+        )
         reserved = (
             func.coalesce(
                 func.json_extract(TrackerTask.metadata_json, "$.delivery.slot_reserved"), 0
@@ -3776,11 +4079,12 @@ def delivery_capacity(
         counts_query = (
             select(
                 TrackerTask.project_id,
-                func.sum(case((reserved, 1), else_=0)),
+                func.sum(case((or_(reserved, pausing), 1), else_=0)),
                 func.sum(case((and_(queued, ~reserved), 1), else_=0)),
             )
             .where(
                 or_(
+                    pausing,
                     func.json_extract(TrackerTask.metadata_json, "$.delivery.admission_id")
                     == identity,
                     and_(
@@ -3935,6 +4239,13 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                         status="stopped",
                         reason=str(error),
                     )
+                elif (
+                    (current := (task.metadata_json or {}).get("delivery", {})).get("status")
+                    == "pausing"
+                    and current.get("handoff_id") == state["handoff_id"]
+                    and not current.get("ticket_key")
+                ):
+                    _update_delivery(repo, project_id, task_key, slot_reserved=False)
                 with suppress(JobLookupError):
                     scheduler.remove_job(state["job_ref"], jobstore="memory")
             raise
@@ -4004,11 +4315,17 @@ def missed_delivery_job(event, *, session_factory, scheduler):
                 func.json_extract(TrackerTask.metadata_json, "$.delivery.job_ref") == event.job_id,
                 func.json_extract(TrackerTask.metadata_json, "$.delivery.admission_id")
                 == _admission_id(scheduler),
-                func.json_extract(TrackerTask.metadata_json, "$.delivery.status") == "queued",
+                func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
+                    ("queued", "pausing")
+                ),
             )
         ).first()
         if task:
-            if (task.metadata_json or {})["delivery"].get("continuation_intent"):
+            if task.metadata_json["delivery"]["status"] == "pausing":
+                _update_delivery(
+                    TrackerRepository(session), task.project_id, task.key, slot_reserved=False
+                )
+            elif (task.metadata_json or {})["delivery"].get("continuation_intent"):
                 _continue_delivery_task(session, task, scheduler, event="missed_launch")
             else:
                 _update_delivery(
@@ -4074,6 +4391,7 @@ def start_delivery(
     repo = TrackerRepository(session)
     task = _task(repo, project_id, task_key)
     previous = (task.metadata_json or {}).get("delivery", {})
+    _require_ordinary_handoff(previous)
     replaying = False
     if reconcile_candidate is not None:
         from stackos.operations.tracker.schemas import CandidateReconciliation
@@ -4493,9 +4811,12 @@ def start_delivery(
         session.expire_all()
         task = _task(repo, project_id, task_key)
         if not _delivery_active(task, state["handoff_id"]):
-            with suppress(JobLookupError):
-                scheduler.remove_job(state["job_ref"], jobstore="memory")
             current = (task.metadata_json or {}).get("delivery", {})
+            if current.get("status") != "pausing":
+                # During transfer only the pause owner or registration path
+                # removes the job, acknowledging its reservation in the same path.
+                with suppress(JobLookupError):
+                    scheduler.remove_job(state["job_ref"], jobstore="memory")
             state = (
                 current
                 if current.get("handoff_id") == state["handoff_id"]
@@ -5753,6 +6074,10 @@ def run_delivery(
                         evidence[phase]["validated_outcome"] = None
                         if checkpoint := _upgrade_checkpoint(task, handoff_id):
                             evidence[phase]["upgrade_interruption"] = checkpoint["upgrade_id"]
+                        elif (task.metadata_json or {}).get("delivery", {}).get(
+                            "status"
+                        ) == "pausing":
+                            evidence[phase]["delivery_interrupted"] = True
                         else:
                             evidence[phase]["cancelled"] = True
                         # A fresh handoff owns current evidence. Retired returns
@@ -6184,6 +6509,9 @@ def run_delivery(
                             "upgrade_id": checkpoint["upgrade_id"],
                             "error": str(error),
                         }
+                    elif (task.metadata_json or {}).get("delivery", {}).get("status") == "pausing":
+                        if phase and phase in evidence:
+                            evidence[phase]["delivery_interrupted"] = True
                     else:
                         evidence["cancellation"] = {"status": "aborted", "error": str(error)}
                     _save_evidence(repo, project_id, ticket_key, evidence)
