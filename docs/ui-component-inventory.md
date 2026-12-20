@@ -805,7 +805,7 @@ Use these shared primitives when changing an existing view.
 | Agents | UiSelect, UiInput, UiSidePanel, UiConfirmDialog | ProjectAgents, ProjectRoleSettings |
 | Plugins | TabBar, UiInput, UiSelect, UiBadge | ProjectPageHeader, CatalogTable, ProviderMark |
 | Accounts and Connections | UiSelect, UiLoadingState, UiFormField, UiSecretInput, UiSidePanel, UiConfirmDialog | AccountInventory, AccountServiceCard, AddAccountPanel, AccountOverview, AttachAccountPanel |
-| Library | TabBar, UiPageShell | ProjectPageHeader, LibraryBrowser, ProjectNotes |
+| Library | TabBar, UiPageShell | ProjectPageHeader, LibraryBrowser, ProjectNotes, ProjectInbox |
 | Workflow detail | UiCallout, UiSkeleton | ProjectPageHeader, TemplateRenderer |
 
 ## Refactor priority

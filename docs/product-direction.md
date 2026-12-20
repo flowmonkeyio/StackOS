@@ -88,6 +88,11 @@ StackOS uses one connected operating model:
    and recovery across sessions without turning chat or scratch files into
    hidden state.
 
+The [project Inbox](./project-inbox.md) lets any local project deliver a
+report or message to a project on the same installation. The receiving
+project owns the delivered copy. Only projects are addressable. Reading
+a message never grants authority or initiates work.
+
 [Project Notes](./project-notes.md) hold editable, searchable Markdown within
 one project. Cite governing repository documentation and its revision when
 capturing cross-team context. A note cannot change a requirement, authorize an
@@ -372,7 +377,7 @@ of workflows that work reliably on day one.
 
 High-value starter workflows:
 
-- Inbox triage and reply draft.
+- Provider inbox triage and reply draft.
 - Outbound notification.
 - Customer feedback intake -> support investigation -> delivery handoff.
 - SEO keyword research.

@@ -79,6 +79,12 @@ their saved ID is missing. Older numeric-only references require explicit
 reselection/confirmation because an ID may already have been reused; the
 migration cannot reconstruct historical identity or perform automatic cleanup.
 
+The [project Inbox](./project-inbox.md#operation-contract) allows a
+cross-project deposit. The bridge still binds the acting project. The
+destination field selects where a message is stored and grants no access
+to the recipient's data. Deleting a sender cannot retract content the
+operator has already shared with another project.
+
 ## Public auth exceptions
 
 `WHITELIST_PREFIXES` in `stackos/auth.py` lists paths that bypass
@@ -389,7 +395,12 @@ revoke). Provider-auth route definitions own method validity inside that
 namespace. Mutating operation calls are allowed only when the operation's REST
 surface declares `browser_safe=True` for explicit local setup, the bounded
 human finance console contract described below, the task-content contract,
-project notes or the bounded run abort control.
+project notes, Inbox triage or the bounded run abort control.
+
+For the [project Inbox](./project-inbox.md), the console may list and open
+received messages, mark them read and archive them. Destination discovery
+and sending are unavailable to browser credentials. Inbox operations return
+`Cache-Control: no-store` on successful REST calls.
 
 [Project notes](./operations.md#project-notes) permit direct local operator
 edits through the authenticated browser console. An agent needs a matching
