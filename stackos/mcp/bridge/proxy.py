@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
+from stackos.workflows.run_plan_grants import DELIVERY_CONTROL_TOOLS
+
 from .catalog import (
     _bridge_canonical_call,
     _bridge_filter_tool_list_response,
@@ -987,6 +989,7 @@ class AgentBridgeProxy:
             run_id is not None
             or target_name in _AGENT_STEP_GATED_TOOL_NAMES
             or (target_name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES and not unscoped_direct)
+            or (target_name in DELIVERY_CONTROL_TOOLS and not unscoped_direct)
         )
         if refresh_required:
             run_id, failure = self._refresh_run_context(
@@ -1043,7 +1046,9 @@ class AgentBridgeProxy:
             response_mode=response_mode,
         )
         active = self.allowed_by_run.get(run_id, set()) if run_id is not None else set()
-        if run_id is not None and target_name in active:
+        # Task controls also work between steps. Preserve a supplied controller
+        # so the daemon can compare it with the original task handoff.
+        if run_id is not None and (target_name in active or target_name in DELIVERY_CONTROL_TOOLS):
             forwarded_args["run_token"] = self.tokens_by_run[run_id]
         out = self.request_daemon(
             client,

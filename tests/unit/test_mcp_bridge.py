@@ -2452,3 +2452,37 @@ def test_cold_workspace_setup_resolves_once_then_rechecks_binding(monkeypatch, o
     for _ in range(2):
         assert not _proxy_request(proxy, client, method, args)["isError"]
     assert calls == ["workspace.resolve", "tools/list", operation, "workspace.resolve", operation]
+
+
+@pytest.mark.parametrize(
+    "tool", ["tracker.pauseDelivery", "tracker.takeOverDelivery", "tracker.resumeDelivery"]
+)
+@pytest.mark.parametrize("scope", ["project", "controller", "invalid"])
+def test_delivery_control_keeps_explicit_controller_scope(tool, scope):
+    proxy = AgentBridgeProxy(url="http://daemon/mcp", headers={})
+    proxy.scoped_project_id = 1
+    proxy.workspace_scope_checked = True
+    proxy.tool_catalog = {
+        tool: _tool(tool, grant_policy="direct-tracker-write"),
+        "runPlan.get": _tool("runPlan.get"),
+    }
+    client = _FakeClient(allowed_tools=[])
+    args = {"tool_name": tool, "arguments": {"project_id": 1, "task_key": "workflow-17"}}
+    if scope == "controller":
+        args["run_id"] = 7
+    elif scope == "invalid":
+        args["run_id"] = "invalid"
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 921,
+        "method": "tools/call",
+        "params": {"name": "toolbox.call", "arguments": args},
+    }
+    result = proxy.handle(client, payload=payload, line=json.dumps(payload), request_id=921)
+    if scope == "invalid":
+        assert json.loads(result)["result"]["isError"] is True
+        assert all(c.get("params", {}).get("name") != tool for c in client.calls)
+        return
+    forwarded = _structured(result)
+    assert forwarded["tool"] == tool
+    assert forwarded["arguments"].get("run_token") == ("tok" if scope == "controller" else None)
