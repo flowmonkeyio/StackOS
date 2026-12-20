@@ -19,11 +19,15 @@ defineProps<{
   modelValue: boolean;
   title: string;
   description?: string;
+  /** Accessible description supplied by the body slot. */
+  describedBy?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   hideCancel?: boolean;
   tone?: 'primary' | 'danger';
   loading?: boolean;
+  /** For operations whose outcome must be reconciled before dismissal. */
+  lockWhileLoading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -43,7 +47,10 @@ function confirm() { emit('confirm'); }
   <UiDialog
     :model-value="modelValue"
     :title="title"
-    :described-by="description ? descriptionId : undefined"
+    :described-by="describedBy ?? (description ? descriptionId : undefined)"
+    :hide-close="lockWhileLoading && loading"
+    :no-escape="lockWhileLoading && loading"
+    :static-backdrop="lockWhileLoading && loading"
     size="sm"
     @update:model-value="(v) => $emit('update:modelValue', v)"
   >

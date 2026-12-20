@@ -292,6 +292,7 @@ const stoppedKey = computed(() => {
   return delivery?.status === 'stopped' ? delivery.ticketKey : null
 })
 const current = computed(() => currentTaskTicket(props.task, props.tickets))
+const deliveryItems = computed(() => props.error ? [] : props.deliveryActions)
 const currentLabel = computed(() => {
   const row = current.value
   if (!row) return ''
@@ -438,6 +439,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             <UiButton
               variant="ghost"
               size="sm"
+              :disabled="loading"
               @click="$emit('retry')"
             >
               Retry
@@ -458,8 +460,9 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 :domain="taskDeliveryState(task)?.status === 'stopped' ? 'delivery' : 'tracker'"
                 :status="taskDeliveryState(task)?.status === 'stopped' ? 'stopped' : task.status"
               />
+              <span v-if="error && isAutomaticDeliveryTask(task)">Delivery status unavailable</span>
               <StatusBadge
-                v-if="deliveryControlStatus(task.status, task.delivery)"
+                v-else-if="deliveryControlStatus(task.status, task.delivery)"
                 domain="delivery"
                 :status="task.delivery!.status"
               />
@@ -479,7 +482,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             </div>
             <div
               v-show="section === 'Details'"
-              class="task-overview space-y-5"
+              class="task-overview flex flex-col gap-5"
             >
               <AgentUsageSummary
                 v-if="isAutomaticDeliveryTask(task)"
@@ -525,7 +528,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 </details>
               </UiCallout>
               <UiCallout
-                v-else-if="deliveryControlStatus(task.status, task.delivery)"
+                v-else-if="!error && deliveryControlStatus(task.status, task.delivery)"
                 :tone="task.delivery?.status === 'pausing' ? 'warning' : 'info'"
                 density="compact"
               >
@@ -1189,8 +1192,9 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         <RunAbortAction
           v-if="!content.locked"
           :target="taskRunAbortTarget(task)"
-          :items="deliveryActions"
-          :label="deliveryActions.length ? 'Task actions' : undefined"
+          :items="deliveryItems"
+          :label="deliveryItems.length ? 'Task actions' : undefined"
+          :trigger-text="deliveryItems.length ? 'Task actions' : undefined"
           placement="top-end"
           @refresh="$emit('retry')"
         />

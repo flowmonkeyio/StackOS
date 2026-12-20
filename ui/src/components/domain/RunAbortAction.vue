@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onBeforeUpdate } from 'vue'
-import { UiDropdownMenu, UiIcon, UiIconButton } from '@/components/ui'
+import { UiButton, UiDropdownMenu, UiIcon } from '@/components/ui'
 import type { DropdownItem, UiDropdownMenuProps } from '@/components/ui/UiDropdownMenu.vue'
 import { canAbortRun, runAbortPageKey, useRunAbort, type RunAbortTarget } from '@/composables/useRunAbort'
 
@@ -13,9 +13,10 @@ const props = withDefaults(defineProps<{
   /** Board task actions share the same menu even when no run is available. */
   items?: DropdownItem[]
   label?: string
+  triggerText?: string
   /** Footer consumers open inward; other consumers keep their existing placement. */
   placement?: UiDropdownMenuProps['placement']
-}>(), { placement: 'bottom-end', items: () => [], label: undefined, refreshAfterAbort: undefined, restoreFocus: undefined })
+}>(), { placement: 'bottom-end', items: () => [], label: undefined, triggerText: undefined, refreshAfterAbort: undefined, restoreFocus: undefined })
 const emit = defineEmits<{ refresh: [] }>()
 const { pending, show, reconcile, retire } = useRunAbort()
 const page = inject(runAbortPageKey, null)
@@ -24,7 +25,8 @@ onBeforeUpdate(() => reconcile(current))
 onBeforeUnmount(() => retire(current))
 const menuItems = computed<DropdownItem[]>(() => canAbortRun(props.target) ? [
   ...props.items,
-  { key: 'abort', label: pending.value ? 'Aborting…' : 'Abort run', tone: 'danger', disabled: pending.value, onSelect: select },
+  ...(props.items.length ? [{ key: 'before-abort', as: 'separator' as const }] : []),
+  { key: 'abort', label: pending.value ? 'Aborting…' : 'Abort run', icon: 'circle-slash', tone: 'danger', disabled: pending.value, onSelect: select },
 ] : props.items)
 function select() {
   show(current, props.refreshAfterAbort ?? (() => emit('refresh')), page, props.restoreFocus)
@@ -38,19 +40,29 @@ function select() {
     :placement="placement"
     :aria-label="label ?? 'Run actions'"
   >
-    <template #trigger="{ toggle }">
-      <UiIconButton
+    <template #trigger="{ toggle, open, menuId }">
+      <UiButton
         data-dropdown-trigger
-        size="sm"
+        :size="triggerText && placement === 'bottom-end' ? 'md' : 'sm'"
+        :variant="triggerText ? 'secondary' : 'ghost'"
+        :icon-only="!triggerText"
+        :icon-right="triggerText ? (placement === 'top-end' ? 'chevron-up' : 'chevron-down') : undefined"
+        aria-haspopup="menu"
+        :aria-expanded="open"
+        :aria-controls="open ? menuId : undefined"
         :aria-label="label ?? `Run actions for ${target?.title}`"
         :disabled="pending && !items.length"
         @click.stop="toggle"
       >
+        <template v-if="triggerText">
+          {{ triggerText }}
+        </template>
         <UiIcon
+          v-else
           name="more"
           class="h-4 w-4"
         />
-      </UiIconButton>
+      </UiButton>
     </template>
   </UiDropdownMenu>
 </template>

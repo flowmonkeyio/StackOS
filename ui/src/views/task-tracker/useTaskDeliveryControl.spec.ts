@@ -24,6 +24,24 @@ function setup() {
 describe('Task delivery confirmation', () => {
   beforeEach(() => vi.resetAllMocks())
 
+  it.each([
+    [Status.running, Action.take_over, /stop automated delivery.*Manual control.*terminal/],
+    [Status.paused, Action.take_over, /Reserve the working directory.*Manual control/],
+    [Status.pausing, Action.take_over, /still be running.*Manual control/],
+    [Status.pausing, Action.pause, /Retry the pause/],
+    [Status.manual, Action.pause, /terminal.*releases the working directory/],
+    [Status.manual, Action.resume, /terminal.*queue/],
+    [Status.paused, Action.resume, /^StackOS will queue/],
+  ] as const)('explains the consequence from %s for %s', (status, action, expected) => {
+    const { tasks, control, select } = setup()
+    const delivery = tasks.value[0]!.delivery!
+    delivery.status = status
+    delivery.allowed_actions = [action]
+    select(action)
+    expect(control.prompt.value?.description).toMatch(expected)
+    expect(callOperation).not.toHaveBeenCalled()
+  })
+
   it('offers only projected actions for a current project task with an identified handoff', async () => {
     const { task, tasks, control, select } = setup()
     expect(control.items({ ...task, project_id: 2 })).toEqual([])
