@@ -240,20 +240,25 @@ def _connected_next_step(project_id: int | None, *, global_session: bool = False
         if global_session
         else "Reuse this session. The bridge supplies the bound project_id."
     )
-    guidance = [
+    guidance = (
         f"{scope} Use operation.list for unknown names and toolbox.describe for missing inputs. "
         "Optional shared patterns via toolbox.call are available without a project. "
         "Search pattern.list when relevant, then read selected entries with pattern.get. "
         "Use no startup catalog scan or automatic adoption. Project and operator rules prevail."
-    ]
+    )
     if project_id is None:
         return {
             "status": "project_selection_required",
             "why": "Choose an explicit project for each task; no last-used project is selected.",
             "recommended_tools": ["project.list"],
             "call_via": "toolbox.call",
-            "guidance": guidance,
+            "guidance": [guidance],
         }
+    guidance += (
+        " When past project context could change the answer, use note.search with a topic "
+        "and limit=5. Read relevant matches with raw note.get. See documentation-at-the-source "
+        "via pattern.get for citations and authorized edits."
+    )
     return {
         "status": "ready",
         "call_via": "toolbox.call",
@@ -265,5 +270,5 @@ def _connected_next_step(project_id: int | None, *, global_session: bool = False
             "tracker.status",
         ],
         "ui_paths": _ui_paths(project_id),
-        "guidance": guidance,
+        "guidance": [guidance],
     }

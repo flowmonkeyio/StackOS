@@ -115,6 +115,68 @@ def test_bound_project_notes_use_the_running_step(
     assert call("note.get", note_id=handoff["note_id"], response_mode="raw") == note
 
 
+def test_bound_ticket_note_citation_preserves_reviewed_revision(
+    mcp_client: MCPClient, mcp_settings: Settings, tmp_path: Path
+) -> None:
+    from stackos.repositories.notes import NoteRepository
+
+    root = tmp_path / "contacts"
+    root.mkdir()
+    proxy, client = _scoped_bridge(mcp_client, cwd=str(root))
+    _initialize(proxy, client)
+    _tool_call(proxy, client, "workspace.startSession")
+    project = proxy.scoped_project_id
+    assert project is not None
+
+    def call(name, **arguments):
+        result = _toolbox_call(proxy, client, name, arguments)
+        assert not result["result"].get("isError"), result
+        return _structured(result)
+
+    engine = mcp_client.test_client.app.state.engine
+    with Session(engine) as session:
+        notes = NoteRepository(session, mcp_settings, project)
+        trial = notes.create(
+            "Research/Trial.md", "## Findings\nTwo readers hesitated over blank cells."
+        )
+        notes.create("Archive/Trial.md", "Old trial")
+    call("tracker.createTask", key="imports", title="Contact imports")
+    ticket = "compare-clear"
+    call(
+        "tracker.createTicket",
+        task_key="imports",
+        key=ticket,
+        title="Test a separate Clear option",
+        references_json=[{"ref": "IMP-7"}],
+    )
+
+    (match,) = call("note.search", query="blank cells", limit=5)["items"]
+    reviewed = call("note.get", note_id=match["note_id"], response_mode="raw")
+    assert reviewed["note_id"] == trial["note_id"] and not reviewed["trashed"]
+    assert "Two readers" in reviewed["body"]
+    citation = (
+        f"Project {project}, note {reviewed['note_id']}, {reviewed['path']}, "
+        f"heading {reviewed['headings'][0]}, etag {reviewed['etag']}"
+    )
+
+    def references():
+        brief = call("tracker.brief", ticket_key=ticket, response_mode="raw")
+        return [row["ref"] for row in brief["references"]]
+
+    assert references() == ["IMP-7"]
+    patch = {"references_json": [{"ref": citation}]}
+    call("tracker.updateTicket", ticket_key=ticket, patch_json=patch)
+    assert sorted(references()) == ["IMP-7", citation]
+
+    # A subsequent correction must remain distinguishable from the cited observation.
+    with Session(engine) as session:
+        notes = NoteRepository(session, mcp_settings, project)
+        notes.update(reviewed["note_id"], reviewed["etag"], "## Findings\nOnly one reader paused.")
+    current = call("note.get", note_id=reviewed["note_id"], response_mode="raw")
+    assert current["etag"] != reviewed["etag"] and "one reader" in current["body"]
+    assert sorted(references()) == ["IMP-7", citation]
+
+
 @pytest.mark.parametrize("entry", ["bound", "global", "global-selected"])
 @pytest.mark.parametrize("response_mode", ["compact", "raw"])
 def test_pattern_discovery_pointer_without_startup_catalog_reads(
@@ -124,13 +186,16 @@ def test_pattern_discovery_pointer_without_startup_catalog_reads(
     entry: str,
     response_mode: str,
 ) -> None:
+    from stackos.repositories.notes import NoteRepository
     from stackos.repositories.patterns import PatternRepository
 
     def unexpected_read(*args, **kwargs):
-        pytest.fail("Startup/discovery must not fetch pattern summaries or articles")
+        pytest.fail("Startup and discovery must leave patterns and project notes unread")
 
     monkeypatch.setattr(PatternRepository, "list", unexpected_read)
     monkeypatch.setattr(PatternRepository, "get", unexpected_read)
+    for method in ("search", "get", "links"):
+        monkeypatch.setattr(NoteRepository, method, unexpected_read)
     if entry == "bound":
         root = tmp_path / "bound-pattern-discovery"
         root.mkdir()
@@ -152,6 +217,9 @@ def test_pattern_discovery_pointer_without_startup_catalog_reads(
     assert "pattern.list" in guidance[0] and "pattern.get" in guidance[0]
     assert "no startup catalog scan" in guidance[0]
     assert (data["project_id"] is None) == (entry == "global")
+    assert len(guidance[0]) < 800
+    for cue in ("note.search", "documentation-at-the-source"):
+        assert (cue in guidance[0]) == (entry != "global")
     described = _tool_call(
         proxy,
         client,
