@@ -42,6 +42,7 @@ EXPECTED_NAMESPACES = {
     "experiment",
     "guide",
     "hostMcp",
+    "inbox",
     "ingressEndpoint",
     "integration",
     "learning",

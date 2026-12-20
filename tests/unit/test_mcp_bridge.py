@@ -1576,6 +1576,9 @@ def test_bridge_compacts_communication_profile_without_flat_provider_fields() ->
         "experiment.create",
         "experiment.recordDecision",
         "experiment.recordObservation",
+        "inbox.archive",
+        "inbox.markRead",
+        "inbox.send",
         "learning.create",
         "learning.update",
         "note.create",
@@ -1647,6 +1650,9 @@ def test_bridge_system_grant_matches_agent_operation_surface() -> None:
         "communication.reply",
         "communication.send",
         "communication.sendBatch",
+        "inbox.archive",
+        "inbox.markRead",
+        "inbox.send",
         *[name for name in _AGENT_RUN_PLAN_GATED_TOOL_NAMES if name.startswith("browser.")],
     }
     assert (_AGENT_RUN_PLAN_GATED_TOOL_NAMES - direct_safe_tools).isdisjoint(system_tools)
