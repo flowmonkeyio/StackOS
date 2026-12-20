@@ -32,6 +32,17 @@ class TrackerRepository(
 
     def __init__(self, session: Session) -> None:
         self._s = session
+        self._direct_write = False
+
+    @classmethod
+    def for_direct_write(cls, session: Session, project_id: int) -> TrackerRepository:
+        """Check the current delivery owner and apply the edit in one writer transaction."""
+        from stackos.repositories.projects import ProjectRepository
+
+        ProjectRepository(session).require_available(project_id, reserve=True)
+        repo = cls(session)
+        repo._direct_write = True
+        return repo
 
 
 __all__ = ["TrackerRepository"]

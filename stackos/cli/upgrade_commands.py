@@ -87,7 +87,7 @@ def _offline_state(settings: Settings):
             tasks = session.execute(
                 select(col(TrackerTask.project_id), col(TrackerTask.key)).where(
                     func.json_extract(TrackerTask.metadata_json, "$.delivery.status").in_(
-                        ("queued", "running")
+                        ("queued", "running", "pausing")
                     ),
                     col(TrackerTask.status).notin_(TERMINAL_TRACKER_STATUSES),
                 )

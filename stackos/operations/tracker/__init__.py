@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from stackos.operations.tracker.schemas import (
     TrackerChangedInput,
+    TrackerControlDeliveryInput,
     TrackerCreateTaskInput,
     TrackerCreateTicketInput,
     TrackerGetInput,
@@ -27,6 +28,7 @@ from stackos.operations.tracker.specs import operation_specs
 
 __all__ = [
     "TrackerChangedInput",
+    "TrackerControlDeliveryInput",
     "TrackerCreateTaskInput",
     "TrackerCreateTicketInput",
     "TrackerGetInput",

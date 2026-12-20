@@ -151,6 +151,49 @@ _TICKET_JSON_PATCH_FIELDS = (
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
+    @staticmethod
+    def _check_delivery_edit(task: TrackerTask, *, taking_work: bool = False) -> None:
+        # The runner writes its own receipts. A caller-supplied actor or assignee
+        # never makes a direct edit a runner write. Keep assigned planning and
+        # correction edits available during automated work.
+        delivery = (task.metadata_json or {}).get("delivery")
+        if not isinstance(delivery, dict) or not delivery.get("handoff_id"):
+            return
+        status = delivery.get("status")
+        if status in {"pausing", "paused"} or (taking_work and status in {"queued", "running"}):
+            raise ConflictError(
+                "Take over delivery before editing this work.",
+                data={
+                    "task_key": task.key,
+                    "status": status,
+                    "next_operations": ["tracker.get", "tracker.takeOverDelivery"],
+                },
+            )
+
+    @staticmethod
+    def _check_delivery_metadata(metadata, previous=None) -> None:
+        before = (previous or {}).get("delivery")
+        after = metadata.get("delivery") if isinstance(metadata, dict) else None
+        if before != after and any(
+            isinstance(item, dict)
+            and (
+                any(
+                    key in item
+                    for key in (
+                        "handoff_id",
+                        "slot_reserved",
+                        "admission_id",
+                        "continuation_intent",
+                    )
+                )
+                or item.get("status") in ("paused", "pausing", "manual")
+            )
+            for item in (before, after)
+        ):
+            raise ConflictError(
+                "Use delivery controls for a handoff. Preserve metadata_json.delivery."
+            )
+
     def create_task(
         self,
         *,
@@ -177,6 +220,8 @@ class TrackerMutationMixin:
         commit: bool = True,
     ) -> Envelope[TrackerMutationOut]:
         tracker = self.ensure_tracker(project_id=project_id)
+        if self._direct_write:
+            self._check_delivery_metadata(metadata_json)
         key = _slug(key, fallback="task", max_length=180)
         if self._task_by_key(tracker.id, key, missing_ok=True) is not None:
             raise ConflictError("tracker task key already exists", data={"task_key": key})
@@ -852,6 +897,8 @@ class TrackerMutationMixin:
     ) -> Envelope[TrackerReopenOut]:
         tracker = self.ensure_tracker(project_id=project_id)
         task = self._task_by_key(tracker.id, task_key)
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work=True)
         workflow_run_plan_id = self._workflow_task_run_plan_id(task)
         if workflow_run_plan_id is not None:
             raise ValidationError(
@@ -1386,6 +1433,8 @@ class TrackerMutationMixin:
         allow_workflow_status_from_run_plan: bool = False,
     ) -> TrackerTicket:
         now = now or _utcnow()
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work=status != TrackerItemStatus.NOT_STARTED)
         self._validate_correction_intent(context_json)
         self._validate_workflow_task_ticket_binding(
             task=task,
@@ -1547,6 +1596,10 @@ class TrackerMutationMixin:
     def _apply_task_patch(self, task: TrackerTask, patch_json: dict[str, Any]) -> None:
         self._validate_task_patch_fields(patch_json)
         self._validate_workflow_task_patch(task, patch_json)
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work="status" in patch_json)
+            if "metadata_json" in patch_json:
+                self._check_delivery_metadata(patch_json["metadata_json"], task.metadata_json)
         old_priority = task.priority_key
         old_status = task.status
         old_column = task_columns(self._s, [task])[task.id]
@@ -1697,6 +1750,29 @@ class TrackerMutationMixin:
         """Validate without changing rows, timestamps, revisions or emitting events."""
         self._validate_ticket_patch_fields(patch_json)
         self._validate_workflow_mirror_ticket_patch_fields(ticket, patch_json)
+        if self._direct_write:
+            task = self._s.get(TrackerTask, ticket.task_id)
+            if task is None:
+                raise NotFoundError("ticket task not found")
+            self._check_delivery_edit(
+                task,
+                taking_work="assignee" in patch_json
+                or ("status" in patch_json and patch_json["status"] != "not-started"),
+            )
+            delivery = (task.metadata_json or {}).get("delivery")
+            if (
+                isinstance(delivery, dict)
+                and delivery.get("handoff_id")
+                and "completion_evidence_json" in patch_json
+            ):
+                evidence = patch_json["completion_evidence_json"]
+                proposed = (
+                    evidence.get("automatic_delivery") if isinstance(evidence, dict) else None
+                )
+                if proposed != (ticket.completion_evidence_json or {}).get("automatic_delivery"):
+                    raise ConflictError(
+                        "Preserve the ticket's automatic_delivery evidence when updating it."
+                    )
         for field in _TICKET_TEXT_PATCH_FIELDS + _TICKET_JSON_PATCH_FIELDS:
             if field not in patch_json:
                 continue
@@ -2120,6 +2196,25 @@ class TrackerMutationMixin:
             task.status = TrackerItemStatus.NOT_STARTED
             task.completed_at = None
         if task.status != old:
+            # A manual owner may have completed the final ordinary ticket.
+            # No background callback remains to close the handoff.
+            delivery = (task.metadata_json or {}).get("delivery")
+            if (
+                task.status == TrackerItemStatus.COMPLETE
+                and isinstance(delivery, dict)
+                and delivery.get("status") == "manual"
+                and delivery.get("handoff_id")
+            ):
+                task.metadata_json = {
+                    **task.metadata_json,
+                    "delivery": {
+                        **delivery,
+                        "status": "complete",
+                        "ticket_key": None,
+                        "reason": None,
+                        "updated_at": now.isoformat(),
+                    },
+                }
             task.updated_at = now
             self._s.add(task)
             self._record_tracker_task_status_event(

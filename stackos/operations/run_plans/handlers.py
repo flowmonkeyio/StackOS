@@ -134,7 +134,9 @@ async def run_plan_recover(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanOut]:
-    env = RunPlanRepository(ctx.session).recover(
+    plans = RunPlanRepository(ctx.session)
+    plans.require_direct_step_control(inp.run_plan_id, project_id=inp.project_id)
+    env = plans.recover(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         step_id=inp.step_id,
@@ -152,7 +154,9 @@ async def run_plan_reopen(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanReopenOut]:
-    env = RunPlanRepository(ctx.session).reopen(
+    plans = RunPlanRepository(ctx.session)
+    plans.require_direct_step_control(inp.run_plan_id, project_id=inp.project_id)
+    env = plans.reopen(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         step_id=inp.step_id,
@@ -235,7 +239,9 @@ async def run_plan_claim_step(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanStepOut]:
-    env = RunPlanRepository(ctx.session).claim_step(
+    plans = RunPlanRepository(ctx.session)
+    plans.require_direct_step_control(inp.run_plan_id, project_id=inp.project_id)
+    env = plans.claim_step(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         run_id=ctx.run_id,
@@ -254,7 +260,9 @@ async def run_plan_record_step(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[RunPlanOut]:
-    env = RunPlanRepository(ctx.session).record_step(
+    plans = RunPlanRepository(ctx.session)
+    plans.require_direct_step_control(inp.run_plan_id, project_id=inp.project_id)
+    env = plans.record_step(
         run_plan_id=inp.run_plan_id,
         project_id=inp.project_id,
         run_id=ctx.run_id,

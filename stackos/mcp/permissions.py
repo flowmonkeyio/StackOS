@@ -36,6 +36,7 @@ from stackos.db.models import (
 )
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.workflows.run_plan_grants import (
+    DELIVERY_CONTROL_TOOLS,
     NOTE_WRITE_TOOLS,
     RUN_PLAN_GRANTABLE_TOOL_NAMES,
     RUN_PLAN_OWNER_TOOL_NAMES,
@@ -179,6 +180,7 @@ _SYSTEM_TOOLS: frozenset[str] = frozenset(
         "tracker.createTask",
         "tracker.createTicket",
         "tracker.startDelivery",
+        *sorted(DELIVERY_CONTROL_TOOLS),
         "tracker.updateTask",
         "tracker.updateTaskPriority",
         "tracker.reorderTask",
@@ -320,6 +322,7 @@ _RUN_PLAN_CONTROL: frozenset[str] = frozenset(
         "tracker.createTask",
         "tracker.createTicket",
         "tracker.startDelivery",
+        *sorted(DELIVERY_CONTROL_TOOLS),
         "tracker.updateTask",
         "tracker.updateTicket",
         "tracker.patch",

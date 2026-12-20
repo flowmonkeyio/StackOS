@@ -238,7 +238,14 @@ class ProjectCleanupService:
             blockers.append("foreground_action")
         tasks = s.exec(select(TrackerTask).where(TrackerTask.project_id == project_id)).all()
         deliveries = [(t.metadata_json or {}).get("delivery") or {} for t in tasks]
-        if any(delivery.get("status") in {"queued", "running"} for delivery in deliveries):
+        if any(
+            delivery.get("status") in {"queued", "running", "pausing"}
+            or (
+                delivery.get("status") in {"paused", "manual"}
+                and task.status in {"not-started", "in-progress"}
+            )
+            for task, delivery in zip(tasks, deliveries, strict=True)
+        ):
             blockers.append("admitted_delivery")
         # Stopped delivery controller audits are not active writers by themselves.
         stopped_runs = {

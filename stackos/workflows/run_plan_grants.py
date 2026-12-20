@@ -29,6 +29,12 @@ RUN_PLAN_OWNER_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# Like abort, task controls may be needed between workflow steps. The tracker
+# verifies the controller against the stored handoff even when no step is active.
+DELIVERY_CONTROL_TOOLS = frozenset(
+    {"tracker.pauseDelivery", "tracker.takeOverDelivery", "tracker.resumeDelivery"}
+)
+
 NOTE_WRITE_TOOLS = frozenset(
     {"note.create", "note.update", "note.move", "note.trash", "note.restore"}
 )

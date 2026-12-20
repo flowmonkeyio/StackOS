@@ -71,8 +71,7 @@ def notification_changes(
         status = func.json_extract(column, "$.metadata_json.delivery.status")
         return case(
             (
-                valid_delivery_json(column, "$.metadata_json.delivery")
-                & status.in_(("queued", "running", "stopped", "complete")),
+                valid_delivery_json(column, "$.metadata_json.delivery"),
                 status,
             ),
             else_=None,

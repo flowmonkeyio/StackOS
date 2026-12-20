@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.workflows.run_plan_grants import (
+    DELIVERY_CONTROL_TOOLS,
     RUN_PLAN_ADMIN_ONLY_TOOL_NAMES,
     RUN_PLAN_CONTROLLER_TOOL_NAMES,
     RUN_PLAN_GRANTABLE_TOOL_NAMES,
@@ -269,6 +270,7 @@ _AGENT_SETUP_TOOLBOX_NAMES: frozenset[str] = frozenset(
         "tracker.release",
         "tracker.search",
         "tracker.startDelivery",
+        *sorted(DELIVERY_CONTROL_TOOLS),
         "tracker.status",
         "tracker.updateTask",
         "tracker.updateTicket",

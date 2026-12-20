@@ -188,7 +188,9 @@ def work_projection(session, attempt):
     plan = session.get(RunPlan, link.run_plan_id)
     task = session.get(TrackerTask, link.task_id)
     state = (task.metadata_json or {}).get("delivery", {})
-    busy = state.get("status") in {"queued", "running"} or state.get("slot_reserved", False)
+    busy = state.get("status") in {"queued", "running", "paused", "pausing", "manual"} or state.get(
+        "slot_reserved", False
+    )
     return {
         "run_plan_id": plan.id,
         "run_id": plan.run_id,

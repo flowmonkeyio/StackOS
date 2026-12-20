@@ -25,6 +25,7 @@ from stackos.db.models import (
     RunPlanStep,
     RunPlanStepStatus,
     RunStatus,
+    TrackerTask,
 )
 from stackos.repositories.base import (
     ConflictError,
@@ -477,6 +478,23 @@ class RunPlanRepository:
         self._require_plan_project(plan, project_id)
         step = self._fetch_step(run_plan_id, step_id)
         return self._step_out(step, plan, full_context=full_context)
+
+    def require_direct_step_control(
+        self, run_plan_id: int, *, project_id: int | None, correction: bool = False
+    ) -> None:
+        """A direct terminal command may not race the delivery controller."""
+        plan = self._fetch_plan(run_plan_id)
+        self._require_plan_project(plan, project_id)
+        self._require_project(plan.project_id)
+        task = self._s.exec(
+            select(TrackerTask).where(
+                TrackerTask.project_id == plan.project_id,
+                TrackerTask.key == f"workflow-{run_plan_id}",
+            )
+        ).first()
+        if task is not None:
+            # Only tracker.reopen has the existing assigned correction exception.
+            TrackerRepository._check_delivery_edit(task, taking_work=not correction)
 
     def validate_delivery_controller(
         self, *, run_plan_id: int, project_id: int, run_id: int | None

@@ -440,7 +440,7 @@ def _add_delivery_state(result: dict[str, Any], source: dict[str, Any]) -> None:
             {
                 **delivery,
                 "reason": TaskDeliveryStateOut.safe_reason(delivery.get("reason"))
-                if delivery.get("status") == "stopped"
+                if delivery.get("status") in {"stopped", "manual", "paused", "pausing"}
                 else None,
                 "stop_context": context if delivery.get("status") == "stopped" else None,
             }

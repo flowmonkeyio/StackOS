@@ -28,11 +28,7 @@ from tests.integration.test_repositories.test_task_delivery import (
 )
 
 
-@pytest.mark.parametrize("transport", ["rest", "mcp", "cli"])
-def test_review_replacement_registered_surfaces_and_authority(
-    api, project_id, tmp_path, settings, monkeypatch, transport
-):
-    from copy import deepcopy
+def _cli_call(api, settings, monkeypatch, name, payload):
     from io import BytesIO
     from urllib.error import HTTPError
     from urllib.parse import urlsplit
@@ -40,6 +36,54 @@ def test_review_replacement_registered_surfaces_and_authority(
     from typer.testing import CliRunner
 
     from stackos.cli import api_client, app
+
+    project_id = payload["project_id"]
+
+    def isolated_urlopen(request, **kwargs):
+        assert request.get_header("X-stackos-client-surface") == "cli"
+        response = api.request(
+            request.method,
+            urlsplit(request.full_url).path,
+            json=json.loads(request.data),
+            headers=dict(request.header_items()),
+        )
+        if response.is_error:
+            raise HTTPError(
+                request.full_url,
+                response.status_code,
+                "rejected",
+                {},
+                BytesIO(response.content),
+            )
+        return BytesIO(response.content)
+
+    monkeypatch.setattr(api_client, "get_settings", lambda: settings)
+    monkeypatch.setattr("urllib.request.urlopen", isolated_urlopen)
+    cli = CliRunner().invoke(
+        app,
+        [
+            "ops",
+            "call",
+            name,
+            "--project",
+            str(project_id),
+            "--input",
+            "-",
+            "--response-mode",
+            "compact",
+        ],
+        input=json.dumps(payload),
+    )
+    assert cli.exit_code == 0, cli.output
+    return json.loads(cli.output)
+
+
+@pytest.mark.parametrize("transport", ["rest", "mcp", "cli"])
+def test_review_replacement_registered_surfaces_and_authority(
+    api, project_id, tmp_path, settings, monkeypatch, transport
+):
+    from copy import deepcopy
+
     from stackos.repositories.tracker import TrackerRepository
 
     tmp_path = tmp_path / "candidate"
@@ -122,44 +166,7 @@ def test_review_replacement_registered_surfaces_and_authority(
                 "tracker.startDelivery", {**payload, "response_mode": "compact"}
             )
         else:
-
-            def isolated_urlopen(request, **kwargs):
-                assert request.get_header("X-stackos-client-surface") == "cli"
-                response = api.request(
-                    request.method,
-                    urlsplit(request.full_url).path,
-                    json=json.loads(request.data),
-                    headers=dict(request.header_items()),
-                )
-                if response.is_error:
-                    raise HTTPError(
-                        request.full_url,
-                        response.status_code,
-                        "rejected",
-                        {},
-                        BytesIO(response.content),
-                    )
-                return BytesIO(response.content)
-
-            monkeypatch.setattr(api_client, "get_settings", lambda: settings)
-            monkeypatch.setattr("urllib.request.urlopen", isolated_urlopen)
-            cli = CliRunner().invoke(
-                app,
-                [
-                    "ops",
-                    "call",
-                    "tracker.startDelivery",
-                    "--project",
-                    str(project_id),
-                    "--input",
-                    "-",
-                    "--response-mode",
-                    "compact",
-                ],
-                input=json.dumps(payload),
-            )
-            assert cli.exit_code == 0, cli.output
-            result = json.loads(cli.output)
+            result = _cli_call(api, settings, monkeypatch, "tracker.startDelivery", payload)
         refs = result.get("data", result.get("refs", result))
         assert (
             refs["review_replacement"]["candidate_commit_sha"]
@@ -1254,3 +1261,196 @@ def test_real_operation_returns_while_scheduler_delivers(
         ("second", "delivery"),
         ("second", "review"),
     ] + ([(f"workflow-{plan['id']}-deliver", "delivery")] if workflow else [])
+
+
+def test_terminal_control_across_registered_surfaces(
+    api, project_id, tmp_path, settings, monkeypatch
+):
+    from tests.integration.test_repositories.test_task_delivery import prepared_task, submit
+
+    scheduler = api.app.state.scheduler
+    scheduler.pause()
+    monkeypatch.setattr(
+        task_delivery, "run_agent", lambda *a, **kw: pytest.fail("unexpected launch")
+    )
+    with Session(api.app.state.engine) as session:
+        prepared_task(session, project_id)
+        submit(session, project_id, tmp_path, scheduler)
+
+    task = {"project_id": project_id, "task_key": "deliver"}
+    mcp = MCPClient(api, api.headers["Authorization"].removeprefix("Bearer "))
+    token = api.get("/api/v1/auth/ui-token").json()["token"]
+
+    def operation(name, data, ui=False):
+        return api.post(
+            f"/api/v1/operations/tracker.{name}/call",
+            json={"arguments": data},
+            headers={"Authorization": f"Bearer {token}"} if ui else {},
+        )
+
+    def current():
+        result = mcp.call_tool_structured("tracker.get", {**task, "response_mode": "compact"})
+        compact = result.get("data", result)["tasks"][0]["delivery"]
+        projection = operation("get", {**task, "projection": "ui", "response_mode": "raw"}, ui=True)
+        assert projection.status_code == 200, projection.text
+        assert projection.json()["tasks"][0]["delivery"] == compact
+        return compact
+
+    def request(key):
+        delivery = current()
+        return {
+            **task,
+            "expected_handoff_id": delivery["handoff_id"],
+            "expected_status": delivery["status"],
+            "idempotency_key": key,
+            "reason": "Check candidate in terminal",
+        }
+
+    pause = request("p1")
+    assert pause["expected_status"] == "queued"
+    assert operation(
+        "pauseDelivery", {**pause, "task_key": "unrelated", "idempotency_key": "wrong"}
+    ).is_error
+    assert operation(
+        "pauseDelivery", {**pause, "expected_handoff_id": "a" * 32, "idempotency_key": "stale"}
+    ).is_error
+    ticket = {
+        "project_id": project_id,
+        "ticket_key": "first",
+        "patch_json": {
+            "status": "complete",
+            "completion_evidence_json": {"summary": "Verified manually"},
+        },
+    }
+    assert operation("updateTicket", ticket).is_error
+    paused = mcp.call_tool_structured("tracker.pauseDelivery", pause)
+    assert paused["data"]["status"] == "paused"
+    assert "resume" in current()["allowed_actions"]
+    assert operation("updateTicket", ticket).is_error
+    assert operation("updateTask", {**task, "patch_json": {"metadata_json": {}}}).is_error
+    assert operation("pauseDelivery", {**pause, "reason": "Other intent"}).is_error
+    takeover = request("t1")
+    ownership = operation("takeOverDelivery", takeover, ui=True)
+    assert ownership.status_code == 200, ownership.text
+    assert ownership.json()["data"]["status"] == "manual"
+    assert mcp.call_tool_structured("tracker.pauseDelivery", pause)["data"] == paused["data"]
+    assert current()["status"] == "manual"
+    assert operation("updateTask", {**task, "patch_json": {"metadata_json": {}}}).is_error
+    forged = {
+        **task,
+        "task_key": "unrelated",
+        "patch_json": {
+            "metadata_json": {
+                "delivery": {"handoff_id": pause["expected_handoff_id"], "status": "queued"}
+            }
+        },
+    }
+    assert operation("updateTask", forged).is_error
+    completed = operation("updateTicket", ticket)
+    assert completed.status_code == 200, completed.text
+    resume = request("r1")
+    receipt = _cli_call(api, settings, monkeypatch, "tracker.resumeDelivery", resume)
+    assert receipt["data"]["status"] == "queued"
+    assert current()["handoff_id"] != pause["expected_handoff_id"]
+    assert operation("resumeDelivery", {**resume, "idempotency_key": "r2"}).is_error
+    assert operation("resumeDelivery", resume).is_success
+    assert len([job for job in scheduler.get_jobs() if job.id.startswith("task-delivery:")]) == 1
+    assert operation("pauseDelivery", request("p2"), ui=True).is_success
+
+
+def test_workflow_control_preserves_controller_and_blocks_competing_steps(
+    api, project_id, tmp_path, monkeypatch
+):
+    from stackos.repositories.run_plans import RunPlanRepository
+    from tests.integration.test_repositories.test_task_delivery import submit
+
+    scheduler = api.app.state.scheduler
+    scheduler.pause()
+    monkeypatch.setattr(
+        task_delivery, "run_agent", lambda *a, **kw: pytest.fail("unexpected launch")
+    )
+    mcp = MCPClient(api, api.headers["Authorization"].removeprefix("Bearer "))
+    with Session(api.app.state.engine) as session:
+        plans = RunPlanRepository(session)
+        plans_started = []
+        for key in ("bound", "other"):
+            plan = plans.create(
+                project_id=project_id,
+                run_plan_json={
+                    "schema_version": "stackos.run-plan.v1",
+                    "key": key,
+                    "title": "Control",
+                    "steps": [{"id": "work", "title": "Work"}, {"id": "verify", "title": "Verify"}],
+                },
+            ).data
+            started = plans.start(plan.id, project_id=project_id).data
+            plans.claim_step(run_plan_id=plan.id, run_id=started.run_id, step_id="work")
+            plans_started.append(started)
+        bound, other = plans_started
+        task = {"project_id": project_id, "task_key": f"workflow-{bound.plan.id}"}
+        submit(
+            session,
+            project_id,
+            tmp_path,
+            scheduler,
+            task_key=task["task_key"],
+            run_plan_id=bound.plan.id,
+            step_id="work",
+        )
+
+    def request(key):
+        delivery = mcp.call_tool_structured("tracker.get", {**task, "response_mode": "raw"})[
+            "tasks"
+        ][0]["delivery"]
+        return {
+            **task,
+            "expected_handoff_id": delivery["handoff_id"],
+            "expected_status": delivery["status"],
+            "reason": "Check workflow",
+            "idempotency_key": key,
+            "run_token": bound.run_token,
+        }
+
+    record = {
+        "run_plan_id": bound.plan.id,
+        "step_id": "work",
+        "status": "success",
+        "result_json": {"summary": "Done"},
+        "run_token": bound.run_token,
+    }
+    assert "take over" in str(mcp.call_tool_error("runPlan.recordStep", record)).lower()
+    assert (
+        "controller"
+        in str(
+            mcp.call_tool_error(
+                "tracker.pauseDelivery", {**request("foreign"), "run_token": other.run_token}
+            )
+        ).lower()
+    )
+    assert (
+        mcp.call_tool_structured("tracker.pauseDelivery", request("pause"))["data"]["status"]
+        == "paused"
+    )
+    assert "take over" in str(mcp.call_tool_error("runPlan.recordStep", record)).lower()
+    assert (
+        mcp.call_tool_structured("tracker.takeOverDelivery", request("manual"))["data"]["status"]
+        == "manual"
+    )
+    mcp.call_tool_structured("runPlan.recordStep", record)
+    assert (
+        mcp.call_tool_structured("tracker.resumeDelivery", request("resume"))["data"]["status"]
+        == "queued"
+    )
+    assert (
+        "take over"
+        in str(
+            mcp.call_tool_error(
+                "runPlan.claimStep",
+                {"run_plan_id": bound.plan.id, "step_id": "verify", "run_token": bound.run_token},
+            )
+        ).lower()
+    )
+    with Session(api.app.state.engine) as session:
+        plans = RunPlanRepository(session)
+        assert plans.get_step(bound.plan.id, "work").status == "success"
+        assert plans.get_step(other.plan.id, "work").status == "running"

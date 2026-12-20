@@ -34,11 +34,16 @@ from stackos.repositories.base import (
 )
 from stackos.repositories.runs import IdempotencyKeyRepository, effect_replay_conflict
 from stackos.validation_errors import safe_validation_errors
-from stackos.workflows.run_plan_grants import NOTE_WRITE_TOOLS, RUN_PLAN_OWNER_TOOL_NAMES
+from stackos.workflows.run_plan_grants import (
+    DELIVERY_CONTROL_TOOLS,
+    NOTE_WRITE_TOOLS,
+    RUN_PLAN_OWNER_TOOL_NAMES,
+)
 
 _EFFECT_OPERATIONS = frozenset(
     {
         *NOTE_WRITE_TOOLS,
+        *DELIVERY_CONTROL_TOOLS,
         "action.run",
         "action.execute",
         "communication.send",
@@ -52,7 +57,7 @@ _EFFECT_DIGEST_FIELD = "_effect_request_digest"
 def _effect_request_digest(name: str, parsed: BaseModel, ctx: MCPContext) -> str:
     """Bind the parsed request to the authorized occurrence, independent of presentation."""
     scope = {"operation": name, "run_id": ctx.run_id}
-    if ctx.skill_name == RUN_PLAN_CONTROLLER_SKILL:
+    if ctx.skill_name == RUN_PLAN_CONTROLLER_SKILL and name not in DELIVERY_CONTROL_TOOLS:
         plan, step = active_run_plan_step(ctx, name)
         scope.update(
             run_plan_id=plan.id,
@@ -145,6 +150,7 @@ class OperationDispatcher:
                 not trusted_local_admin
                 or spec.name in RUN_PLAN_OWNER_TOOL_NAMES
                 or spec.name in NOTE_WRITE_TOOLS
+                or spec.name in DELIVERY_CONTROL_TOOLS
             ):
                 check_call_grant(spec.name, ctx, parsed)
             if (

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -286,7 +286,9 @@ class TrackerTaskOut(BaseModel):
     @model_validator(mode="after")
     def legacy_board_column(self) -> TrackerTaskOut:
         if "delivery" not in self.model_fields_set:
-            self.delivery = TaskDeliveryStateOut.from_metadata(self.metadata_json)
+            self.delivery = TaskDeliveryStateOut.from_metadata(
+                self.metadata_json, task_status=self.status
+            )
         # Old intent receipts predate this additive field. Reuse the same
         # projection rather than replaying a fabricated Todo for terminal work.
         if "board_column" not in self.model_fields_set:
@@ -366,13 +368,48 @@ class TaskDeliveryStopContextOut(BaseModel):
             return None
 
 
+DeliveryStatus = Literal["queued", "running", "pausing", "paused", "manual", "stopped", "complete"]
+DELIVERY_STATUSES = get_args(DeliveryStatus)
+DeliveryAction = Literal["pause", "take_over", "resume"]
+
+
 class TaskDeliveryStateOut(BaseModel):
     """Public handoff facts, excluding frozen agents, prompts and native paths."""
 
-    status: Literal["queued", "running", "stopped", "complete"]
+    status: DeliveryStatus
+    handoff_id: str | None = Field(default_factory=lambda: None, pattern="^[0-9a-f]{32}$")
+    allowed_actions: list[DeliveryAction] = Field(default_factory=list)
     ticketKey: str | None = None
     reason: str | None = None
     stop_context: TaskDeliveryStopContextOut | None = None
+
+    @classmethod
+    def project(cls, *, status, ticket_key, reason, stop_context, handoff_id, task_status):
+        # Historical snapshots describe past work without granting control.
+        if not isinstance(handoff_id, str) or not re.fullmatch("[0-9a-f]{32}", handoff_id):
+            handoff_id = None
+        actions: list[DeliveryAction] = []
+        if handoff_id and task_status in ("not-started", "in-progress"):
+            if status in ("queued", "running", "pausing"):
+                actions = ["pause", "take_over"]
+            elif status == "paused":
+                actions = ["take_over", "resume"]
+            elif status == "manual":
+                actions = ["pause", "resume"]
+        return cls(
+            status=status,
+            handoff_id=handoff_id,
+            allowed_actions=actions,
+            ticketKey=ticket_key.strip()
+            if isinstance(ticket_key, str) and ticket_key.strip()
+            else None,
+            reason=cls.safe_reason(reason)
+            if status in ("stopped", "paused", "manual", "pausing")
+            else None,
+            stop_context=TaskDeliveryStopContextOut.from_value(stop_context)
+            if status == "stopped"
+            else None,
+        )
 
     @staticmethod
     def safe_reason(value: Any) -> str | None:
@@ -404,7 +441,9 @@ class TaskDeliveryStateOut(BaseModel):
         )[:500]
 
     @classmethod
-    def from_metadata(cls, metadata: dict[str, Any] | None) -> TaskDeliveryStateOut | None:
+    def from_metadata(
+        cls, metadata: dict[str, Any] | None, *, task_status: str = "in-progress"
+    ) -> TaskDeliveryStateOut | None:
         delivery = metadata.get("delivery") if isinstance(metadata, dict) else None
         if not isinstance(delivery, dict):
             return None
@@ -412,12 +451,10 @@ class TaskDeliveryStateOut(BaseModel):
         def nonempty(value: Any) -> bool:
             return isinstance(value, str) and bool(value.strip())
 
-        if not isinstance(delivery.get("status"), str) or delivery["status"] not in {
-            "queued",
-            "running",
-            "stopped",
-            "complete",
-        }:
+        if (
+            not isinstance(delivery.get("status"), str)
+            or delivery["status"] not in DELIVERY_STATUSES
+        ):
             return None
         if not nonempty(delivery.get("job_ref")):
             return None
@@ -437,19 +474,13 @@ class TaskDeliveryStateOut(BaseModel):
                 nonempty(agent.get(field)) for field in ("name", "instructions")
             ):
                 return None
-        return cls.model_validate(
-            {
-                "status": delivery["status"],
-                "ticketKey": delivery["ticket_key"].strip()
-                if nonempty(delivery.get("ticket_key"))
-                else None,
-                "reason": cls.safe_reason(delivery.get("reason"))
-                if delivery["status"] == "stopped"
-                else None,
-                "stop_context": TaskDeliveryStopContextOut.from_value(delivery.get("stop_context"))
-                if delivery["status"] == "stopped"
-                else None,
-            }
+        return cls.project(
+            status=delivery["status"],
+            ticket_key=delivery.get("ticket_key"),
+            reason=delivery.get("reason"),
+            stop_context=delivery.get("stop_context"),
+            handoff_id=delivery.get("handoff_id"),
+            task_status=task_status,
         )
 
 

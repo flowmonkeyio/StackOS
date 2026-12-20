@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlmodel import select
+from starlette.concurrency import run_in_threadpool
 
 from stackos import task_delivery
 from stackos.artifacts import redact_secret_text
@@ -14,6 +15,7 @@ from stackos.mcp.contract import MCPInput, WriteEnvelope
 from stackos.mcp.streaming import ProgressEmitter
 from stackos.operations.tracker.schemas import (
     TrackerConfigureDeliveryInput,
+    TrackerControlDeliveryInput,
     TrackerCreateTaskInput,
     TrackerCreateTicketInput,
     TrackerLinkRunPlanInput,
@@ -90,6 +92,30 @@ def _safe_rejection_reason(reason: str) -> str:
     if not clean:
         raise ValidationError("reason is required to reject a task")
     return clean
+
+
+async def tracker_control_delivery(
+    inp: TrackerControlDeliveryInput, ctx: MCPContext, _emitter: ProgressEmitter, *, action: str
+) -> WriteEnvelope[dict[str, Any]]:
+    scheduler = ctx.extras.get("scheduler")
+    factory = ctx.extras.get("session_factory")
+    if scheduler is None or factory is None:
+        raise ValidationError("Task delivery requires the running StackOS daemon")
+    # Retirement may wait for the scheduler callback. Keep its event loop free.
+    result = await run_in_threadpool(
+        task_delivery.control_delivery,
+        session=ctx.session,
+        session_factory=factory,
+        scheduler=scheduler,
+        project_id=inp.project_id,
+        task_key=inp.task_key,
+        action=action,
+        expected_status=inp.expected_status,
+        expected_handoff_id=inp.expected_handoff_id,
+        reason=redact_secret_text(inp.reason.strip()),
+        controller_run_id=ctx.run_id,
+    )
+    return WriteEnvelope(data=result, run_id=ctx.run_id, project_id=inp.project_id)
 
 
 async def tracker_start_delivery(
@@ -253,7 +279,7 @@ async def tracker_create_task(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).create_task(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).create_task(
         project_id=inp.project_id,
         key=inp.key,
         title=inp.title,
@@ -287,7 +313,7 @@ async def tracker_create_ticket(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    repo = TrackerRepository(ctx.session)
+    repo = TrackerRepository.for_direct_write(ctx.session, inp.project_id)
     workflow_context = _workflow_step_context(repo, inp)
     task_key = workflow_context["task_key"] if workflow_context else inp.task_key
     tickets_json = inp.tickets_json
@@ -380,7 +406,7 @@ async def tracker_update_task(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).update_task(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).update_task(
         project_id=inp.project_id,
         task_key=inp.task_key,
         patch_json=inp.patch_json,
@@ -563,7 +589,11 @@ async def tracker_reopen(
         )
     reason = _safe_reopen_reason(inp.reason)
     if workflow_run_plan_id is not None:
-        run_env = RunPlanRepository(ctx.session).reopen(
+        plans = RunPlanRepository(ctx.session)
+        plans.require_direct_step_control(
+            workflow_run_plan_id, project_id=inp.project_id, correction=True
+        )
+        run_env = plans.reopen(
             project_id=inp.project_id,
             run_plan_id=workflow_run_plan_id,
             step_id=inp.step_id,
@@ -594,7 +624,7 @@ async def tracker_reopen(
             project_id=run_env.project_id,
         )
 
-    env = TrackerRepository(ctx.session).reopen_task(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).reopen_task(
         project_id=inp.project_id,
         task_key=str(inp.task_key),
         reason=reason,
@@ -613,7 +643,7 @@ async def tracker_update_ticket(
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
     if inp.updates_json is not None:
-        env = TrackerRepository(ctx.session).update_ticket_list(
+        env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).update_ticket_list(
             project_id=inp.project_id,
             updates_json=inp.updates_json,
             actor=inp.actor,
@@ -626,7 +656,7 @@ async def tracker_update_ticket(
         )
     if inp.ticket_key is None or inp.patch_json is None:
         raise ValidationError("ticket_key and patch_json are required for single ticket update")
-    env = TrackerRepository(ctx.session).update_ticket(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).update_ticket(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         patch_json=inp.patch_json,
@@ -645,7 +675,7 @@ async def tracker_patch(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).patch(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).patch(
         project_id=inp.project_id,
         patch_json=inp.patch_json,
         actor=inp.actor,
@@ -662,7 +692,7 @@ async def tracker_pick(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).pick(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).pick(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         assignee=inp.assignee,
@@ -679,7 +709,7 @@ async def tracker_release(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).release(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).release(
         project_id=inp.project_id,
         ticket_key=inp.ticket_key,
         actor=inp.actor,
@@ -696,7 +726,7 @@ async def tracker_link_run_plan(
     ctx: MCPContext,
     _emitter: ProgressEmitter,
 ) -> WriteEnvelope[TrackerMutationOut]:
-    env = TrackerRepository(ctx.session).link_run_plan(
+    env = TrackerRepository.for_direct_write(ctx.session, inp.project_id).link_run_plan(
         project_id=inp.project_id,
         task_key=inp.task_key,
         run_plan_id=inp.run_plan_id,
@@ -710,6 +740,7 @@ async def tracker_link_run_plan(
 
 
 __all__ = [
+    "tracker_control_delivery",
     "tracker_create_task",
     "tracker_create_ticket",
     "tracker_link_run_plan",

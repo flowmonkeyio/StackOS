@@ -240,6 +240,20 @@ class CandidateReconciliation(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
 
 
+class TrackerControlDeliveryInput(MCPInput):
+    """Compare the observed handoff and state before transferring control."""
+
+    project_id: StrictInt = Field(gt=0)
+    task_key: StrictStr = Field(min_length=1, max_length=200, pattern=r"\S")
+    expected_handoff_id: StrictStr = Field(pattern=r"^[0-9a-f]{32}$")
+    expected_status: Literal["queued", "running", "pausing", "paused", "manual"]
+    reason: StrictStr = Field(min_length=1, max_length=500, pattern=r"\S")
+    idempotency_key: StrictStr = Field(
+        min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+    )
+    expected_etag: None = None
+
+
 class TrackerStartDeliveryInput(MCPInput):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     project_id: int
@@ -1153,6 +1167,7 @@ class TrackerLinkRunPlanInput(MCPInput):
 __all__ = [
     "TaskDeliveryAgent",
     "TrackerChangedInput",
+    "TrackerControlDeliveryInput",
     "TrackerCreateTaskInput",
     "TrackerCreateTicketInput",
     "TrackerGetInput",

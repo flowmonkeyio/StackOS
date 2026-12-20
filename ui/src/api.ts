@@ -9923,6 +9923,10 @@ export interface components {
          * @description Public handoff facts, excluding frozen agents, prompts and native paths.
          */
         TaskDeliveryStateOut: {
+            /** Allowed Actions */
+            allowed_actions?: TaskDeliveryStateOutAllowed_actions[];
+            /** Handoff Id */
+            handoff_id?: string | null;
             /**
              * Reason
              * @default null
@@ -17120,6 +17124,9 @@ export enum SetupSourceKind {
 export enum SetupWorkOutDelivery_statusAnyOf0 {
     queued = "queued",
     running = "running",
+    pausing = "pausing",
+    paused = "paused",
+    manual = "manual",
     stopped = "stopped",
     complete = "complete"
 }
@@ -17169,9 +17176,17 @@ export enum TaskActivityItemSource_kind {
     project_event = "project_event",
     tracker_revision = "tracker_revision"
 }
+export enum TaskDeliveryStateOutAllowed_actions {
+    pause = "pause",
+    take_over = "take_over",
+    resume = "resume"
+}
 export enum TaskDeliveryStateOutStatus {
     queued = "queued",
     running = "running",
+    pausing = "pausing",
+    paused = "paused",
+    manual = "manual",
     stopped = "stopped",
     complete = "complete"
 }
