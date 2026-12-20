@@ -4234,7 +4234,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
         project_id, task_key, state = reserved
         # Keep registration outside managed_launch_lock. Abort must be able to
         # fence a callback even while scheduler registration is blocked.
-        callback_entered = Event()
+        callback_active = Event()
         try:
             scheduler.add_job(
                 run_delivery,
@@ -4248,7 +4248,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                     "task_key": task_key,
                     "handoff_id": state["handoff_id"],
                     "scheduler": scheduler,
-                    "callback_entered": callback_entered,
+                    "callback_active": callback_active,
                 },
             )
         except Exception as error:
@@ -4263,7 +4263,8 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                         task_key,
                         # An executor may have dequeued and started the callback
                         # before add_job raised. It owns its slot until finally.
-                        slot_reserved=current.get("slot_reserved") and callback_entered.is_set(),
+                        slot_reserved=current.get("status") == "running"
+                        or (bool(current.get("slot_reserved")) and callback_active.is_set()),
                         status="stopped",
                         reason=str(error),
                     )
@@ -4273,7 +4274,7 @@ def drain_delivery(*, session_factory, scheduler: BaseScheduler) -> None:
                     and current.get("handoff_id") == state["handoff_id"]
                     # A queued continuation already has a ticket key. Only an
                     # entered callback owns retirement after a registration error.
-                    and not callback_entered.is_set()
+                    and not callback_active.is_set()
                 ):
                     _update_delivery(repo, project_id, task_key, slot_reserved=False)
                 with suppress(JobLookupError):
@@ -4308,13 +4309,24 @@ def _release_delivery_slot(*, session_factory, project_id, task_key, handoff_id)
             _update_delivery(repo, project_id, task_key, slot_reserved=False)
 
 
-def release_delivery(*, session_factory, scheduler, project_id, task_key, handoff_id):
+def release_delivery(
+    *,
+    session_factory,
+    scheduler,
+    project_id,
+    task_key,
+    handoff_id,
+    callback_active: Event | None = None,
+):
+    """Finish the scheduled callback using the same arguments as run_delivery."""
     _release_delivery_slot(
         session_factory=session_factory,
         project_id=project_id,
         task_key=task_key,
         handoff_id=handoff_id,
     )
+    if callback_active is not None:
+        callback_active.clear()
     _request_delivery_drain(session_factory, scheduler)
 
 
@@ -5022,10 +5034,10 @@ def run_delivery(
     task_key: str,
     handoff_id: str,
     scheduler: BaseScheduler | None = None,
-    callback_entered: Event | None = None,
+    callback_active: Event | None = None,
 ) -> None:
-    if callback_entered is not None:
-        callback_entered.set()
+    if callback_active is not None:
+        callback_active.set()
     cancellation: Event | None = None
 
     def invocation_cancelled() -> bool:
@@ -6612,4 +6624,5 @@ def run_delivery(
                 project_id=project_id,
                 task_key=task_key,
                 handoff_id=handoff_id,
+                callback_active=callback_active,
             )
