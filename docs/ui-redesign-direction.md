@@ -105,6 +105,8 @@ lifecycle responsibilities:
 - create and edit local project notes, move them, send them to trash and
   restore them through the project-scoped note operations. A draft grants no
   workflow authority. Export saves a standalone Markdown copy;
+- mark a message read or archive it for the project in
+  [Library → Inbox](./project-inbox.md). Opening a message leaves its state unchanged.
 - maintain shared Patterns through the installation catalog. Keep a project
   note scoped to its project. The [agent write rules](./project-notes.md)
   still apply to tools used by agents.
@@ -171,16 +173,17 @@ operation and grant policy for each additional exception.
 | Tracker task status mutation | Agent or run-plan controller | Removed from the task drawer |
 | Task description and additional input | Human operator | `tracker.updateTaskContent` only: description edit and appended input, with revision and conflict protection |
 | Project Notes | Project operator | Edit managed Markdown and recover trashed notes through [Library](./project-notes.md) |
+| Project Inbox | Project operator | Read messages and explicitly mark them read or archive them. Sending belongs to the agent tools. |
 | Shared Patterns | Installation operator | Edit reusable guidance through [Patterns](./operations.md#shared-patterns) |
 | Tracker, run, request, catalog, and execution-context reads | Observer | Keep read-only |
 
 `ui/src/read-only-ui.spec.ts` keeps raw writes centralized in the project/auth
 stores and generic operation client. The daemon then authorizes operation calls
-from the operation registry: reads follow `read_only`, while reviewed
-local-setup and bounded human-content writes declare `browser_safe=True` on
-their REST surfaces. Task content is a narrow exception: title, goal, lifecycle,
-ownership, dependencies, run bindings and evidence remain read-only. It neither
-starts work nor signals that the agent has consumed the input.
+from the operation registry. Reads follow `read_only`. Inbox reads and
+reviewed local setup and human content writes also require `browser_safe=True`
+on their REST surfaces. For task content, title, goal, lifecycle,
+ownership, dependencies, run bindings and evidence remain read-only. Editing
+a description or appending input leaves execution and acknowledgement unchanged.
 
 ## 4. People and their management jobs
 
@@ -457,7 +460,7 @@ questions:
 2. **Work** — What work have agents created, what is active or blocked, and
    where are the results?
 3. **Automations** — What recurring work is configured and what ran?
-4. **Library** — What information, files and notes belong to this project?
+4. **Library** — What information, files, notes and messages belong to this project?
 
 The project picker sits immediately above project navigation. The masthead
 holds Overview, Accounts, Backups and Patterns in an App group, available
@@ -491,7 +494,7 @@ not authorization to restore removed destinations.
 | Home | What work is in progress in this project? | Open task graphs, inspect existing Usage and connected tools, manage connections |
 | Work | What agent-created work exists and what state is it in? | Inspect, filter, navigate; explicit operator override only if authorized |
 | Automations | What recurring work is configured? | Inspect/edit schedules and inspect their recorded runs |
-| Library | What information, files and notes belong to the project? | Inspect records and files by typed identity. Write, search, export and recover project notes. |
+| Library | What information, files, notes and messages belong to this project? | Inspect records and files by typed identity. Write, search, export and recover project notes. Review incoming messages. |
 | Patterns | Which guidance can be reused across projects? | Find, read, add, edit and delete shared recommendations. |
 | Backups | Is this installation and its enrolled data covered? | Inspect coverage and configure automatic backups through local-admin controls |
 | Accounts | Which saved accounts are available across projects? | Set up, test, manage and revoke an account |

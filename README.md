@@ -41,6 +41,7 @@ domains. The core product is the runtime underneath them.
 | --- | --- |
 | Project | The workspace for a company, site, product, or client. |
 | Workspace binding | A daemon-owned mapping from a chosen directory or named workspace to one project. Git is optional. |
+| [Project Inbox](./docs/project-inbox.md) | One-way reports and messages from projects on this installation. |
 | Project Notes | Local Markdown for project context, with searchable tags, links and backlinks. |
 | Patterns | Reusable recommendations available across the installation. |
 | Plugin | A domain package such as SEO, media buying, GTM, publishing, or utilities. |

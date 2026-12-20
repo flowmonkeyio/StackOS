@@ -321,6 +321,10 @@ The daemon dispatcher requires:
 - matching `project_id`
 - an explicit grant for the requested tool/action/resource/context fields
 
+For [Inbox writes](./project-inbox.md#operation-contract), declare each
+mutation on the step that uses it. A send grant names the destination
+project, independent of the project that owns the run.
+
 ### Canonical ownership grants
 
 Canonical ownership operations use the same frozen grant owner. Each

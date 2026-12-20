@@ -31,7 +31,8 @@ check [discovery](#discover-operations), [response modes](#response-modes),
 | Set up or update a workflow | [Read setup receipts](#project-setup-receipts-and-reminders), [start or continue setup](./operations-setup.md) and [resolve roles](#reading-a-workflows-role-contracts) |
 | Configure a recurring job | [Project folders, schedules and run history](./operations-schedules.md) |
 | Inspect or update work | [Tracker operations](./operations-tracker.md), [inventory](./tracker-inventory.md) and [ownership](#canonical-ownership-operations) |
-| Handle a request or a message | [Agent requests and communications](./operations-communications.md) |
+| Send or triage a one-way message between projects | [Project Inbox operations](./project-inbox.md#operation-contract) |
+| Handle an agent request or a provider message | [Agent requests and communications](./operations-communications.md) |
 | Connect or use a provider | [Account and Connection calls](#provider-authentication-operations) and [execution contexts](#execution-context-refs) |
 
 ```text

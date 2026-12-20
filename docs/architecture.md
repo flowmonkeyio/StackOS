@@ -252,6 +252,7 @@ Core StackOS tables include:
   `experiment_observations`, `decisions`
 - `approval_requests`
 - `agent_requests`
+- `inbox_messages` (owned by the receiving project)
 
 Plugin tables may exist for first-party domains when they provide durable
 domain resources. Those tables are plugin-owned and should not drive core UI
@@ -388,7 +389,7 @@ setup. Keep strategy and agent execution with the acting host. The
 The [layout map](./ui-page-layout-map.md#route-and-wrapper-ownership)
 maps [router entries](../ui/src/router.ts) to shells and views.
 Home and Work expose tracker state. Automations includes scheduled runs.
-Library brings together saved information, files and project Notes.
+Library brings together saved information, files, project Notes and Inbox.
 
 Keep setup in context. Project setup is a child of project Home, while
 Backups and Patterns apply across the installation. Use the
@@ -396,6 +397,14 @@ Backups and Patterns apply across the installation. Use the
 and plugin renderers. A backend operation, resource or audit row does not
 imply a standalone page. New domains should reuse the shared renderers
 unless a specialized editor is justified.
+
+### Project Inbox
+
+`InboxRepository` owns one-way delivery and the receiving project's shared
+read and archive state. The [Inbox operations](./project-inbox.md#operation-contract)
+use the selected project as the actor. Only delivery names a destination.
+The existing request queue owns executable work and the communications
+plugin owns provider delivery. Neither participates in local Inbox delivery.
 
 ### Project notes
 

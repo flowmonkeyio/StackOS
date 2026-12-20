@@ -19,8 +19,9 @@ Use the [route table](#route-and-wrapper-ownership) for navigation and
 [desktop direction](./ui-redesign-direction.md) for actor and permission
 boundaries. Check the [router](../ui/src/router.ts) and
 [route tests](../ui/src/router.spec.ts) together. Settings, Diagnostics,
-Inbox, Activity and standalone Runs are retired destinations. Place a new
-setting with its current owner. Schedules and their runs belong to Automations.
+the former standalone Inbox, Activity and standalone Runs are retired
+destinations. Place a new setting with its current owner. Schedules and
+their runs belong to Automations.
 The masthead supplies search and Needs attention.
 
 ## Shared contract
@@ -100,7 +101,7 @@ compares tab spacing with Automations and checks focus when a sheet closes.
 | `/projects/:id/plugins/:pluginSlug` | Domain | `PluginDomainView` | workflows and canonical saved information/files |
 | `/projects/:id/plugins/:pluginSlug/workflows/:templateKey` | Workflow details | `WorkflowDetailView` | effective workflow contract and the same scoped records/files |
 | `/projects/:id/workflows/:templateKey` | Configured workflow details | `WorkflowDetailView` | exact project/repository/user workflow contract selected from Home; return to that project's Home |
-| `/projects/:id/library` | Library | `LibraryView` | Saved information and Files with typed source identity, filters and shared reader, plus project Notes |
+| `/projects/:id/library` | Library | `LibraryView` | Saved information and Files with typed source identity, filters and shared reader, plus project Notes and [Inbox](./project-inbox.md) |
 | `/projects/:id/agents` | Agents | `AgentsView` | native project sources, Add/Edit and explicit saved-default adoption |
 | `/projects/:id/finance` | Finance | `FinanceView` | Full-width horizontal Overview / Expenses & income / Reports, compact shared filter chips, stable loading region; contextual record and request inspection without inferred task links |
 | `/accounts` | Accounts | `AccountsView` | Service cards across projects with an account chooser, project links, Test, Manage and reusable Account setup |
@@ -160,6 +161,10 @@ focus the filtered list, keeping the reader alongside it where space permits.
 The outline moves focus to the selected heading. At 950px of workspace
 width the navigation sits beside the article. Below that width a shortcut
 above the text leads to the outline beneath it.
+
+The `tab=inbox` view keeps message selection and filters within the current
+project. It reuses Library refresh. Neither a project switch nor a late
+response can carry a message into another project.
 
 Switching projects preserves reusable filters and
 domain/workflow identity, clearing selected record/file/task/ticket/request IDs.
