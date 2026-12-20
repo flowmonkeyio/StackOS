@@ -117,6 +117,9 @@ export const projectState = defineStatuses({
 
 // Shared project setup attempt and per-workflow receipt presentation.
 export const projectSetupStatus = defineStatuses({
+  pausing: deliveryStatus.pausing,
+  paused: deliveryStatus.paused,
+  manual: deliveryStatus.manual,
   preparing: { label: 'Preparing', tone: 'info', dot: true, inFlight: true },
   verifying: { label: 'Verifying', tone: 'info', dot: true, inFlight: true },
   prepared: { label: 'Prepared', tone: 'neutral', description: 'Workflow guidance is prepared; activation has not been verified.' },

@@ -74,13 +74,16 @@ function serveSummary() {
 
 describe('setup confirmation from Home and project setup', () => {
   it.each([
-    [Delivery.pausing, 'Setup is pausing'],
-    [Delivery.paused, 'Setup is paused'],
-    [Delivery.manual, 'Setup is under manual control'],
-  ] as const)('directs %s setup to Work without offering a duplicate launch', async (delivery_status, heading) => {
+    [Delivery.pausing, 'Setup is pausing', 'Pausing'],
+    [Delivery.paused, 'Setup is paused', 'Paused'],
+    [Delivery.manual, 'Setup is under manual control', 'Manual control'],
+  ] as const)('directs %s setup to Work without offering a duplicate launch', async (delivery_status, heading, label) => {
     state = setupFixture({ current_attempt: attemptFixture(), work: workFixture({ delivery_status, busy: true }) })
     await home('/projects/1/setup')
     expect(wrapper!.text()).toContain(heading)
+    const badge = wrapper!.get(`[data-kind="projectSetup"][data-status="${delivery_status}"]`)
+    expect(badge.text()).toBe(label)
+    expect(badge.attributes('title')).toBe(label)
     expect(wrapper!.get('a[href="/projects/1/tasks?view=graph&task=workflow-42"]').text()).toContain('View work')
     expect(button('Set up again')).toBeUndefined()
     expect(writes()).toEqual([])

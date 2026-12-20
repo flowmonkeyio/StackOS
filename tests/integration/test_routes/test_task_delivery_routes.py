@@ -1454,3 +1454,67 @@ def test_workflow_control_preserves_controller_and_blocks_competing_steps(
         plans = RunPlanRepository(session)
         assert plans.get_step(bound.plan.id, "work").status == "success"
         assert plans.get_step(other.plan.id, "work").status == "running"
+
+
+@pytest.mark.parametrize("outcome", ["complete", "abort"])
+def test_control_guards_keep_correction_and_manual_completion(
+    api, project_id, tmp_path, monkeypatch, outcome
+):
+    from stackos.repositories.tracker import TrackerRepository
+    from tests.integration.test_repositories.test_task_delivery import prepared_task, submit
+
+    scheduler = api.app.state.scheduler
+    scheduler.pause()
+    monkeypatch.setattr(
+        task_delivery, "run_agent", lambda *a, **kw: pytest.fail("unexpected launch")
+    )
+    with Session(api.app.state.engine) as session:
+        prepared_task(session, project_id)
+        submit(session, project_id, tmp_path, scheduler)
+        repo = TrackerRepository(session)
+        evidence = {"automatic_delivery": {"repair_count": 2}}
+        repo.update_ticket(
+            project_id=project_id,
+            ticket_key="first",
+            patch_json={"status": "complete", "completion_evidence_json": evidence},
+        )
+        state = repo.get(project_id=project_id, task_key="deliver").tasks[0].delivery
+    mcp = MCPClient(api, api.headers["Authorization"].removeprefix("Bearer "))
+
+    def edit(key, **patch):
+        return {"project_id": project_id, "ticket_key": key, "patch_json": patch}
+
+    for status in ("in-progress", "not-started"):
+        mcp.call_tool_structured("tracker.updateTicket", edit("first", status=status))
+    denied = mcp.call_tool_error("tracker.updateTicket", edit("first", status="in-progress"))
+    assert "take over" in str(denied).lower()
+    mcp.call_tool_structured(
+        "tracker.takeOverDelivery",
+        {
+            "project_id": project_id,
+            "task_key": "deliver",
+            "expected_handoff_id": state.handoff_id,
+            "expected_status": state.status,
+            "reason": "Accept verified fixes",
+            "idempotency_key": "own",
+        },
+    )
+    denied = mcp.call_tool_error("tracker.updateTicket", edit("first", completion_evidence_json={}))
+    assert "automatic_delivery" in str(denied)
+    if outcome == "abort":
+        for status in ("aborted", "in-progress"):
+            mcp.call_tool_structured(
+                "tracker.updateTask",
+                {"project_id": project_id, "task_key": "deliver", "patch_json": {"status": status}},
+            )
+    else:
+        for key in ("first", "second"):
+            mcp.call_tool_structured("tracker.updateTicket", edit(key, status="complete"))
+    task = mcp.call_tool_structured(
+        "tracker.get", {"project_id": project_id, "task_key": "deliver", "response_mode": "raw"}
+    )["tasks"][0]
+    if outcome == "abort":
+        assert task["status"] == "in-progress" and task["delivery"]["status"] == "stopped"
+    else:
+        assert task["status"] == task["delivery"]["status"] == "complete"
+    assert not task["delivery"]["allowed_actions"]

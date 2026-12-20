@@ -174,6 +174,7 @@ def setup_directories(session):
 def work_projection(session, attempt):
     """Read actual workflow state; domain readiness is a separate retained fact."""
     from stackos.project_setup_workflow import read_admission
+    from stackos.repositories.tracker.schema import TaskDeliveryStateOut
 
     link = attempt.workflow_admission
     if link is None:
@@ -198,7 +199,7 @@ def work_projection(session, attempt):
         "run_status": plan.status.value,
         "delivery_status": state.get("status"),
         "busy": busy,
-        "reason": state.get("reason"),
+        "reason": TaskDeliveryStateOut.safe_reason(state.get("reason")),
         "can_continue": not busy and plan.status.value != "completed",
         "can_cancel": plan.status.value not in {"completed", "aborted"},
         "can_answer": not busy

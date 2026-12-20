@@ -152,6 +152,30 @@ class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
     @staticmethod
+    def _close_manual_delivery(task: TrackerTask, now: datetime) -> None:
+        # No callback remains to close a handoff completed from the terminal.
+        # Reopening this task must not recover stale control of its directory.
+        delivery = (task.metadata_json or {}).get("delivery")
+        if (
+            task.status not in TERMINAL_TRACKER_STATUSES
+            or not isinstance(delivery, dict)
+            or delivery.get("status") not in {"manual", "paused"}
+            or not delivery.get("handoff_id")
+        ):
+            return
+        complete = task.status == TrackerItemStatus.COMPLETE
+        task.metadata_json = {
+            **task.metadata_json,
+            "delivery": {
+                **delivery,
+                "status": "complete" if complete else "stopped",
+                "ticket_key": None,
+                "reason": None if complete else f"Task is {task.status.value}.",
+                "updated_at": now.isoformat(),
+            },
+        }
+
+    @staticmethod
     def _check_delivery_edit(task: TrackerTask, *, taking_work: bool = False) -> None:
         # The runner writes its own receipts. A caller-supplied actor or assignee
         # never makes a direct edit a runner write. Keep assigned planning and
@@ -1078,6 +1102,7 @@ class TrackerMutationMixin:
             "rejected_at": now.isoformat(),
             **({"rejected_by": actor} if actor else {}),
         }
+        self._close_manual_delivery(task, now)
         self._s.add(task)
 
         changed_tickets: list[TrackerTicket] = []
@@ -1654,6 +1679,7 @@ class TrackerMutationMixin:
                 )
         if task.status in TERMINAL_TRACKER_STATUSES:
             task.lane_key = "done"
+            self._close_manual_delivery(task, now)
         if task.priority_key != old_priority:
             self._record_tracker_task_change_event(task, ["priority_key"])
         task.updated_at = now
@@ -1754,10 +1780,15 @@ class TrackerMutationMixin:
             task = self._s.get(TrackerTask, ticket.task_id)
             if task is None:
                 raise NotFoundError("ticket task not found")
+            # Assigned corrections reopen an accepted child in two operations.
+            # Preserve that route without granting a fresh claim or acceptance.
+            correcting = (ticket.status, patch_json.get("status")) in (
+                (TrackerItemStatus.COMPLETE, "in-progress"),
+                (TrackerItemStatus.IN_PROGRESS, "not-started"),
+            )
             self._check_delivery_edit(
                 task,
-                taking_work="assignee" in patch_json
-                or ("status" in patch_json and patch_json["status"] != "not-started"),
+                taking_work="assignee" in patch_json or ("status" in patch_json and not correcting),
             )
             delivery = (task.metadata_json or {}).get("delivery")
             if (
@@ -2196,25 +2227,7 @@ class TrackerMutationMixin:
             task.status = TrackerItemStatus.NOT_STARTED
             task.completed_at = None
         if task.status != old:
-            # A manual owner may have completed the final ordinary ticket.
-            # No background callback remains to close the handoff.
-            delivery = (task.metadata_json or {}).get("delivery")
-            if (
-                task.status == TrackerItemStatus.COMPLETE
-                and isinstance(delivery, dict)
-                and delivery.get("status") == "manual"
-                and delivery.get("handoff_id")
-            ):
-                task.metadata_json = {
-                    **task.metadata_json,
-                    "delivery": {
-                        **delivery,
-                        "status": "complete",
-                        "ticket_key": None,
-                        "reason": None,
-                        "updated_at": now.isoformat(),
-                    },
-                }
+            self._close_manual_delivery(task, now)
             task.updated_at = now
             self._s.add(task)
             self._record_tracker_task_status_event(
@@ -2277,6 +2290,7 @@ class TrackerMutationMixin:
             task.completed_at = None
 
         if task.status != old:
+            self._close_manual_delivery(task, now)
             task.updated_at = now
             self._s.add(task)
             self._record_tracker_task_status_event(

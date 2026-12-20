@@ -1,5 +1,5 @@
 import { isTerminalTrackerStatus } from '@/lib/task-tracker/status'
-import { taskDeliveryState } from '@/lib/task-tracker/delivery'
+import { deliveryControlStatus, taskDeliveryState } from '@/lib/task-tracker/delivery'
 import { parseStackOsDate } from '@/lib/stackos/time'
 import type { SchemaTaskResultItem } from '@/api'
 import { toLibrarySource, type LibraryPayloads, type LibrarySource } from '@/lib/librarySources'
@@ -319,6 +319,10 @@ export function isGraphBlockedTicket(ticket: TrackerTicket): boolean {
 /** Navigation only. Follow the task's recorded activity, respecting the visible ticket set. */
 export function currentTaskTicket(task: TrackerTask | null | undefined, tickets: TrackerTicket[]) {
   const delivery = taskDeliveryState(task)
+  if (task && delivery?.ticketKey && deliveryControlStatus(task.status, delivery)) {
+    const interrupted = tickets.find(row => row.key === delivery.ticketKey && row.status === 'in-progress')
+    if (interrupted) return interrupted
+  }
   const active = delivery?.status === 'stopped' ? delivery.ticketKey : task?.active_execution?.ticket_key
   return tickets.find(row => row.key === active)
     ?? tickets.find(row => row.status === 'in-progress')
