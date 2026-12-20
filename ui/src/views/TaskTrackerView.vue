@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, provide, reactive, ref } from 'vue'
+import { computed, nextTick, provide, reactive, ref, useId } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import DeliveryCapacityControl from './home/DeliveryCapacityControl.vue'
-import { UiButton, UiCallout, UiEmptyState, UiIcon, UiIconButton, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
+import { UiButton, UiCallout, UiConfirmDialog, UiEmptyState, UiIcon, UiIconButton, UiLoadingState, UiPageShell, UiSegmentedControl } from '@/components/ui'
 import { callOperation } from '@/lib/operations'
 import { ApiError, formatApiError } from '@/lib/client'
 import { patchUsageSnapshot, patchUsageAfter, usageCheckpoint } from '@/lib/usageUpdates'
@@ -33,6 +33,7 @@ import { buildAssigneeOptions, buildTaskProgressRows, buildWorkflowOptions, grou
 import { boardFiltersFromEntry, clearBoardFilters, readBoardFilters, removeBoardFilter, saveBoardFilters, updateBoardDisplay, updateBoardFilter } from './task-tracker/boardFilters'
 import type { BoardFilterClause, BoardFilterField, BoardFilterState } from './task-tracker/boardFilters'
 import { useTaskBoardEdits } from './task-tracker/useTaskBoardEdits'
+import { useTaskDeliveryControl } from './task-tracker/useTaskDeliveryControl'
 import { currentFocusedDetail } from './task-tracker/detailUtils'
 
 const route = useRoute()
@@ -72,17 +73,30 @@ function inspectResult(source: LibrarySource): void {
   if (source.source_kind === 'resource_record') void resultResources.refreshSchemas(projectId.value)
 }
 const tasks = computed(() => snapshot.value?.tasks ?? [])
-const reconcileRun = provideTaskRunAbort(tasks, refreshRun, () => {
+const deliveryDescriptionId = useId()
+const control = reactive(useTaskDeliveryControl({ tasks, projectId: viewProjectId, currentScope, refresh: refreshDelivery, restoreFocus: restoreTaskFocus }))
+const reconcileRun = provideTaskRunAbort(tasks, refreshRun, restoreTaskFocus)
+function restoreTaskFocus() {
   if (!currentScope()) return
   if (detailTaskKey.value) taskDialog.value?.focusTitle?.()
   else if (viewMode.value === 'board') boardPanel.value?.focusBoard?.()
   else commandPanel.value?.focusPicker?.()
-})
+}
 async function refreshRun(): Promise<boolean> {
   let accepted = await load({ refocus: false, restartStream: false, forceDetail: true })
   // The stream may have queued newer work while this index read was pending.
   while (accepted && currentScope() && activeLoad) accepted = await activeLoad.promise
   return accepted && currentScope()
+}
+async function refreshDelivery(): Promise<boolean> {
+  if (!await refreshRun()) {
+    if (currentScope() && detailTask.value) detailError.value = 'Could not check delivery. Retry before continuing work.'
+    return false
+  }
+  // The index and open detail refresh independently. Let the detail replace
+  // its actions before the confirmation returns focus to the original menu.
+  if (detailRead && detailRead.taskKey === detailTaskKey.value) await detailRead.promise
+  return currentScope() && !(detailTaskKey.value && detailError.value)
 }
 function publishSnapshot(next: TrackerSnapshot | null) {
   snapshot.value = next
@@ -435,6 +449,7 @@ function clearInspection() {
 
 function retireWork(cause: ApiError) {
   if (!currentScope()) return
+  control.retire()
   accessGeneration++
   loadSequence++
   loadController?.abort()
@@ -457,7 +472,7 @@ function retireWork(cause: ApiError) {
 
 function retryDetail() {
   if (!snapshot.value) void load()
-  else if (detailTaskKey.value) void loadDetail(detailTaskKey.value)
+  else if (detailTaskKey.value) void loadDetail(detailTaskKey.value, undefined, !!detailTask.value?.delivery)
 }
 
 async function loadDetail(taskKey: string, minRevision?: number, force = false): Promise<void> {
@@ -480,8 +495,8 @@ async function readDetail(taskKey: string, minRevision?: number, force = false):
   const sequence = ++detailSequence
   const usageVersion = usageCheckpoint()
   detailLoading.value = true
-  detailError.value = null
   if (detailSnapshot.value?.tasks[0]?.key !== taskKey) {
+    detailError.value = null
     detailSnapshot.value = null
     detailReadAt = ''
     taskDialog.value?.syncTask?.(null)
@@ -495,7 +510,7 @@ async function readDetail(taskKey: string, minRevision?: number, force = false):
       ?? currentFocusedDetail(graph.graphSnapshot.value, projectId.value, taskKey, requiredRevision)
     const next = await withCurrentDetailMetrics(taskKey, async () => cached ?? await callOperation<TrackerSnapshot>('tracker.get', {
       project_id: projectId.value, task_key: taskKey, include_graph: false,
-    }))
+    }, force ? { signal: AbortSignal.timeout(15000) } : undefined))
     if (!currentScope() || sequence !== detailSequence || currentDetailTaskKey() !== taskKey) return
     if (minRevision !== undefined && next.tracker.rev < minRevision) throw new Error('Task details are older than the change. Use Refresh to retry.')
     patchUsageAfter(next, projectId.value, usageVersion)
@@ -504,6 +519,7 @@ async function readDetail(taskKey: string, minRevision?: number, force = false):
     if (!currentFocusedDetail(next, projectId.value, taskKey, 0)) throw new Error('The response did not contain full details for this task.')
     if (graphInspectorVisible.value && !next.tickets.some(ticket => ticket.key === graphSelectedTicket.value?.key && ticket.task_key === taskKey)) throw new Error('This ticket is no longer available in this task.')
     detailSnapshot.value = next
+    detailError.value = null
     detailReadAt = new Date().toLocaleTimeString()
     retainedDetail = next
     if (snapshot.value) publishSnapshot(mergeFocusedTrackerSnapshot(snapshot.value, next))
@@ -524,7 +540,10 @@ async function readDetail(taskKey: string, minRevision?: number, force = false):
         retainedDetail = null
       }
       const stale = detailReadAt ? ` Showing the last read from ${detailReadAt}.` : ''
-      detailError.value = formatApiError(cause, 'Could not load task details.') + stale
+      const reason = cause instanceof DOMException && cause.name === 'TimeoutError'
+        ? 'Task details took too long to load.'
+        : formatApiError(cause, 'Could not load task details.')
+      detailError.value = reason + stale
     }
   } finally {
     if (currentScope() && sequence === detailSequence) detailLoading.value = false
@@ -583,6 +602,7 @@ function confirmInspectionLeave() {
 }
 
 onBeforeRouteUpdate((to, from) => {
+  if (to.fullPath !== from.fullPath) control.close()
   const sameTask = to.path === from.path && Boolean(from.query.detail)
     && ['detail', 'view', 'task'].every((key) => to.query[key] === from.query[key])
   if (sameTask && to.query.ticket !== from.query.ticket) {
@@ -765,6 +785,48 @@ useProjectScopedLoader({
     :aria-hidden="detailTaskKey || detailTicketKey ? true : undefined"
   >
     <RunAbortDialog />
+    <UiConfirmDialog
+      :model-value="!!control.selected"
+      :title="control.issue ? 'Check delivery status' : control.prompt?.label + '?'"
+      :described-by="deliveryDescriptionId"
+      :confirm-label="control.issue ? 'Close' : control.prompt?.label"
+      :hide-cancel="!!control.issue"
+      :loading="control.pending"
+      lock-while-loading
+      @confirm="control.confirm()"
+      @update:model-value="!$event && control.close()"
+    >
+      <div
+        v-if="control.selected"
+        :id="deliveryDescriptionId"
+        class="space-y-2 text-sm [overflow-wrap:anywhere]"
+      >
+        <p class="flex items-baseline gap-2">
+          <span class="text-fg-muted tabular-nums">#{{ control.selected.id }}</span>
+          <span class="font-semibold text-fg-strong">{{ control.selected.title }}</span>
+        </p>
+        <UiCallout
+          v-if="control.issue"
+          tone="warning"
+          role="alert"
+        >
+          {{ control.issue }}
+        </UiCallout>
+        <p
+          v-else
+          class="grid text-fg-muted"
+        >
+          <span
+            class="col-start-1 row-start-1"
+            :class="{ invisible: control.pending }"
+          >{{ control.prompt?.description }}</span>
+          <span
+            class="col-start-1 row-start-1"
+            role="status"
+          >{{ control.pending ? control.prompt?.progress : '' }}</span>
+        </p>
+      </div>
+    </UiConfirmDialog>
     <ProjectPageHeader
       :project-id="projectId"
       title="Work"
@@ -836,6 +898,7 @@ useProjectScopedLoader({
       :task-automated="isAutomaticDeliveryTask(activeTaskRow?.task)"
       :task-delivery="taskDeliveryState(activeTaskRow?.task)"
       :abort-target="taskRunAbortTarget(activeTaskRow?.task)"
+      :delivery-actions="control.items(activeTaskRow?.task)"
       @refresh="load()"
       @task-select="selectMapTask"
       @update:filter="updateFilter($event)"
@@ -887,6 +950,7 @@ useProjectScopedLoader({
       </p>
       <TrackerBoardPanel
         ref="boardPanel"
+        :delivery-actions="control.items"
         metric-demand-enabled
         :metrics-active="viewMode === 'board'"
         :rows="boardEdits.rows.value"
@@ -975,6 +1039,7 @@ useProjectScopedLoader({
     </template>
     <TrackerTaskDetailDialog
       ref="taskDialog"
+      :delivery-actions="control.items(detailTask)"
       :model-value="Boolean(detailTaskKey || detailTicketKey)"
       :task="detailTask"
       :tickets="detailTickets"

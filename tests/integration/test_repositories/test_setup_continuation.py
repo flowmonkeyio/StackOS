@@ -209,3 +209,63 @@ def test_cancelled_pending_question_requires_answer_and_reuses_work(managed, ses
         ProjectSetupRepository(session).get(managed[1]).current_attempt.question.question_id
         == "details"
     )
+
+
+@pytest.mark.parametrize("operation", ["start", "continue"])
+def test_setup_rechecks_original_worker_before_deciding_current_work(
+    managed, session, monkeypatch, operation
+):
+    from stackos.host_mcp.agent_execution import ManagedProcessControl
+
+    first, pending, calls = pending_question(managed, session, monkeypatch)
+    execution, project, scheduler, factory = managed
+    if operation == "start":
+        execution.cancel_setup(
+            project,
+            pending.request_id,
+            expected_revision=pending.revision,
+            external_work_stopped=False,
+            session_factory=factory,
+            scheduler=scheduler,
+        )
+    task, _ = task_receipts(session, project, first.task_key)
+    state = task.metadata_json["delivery"]
+    identity = {"pid": 123, "group": 123, "started_at": "fixture"}
+    task.metadata_json = {
+        **task.metadata_json,
+        "delivery": {
+            **state,
+            "slot_reserved": True,
+            "continuation_intent": {
+                **state["continuation_intent"],
+                "status": "held",
+                "host_key": "codex",
+                "process_identity": identity,
+            },
+        },
+    }
+    session.add(task)
+    session.commit()
+    observation = "unknown"
+
+    def observe(original):
+        assert original == identity
+        return observation
+
+    monkeypatch.setattr(ManagedProcessControl, "observe_identity", observe)
+    if operation == "start":
+        attached = launch(managed, host_key="codex")
+        assert attached.attached and attached.task_key == first.task_key
+    else:
+        with pytest.raises(ConflictError, match="retired"):
+            answer(managed, pending)
+    assert not scheduler.jobs and len(calls) == 1
+    observation = "stopped"
+    if operation == "start":
+        fresh = launch(managed, host_key="codex")
+        assert not fresh.attached and fresh.task_key != first.task_key
+        task, _ = task_receipts(session, project, first.task_key)
+        assert not task.metadata_json["delivery"]["slot_reserved"]
+    else:
+        assert answer(managed, pending).task_key == first.task_key
+    assert len(scheduler.jobs) == 1 and len(calls) == 1

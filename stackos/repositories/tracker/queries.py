@@ -57,7 +57,6 @@ from stackos.repositories.tracker.schema import (
     ActiveTaskOut,
     ActiveTaskProjectOut,
     ActiveTasksOut,
-    TaskDeliveryStateOut,
     TrackerAgentStatsOut,
     TrackerBriefOut,
     TrackerChangedOut,
@@ -156,7 +155,7 @@ class TrackerQueryMixin:
                 {
                     **task.model_dump(),
                     "project": ActiveTaskProjectOut.model_validate(project),
-                    "delivery": TaskDeliveryStateOut.from_metadata(task.metadata_json),
+                    "delivery": task.delivery,
                 }
             )
             for task, (_row, project) in zip(facts, rows, strict=True)

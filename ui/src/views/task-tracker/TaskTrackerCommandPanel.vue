@@ -9,7 +9,8 @@ import UsageLiveIndicator from '@/components/domain/UsageLiveIndicator.vue'
 import { computed, ref } from 'vue'
 import { executionStatus } from '@/lib/task-tracker/execution'
 import type { ActiveExecution } from '@/lib/task-tracker/types'
-import type { TaskDeliveryState } from '@/lib/task-tracker/delivery'
+import { deliveryControlStatus, type TaskDeliveryState } from '@/lib/task-tracker/delivery'
+import type { DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
 import type { AgentStatsMetrics } from '@/lib/agentActivity'
 import type { TrackerSelectOption, TrackerTaskSelectOption, ViewMode } from './viewTypes'
 import type { BoardFilterClause, BoardFilterField, BoardFilterState } from './boardFilters'
@@ -33,6 +34,7 @@ const props = defineProps<{
   taskAgentStats?: AgentStatsMetrics | null
   taskAutomated?: boolean
   taskDelivery?: TaskDeliveryState | null
+  deliveryActions?: DropdownItem[]
   abortTarget?: RunAbortTarget | null
 }>()
 defineEmits<{
@@ -107,7 +109,7 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
           :title="taskDelivery?.reason ?? undefined"
         >
           <UiBadge
-            v-if="taskAutomated"
+            v-if="taskAutomated && !deliveryControlStatus(taskStatus ?? '', taskDelivery)"
             tone="info"
           >
             Automated
@@ -151,6 +153,9 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
         </UiButton>
         <RunAbortAction
           :target="abortTarget ?? null"
+          :items="deliveryActions"
+          :label="deliveryActions?.length ? 'Task actions' : undefined"
+          :trigger-text="deliveryActions?.length ? 'Actions' : undefined"
           @refresh="$emit('refresh')"
         />
       </div>
@@ -232,6 +237,10 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
 .tracker-command-panel__option { font-size: 14px; }
 .tracker-command-panel__usage { flex: 0 1 285px; min-width: 0; }
 .task-buttons { margin-left: auto; }
+@container (width > 900px) {
+  .tracker-command-panel__context { flex-wrap: nowrap; }
+  .task-buttons { flex: none; }
+}
 @container (min-width: 1060px) {
   .tracker-command-panel__task:has(+ .task-buttons) {
     grid-template-columns: minmax(0, 1fr) auto;

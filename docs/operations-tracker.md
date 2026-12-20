@@ -23,6 +23,13 @@ Completed and failed plans reject this override. To retire a failed workflow,
 use [run abort](./run-plans.md#explicit-run-abort) directly to retain failed
 steps and ticket evidence. Completed workflows cannot be aborted.
 
+Rejection closes automated dispatch. StackOS can stop only the task's own
+registered workers. A conflict with `cancellation.status = stop_unconfirmed`
+means the abort committed while retirement remained uncertain. Read
+`tracker.get` before retrying. Check the [directory ownership rules](./task-tracker.md#directory-ownership-after-a-task-change)
+before starting other work in the same tree. Use pause or takeover when
+the goal is to continue the task.
+
 `tracker.linkRunPlan` is a provenance link only and does not transfer lifecycle
 ownership from tracker to the run plan.
 
@@ -177,6 +184,39 @@ encrypted database backup retain the settings. No separate settings file,
 global quota, ordinary MCP mutation surface or workflow authority is added.
 Downgrade to the singleton schema is allowed only when all effective project
 limits agree; divergent limits reject before schema or preference changes.
+
+## Delivery controls
+
+Read `tracker.get` for one project and `task_key`. The task's `delivery`
+includes `status`, `handoff_id` and `allowed_actions`. Use the matching
+operation for `pause` (`tracker.pauseDelivery`), `take_over`
+(`tracker.takeOverDelivery`) or `resume` (`tracker.resumeDelivery`).
+An empty list offers no transition. Refresh after each change. See
+[ownership and recovery](./task-tracker.md#pause-take-over-and-resume).
+
+Use the same input on MCP, CLI and HTTP. This example pauses a running task.
+Replace both expected values from one current read and supply a fresh key.
+Omit injected project scope on a bound bridge. For a run-scoped call pass
+the matching controller's outer `run_id`. A step grant cannot delegate control.
+
+```json
+{
+  "project_id": 1,
+  "task_key": "workflow-42",
+  "expected_status": "running",
+  "expected_handoff_id": "01ab23cd45ef678901ab23cd45ef6789",
+  "reason": "Check the review candidate before continuing",
+  "idempotency_key": "pause-workflow-42-1"
+}
+```
+
+Call through `toolbox.call`, `stackos ops call tracker.pauseDelivery --project 1 --input pause.json`
+or `POST /api/v1/operations/tracker.pauseDelivery/call` with the input under
+`arguments`. Compact and raw replies include the task key, resulting status
+and handoff ID. Replay only the identical request for a lost response. A
+replayed receipt describes the original transition. Check current ownership
+again before working. A stale request cannot interrupt a later handoff.
+Never patch delivery metadata to force a transition.
 
 ## Automated delivery results and manual instruction adoption
 

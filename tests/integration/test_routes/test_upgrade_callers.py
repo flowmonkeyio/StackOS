@@ -255,6 +255,54 @@ def test_unsupported_source_refuses_admitted_work_then_bootstraps_quiescent(
     assert caller.prepare_for_upgrade(settings, identity)["status"] == "quiescent-bootstrap"
 
 
+@pytest.mark.parametrize("fenced", [False, True])
+def test_offline_upgrade_refuses_terminal_reservations_until_retired(
+    api, settings, project_id, monkeypatch, capsys, fenced
+):
+    from stackos.cli import upgrade_commands as caller
+    from stackos.db.models import ManagedUpgrade, TrackerItemStatus
+    from stackos.repositories.tracker import TrackerRepository
+
+    identity = "target:python-source:sha256:" + "a" * 64
+    monkeypatch.setattr(caller, "_tcp_can_connect", lambda *args: False)
+    with Session(api.app.state.engine) as session:
+        task = (
+            TrackerRepository(session)
+            .create_task(project_id=project_id, key="retiring", title="Retiring worker")
+            .data.task
+        )
+        row = session.get(TrackerTask, task.id)
+        row.status = TrackerItemStatus.ABORTED
+        state = {
+            "status": "stopped",
+            "slot_reserved": True,
+            "continuation_intent": {"status": "held"},
+        }
+        row.metadata_json = {"delivery": state}
+        if fenced:
+            session.add(
+                ManagedUpgrade(
+                    upgrade_id="prior-fence",
+                    source_identity="source",
+                    target_identity=identity,
+                    status="quiesced",
+                )
+            )
+        session.add(row)
+        session.commit()
+        with pytest.raises(typer.Exit):
+            caller.prepare_for_upgrade(settings, identity)
+        assert f"project {project_id} task retiring" in capsys.readouterr().err
+        session.refresh(row)
+        assert row.metadata_json["delivery"] == state
+        row.metadata_json = {"delivery": {**state, "slot_reserved": False}}
+        session.add(row)
+        session.commit()
+    assert caller.prepare_for_upgrade(settings, identity)["status"] == (
+        "quiesced" if fenced else "quiescent-bootstrap"
+    )
+
+
 def test_downloaded_archive_identity_is_exact_and_bounded(tmp_path):
     from hashlib import sha256
 

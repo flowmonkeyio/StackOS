@@ -205,6 +205,12 @@ describe('Work board presentation', () => {
     for (const status of Object.values(TaskDeliveryStateOutStatus)) {
       record.delivery = { ...automaticDelivery, status }
       await wrapper.setProps({ rows: rows() })
+      if (status === 'pausing' || status === 'paused' || status === 'manual') {
+        expect(wrapper.find('.tracker-board__automated').exists()).toBe(false)
+        expect(wrapper.get('.tracker-board__state').text()).toBe({ pausing: 'Pausing', paused: 'Paused', manual: 'Manual control' }[status])
+        expect(wrapper.find('.tracker-board__usage').exists()).toBe(true)
+        continue
+      }
       const badge = wrapper.get('.tracker-board__automated')
       expect(badge.text()).toBe('Auto')
       expect(badge.element.parentElement?.classList.contains('tracker-board__identity')).toBe(true)

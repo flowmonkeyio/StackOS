@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { TaskDeliveryStopContextOutCode as Code, TrackerItemStatus } from '@/api'
+import { TaskDeliveryStateOutStatus as Status, TaskDeliveryStopContextOutCode as Code, TrackerItemStatus } from '@/api'
 import { activeTaskFixture, stoppedDeliveryFixture } from './activeTaskFixtures'
 import { emptyFilters, homeTaskState, matchesTask } from './activeTaskFilters'
 
 describe('Home task outcomes', () => {
+  it.each([
+    [Status.pausing, 'Pausing', 'active'],
+    [Status.paused, 'Paused', 'waiting'],
+    [Status.manual, 'Manual control', 'active'],
+  ] as const)('shows %s without reporting a failure or stopped task', (status, label, scope) => {
+    const row = activeTaskFixture({ delivery: { status, ticketKey: 'child', reason: 'Check /tmp/private', stop_context: null } })
+    expect(homeTaskState(row)).toMatchObject({ scope, badge: { label }, reason: 'Check [local path]' })
+    expect(matchesTask(row, emptyFilters('failed'), '')).toBe(false)
+    expect(matchesTask(row, emptyFilters('stopped'), '')).toBe(false)
+  })
+
   it.each([['delivery', 'Delivering'], ['review', 'Reviewing'], ['worker', 'Active now']])(
     'shows a confirmed %s resume without live token counts', (agent, label) => {
       const row = activeTaskFixture({

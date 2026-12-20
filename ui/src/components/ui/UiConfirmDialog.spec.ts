@@ -60,6 +60,22 @@ describe('UiConfirmDialog', () => {
     expect(dialog().get('.ui-dialog__body').text()).toBe('Supplemental outcome')
   })
 
+  it('can lock a pending operation and describe it with the rich body', async () => {
+    wrapper = mount(UiConfirmDialog, {
+      props: { modelValue: true, title: 'Confirm', describedBy: 'outcome', lockWhileLoading: true, loading: true },
+      slots: { default: '<p id="outcome">Waiting for confirmation</p>' },
+    })
+    await nextTick()
+    expect(dialog().attributes('aria-describedby')).toBe('outcome')
+    expect(dialog().find('[aria-label="Close dialog"]').exists()).toBe(false)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await new DOMWrapper(document.querySelector('.ui-dialog__overlay')!).trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.setProps({ loading: false })
+    await dialog().get('[aria-label="Close dialog"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+  })
+
   it('keeps pending actions inert and retains Escape/backdrop close requests', async () => {
     wrapper = mount(UiConfirmDialog, { props: { modelValue: true, title: 'Confirm', description: 'Explanation', loading: true } })
     await nextTick()

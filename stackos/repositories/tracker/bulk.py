@@ -324,7 +324,12 @@ class TrackerBulkMixin:
                         actor=actor,
                         reason="tracker.update_ticket_list",
                     )
-                    self._sync_task_status(task, now=_utcnow(), old_column=old_column)
+                    self._sync_task_status(
+                        task,
+                        now=_utcnow(),
+                        old_column=old_column,
+                        lifecycle_changed=old_status != ticket.status,
+                    )
                     self._record_revision(
                         tracker,
                         actor=actor,

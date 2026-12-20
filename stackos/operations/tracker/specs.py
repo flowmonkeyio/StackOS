@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from stackos.mcp.contract import WriteEnvelope
@@ -42,6 +43,7 @@ from stackos.operations.tracker.schemas import (
     TrackerAgentStatsInput,
     TrackerChangedInput,
     TrackerConfigureDeliveryInput,
+    TrackerControlDeliveryInput,
     TrackerCreateTaskInput,
     TrackerCreateTicketInput,
     TrackerGetInput,
@@ -75,6 +77,7 @@ from stackos.operations.tracker.spec_helpers import (
 )
 from stackos.operations.tracker.write_handlers import (
     tracker_configure_delivery,
+    tracker_control_delivery,
     tracker_create_task,
     tracker_create_ticket,
     tracker_link_run_plan,
@@ -339,6 +342,73 @@ def operation_specs() -> list[OperationSpec]:
                 ),
             ),
         ),
+        *[
+            OperationSpec(
+                name=name,
+                summary=summary,
+                input_model=TrackerControlDeliveryInput,
+                output_model=WriteEnvelope[dict[str, Any]],
+                handler=partial(tracker_control_delivery, action=action),
+                surfaces=OperationSurfaces(
+                    mcp=OperationSurface(enabled=True),
+                    rest=OperationSurface(
+                        enabled=True, browser_safe=True, path=f"/api/v1/operations/{name}/call"
+                    ),
+                    cli=OperationSurface(enabled=True, command=f"ops call {name}"),
+                ),
+                mutating=True,
+                grant_policy="direct-tracker-write",
+                response_policy=OperationResponsePolicy(
+                    default_mode="compact",
+                    allowed_modes=("compact", "raw"),
+                    ack_safe=False,
+                    compact_notes=("Keep the task, delivery status and resulting handoff ID.",),
+                ),
+                purpose=summary + " Preserve the existing task, run and ticket history.",
+                prerequisites=(
+                    "Authorized terminal main agent or local operator only. Read tracker.get "
+                    "and use delivery.handoff_id, status and allowed_actions from the same task.",
+                    "Use a fresh idempotency key per decision. Replay only the identical request. "
+                    "If stale or pausing, refresh before taking further action.",
+                ),
+                returns=(
+                    "Task key, status and handoff ID. Read tracker.get for current ownership.",
+                ),
+                examples=(
+                    OperationExample(
+                        title=summary,
+                        arguments={
+                            "project_id": 1,
+                            "task_key": "prepared-task",
+                            "expected_handoff_id": "a" * 32,
+                            "expected_status": "paused" if action == "resume" else "running",
+                            "reason": reason,
+                            "idempotency_key": f"control-{action}-1",
+                        },
+                    ),
+                ),
+            )
+            for name, action, summary, reason in (
+                (
+                    "tracker.pauseDelivery",
+                    "pause",
+                    "Pause automated delivery without aborting the task.",
+                    "Check a change in scope.",
+                ),
+                (
+                    "tracker.takeOverDelivery",
+                    "take_over",
+                    "Hand the task to the terminal main agent after automation stops.",
+                    "Reconcile remaining work manually.",
+                ),
+                (
+                    "tracker.resumeDelivery",
+                    "resume",
+                    "Return paused or manual work to the existing delivery queue after validation.",
+                    "Remaining work is ready for automation.",
+                ),
+            )
+        ],
         OperationSpec(
             name="tracker.startDelivery",
             summary=(
@@ -1097,7 +1167,10 @@ def operation_specs() -> list[OperationSpec]:
                 "ticket closes as aborted with rejection outcome and metadata so there is "
                 "one clear terminal state. Workflow-backed rejection applies only before "
                 "the run plan completes or fails; completed/failed run plans remain "
-                "canonical and should get follow-up tracker work instead."
+                "canonical and should get follow-up tracker work instead. "
+                "Rejection stops managed delivery. If cancellation reports stop_unconfirmed, "
+                "read tracker.get before retrying. The abort may already be committed and "
+                "the working directory remains protected until the worker retires."
             ),
             examples=(
                 OperationExample(

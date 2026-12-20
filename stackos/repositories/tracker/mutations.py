@@ -151,6 +151,49 @@ _TICKET_JSON_PATCH_FIELDS = (
 class TrackerMutationMixin:
     """Tracker task/ticket mutation helpers."""
 
+    @classmethod
+    def _check_delivery_edit(cls, task: TrackerTask, *, taking_work: bool = False) -> None:
+        # The runner writes its own receipts. A caller-supplied actor or assignee
+        # never makes a direct edit a runner write. Keep assigned planning and
+        # correction edits available during automated work.
+        delivery = (task.metadata_json or {}).get("delivery")
+        if not isinstance(delivery, dict) or not delivery.get("handoff_id"):
+            return
+        status = cls.terminal_delivery(task, delivery, retiring=True).get("status")
+        if status in {"pausing", "paused"} or (taking_work and status in {"queued", "running"}):
+            raise ConflictError(
+                "Take over delivery before editing this work.",
+                data={
+                    "task_key": task.key,
+                    "status": status,
+                    "next_operations": ["tracker.get", "tracker.takeOverDelivery"],
+                },
+            )
+
+    @staticmethod
+    def _check_delivery_metadata(metadata, previous=None) -> None:
+        before = (previous or {}).get("delivery")
+        after = metadata.get("delivery") if isinstance(metadata, dict) else None
+        if before != after and any(
+            isinstance(item, dict)
+            and (
+                any(
+                    key in item
+                    for key in (
+                        "handoff_id",
+                        "slot_reserved",
+                        "admission_id",
+                        "continuation_intent",
+                    )
+                )
+                or item.get("status") in ("paused", "pausing", "manual")
+            )
+            for item in (before, after)
+        ):
+            raise ConflictError(
+                "Use delivery controls for a handoff. Preserve metadata_json.delivery."
+            )
+
     def create_task(
         self,
         *,
@@ -177,6 +220,8 @@ class TrackerMutationMixin:
         commit: bool = True,
     ) -> Envelope[TrackerMutationOut]:
         tracker = self.ensure_tracker(project_id=project_id)
+        if self._direct_write:
+            self._check_delivery_metadata(metadata_json)
         key = _slug(key, fallback="task", max_length=180)
         if self._task_by_key(tracker.id, key, missing_ok=True) is not None:
             raise ConflictError("tracker task key already exists", data={"task_key": key})
@@ -214,6 +259,15 @@ class TrackerMutationMixin:
         )
         if status in TERMINAL_TRACKER_STATUSES:
             row.lane_key = "done"
+            # Creation has no prior status event. An imported legacy snapshot
+            # must obey the same closure rule before its first board placement.
+            metadata = row.metadata_json or {}
+            delivery = metadata.get("delivery")
+            if isinstance(delivery, dict):
+                row.metadata_json = {
+                    **metadata,
+                    "delivery": self.terminal_delivery(row, delivery, now=now),
+                }
         initial_column = task_columns(self._s, [row])[row.id]
         row.order_index = next_task_position(
             self._s, tracker.id, status, board_column=initial_column
@@ -852,6 +906,8 @@ class TrackerMutationMixin:
     ) -> Envelope[TrackerReopenOut]:
         tracker = self.ensure_tracker(project_id=project_id)
         task = self._task_by_key(tracker.id, task_key)
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work=True)
         workflow_run_plan_id = self._workflow_task_run_plan_id(task)
         if workflow_run_plan_id is not None:
             raise ValidationError(
@@ -1070,6 +1126,7 @@ class TrackerMutationMixin:
             task.status,
             actor=actor,
             reason="tracker.reject_task",
+            delivery_reason=reason,
         )
 
         self._record_revision(
@@ -1186,7 +1243,12 @@ class TrackerMutationMixin:
             actor=actor,
             reason="tracker.update_ticket",
         )
-        self._sync_task_status(task, now=_utcnow(), old_column=old_task_column)
+        self._sync_task_status(
+            task,
+            now=_utcnow(),
+            old_column=old_task_column,
+            lifecycle_changed=old_status != ticket.status,
+        )
         self._record_revision(
             tracker,
             actor=actor,
@@ -1284,7 +1346,12 @@ class TrackerMutationMixin:
                     actor=actor,
                     reason="tracker.patch_ticket",
                 )
-                self._sync_task_status(ticket_task, now=_utcnow(), old_column=old_task_column)
+                self._sync_task_status(
+                    ticket_task,
+                    now=_utcnow(),
+                    old_column=old_task_column,
+                    lifecycle_changed=old_status != ticket.status,
+                )
                 changed_task = ticket_task
                 changed_tickets.append(ticket)
                 self._record_revision(
@@ -1386,6 +1453,8 @@ class TrackerMutationMixin:
         allow_workflow_status_from_run_plan: bool = False,
     ) -> TrackerTicket:
         now = now or _utcnow()
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work=status != TrackerItemStatus.NOT_STARTED)
         self._validate_correction_intent(context_json)
         self._validate_workflow_task_ticket_binding(
             task=task,
@@ -1547,6 +1616,10 @@ class TrackerMutationMixin:
     def _apply_task_patch(self, task: TrackerTask, patch_json: dict[str, Any]) -> None:
         self._validate_task_patch_fields(patch_json)
         self._validate_workflow_task_patch(task, patch_json)
+        if self._direct_write:
+            self._check_delivery_edit(task, taking_work="status" in patch_json)
+            if "metadata_json" in patch_json:
+                self._check_delivery_metadata(patch_json["metadata_json"], task.metadata_json)
         old_priority = task.priority_key
         old_status = task.status
         old_column = task_columns(self._s, [task])[task.id]
@@ -1697,6 +1770,34 @@ class TrackerMutationMixin:
         """Validate without changing rows, timestamps, revisions or emitting events."""
         self._validate_ticket_patch_fields(patch_json)
         self._validate_workflow_mirror_ticket_patch_fields(ticket, patch_json)
+        if self._direct_write:
+            task = self._s.get(TrackerTask, ticket.task_id)
+            if task is None:
+                raise NotFoundError("ticket task not found")
+            # Assigned corrections reopen an accepted child in two operations.
+            # Preserve that route without granting a fresh claim or acceptance.
+            correcting = (ticket.status, patch_json.get("status")) in (
+                (TrackerItemStatus.COMPLETE, "in-progress"),
+                (TrackerItemStatus.IN_PROGRESS, "not-started"),
+            )
+            self._check_delivery_edit(
+                task,
+                taking_work="assignee" in patch_json or ("status" in patch_json and not correcting),
+            )
+            delivery = (task.metadata_json or {}).get("delivery")
+            if (
+                isinstance(delivery, dict)
+                and delivery.get("handoff_id")
+                and "completion_evidence_json" in patch_json
+            ):
+                evidence = patch_json["completion_evidence_json"]
+                proposed = (
+                    evidence.get("automatic_delivery") if isinstance(evidence, dict) else None
+                )
+                if proposed != (ticket.completion_evidence_json or {}).get("automatic_delivery"):
+                    raise ConflictError(
+                        "Preserve the ticket's automatic_delivery evidence when updating it."
+                    )
         for field in _TICKET_TEXT_PATCH_FIELDS + _TICKET_JSON_PATCH_FIELDS:
             if field not in patch_json:
                 continue
@@ -2056,8 +2157,19 @@ class TrackerMutationMixin:
             )
 
     def _sync_task_status(
-        self, task: TrackerTask, *, now: datetime, old_column: BoardColumn | None = None
+        self,
+        task: TrackerTask,
+        *,
+        now: datetime,
+        old_column: BoardColumn | None = None,
+        lifecycle_changed: bool = True,
     ) -> None:
+        # Late process observations can change board placement but must not
+        # undo an explicit terminal decision or a subsequent reopen.
+        if not lifecycle_changed:
+            if old_column is not None:
+                self._record_task_board_entry(task, old_column)
+            return
         tickets = list(self._s.exec(select(TrackerTicket).where(TrackerTicket.task_id == task.id)))
         if not tickets:
             return

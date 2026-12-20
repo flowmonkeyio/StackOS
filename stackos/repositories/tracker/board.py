@@ -10,6 +10,7 @@ from sqlmodel import Session, col, select
 from stackos.db.models import ProjectEvent, TrackerReceiptProjection, TrackerTask, TrackerTicket
 from stackos.repositories.tracker.schema import (
     AGENT_ROLE_PATTERN,
+    DELIVERY_STATUSES,
     TaskDeliveryStateOut,
     TrackerTaskSummaryOut,
 )
@@ -69,9 +70,7 @@ def valid_delivery_json(column, prefix: str = "$.delivery"):
         legacy = legacy & nonempty_json_text(column, f"{prefix}.{path}")
     return func.coalesce(
         nonempty_json_text(column, f"{prefix}.job_ref")
-        & func.json_extract(column, f"{prefix}.status").in_(
-            ("queued", "running", "stopped", "complete")
-        )
+        & func.json_extract(column, f"{prefix}.status").in_(DELIVERY_STATUSES)
         & case((agents_type.is_(None), legacy), else_=canonical),
         False,
     )
@@ -90,7 +89,7 @@ def task_column(task: TrackerTask | TrackerTaskOut, *, has_execution: bool = Fal
             return "stopped"
         if delivery.status == "queued":
             return "in-progress" if has_execution else "todo"
-        if delivery.status == "running":
+        if delivery.status in {"running", "pausing", "manual", "paused"}:
             return "in-progress"
     if task.status == "in-progress":
         return "in-progress"

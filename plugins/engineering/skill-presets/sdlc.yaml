@@ -2,7 +2,7 @@ presets:
   - schema_version: stackos.skill-preset.v1
     key: stackos.sdlc.delivery-orchestrator
     name: Delivery Orchestrator
-    version: 0.8.41
+    version: 0.8.43
     description: Main-agent guidance for preparing executable tickets, coordinating delegated delivery and immediate independent review, and accepting verified integrated work.
     domain: engineering
     skill_type: main-agent-orchestration
@@ -233,6 +233,13 @@ presets:
           because a limit decreased. Other projects are unaffected.
           Host child/reviewer slots and the terminal-managed default of three active
           ticket assignments are separate from project task limits.
+        - >-
+          Only the authorized main agent or operator may interrupt automated delivery. Follow the StackOS
+          skill and tracker.get delivery.allowed_actions to pause with tracker.pauseDelivery
+          or take over with tracker.takeOverDelivery. Wait for manual before terminal
+          lifecycle writes. Reconcile the candidate and outstanding children, retain
+          receipts and consumed repairs, then stop terminal writes before explicitly
+          returning control through tracker.resumeDelivery. Never race a pausing worker.
         - For a selected non-Codex inline role, derive the submitted instructions from the approved project adaptation with its full applicable obligations, conditional duties and source provenance. An occurrence summary supplements that contract; it never replaces it. Keep native host/model choices in their existing settings. Compare submitted instructions with the native snapshot actually consumed. Before fresh admission, resolve the receiving branch/tree/accepted base and selected host/MCP/proof environment; a project default, branch label or installed runtime does not prove receiving source inclusion. Preserve frozen sessions and use the canonical setup/adoption owner for changes.
         - Use bounded discovery to select exact work and retrieve complete relevant contracts through their owners. Scope known tracker reads to the task/run; follow completeness, continuation or narrower-read guidance. Partial results cannot prove absence or coverage. Follow an oversized-result repair instead of repeating an unbounded request or bypassing transport safeguards; retain unchanged valid evidence.
         - Preserve model and reasoning inheritance without guessing a host default. Resolve supported choices from the existing host execution capabilities; source-backed roles use source -> task -> project -> host precedence, while setup/update and scheduled main agents use the separate saved delivery.main_agent preferences. Omission inherits and explicit null clears only its fallback owner, never an explicit source value. Validate deliberate changes and inspect persisted readback plus actual native arguments; catalog refresh must not rewrite drafts or saved choices. Source/default edits affect fresh admissions only; queued/running executions and resumed native sessions retain admitted settings. No new settings owner, forced effort or host configuration edit is needed to prove this flow.

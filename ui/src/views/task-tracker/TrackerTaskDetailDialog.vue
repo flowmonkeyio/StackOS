@@ -28,7 +28,8 @@ import RunAbortAction from '@/components/domain/RunAbortAction.vue'
 import { taskRunAbortTarget } from '@/composables/useRunAbort'
 import { formatDateTime, sanitizeForDisplay } from '@/lib/stackos/json'
 import type { TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
-import { isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
+import { deliveryControlStatus, isAutomaticDeliveryTask, taskDeliveryState } from '@/lib/task-tracker/delivery'
+import type { DropdownItem } from '@/components/ui/UiDropdownMenu.vue'
 import { currentTaskTicket, isOpenTicket, taskResultSource } from './viewModel'
 import { useTrackerTaskContent } from './useTrackerTaskContent'
 import TrackerTicketDetailContent from './TrackerTicketDetailContent.vue'
@@ -51,6 +52,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: boolean
     task: TrackerTask | null
+    deliveryActions?: DropdownItem[]
     tickets?: TrackerTicket[]
     loading?: boolean
     error?: string | null
@@ -74,6 +76,7 @@ const props = withDefaults(
   }>(),
   {
     contexts: () => [],
+    deliveryActions: () => [],
     tickets: () => [],
     loading: false,
     error: null,
@@ -289,6 +292,7 @@ const stoppedKey = computed(() => {
   return delivery?.status === 'stopped' ? delivery.ticketKey : null
 })
 const current = computed(() => currentTaskTicket(props.task, props.tickets))
+const deliveryItems = computed(() => props.error ? [] : props.deliveryActions)
 const currentLabel = computed(() => {
   const row = current.value
   if (!row) return ''
@@ -435,6 +439,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             <UiButton
               variant="ghost"
               size="sm"
+              :disabled="loading"
               @click="$emit('retry')"
             >
               Retry
@@ -455,8 +460,14 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                 :domain="taskDeliveryState(task)?.status === 'stopped' ? 'delivery' : 'tracker'"
                 :status="taskDeliveryState(task)?.status === 'stopped' ? 'stopped' : task.status"
               />
+              <span v-if="error && isAutomaticDeliveryTask(task)">Delivery status unavailable</span>
+              <StatusBadge
+                v-else-if="deliveryControlStatus(task.status, task.delivery)"
+                domain="delivery"
+                :status="task.delivery!.status"
+              />
               <UiBadge
-                v-if="isAutomaticDeliveryTask(task)"
+                v-else-if="isAutomaticDeliveryTask(task)"
                 tone="info"
               >
                 Automated
@@ -471,7 +482,7 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
             </div>
             <div
               v-show="section === 'Details'"
-              class="task-overview space-y-5"
+              class="task-overview flex flex-col gap-5"
             >
               <AgentUsageSummary
                 v-if="isAutomaticDeliveryTask(task)"
@@ -515,6 +526,21 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
                     View ticket
                   </UiButton>
                 </details>
+              </UiCallout>
+              <UiCallout
+                v-else-if="!error && deliveryControlStatus(task.status, task.delivery)"
+                :tone="task.delivery?.status === 'pausing' ? 'warning' : 'info'"
+                density="compact"
+              >
+                <span v-if="task.delivery?.status === 'pausing'">Automated work may still be running. Wait for the worker to exit, then retry from Task actions.</span>
+                <span v-else-if="task.delivery?.status === 'manual'">Continue in your terminal. Use Task actions to resume automated delivery when you’re finished.</span>
+                <span v-else>Use Task actions to take over in your terminal or resume automated delivery.</span>
+                <p
+                  v-if="taskDeliveryState(task)?.reason"
+                  class="break-words"
+                >
+                  {{ taskDeliveryState(task)?.reason }}
+                </p>
               </UiCallout>
               <section class="space-y-2 border-t border-subtle pt-4">
                 <div class="flex items-center justify-between gap-3">
@@ -1166,6 +1192,9 @@ function artifactPath(item: TaskExecutionContextArtifact): string {
         <RunAbortAction
           v-if="!content.locked"
           :target="taskRunAbortTarget(task)"
+          :items="deliveryItems"
+          :label="deliveryItems.length ? 'Task actions' : undefined"
+          :trigger-text="deliveryItems.length ? 'Task actions' : undefined"
           placement="top-end"
           @refresh="$emit('retry')"
         />

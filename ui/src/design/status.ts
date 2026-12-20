@@ -100,6 +100,9 @@ export const boardColumnStatus = defineStatuses({
 });
 
 export const deliveryStatus = defineStatuses({
+  pausing: { label: 'Pausing', tone: 'warning', icon: 'loader', dot: true, inFlight: true },
+  paused: { label: 'Paused', tone: 'neutral', icon: 'pause' },
+  manual: { label: 'Manual control', tone: 'info', icon: 'user' },
   queued: { label: 'Delivery queued', tone: 'neutral', icon: 'clock' },
   running: { label: 'Delivering', tone: 'info', icon: 'loader', dot: true, inFlight: true },
   stopped: { label: 'Delivery stopped', tone: 'warning', icon: 'pause' },
@@ -114,6 +117,9 @@ export const projectState = defineStatuses({
 
 // Shared project setup attempt and per-workflow receipt presentation.
 export const projectSetupStatus = defineStatuses({
+  pausing: deliveryStatus.pausing,
+  paused: deliveryStatus.paused,
+  manual: deliveryStatus.manual,
   preparing: { label: 'Preparing', tone: 'info', dot: true, inFlight: true },
   verifying: { label: 'Verifying', tone: 'info', dot: true, inFlight: true },
   prepared: { label: 'Prepared', tone: 'neutral', description: 'Workflow guidance is prepared; activation has not been verified.' },

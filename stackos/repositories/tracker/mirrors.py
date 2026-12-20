@@ -330,6 +330,7 @@ class TrackerMirrorMixin:
             task.status,
             actor=actor,
             reason="tracker.workflow_abort",
+            delivery_reason=reason or "Run aborted.",
         )
 
         self._record_revision(
@@ -598,19 +599,11 @@ class TrackerMirrorMixin:
                     and delivery.get("controller_run_id", plan.run_id) == plan.run_id
                     and active_execution(plan.project_id, task.key) is None
                 ):
-                    completed = {
-                        **delivery,
-                        "status": "complete",
-                        "reason": None,
-                        "ticket_key": None,
-                        "slot_reserved": False,
-                    }
-                    completed.pop("stop_context", None)
-                    if completed != delivery:
-                        task.metadata_json = {
-                            **metadata,
-                            "delivery": {**completed, "updated_at": now.isoformat()},
-                        }
+                    completed = self.terminal_delivery(
+                        task, delivery, accepted_workflow=True, now=now
+                    )
+                    if completed is not delivery:
+                        task.metadata_json = {**metadata, "delivery": completed}
         after = self._task_snapshot(task)
         if before == after:
             return

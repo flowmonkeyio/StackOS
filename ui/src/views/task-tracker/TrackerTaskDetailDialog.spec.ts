@@ -28,6 +28,23 @@ vi.mock('@/lib/operations', () => ({ callOperation }))
 const popup = () => new DOMWrapper(document.body)
 
 describe('TrackerTaskDetailDialog', () => {
+  it('withholds terminal instructions and delivery actions when the last read is stale', async () => {
+    const manual = { ...task(), delivery: { status: TaskDeliveryStateOutStatus.manual, ticketKey: null, reason: null, stop_context: null } }
+    const wrapper = mount(TrackerTaskDetailDialog, {
+      props: { modelValue: true, task: manual, deliveryActions: [{ key: 'resume', label: 'Resume delivery' }] },
+    })
+    try {
+      expect(popup().text()).toContain('Continue in your terminal')
+      await wrapper.setProps({ error: 'Could not refresh task details.' })
+      expect(popup().text()).toContain('Delivery status unavailable')
+      expect(popup().text()).not.toContain('Manual control')
+      expect(popup().text()).not.toContain('Continue in your terminal')
+      expect(popup().find('[aria-label="Task actions"]').exists()).toBe(false)
+      await wrapper.setProps({ error: null })
+      expect(popup().get('[aria-label="Task actions"]').text()).toContain('Task actions')
+    } finally { wrapper.unmount() }
+  })
+
   it('uses an in-app cancel-edit prompt and leaves separate input guarded by beforeunload', async () => {
     const native = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const wrapper = mount(TrackerTaskDetailDialog, {

@@ -1,6 +1,6 @@
 # SDLC Delivery Orchestrator
 
-Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.41
+Source skill preset: `stackos.sdlc.delivery-orchestrator` v0.8.43
 Source: `plugins/engineering/skill-presets/sdlc.yaml`
 Workflow: `engineering.tracked-delivery` v0.8.12 source contract
 Requirement: required main-agent guidance; target: the current Codex main thread.
@@ -304,6 +304,13 @@ After readiness, main alone may claim verify-delivery and retain terminal dispat
 ## Dispatch And Review Each Ticket
 
 Choose terminal-managed delegation or explicit `tracker.startDelivery` handoff.
+For an authorized change of owner, use [delivery controls](../../docs/operations-tracker.md#delivery-controls).
+Main can pause with `tracker.pauseDelivery` or take over with
+`tracker.takeOverDelivery`. Wait for `manual` before lifecycle writes. Retain
+receipts and consumed repairs, reconcile the candidate and required children,
+then stop terminal writes before returning control with `tracker.resumeDelivery`.
+While pausing, wait for worker retirement and refresh the handoff.
+
 For automatic delivery, resolve agent identity, instructions, harness and model
 from `TaskTracker.config_json.delivery` defaults and task overrides
 by role into one task snapshot. Defaults use local-admin REST-only `tracker.configureDelivery`;

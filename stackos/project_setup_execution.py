@@ -174,6 +174,7 @@ def setup_directories(session):
 def work_projection(session, attempt):
     """Read actual workflow state; domain readiness is a separate retained fact."""
     from stackos.project_setup_workflow import read_admission
+    from stackos.repositories.tracker.schema import TaskDeliveryStateOut
 
     link = attempt.workflow_admission
     if link is None:
@@ -188,7 +189,9 @@ def work_projection(session, attempt):
     plan = session.get(RunPlan, link.run_plan_id)
     task = session.get(TrackerTask, link.task_id)
     state = (task.metadata_json or {}).get("delivery", {})
-    busy = state.get("status") in {"queued", "running"} or state.get("slot_reserved", False)
+    busy = state.get("status") in {"queued", "running", "paused", "pausing", "manual"} or state.get(
+        "slot_reserved", False
+    )
     return {
         "run_plan_id": plan.id,
         "run_id": plan.run_id,
@@ -196,7 +199,7 @@ def work_projection(session, attempt):
         "run_status": plan.status.value,
         "delivery_status": state.get("status"),
         "busy": busy,
-        "reason": state.get("reason"),
+        "reason": TaskDeliveryStateOut.safe_reason(state.get("reason")),
         "can_continue": not busy and plan.status.value != "completed",
         "can_cancel": plan.status.value not in {"completed", "aborted"},
         "can_answer": not busy
@@ -275,9 +278,15 @@ def start_managed(
     from stackos.repositories.project_setup import ProjectSetupRepository
     from stackos.repositories.projects import ProjectRepository
     from stackos.repositories.run_plans import RunPlanRepository
-    from stackos.task_delivery import resolve_delivery_settings, start_delivery
+    from stackos.task_delivery import (
+        reconcile_delivery_holds,
+        resolve_delivery_settings,
+        start_delivery,
+    )
     from stackos.workflows.run_plan_schema import run_plan_from_template
 
+    # Check the retained worker before deciding to attach to existing work.
+    reconcile_delivery_holds(session_factory, scheduler)
     with managed_launch_lock, session_factory() as session:
         ManagedUpgradeRepository(session).require_unfenced()
         repo = ProjectSetupRepository(session)
@@ -363,11 +372,9 @@ def start_managed(
             _setup_bootstrap=(attempt.request_id, plan.id, task.id),
         )
         resolved["project_id"] = project_id
-        from stackos.task_delivery import _admission_id, _require_delivery_directory
+        from stackos.task_delivery import _require_delivery_directory
 
-        _require_delivery_directory(
-            session, task, Path(project.project_dir), _admission_id(scheduler)
-        )
+        _require_delivery_directory(session, task, Path(project.project_dir))
         started = plans.start(plan.id, project_id=project_id).data
         plans.claim_step(
             run_plan_id=plan.id,
@@ -622,8 +629,9 @@ def continue_managed(
     from stackos.repositories.managed_upgrades import ManagedUpgradeRepository
     from stackos.repositories.project_setup import SetupAnswer, SetupAttempt
     from stackos.repositories.run_plans import RunPlanRepository
-    from stackos.task_delivery import start_delivery
+    from stackos.task_delivery import reconcile_delivery_holds, start_delivery
 
+    reconcile_delivery_holds(session_factory, scheduler)
     with managed_launch_lock, session_factory() as session:
         ManagedUpgradeRepository(session).require_unfenced()
         row = AgentRequestRepository(session)._fetch(project_id=project_id, request_id=request_id)

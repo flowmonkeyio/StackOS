@@ -31,7 +31,7 @@ export function homeTaskState(row: SchemaActiveTaskOut) {
   if (delivery?.status === 'stopped') {
     return { scope: 'stopped', badge: stop?.code === 'agent_blocked' ? { ...badge, label: 'Blocked' } : badge, reason }
   }
-  return { scope: delivery?.status === 'queued' ? 'waiting' : 'active', badge, reason }
+  return { scope: delivery?.status === 'queued' || delivery?.status === 'paused' ? 'waiting' : 'active', badge, reason }
 }
 
 export function taskAgent(row: SchemaActiveTaskOut) {

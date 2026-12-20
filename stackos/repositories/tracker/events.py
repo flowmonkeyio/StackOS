@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -22,7 +22,8 @@ from stackos.repositories.tracker.agent_stats import (
 )
 from stackos.repositories.tracker.board import BoardColumn, task_columns
 from stackos.repositories.tracker.ordering import next_task_position
-from stackos.repositories.tracker.utils import _utcnow
+from stackos.repositories.tracker.schema import TrackerTaskOut
+from stackos.repositories.tracker.utils import TERMINAL_TRACKER_STATUSES, _utcnow
 
 TRACKER_TASK_STATUS_CHANGED = "tracker.task.status_changed"
 TRACKER_TASK_CHANGED = "tracker.task.changed"
@@ -116,6 +117,51 @@ class TrackerEventMixin:
     """Append tracker status changes to the project timeline."""
 
     _s: Session
+
+    @staticmethod
+    def terminal_delivery(
+        task: TrackerTask | TrackerTaskOut,
+        state: dict[str, Any],
+        *,
+        previous_status: TrackerItemStatus | str | None = None,
+        retiring: bool = False,
+        accepted_workflow: bool = False,
+        reason: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Fence a terminal handoff without releasing its worker or rewriting history."""
+        terminal = task.status if task.status in TERMINAL_TRACKER_STATUSES else previous_status
+        if terminal not in TERMINAL_TRACKER_STATUSES:
+            return state
+        status = state.get("status")
+        if not accepted_workflow and (
+            status not in ("queued", "running", "pausing", "paused", "manual")
+            or not (state.get("handoff_id") or state.get("job_ref") or state.get("project_dir"))
+        ):
+            return state
+        if (
+            task.status == TrackerItemStatus.COMPLETE
+            and status in ("queued", "running")
+            and state.get("slot_reserved")
+            and not retiring
+        ):
+            # The controller still has its normal final acceptance branch. A
+            # reopen must fence it even if the callback has not retired yet.
+            return state
+        updated = dict(state)
+        if task.status == TrackerItemStatus.COMPLETE and (
+            accepted_workflow or (status in ("manual", "paused") and not state.get("run_plan_id"))
+        ):
+            updated.update(status="complete", reason=None, ticket_key=None)
+            updated.pop("stop_context", None)
+        else:
+            updated.update(
+                status="stopped", reason=reason or f"Task is {TrackerItemStatus(terminal).value}."
+            )
+        if updated == state:
+            return state
+        updated["updated_at"] = (now or _utcnow()).isoformat()
+        return updated
 
     def _record_task_board_entry(self, task: TrackerTask, old_column: BoardColumn) -> None:
         column = task_columns(self._s, [task])[task.id]
@@ -214,14 +260,24 @@ class TrackerEventMixin:
         source: str | None = None,
         trigger_ticket: TrackerTicket | None = None,
         old_column: BoardColumn | None = None,
+        delivery_reason: str | None = None,
     ) -> ProjectEvent | None:
         old_value = _status_value(old_status)
         new_value = _status_value(new_status)
+        # Every writer reaches this transition before recording its revision.
+        # Reopen also closes historical handoffs missed by an earlier writer.
+        task_metadata = task.metadata_json or {}
+        state = task_metadata.get("delivery")
+        if isinstance(state, dict):
+            settled = self.terminal_delivery(
+                task, state, previous_status=old_status, reason=delivery_reason, now=task.updated_at
+            )
+            if settled is not state:
+                task.metadata_json = {**task_metadata, "delivery": settled}
+                self._s.add(task)
         if old_value == new_value:
             return None
 
-        # Every canonical task status writer reaches this hook once, before
-        # recording its snapshot. Same-status writes leave manual order intact.
         current_column = task_columns(self._s, [task])[task.id]
         if old_column is None:
             previous = task.model_copy(update={"status": old_value})

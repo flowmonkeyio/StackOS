@@ -2,12 +2,14 @@
 
 import { describe, expect, it } from 'vitest'
 
+import { TaskDeliveryStateOutStatus as Delivery } from '@/api'
 import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { defaultBoardFilters, normalizeBoardFilters, updateBoardFilter } from './boardFilters'
 
 import {
   buildFilteredTrackerSnapshot,
   buildTaskProgressRows,
+  currentTaskTicket,
   projectBoardRows,
   groupTicketsByTask,
   mergeFocusedTrackerSnapshot,
@@ -15,6 +17,15 @@ import {
 } from './viewModel'
 
 describe('task tracker view model', () => {
+  it.each([Delivery.pausing, Delivery.paused, Delivery.manual])('keeps the interrupted child current while %s', status => {
+    const mirror = makeTicket({ key: 'gate', status: 'in-progress' })
+    const child = makeTicket({ key: 'fix', status: 'in-progress', parent_ticket_key: mirror.key })
+    const task = makeTask({ status: 'in-progress', delivery: { status, ticketKey: child.key, reason: null, stop_context: null } })
+    expect(currentTaskTicket(task, [mirror, child])).toBe(child)
+    expect(currentTaskTicket(task, [mirror])).toBe(mirror)
+    expect(currentTaskTicket(task, [mirror, { ...child, status: 'complete' }])).toBe(mirror)
+  })
+
   it('projects Board rank with repository tie ordering while leaving the Graph list newest-first', () => {
     const tasks = [
       makeTask({ id: 1, key: 'old', order_index: 0, created_at: '2026-11-01T00:00:00' }),

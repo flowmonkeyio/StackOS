@@ -92,6 +92,43 @@ rehandoff, preserving sessions, receipts, attempts and consumed repair allowance
 Deferred work keeps its named resume condition and explicit resume owner. The
 existing terminal-managed path continues to use the normal tracker operations.
 
+### Pause, take over and resume
+
+An authorized terminal main agent or local operator can interrupt one admitted
+task. Use its action menu in Work or the [tracker operations](./operations-tracker.md#delivery-controls).
+The task, tickets, dependencies and run plan stay in place. Delivery status and
+task status answer different questions. A paused task can still have a running
+workflow step.
+
+| Intent | Operation | Confirmed result |
+|---|---|---|
+| Stop automated work | `tracker.pauseDelivery` | `paused` releases the worker slot and directory. From manual control, finish local writes first. |
+| Work on the task in the terminal | `tracker.takeOverDelivery` | `manual` reserves the directory for this task without using a worker slot. Take over directly or from pause. |
+| Re-enable automation | `tracker.resumeDelivery` | `queued` returns remaining work to normal dependency selection and capacity limits with a fresh handoff. |
+
+StackOS first blocks further launches and result acceptance for the old
+handoff. It cancels the queued callback or retires only the managed worker
+for that task. `pausing` means retirement or transfer is still unconfirmed.
+Wait for outstanding actions, read the task again and retry the requested
+pause or takeover if offered. Never start manual work on a timeout. External
+effects already performed remain in place. StackOS cannot stop an independent
+terminal process. A daemon restart leaves these holds in place.
+
+Once `manual` is confirmed, inspect the interrupted ticket, its evidence
+and the working tree. Use ordinary tracker operations and the existing
+run-plan controller. Keep `automatic_delivery` when replacing completion
+evidence. Complete verified work or explicitly requeue it through its owner.
+Resolve unfinished required children before resuming an interrupted workflow
+step. Leave the terminal idle before returning control.
+
+Resume revalidates the directory, frozen settings, candidate and retained
+phase. An unchanged interruption can continue in its original session.
+Accepted tickets stay accepted and consumed repairs stay counted. If the
+candidate changed under review, reconcile that ticket before retrying.
+A failed validation leaves control with the current owner. A delivery already
+`stopped` needs its normal recovery. Use [workflow abort](#workflow-abort-and-callback-identity)
+only for a terminal cancellation.
+
 ### Project defaults and adoption
 
 Project agent defaults live in `TaskTracker.config_json.delivery`. An operator
@@ -428,7 +465,8 @@ mirror: claim step -> accepted descendants -> frozen contract -> record outputs
 The accepted `project_dir` stays with the task through delivery, review, repair
 and explicit rehandoff after a stop. A rehandoff that selects another directory
 rejects before queueing; directory aliases still refer to the accepted directory.
-Queued and running task snapshots reserve their writable directories. Admission
+Queued, running, pausing and manually controlled tasks reserve their
+writable directories. Admission
 checks and saves that reservation atomically, preventing two tasks (even in
 different projects on this daemon) from acquiring the same directory. Symlink
 and filesystem aliases conflict. Separate Git worktrees sharing repository
@@ -502,7 +540,7 @@ No priority policy is added; native sessions, candidate evidence and repair
 allowance are retained.
 Abort keeps its reservation until native termination/prevention is confirmed or
 the original callback retires. Queue registration failures cannot skip native
-cancellation. A stopped handoff with an outstanding reservation in this daemon
+cancellation. A stopped handoff with an outstanding reservation
 cannot be replaced or share its working directory; inspect its delivery state
 and retry after that reservation is released. Retired handoffs release only
 their own reservation, so a late return cannot release a replacement's slot.
@@ -516,7 +554,9 @@ existing delivery metadata. Each native phase retains its frozen settings,
 authority, attempt, candidate and observed native session.
 The existing invocation receipt records the actual owned PID, process group and
 process start identity before consuming native output; it contains no argv or
-environment. No historical admission or stopped/failed task is migrated.
+environment. Only eligible active work can resume. The
+[terminal ownership check](#directory-ownership-after-a-task-change)
+can retire stale reservations without replaying a task.
 
 The existing scheduler startup entrypoint considers eligible prior-generation
 queued/running handoffs once. A missed queued launch after sleep uses the same
@@ -989,6 +1029,34 @@ replay through the old upgrade. Settled work cannot be replayed. Transaction
 failure rolls back admission. Startup alone does not re-admit work or replace
 native sessions. Desktop/CLI update callers must explicitly run
 the prepare/target-postflight/finish protocol; this operation adds no installer.
+
+### Directory ownership after a task change
+
+The [tracker status transition](../stackos/repositories/tracker/events.py)
+closes dispatch in the same transaction as a terminal decision. This covers
+rejection, ticket rollup and workflow mirroring. Reopening work cannot revive
+the previous handoff. A late usage or cancellation receipt cannot change
+the task's status.
+
+| State | What can still own the directory |
+|---|---|
+| Queued or running | The admitted task, including a task waiting for capacity |
+| Pausing or manual | The task retains its directory during transfer or terminal work |
+| Paused | The confirmed pause releases the directory |
+| Aborted, failed, deferred, skipped or complete | Only a callback or worker whose retirement remains outstanding |
+
+The [delivery controller](../stackos/task_delivery.py) releases the matching
+reservation on confirmed cancellation, callback retirement or a missed launch.
+Successful completion still requires the controller or workflow mirror to
+accept the result. A terminal status alone never supplies that evidence.
+
+On startup StackOS checks outstanding reservations before resuming eligible
+work, including any left behind when a task was reopened. A released slot or a confirmed unstarted job needs no worker
+restart. A potentially surviving worker keeps its reservation until its
+original process and group are confirmed gone. A new admission rechecks
+held identities. Time elapsed never releases a directory. If identity is
+missing or ambiguous, inspect the task and its retained execution receipts
+before attempting recovery. Do not clear the slot by editing metadata.
 
 ### Workflow abort and callback identity
 

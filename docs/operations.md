@@ -1113,7 +1113,8 @@ preserving unrelated metadata. No ticket settings or permission expansion is nee
 See [Automated Task Delivery](task-tracker.md#automated-task-delivery)
 for its structure. The call returns immediately while the daemon runs ready tickets
 sequentially through delivery and review. Inspect progress with `tracker.get`
-using `response_mode="raw"`.
+using `response_mode="raw"`. Use [delivery controls](./operations-tracker.md#delivery-controls)
+to pause, take over or resume that handoff.
 
 ```bash
 stackos ops call tracker.startDelivery --project 1 --input handoff.json --response-mode raw

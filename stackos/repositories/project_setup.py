@@ -40,6 +40,7 @@ from stackos.operations.tracker.schemas import AgentExecutionRequirements
 from stackos.repositories.agent_requests import AgentRequestRepository, _hash_token
 from stackos.repositories.base import ConflictError, RepositoryError, ValidationError
 from stackos.repositories.projects import ProjectRepository
+from stackos.repositories.tracker.schema import DeliveryStatus
 from stackos.skill_presets.loader import SkillPresetLoader
 from stackos.workflows.authoring_guide import (
     PROJECT_SETUP_NOTICES,
@@ -618,7 +619,7 @@ class SetupWorkOut(BaseModel):
     run_id: int | None
     task_key: str
     run_status: Literal["draft", "started", "completed", "failed", "aborted"]
-    delivery_status: Literal["queued", "running", "stopped", "complete"] | None
+    delivery_status: DeliveryStatus | None
     busy: bool
     reason: str | None
     can_continue: bool

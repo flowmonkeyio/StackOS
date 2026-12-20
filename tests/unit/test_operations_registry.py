@@ -49,7 +49,7 @@ def test_operation_registry_documents_core_operations() -> None:
     registry = build_operation_registry()
 
     names = {item.name for item in registry.all()}
-    assert len(names) == 288
+    assert len(names) == 291
     assert {
         "maintenance.prepareUpgrade",
         "maintenance.upgradeStatus",
@@ -84,6 +84,9 @@ def test_operation_registry_documents_core_operations() -> None:
         "tracker.setDeliveryCapacity",
         "tracker.updateTaskContent",
         "tracker.startDelivery",
+        "tracker.pauseDelivery",
+        "tracker.takeOverDelivery",
+        "tracker.resumeDelivery",
         "tracker.configureDelivery",
         "hostMcp.status",
         "hostMcp.subscriptions",

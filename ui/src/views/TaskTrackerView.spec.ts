@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
-import { TaskDeliveryStateOutStatus } from '@/api'
+import { TaskDeliveryStateOutAllowed_actions as Action, TaskDeliveryStateOutStatus } from '@/api'
 import type { TrackerSnapshot, TrackerTask, TrackerTicket } from '@/lib/task-tracker/types'
 import { agentStatsFixture } from './home/agentStatsFixtures'
 import TaskTrackerView from './TaskTrackerView.vue'
@@ -105,6 +105,103 @@ async function decideDiscard(label: 'Discard changes' | 'Keep editing') {
   await flushPromises()
 }
 
+describe('Work delivery controls', () => {
+  const managed = () => trackerTask({
+    status: 'in-progress', board_column: 'in-progress', title: 'Alpha task',
+    delivery: { status: TaskDeliveryStateOutStatus.running, handoff_id: 'a'.repeat(32), allowed_actions: [Action.pause, Action.take_over], ticketKey: ticketA.key, reason: null, stop_context: null },
+  })
+  const button = (label: string) => popup().findAll('[role="dialog"] button').find(item => item.text() === label)!
+  async function menu(label: string) {
+    await popup().get('[aria-label="Task actions for Alpha task"]').trigger('click')
+    await popup().findAll('[role="menuitem"]').find(item => item.text() === label)!.trigger('click')
+    await flushPromises()
+  }
+  it('takes over an ordinary task only on confirmation and refreshes the board', async () => {
+    const task = managed()
+    dataMock([task])
+    const get = mocks.callOperation.getMockImplementation()!
+    mocks.callOperation.mockImplementation(async (name, args) => {
+      if (name !== 'tracker.takeOverDelivery') return get(name, args)
+      task.delivery = { ...task.delivery!, status: TaskDeliveryStateOutStatus.manual, handoff_id: 'b'.repeat(32), allowed_actions: [Action.resume] }
+      return { data: { task_key: task.key, status: 'manual', handoff_id: task.delivery.handoff_id } }
+    })
+    const { wrapper } = await render(undefined, true, true, true)
+    try {
+      await menu('Take over')
+      expect(popup().get('[role="dialog"]').text()).toContain('Alpha task')
+      await button('Cancel').trigger('click')
+      await flushPromises()
+      await menu('Take over')
+      await button('Take over').trigger('click')
+      await flushPromises()
+      expect(mocks.callOperation.mock.calls.filter(([name]) => name === 'tracker.takeOverDelivery')).toEqual([
+        ['tracker.takeOverDelivery', expect.objectContaining({
+          task_key: task.key, project_id: 7, expected_status: 'running', expected_handoff_id: 'a'.repeat(32),
+          reason: expect.any(String), idempotency_key: expect.any(String),
+        }), { signal: expect.any(AbortSignal) }],
+      ])
+      expect(wrapper.get('.tracker-board__state').text()).toBe('Manual control')
+      expect(wrapper.find('.tracker-board__automated').exists()).toBe(false)
+      expect(wrapper.find('.tracker-board__usage').exists()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not reuse manual guidance from the graph after the post-resume index read fails', async () => {
+    const task = managed()
+    task.delivery = { ...task.delivery!, status: TaskDeliveryStateOutStatus.manual, allowed_actions: [Action.resume] }
+    dataMock([task], [ticketA], true)
+    const graph = '/projects/7/tasks?view=graph&task=task-a'
+    const { wrapper, router } = await render(graph, true, true)
+    try {
+      const details = graph + '&detail=task-a'
+      await router.push(details)
+      await flushPromises()
+      expect(popup().text()).toContain('Continue in your terminal')
+      await popup().get('[role="dialog"] [aria-label="Task actions"]').trigger('click')
+      await popup().get('[role="menuitem"]').trigger('click')
+      await flushPromises()
+      mocks.callOperation
+        .mockResolvedValueOnce({ data: { task_key: task.key, status: 'queued', handoff_id: 'b'.repeat(32) } })
+        .mockRejectedValueOnce(new Error('Disconnected'))
+      await button('Resume delivery').trigger('click')
+      await flushPromises()
+      expect(popup().text()).toContain('Delivery status unavailable')
+      await popup().findAll('[role="dialog"]').at(-1)!.get('footer button').trigger('click')
+      await router.push(graph)
+      await flushPromises()
+      const queued = { ...task, delivery: { ...task.delivery, status: TaskDeliveryStateOutStatus.queued, handoff_id: 'b'.repeat(32), allowed_actions: [Action.pause] } }
+      dataMock([queued], [ticketA], true, 2)
+      await router.push(details)
+      await flushPromises()
+      const reopened = popup().get('[role="dialog"]')
+      expect(reopened.text()).not.toContain('Continue in your terminal')
+      expect(reopened.text()).toContain('Automated')
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows an unconfirmed delivery change without offering to submit it twice', async () => {
+    dataMock([managed()])
+    const get = mocks.callOperation.getMockImplementation()!
+    mocks.callOperation.mockImplementation(async (name, args) => {
+      if (name === 'tracker.pauseDelivery') throw new DOMException('Timed out', 'TimeoutError')
+      return get(name, args)
+    })
+    const { wrapper } = await render(undefined, true, true, true)
+    try {
+      await menu('Pause delivery')
+      await button('Pause delivery').trigger('click')
+      await flushPromises()
+      const dialog = popup().get('[role="dialog"]')
+      expect(dialog.get('[role="alert"]').text()).toContain('could not be confirmed')
+      expect(dialog.get('.ui-dialog__footer').text()).toBe('Close')
+      await button('Close').trigger('click')
+      await flushPromises()
+      expect(popup().find('[role="dialog"]').exists()).toBe(false)
+      expect(mocks.callOperation.mock.calls.filter(([name]) => name === 'tracker.pauseDelivery')).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+})
+
 describe('Work run abort ownership', () => {
   const running = trackerTask({
     title: 'Alpha task', source_kind: 'workflow', source_json: { run_plan_id: 502 },
@@ -176,7 +273,7 @@ describe('Work run abort ownership', () => {
       expect(receipt.text()).not.toContain('Stops only')
       expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', expect.objectContaining({ task_index_only: true }), expect.anything())
       if (origin === 'detail') {
-        expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', expect.objectContaining({ task_key: running.key, include_graph: false }))
+        expect(mocks.callOperation).toHaveBeenCalledWith('tracker.get', expect.objectContaining({ task_key: running.key, include_graph: false }), { signal: expect.any(AbortSignal) })
         expect(dialog().props('task').status).toBe('aborted')
       }
       await button('Done').trigger('click')

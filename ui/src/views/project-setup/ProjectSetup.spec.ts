@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { defineComponent, ref } from 'vue'
 import { callOperation } from '@/lib/operations'
 import { ApiError, apiFetch } from '@/lib/client'
-import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutRun_status, SetupWorkflowOutActivation_status, SetupWorkflowOutStatus } from '@/api'
+import { ProjectSetupOutFolder_status, ProjectSetupOutStatus, SetupAttemptEntry_kind, SetupAttemptStatus, SetupQuestionAnswer_state, SetupQuestionResponse_channel, SetupWorkOutDelivery_statusAnyOf0 as Delivery, SetupWorkOutRun_status, SetupWorkflowOutActivation_status, SetupWorkflowOutStatus } from '@/api'
 import HomeConsoleView from '../HomeConsoleView.vue'
 import { activeTasksFixture } from '../home/activeTaskFixtures'
 import { agentStatsFixture } from '../home/agentStatsFixtures'
@@ -73,6 +73,22 @@ function serveSummary() {
 }
 
 describe('setup confirmation from Home and project setup', () => {
+  it.each([
+    [Delivery.pausing, 'Setup is pausing', 'Pausing'],
+    [Delivery.paused, 'Setup is paused', 'Paused'],
+    [Delivery.manual, 'Setup is under manual control', 'Manual control'],
+  ] as const)('directs %s setup to Work without offering a duplicate launch', async (delivery_status, heading, label) => {
+    state = setupFixture({ current_attempt: attemptFixture(), work: workFixture({ delivery_status, busy: true }) })
+    await home('/projects/1/setup')
+    expect(wrapper!.text()).toContain(heading)
+    const badge = wrapper!.get(`[data-kind="projectSetup"][data-status="${delivery_status}"]`)
+    expect(badge.text()).toBe(label)
+    expect(badge.attributes('title')).toBe(label)
+    expect(wrapper!.get('a[href="/projects/1/tasks?view=graph&task=workflow-42"]').text()).toContain('View work')
+    expect(button('Set up again')).toBeUndefined()
+    expect(writes()).toEqual([])
+  })
+
   it.each(['defaults', 'new workflow', 'busy', 'recoverable cancellation', 'attempt revision'])(
     'checks the initial empty Home summary before starting setup after a change to %s', async change => {
       const previous = change === 'attempt revision'

@@ -56,6 +56,7 @@ from stackos.operations.workflow_responses import (
 )
 from stackos.repositories.base import ValidationError
 from stackos.repositories.run_plan_views import bounded_handoff_result
+from stackos.workflows.run_plan_grants import DELIVERY_CONTROL_TOOLS
 
 _MODE_ALIASES: dict[str, ResponseMode] = {
     "compact": "compact",
@@ -559,6 +560,8 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
             if key in data:
                 out[key] = copy.deepcopy(data[key])
         return out
+    if operation_name in DELIVERY_CONTROL_TOOLS:
+        return copy.deepcopy(data)
     if operation_name == "tracker.startDelivery":
         out = _compact_mapping(data)
         if data.get("review_replacement"):
