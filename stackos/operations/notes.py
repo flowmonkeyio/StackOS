@@ -92,6 +92,7 @@ class NoteLink(BaseModel):
 
 
 class NoteLinks(BaseModel):
+    source_etag: str
     outgoing: list[NoteLink]
     backlinks: list[NoteLink]
     outgoing_total: int
@@ -152,7 +153,7 @@ def operation_specs():
             NoteSearchInput,
             NotePage,
             _search,
-            "List project notes or search text, paths and #tags. Set trash to list deleted notes.",
+            "Search text, paths, aliases or exact #tags. Set trash to search deleted notes.",
             {"project_id": 1, "query": "#demo", "limit": 10},
         ),
         (
@@ -168,7 +169,7 @@ def operation_specs():
             NoteLinksInput,
             NoteLinks,
             _links,
-            "Inspect outgoing links and backlinks with context, including unresolved targets.",
+            "Read links and backlinks. Compare source_etag with the selected note's etag.",
             selected,
         ),
         (

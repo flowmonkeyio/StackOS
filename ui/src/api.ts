@@ -6268,6 +6268,8 @@ export interface components {
             outgoing: components["schemas"]["NoteLink"][];
             /** Outgoing Total */
             outgoing_total: number;
+            /** Source Etag */
+            source_etag: string;
         };
         /** NoteLinksInput */
         NoteLinksInput: {

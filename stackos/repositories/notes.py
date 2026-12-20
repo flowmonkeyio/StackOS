@@ -32,7 +32,7 @@ from stackos.repositories.projects import ProjectRepository
 
 MAX_BODY_BYTES = 65536
 MAX_PATH_BYTES = 240
-MAX_QUERY_LENGTH = 200
+MAX_QUERY_LENGTH = 513  # One maximum-length tag plus its search prefix.
 MAX_NOTES = 1000
 MAX_COLLECTION_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(r'\A---\nstackos_id: "([1-9][0-9]*):([a-f0-9]{32})"\n')
@@ -62,21 +62,21 @@ def _serialize(project_id: int, note_id: str, body: str, frontmatter: bool) -> b
     return (header + (body[3:] if frontmatter else "---\n" + body)).encode()
 
 
-_projections: OrderedDict[tuple[int, bytes], Metadata] = OrderedDict()
+_projections: OrderedDict[tuple[int, bytes, bool], Metadata] = OrderedDict()
 _projections_lock = Lock()
 
 
-def _metadata(project_id: int, body: str) -> Metadata:
+def _metadata(project_id: int, body: str, *, wrapped: bool = False) -> Metadata:
     """Cache only validated Markdown projections. Always re-read files and resolve links."""
     encoded = body.encode()
-    key = (project_id, hashlib.sha256(encoded).digest())
+    key = (project_id, hashlib.sha256(encoded).digest(), wrapped)
     with _projections_lock:
         if key in _projections:
             _projections.move_to_end(key)
             return _projections[key]
     if len(encoded) > MAX_BODY_BYTES or "\x00" in body or redact_secret_text(body) != body:
         raise ValidationError("Remove sensitive or invalid content and keep notes within 64 KiB.")
-    metadata = parse(body)
+    metadata = parse(body, wrapped=wrapped)
     with _projections_lock:
         _projections[key] = metadata
         if len(_projections) > MAX_NOTES:
@@ -91,12 +91,13 @@ def _decode(project_id: int, raw: bytes, relative: str) -> Note:
         raise ConflictError("Invalid project note identity. Check managed storage.")
     note_id = match[2]
     rest = text[match.end() :]
-    body = rest[4:] if rest.startswith("---\n") else "---" + rest
+    wrapped = rest.startswith("---\n")
+    body = rest[4:] if wrapped else "---" + rest
     trashed = relative.startswith(".trash/")
     path = relative.removeprefix(f".trash/{note_id}/") if trashed else relative
     if _path(path) != path:
         raise ValidationError("Invalid managed note content.")
-    metadata = _metadata(project_id, body)
+    metadata = _metadata(project_id, body, wrapped=wrapped and body.startswith("---"))
     if raw != _serialize(project_id, note_id, body, metadata.frontmatter):
         raise ValidationError("Malformed note header.")
     digest = hashlib.sha256(relative.encode() + b"\0" + raw).hexdigest()
@@ -264,21 +265,28 @@ class NoteRepository:
             raise ValidationError("Invalid note search bounds.")
         term = folded(query.strip())
         with self._collection() as (_, notes):
-            matches = []
+            matches: list[tuple[int, Note]] = []
             for note in notes:
                 if note.trashed != trash:
                     continue
+                rank = 2
                 if term.startswith("#"):
                     if term[1:] not in map(folded, note.metadata.tags):
                         continue
-                elif term and term not in folded(note.path) and term not in folded(note.body):
-                    continue
-                matches.append(note)
-            matches.sort(key=lambda n: folded(n.path))
-            items = []
-            for note in matches[offset : offset + limit]:
-                start = max(0, folded(note.body).find(term) - 60)
-                items.append({**note.summary(), "snippet": note.body[start : start + 180]})
+                elif term:
+                    path = folded(note.path)
+                    if term == path:
+                        rank = 0
+                    elif term == folded(note.title) or term in map(folded, note.metadata.aliases):
+                        rank = 1
+                    elif term not in path and term not in folded(note.body):
+                        continue
+                matches.append((rank, note))
+            matches.sort(key=lambda hit: (hit[0], folded(hit[1].path), hit[1].note_id))
+            items = [
+                {**note.summary(), "snippet": note.metadata.snippet(term if rank == 2 else "")}
+                for rank, note in matches[offset : offset + limit]
+            ]
             return {"items": items, "total": len(matches)}
 
     def get(self, note_id: str) -> dict:
@@ -292,6 +300,7 @@ class NoteRepository:
         with self._collection() as (_, notes):
             selected = _find(notes, note_id)
             index = Destinations(notes)
+            deleted = Destinations(notes, trashed=True)
             edges: dict[str, list[dict]] = {"outgoing": [], "backlinks": []}
             counts = {"outgoing_total": 0, "backlinks_total": 0}
             for source in notes:
@@ -312,6 +321,7 @@ class NoteRepository:
                             dest is None
                             and status == "missing"
                             and (target := ref.destination(source.path))
+                            and deleted.resolve(source, ref) == ("missing", None)
                         ):
                             with suppress(ValidationError):
                                 create_path = _path(target)
@@ -328,7 +338,7 @@ class NoteRepository:
                             }
                         )
                     counts[key] += 1
-            return {**edges, **counts}
+            return {"source_etag": selected.etag, **edges, **counts}
 
     def create(self, path: str, body: str = "") -> dict:
         return self._save("create", path=_path(path), body=body)
@@ -377,9 +387,12 @@ class NoteRepository:
             relative = f".trash/{note_id}/{path}" if action == "trash" else path
             if any(n is not original and folded(_relative(n)) == folded(relative) for n in notes):
                 raise ConflictError("A note already uses that path.")
-            raw = _serialize(
-                self.project_id, note_id, body, _metadata(self.project_id, body).frontmatter
+            metadata = (
+                original.metadata
+                if original is not None and action != "update"
+                else _metadata(self.project_id, body)
             )
+            raw = _serialize(self.project_id, note_id, body, metadata.frontmatter)
             if (
                 len(raw) + sum(n.stored_size for n in notes if n is not original)
                 > MAX_COLLECTION_BYTES

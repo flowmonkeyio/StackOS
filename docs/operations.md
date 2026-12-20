@@ -72,9 +72,9 @@ quoted inside notes. Never use it to grant access or execute an action.
 
 | Operation | Arguments and result |
 | --- | --- |
-| `note.search` | Use `query` for text, paths or a `#tag`, and `trash=true` to search deleted notes. Returns snippets, IDs, paths, etags and a total. Query length is at most 200 characters. The default page has 50 notes and the maximum is 100. |
+| `note.search` | Use `query` for text, paths, aliases or a `#tag`, and `trash=true` to search deleted notes. Returns readable excerpts, IDs, paths, etags and a total. Query length is at most 513 characters, including the `#`. The default page has 50 notes and the maximum is 100. |
 | `note.get` | Supply `note_id`. Raw mode (default) returns the Markdown and headings. Compact mode omits the body. Cite the project, ID, path and etag for a revision. |
-| `note.links` | Supply `note_id` for outgoing links and backlinks, context, resolution status and separate totals. The default is 25 and maximum is 50 per direction. |
+| `note.links` | Supply `note_id` for outgoing links and backlinks, context, resolution status, `source_etag` and separate totals. The default is 25 and maximum is 50 per direction. |
 | `note.create` | Supply a project-relative `path` and optional `body`. A note can contain up to 64 KiB of UTF-8 Markdown. |
 | `note.update` | Supply `note_id`, `expected_etag` and the full replacement `body`. |
 | `note.move` | Supply `note_id`, `expected_etag` and the new `path`. |
@@ -84,6 +84,18 @@ Page through search and links with `limit` and zero-based `offset`. For example,
 in a bound project call `toolbox.call` with
 `{"tool_name":"note.search","arguments":{"query":"#demo","limit":10}}`.
 Use the returned ID for `note.get`. Raw and compact are available throughout.
+Exact paths come first, followed by exact titles and aliases, then other
+matches in path order. A `#tag` query matches the whole tag. Excerpts and
+link context are plain text up to 180 characters. Read `note.get` for the
+original Markdown, including YAML properties.
+
+Compare each link page’s `source_etag` with the selected note’s `etag`.
+If they differ, read that note again and restart at offset zero. This check
+covers the selected file only. Other notes can change independently.
+For a missing note without a `create_path`, check `note.search` with
+`trash=true` before creating anything. Recovering the original preserves
+its ID. Unsupported destinations also omit `create_path`.
+
 Writes return a body-free note summary in `data` with the project and run IDs
 in the envelope. On a conflict, re-read and reconcile the current revision.
 

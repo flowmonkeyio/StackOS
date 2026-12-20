@@ -70,9 +70,14 @@ def test_note_grants_scope_audit_and_replay(mcp_client: MCPClient, seeded_projec
     )
     assert read("note.get", {**selected, "run_token": token})["body"] == args["body"]
     assert "body" not in read("note.get", {**selected, "response_mode": "compact"})
-    assert read("note.links", selected)["outgoing"][0]["create_path"] == "Launch.md"
+    for mode in ("raw", "compact"):
+        links = read("note.links", {**selected, "response_mode": mode})
+        assert links["source_etag"] == note["etag"]
+        assert links["outgoing"][0]["create_path"] == "Launch.md"
+        assert links["outgoing"][0]["context"] == "Private draft #alpha Launch"
     page = read("note.search", {"project_id": project, "query": "#alpha", "limit": 1})
     assert page["total"] == 1 and page["items"][0]["etag"] == note["etag"]
+    assert page["items"][0]["snippet"] == "Private draft #alpha Launch"
     assert "body" not in page["items"][0]
     assert (
         read("runPlan.recordStep", {**step, "status": "success"})["data"]["status"] == "completed"
@@ -131,6 +136,7 @@ def test_note_console_lifecycle_and_cli_scope(
     revision = {**selected, "expected_etag": created["etag"]}
     updated = call("update", **revision, body="Second draft").json()["data"]
     assert updated["etag"] != created["etag"]
+    assert call("links", **selected).json()["source_etag"] == updated["etag"]
     assert call("update", **revision, body="stale").status_code == 409
     moved = call("move", **selected, path="Next.md", expected_etag=updated["etag"]).json()["data"]
     assert moved["path"] == "Next.md"
@@ -154,6 +160,15 @@ def test_note_console_lifecycle_and_cli_scope(
         catch_exceptions=False,
     )
     assert fetched.exit_code == 0 and json.loads(fetched.stdout)["body"] == "Second draft"
+    links = CliRunner().invoke(
+        app,
+        ["ops", "call", "note.links", "--input", "-"],
+        input=json.dumps({"project_id": project, **selected}),
+        catch_exceptions=False,
+    )
+    assert links.exit_code == 0 and json.loads(links.stdout)["source_etag"] == restored["etag"]
+    assert call("search", query="#" + "x" * 512).status_code == 200
+    assert call("search", query="#" + "x" * 513).status_code == 422
     assert call("search", limit=101).status_code == 422
     assert call("links", **selected, limit=51).status_code == 422
     with Session(client.app.state.engine) as session:
