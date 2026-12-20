@@ -169,7 +169,7 @@ async def call_operation(
             "X-StackOS-Operation-Duration-Ms": str(result.duration_ms),
             **(
                 {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-                if console_contract or spec.name.startswith("note.")
+                if console_contract or spec.name.startswith(("note.", "inbox."))
                 else {}
             ),
         },

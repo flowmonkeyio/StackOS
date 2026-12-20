@@ -403,9 +403,9 @@ def operation_specs() -> list[OperationSpec]:
             handler=agent_request_list,
             surfaces=_surfaces("agentRequest.list", "agent-requests list"),
             purpose=(
-                "Use this as the generic inbox polling operation for Telegram, SMTP/IMAP, "
+                "Poll the claimable work queue for Telegram, SMTP/IMAP, "
                 "webhooks, schedules, or future trigger sources. It reads StackOS queue "
-                "state only and never calls providers."
+                "state only and never calls providers. Use inbox.list for one-way project messages."
             ),
             when_to_use=(
                 "An agent wants to find inbound work needing attention.",

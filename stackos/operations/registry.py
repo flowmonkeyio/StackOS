@@ -137,6 +137,7 @@ def build_operation_registry() -> OperationRegistry:
         execution_contexts,
         finance,
         guides,
+        inbox,
         integrations,
         maintenance,
         notes,
@@ -159,6 +160,8 @@ def build_operation_registry() -> OperationRegistry:
     from stackos.operations import tracker as tracker_operations
 
     registry = OperationRegistry()
+    for spec in inbox.operation_specs():
+        registry.register(spec)
     for spec in notes.operation_specs():
         registry.register(spec)
     for spec in patterns.operation_specs():

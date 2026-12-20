@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from stackos.workflows.run_plan_grants import (
+    INBOX_WRITE_TOOLS,
     RUN_PLAN_ADMIN_ONLY_TOOL_NAMES,
     RUN_PLAN_CONTROLLER_TOOL_NAMES,
     RUN_PLAN_GRANTABLE_TOOL_NAMES,
@@ -209,6 +210,7 @@ _AGENT_SETUP_TOOLBOX_NAMES: frozenset[str] = frozenset(
         "meta.enums",
         "operation.describe",
         "operation.list",
+        *INBOX_WRITE_TOOLS,
         "note.search",
         "note.get",
         "note.links",

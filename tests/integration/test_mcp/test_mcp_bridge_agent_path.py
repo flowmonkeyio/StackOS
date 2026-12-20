@@ -186,11 +186,15 @@ def test_pattern_discovery_pointer_without_startup_catalog_reads(
     entry: str,
     response_mode: str,
 ) -> None:
+    from stackos.repositories.inbox import InboxRepository
     from stackos.repositories.notes import NoteRepository
     from stackos.repositories.patterns import PatternRepository
 
     def unexpected_read(*args, **kwargs):
-        pytest.fail("Startup and discovery must leave patterns and project notes unread")
+        pytest.fail("Startup and discovery must leave patterns, project notes and Inbox unread")
+
+    for method in ("destinations", "list", "get"):
+        monkeypatch.setattr(InboxRepository, method, unexpected_read)
 
     monkeypatch.setattr(PatternRepository, "list", unexpected_read)
     monkeypatch.setattr(PatternRepository, "get", unexpected_read)
@@ -218,7 +222,13 @@ def test_pattern_discovery_pointer_without_startup_catalog_reads(
     assert "no startup catalog scan" in guidance[0]
     assert (data["project_id"] is None) == (entry == "global")
     assert len(guidance[0]) < 800
-    for cue in ("note.search", "documentation-at-the-source"):
+    for cue in (
+        "note.search",
+        "documentation-at-the-source",
+        "inbox.list",
+        "inbox.destinations",
+        "inbox.send",
+    ):
         assert (cue in guidance[0]) == (entry != "global")
     described = _tool_call(
         proxy,

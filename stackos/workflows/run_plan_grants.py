@@ -29,6 +29,8 @@ RUN_PLAN_OWNER_TOOL_NAMES: frozenset[str] = frozenset(
     }
 )
 
+INBOX_WRITE_TOOLS = frozenset({"inbox.send", "inbox.markRead", "inbox.archive"})
+
 NOTE_WRITE_TOOLS = frozenset(
     {"note.create", "note.update", "note.move", "note.trash", "note.restore"}
 )
@@ -36,6 +38,7 @@ NOTE_WRITE_TOOLS = frozenset(
 
 RUN_PLAN_GRANTABLE_TOOL_NAMES: frozenset[str] = RUN_PLAN_OWNER_TOOL_NAMES | frozenset(
     {
+        *INBOX_WRITE_TOOLS,
         *NOTE_WRITE_TOOLS,
         "action.execute",
         "agentRequest.create",
@@ -148,16 +151,28 @@ def _require_action_execute_refs(
         raise ValueError(f"{label} grants for 'action.execute' must include action_refs")
 
 
-def _require_communication_send_targets(
+def _require_send_targets(
     *,
     tool_name: str,
     targets: tuple[str, ...],
     label: str,
 ) -> None:
-    if tool_name not in {"communication.send", "communication.sendBatch"}:
+    if tool_name not in {"communication.send", "communication.sendBatch", "inbox.send"}:
         return
     if not targets:
         raise ValueError(f"{label} grants for {tool_name!r} must include targets")
+    if tool_name == "inbox.send":
+        for target in targets:
+            value = target.removeprefix("project:")
+            if (
+                value == target
+                or not value.isascii()
+                or not value.isdecimal()
+                or value.startswith("0")
+                or len(value) > 19
+                or int(value) > 2**63 - 1
+            ):
+                raise ValueError(f"{label} requires canonical project:<id> targets")
 
 
 def _require_owner_targets(*, tool_name: str, targets: tuple[str, ...], label: str) -> None:
@@ -284,7 +299,7 @@ def parse_run_plan_mcp_tool_grants(
                     action_refs=action_refs,
                     label=f"mcp_tool_grants[{index}]",
                 )
-                _require_communication_send_targets(
+                _require_send_targets(
                     tool_name=tool_name,
                     targets=targets,
                     label=f"mcp_tool_grants[{index}]",
@@ -340,7 +355,7 @@ def parse_run_plan_mcp_tool_grants(
                     action_refs=(),
                     label=f"step_tools[{step_id!r}]",
                 )
-                _require_communication_send_targets(
+                _require_send_targets(
                     tool_name=tool_name,
                     targets=(),
                     label=f"step_tools[{step_id!r}]",

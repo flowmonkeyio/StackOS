@@ -175,6 +175,9 @@ def _allows_ui_read_operation_call(
         spec = active_registry.get(segments[3], surface="rest")
     except NotFoundError:
         return False
+    # Project Inbox permits only its explicit receiving surfaces in the console.
+    if spec.name.startswith("inbox."):
+        return spec.read_only and spec.surfaces.rest.browser_safe
     return spec.read_only
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
 from stackos.mcp.contract import MCPInput
 from stackos.operations.spec import (
@@ -36,6 +36,7 @@ def operation_spec(
     category: str | None = None,
     response_policy: OperationResponsePolicy | None = None,
     browser_safe: bool = False,
+    idempotency_policy: Literal["dispatcher", "handler"] = "dispatcher",
 ) -> OperationSpec:
     # Use the model's documented payload when the operation has no additional
     # scenarios. Keep operation.describe and the advertised input in sync.
@@ -69,6 +70,7 @@ def operation_spec(
         secret_policy=secret_policy,
         category=category,
         response_policy=response_policy,
+        idempotency_policy=idempotency_policy,
     )
 
 

@@ -5611,6 +5611,254 @@ export interface components {
                 [key: string]: components["schemas"]["DesiredAccount"];
             };
         };
+        /** InboxDestination */
+        InboxDestination: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+        };
+        /** InboxDestinations */
+        InboxDestinations: {
+            /** Items */
+            items: components["schemas"]["InboxDestination"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+        };
+        /** InboxDestinationsInput */
+        InboxDestinationsInput: {
+            /**
+             * Cursor
+             * @default null
+             */
+            cursor: number | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Query
+             * @default null
+             */
+            query: string | null;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: InboxDestinationsInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** InboxDetail */
+        InboxDetail: {
+            /** Archived At */
+            archived_at: string | null;
+            /** Body */
+            body: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** From Project Id */
+            from_project_id: number;
+            /** From Project Name */
+            from_project_name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: InboxDetailKind;
+            /** Message Id */
+            message_id: string;
+            /** Read At */
+            read_at: string | null;
+            /** Subject */
+            subject: string;
+        };
+        /** InboxListInput */
+        InboxListInput: {
+            /**
+             * Cursor
+             * @default null
+             */
+            cursor: string | null;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Folder
+             * @default inbox
+             * @enum {string}
+             */
+            folder: InboxListInputFolder;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /**
+             * Kind
+             * @default null
+             */
+            kind: InboxListInputKindAnyOf0 | null;
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: InboxListInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** InboxMessageInput */
+        InboxMessageInput: {
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @default null
+             */
+            idempotency_key: string | null;
+            /** Message Id */
+            message_id: string;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: InboxMessageInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+        };
+        /** InboxPage */
+        InboxPage: {
+            /** Items */
+            items: components["schemas"]["InboxSummary"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Unread Count */
+            unread_count: number;
+        };
+        /** InboxReceipt */
+        InboxReceipt: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** From Project Id */
+            from_project_id: number;
+            /** Message Id */
+            message_id: string;
+            /** To Project Id */
+            to_project_id: number;
+        };
+        /** InboxSendInput */
+        InboxSendInput: {
+            /**
+             * Body
+             * @description Markdown, up to 16 KiB of UTF-8. Omit credentials and private logs.
+             */
+            body: string;
+            /**
+             * Expected Etag
+             * @default null
+             */
+            expected_etag: string | null;
+            /**
+             * Idempotency Key
+             * @description Choose a distinct key per report. Reuse it only for an identical retry.
+             */
+            idempotency_key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: InboxSendInputKind;
+            /** Project Id */
+            project_id: number;
+            /**
+             * Response Mode
+             * @description Agent response shape. compact returns next-call-sufficient refs, raw returns the full redacted payload, and ack returns a minimal success envelope for safe internal writes. standard aliases raw; verbose aliases raw with any operation-specific diagnostics.
+             * @default null
+             */
+            response_mode: InboxSendInputResponse_modeAnyOf0 | null;
+            /**
+             * Run Token
+             * @default null
+             */
+            run_token: string | null;
+            /**
+             * Subject
+             * @description Single line.
+             */
+            subject: string;
+            /** To Project Id */
+            to_project_id: number;
+        };
+        /** InboxSummary */
+        InboxSummary: {
+            /** Archived At */
+            archived_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** From Project Id */
+            from_project_id: number;
+            /** From Project Name */
+            from_project_name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: InboxSummaryKind;
+            /** Message Id */
+            message_id: string;
+            /** Read At */
+            read_at: string | null;
+            /** Subject */
+            subject: string;
+        };
         /** IntegrationActionSummaryOut */
         IntegrationActionSummaryOut: {
             /** Action Ref */
@@ -12356,6 +12604,34 @@ export interface components {
              */
             run_id: number | null;
         };
+        /** WriteEnvelope[InboxReceipt] */
+        WriteEnvelope_InboxReceipt_: {
+            data: components["schemas"]["InboxReceipt"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
+        /** WriteEnvelope[InboxSummary] */
+        WriteEnvelope_InboxSummary_: {
+            data: components["schemas"]["InboxSummary"];
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: number | null;
+            /**
+             * Run Id
+             * @default null
+             */
+            run_id: number | null;
+        };
         /** WriteEnvelope[LocalAgentChatMessageOut] */
         WriteEnvelope_LocalAgentChatMessageOut_: {
             data: components["schemas"]["LocalAgentChatMessageOut"];
@@ -12968,6 +13244,16 @@ export type SchemaHostAccountsView = components['schemas']['HostAccountsView'];
 export type SchemaHostSubscription = components['schemas']['HostSubscription'];
 export type SchemaHostSubscriptionsInput = components['schemas']['HostSubscriptionsInput'];
 export type SchemaHostSubscriptionsOut = components['schemas']['HostSubscriptionsOut'];
+export type SchemaInboxDestination = components['schemas']['InboxDestination'];
+export type SchemaInboxDestinations = components['schemas']['InboxDestinations'];
+export type SchemaInboxDestinationsInput = components['schemas']['InboxDestinationsInput'];
+export type SchemaInboxDetail = components['schemas']['InboxDetail'];
+export type SchemaInboxListInput = components['schemas']['InboxListInput'];
+export type SchemaInboxMessageInput = components['schemas']['InboxMessageInput'];
+export type SchemaInboxPage = components['schemas']['InboxPage'];
+export type SchemaInboxReceipt = components['schemas']['InboxReceipt'];
+export type SchemaInboxSendInput = components['schemas']['InboxSendInput'];
+export type SchemaInboxSummary = components['schemas']['InboxSummary'];
 export type SchemaIntegrationActionSummaryOut = components['schemas']['IntegrationActionSummaryOut'];
 export type SchemaIntegrationBudgetOut = components['schemas']['IntegrationBudgetOut'];
 export type SchemaIntegrationListInput = components['schemas']['IntegrationListInput'];
@@ -13185,6 +13471,8 @@ export type SchemaWriteEnvelopeEnrollmentView = components['schemas']['WriteEnve
 export type SchemaWriteEnvelopeFinanceCommitOut = components['schemas']['WriteEnvelope_FinanceCommitOut_'];
 export type SchemaWriteEnvelopeFinanceStatusOut = components['schemas']['WriteEnvelope_FinanceStatusOut_'];
 export type SchemaWriteEnvelopeHostAccountsView = components['schemas']['WriteEnvelope_HostAccountsView_'];
+export type SchemaWriteEnvelopeInboxReceipt = components['schemas']['WriteEnvelope_InboxReceipt_'];
+export type SchemaWriteEnvelopeInboxSummary = components['schemas']['WriteEnvelope_InboxSummary_'];
 export type SchemaWriteEnvelopeLocalAgentChatMessageOut = components['schemas']['WriteEnvelope_LocalAgentChatMessageOut_'];
 export type SchemaWriteEnvelopeNoteSummary = components['schemas']['WriteEnvelope_NoteSummary_'];
 export type SchemaWriteEnvelopePatternSummary = components['schemas']['WriteEnvelope_PatternSummary_'];
@@ -16698,6 +16986,63 @@ export enum HostSubscriptionsInputResponse_modeAnyOf0 {
     ack = "ack",
     standard = "standard",
     verbose = "verbose"
+}
+export enum InboxDestinationsInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum InboxDetailKind {
+    failure = "failure",
+    feature_request = "feature_request",
+    feedback = "feedback",
+    message = "message"
+}
+export enum InboxListInputFolder {
+    inbox = "inbox",
+    unread = "unread",
+    archived = "archived"
+}
+export enum InboxListInputKindAnyOf0 {
+    failure = "failure",
+    feature_request = "feature_request",
+    feedback = "feedback",
+    message = "message"
+}
+export enum InboxListInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum InboxMessageInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum InboxSendInputKind {
+    failure = "failure",
+    feature_request = "feature_request",
+    feedback = "feedback",
+    message = "message"
+}
+export enum InboxSendInputResponse_modeAnyOf0 {
+    compact = "compact",
+    raw = "raw",
+    ack = "ack",
+    standard = "standard",
+    verbose = "verbose"
+}
+export enum InboxSummaryKind {
+    failure = "failure",
+    feature_request = "feature_request",
+    feedback = "feedback",
+    message = "message"
 }
 export enum IntegrationListInputResponse_modeAnyOf0 {
     compact = "compact",

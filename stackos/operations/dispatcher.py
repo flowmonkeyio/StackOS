@@ -34,7 +34,11 @@ from stackos.repositories.base import (
 )
 from stackos.repositories.runs import IdempotencyKeyRepository, effect_replay_conflict
 from stackos.validation_errors import safe_validation_errors
-from stackos.workflows.run_plan_grants import NOTE_WRITE_TOOLS, RUN_PLAN_OWNER_TOOL_NAMES
+from stackos.workflows.run_plan_grants import (
+    INBOX_WRITE_TOOLS,
+    NOTE_WRITE_TOOLS,
+    RUN_PLAN_OWNER_TOOL_NAMES,
+)
 
 _EFFECT_OPERATIONS = frozenset(
     {
@@ -145,6 +149,7 @@ class OperationDispatcher:
                 not trusted_local_admin
                 or spec.name in RUN_PLAN_OWNER_TOOL_NAMES
                 or spec.name in NOTE_WRITE_TOOLS
+                or spec.name in INBOX_WRITE_TOOLS
             ):
                 check_call_grant(spec.name, ctx, parsed)
             if (

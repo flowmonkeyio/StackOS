@@ -1,4 +1,4 @@
-"""Repository for the generic StackOS agent request inbox."""
+"""Repository for the StackOS agent request queue."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ class AgentRequestExecution:
 
 
 class AgentRequestRepository:
-    """Generic claimable inbox for agents.
+    """Claimable work queue for agents.
 
     Provider plugins may feed this queue, but the repository intentionally has
     no Telegram, SMTP, IMAP, or webhook-specific behavior.

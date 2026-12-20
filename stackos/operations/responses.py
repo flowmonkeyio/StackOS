@@ -175,7 +175,7 @@ def _base_payload(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any
 
 def _compact_payload(spec: OperationSpec, payload: dict[str, Any]) -> dict[str, Any]:
     data = _data(payload)
-    if spec.name.startswith("note.") or spec.name in {
+    if spec.name.startswith(("note.", "inbox.")) or spec.name in {
         "pattern.list",
         "pattern.get",
         "pattern.upsert",

@@ -176,13 +176,19 @@ def test_ui_generation_includes_registry_owned_durable_contracts(
     library_contracts = {
         spec.name: spec
         for spec in build_operation_registry().by_surface("rest")
-        if spec.name.startswith(("pattern.", "note."))
+        if spec.name.startswith(("pattern.", "note.", "inbox."))
     }
     assert set(library_contracts) == {
         "pattern.list",
         "pattern.get",
         "pattern.upsert",
         "pattern.delete",
+        "inbox.destinations",
+        "inbox.send",
+        "inbox.list",
+        "inbox.get",
+        "inbox.markRead",
+        "inbox.archive",
         "note.search",
         "note.get",
         "note.links",

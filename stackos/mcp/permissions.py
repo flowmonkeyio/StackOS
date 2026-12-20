@@ -36,6 +36,7 @@ from stackos.db.models import (
 )
 from stackos.mcp.errors import ToolNotGrantedError
 from stackos.workflows.run_plan_grants import (
+    INBOX_WRITE_TOOLS,
     NOTE_WRITE_TOOLS,
     RUN_PLAN_GRANTABLE_TOOL_NAMES,
     RUN_PLAN_OWNER_TOOL_NAMES,
@@ -77,6 +78,10 @@ _SAFE_CONTEXT_FIELDS: dict[str, frozenset[str]] = {
 
 _SYSTEM_TOOLS: frozenset[str] = frozenset(
     {
+        *INBOX_WRITE_TOOLS,
+        "inbox.destinations",
+        "inbox.list",
+        "inbox.get",
         "note.search",
         "note.get",
         "note.links",
@@ -348,7 +353,16 @@ _RUN_PLAN_STEP_BOUND_CONTROL_TOOLS: frozenset[str] = frozenset(
 )
 _RUN_PLAN_CONTROLLER_TOOLS: frozenset[str] = _RUN_PLAN_CONTROL | _RUN_PLAN_DYNAMIC_TOOLS
 _RUN_PLAN_CONTROLLER_TOOLS |= frozenset(
-    {"pattern.list", "pattern.get", "note.search", "note.get", "note.links"}
+    {
+        "pattern.list",
+        "pattern.get",
+        "note.search",
+        "note.get",
+        "note.links",
+        "inbox.destinations",
+        "inbox.list",
+        "inbox.get",
+    }
 )
 
 
@@ -513,7 +527,10 @@ def _grant_matches_arguments(
                 requested_action_ref = f"{plugin_slug}.{action_key}"
         if requested_action_ref not in set(grant.action_refs):
             return False
-    if grant.targets:
+    if grant.tool_name == "inbox.send":
+        if f"project:{arguments.get('to_project_id')}" not in grant.targets:
+            return False
+    elif grant.targets:
         if grant.tool_name in RUN_PLAN_OWNER_TOOL_NAMES:
             if arguments.get("canonical_item_id") not in set(grant.targets):
                 return False
@@ -804,6 +821,15 @@ def check_call_grant(tool_name: str, ctx: Any, parsed_arguments: Any | None = No
     what can be called.
     """
     skill_name = getattr(ctx, "skill_name", INVALID_SKILL)
+    if (
+        tool_name in INBOX_WRITE_TOOLS
+        and ctx.run_token is not None
+        and skill_name != RUN_PLAN_CONTROLLER_SKILL
+    ):
+        raise ToolNotGrantedError(
+            "Inbox changes in a run require an explicit grant on the running step.",
+            data={"tool_name": tool_name},
+        )
     if tool_name in NOTE_WRITE_TOOLS and skill_name != RUN_PLAN_CONTROLLER_SKILL:
         # Only the authenticated local browser console may write outside a run.
         # This scope comes from REST middleware, never from request arguments.
