@@ -570,6 +570,8 @@ def _compact_data(operation_name: str, data: Any) -> dict[str, Any]:
     if operation_name == "workspace.startSession":
         out = _compact_mapping(data)
         out["agent_session_id"] = data.get("id")
+        if data.get("inbox_unread_count") is not None:
+            out["inbox_unread_count"] = data["inbox_unread_count"]
         out["project_setup"] = copy.deepcopy(data.get("project_setup"))
         return out
     if operation_name in {"project.delete", "project.reconcileFileOwnership"}:

@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 from typer.testing import CliRunner
 
@@ -18,6 +19,7 @@ from .test_mcp_bridge_agent_path import (
     _create_project,
     _initialize,
     _is_bridge_scope_error,
+    _operation_data,
     _scoped_bridge,
     _structured,
     _tool_call,
@@ -36,6 +38,62 @@ def report(destination):
         "body": "Import **stopped** on a blank cell.\nNo records saved.",
         "idempotency_key": "import-report-123",
     }
+
+
+@pytest.mark.parametrize("mode", ["compact", "raw"])
+def test_inbox_startup_and_count_only_never_read_messages(mcp_client, tmp_path, mode):
+    root = tmp_path / "target"
+    root.mkdir()
+
+    def start(**args):
+        proxy, client = (
+            _bridge(mcp_client)
+            if args.get("global_session")
+            else _scoped_bridge(mcp_client, cwd=str(root))
+        )
+        _initialize(proxy, client)
+        response = _tool_call(
+            proxy, client, "workspace.startSession", args | {"response_mode": mode}
+        )
+        assert not response["result"].get("isError")
+        return _operation_data(_structured(response))
+
+    assert start(auto_bootstrap=False).get("inbox_unread_count") is None
+    fresh = start()
+    assert fresh["inbox_unread_count"] == 0
+    receiver = fresh["project_id"]
+    sender = _create_project(mcp_client, "private-sender")
+    read = mcp_client.call_tool_structured
+    receipt = read("inbox.send", {"project_id": sender, **report(receiver)})["data"]
+    read("inbox.send", {"project_id": receiver, **report(sender)})
+    read("inbox.send", {"project_id": sender, **report(sender), "idempotency_key": "self"})
+
+    queries = []
+
+    def capture(_conn, _cursor, statement, *_args):
+        if "inbox_messages" in statement.lower():
+            queries.append(statement.lower())
+
+    engine = mcp_client.test_client.app.state.engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert start(global_session=True).get("inbox_unread_count") is None
+        assert not queries
+        for session in (start(), start(global_session=True, project_id=receiver)):
+            assert session["inbox_unread_count"] == 1
+            for hidden in ("Private Sender", "Import failed", "blank cell", receipt["message_id"]):
+                assert hidden not in str(session)
+        assert start(global_session=True, project_id=sender)["inbox_unread_count"] == 2
+        page = read(
+            "inbox.list", {"project_id": receiver, "count_only": True, "response_mode": mode}
+        )
+        assert page == {"items": [], "next_cursor": None, "unread_count": 1}
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(queries) == 4
+    assert all(query.startswith("select count(") for query in queries)
+    read("inbox.markRead", {"project_id": receiver, "message_id": receipt["message_id"]})
+    assert start()["inbox_unread_count"] == 0
 
 
 def test_project_inbox_bridge_and_privacy(mcp_client, tmp_path):
@@ -100,7 +158,16 @@ def test_project_inbox_bridge_and_privacy(mcp_client, tmp_path):
         == args["body"]
     )
     assert "body" not in read("inbox.get", {**selected, "response_mode": "compact"})
+    filtered = _structured(
+        _toolbox_call(
+            global_proxy,
+            global_client,
+            "inbox.list",
+            {"project_id": receiver, "from_project_id": sender, "sender_query": "Send"},
+        )
+    )
     page = read("inbox.list", {"project_id": receiver, "folder": "unread"})
+    assert filtered == page
     assert page["unread_count"] == 1 and "body" not in page["items"][0]
     assert page["items"][0]["message_id"] == selected["message_id"]
     assert read("inbox.markRead", selected)["data"]["read_at"]
@@ -304,6 +371,24 @@ def test_cli_rest_and_browser_scope(mcp_client, monkeypatch):
     assert content.json() == cli("get", receiver, **selected)
     assert content.json()["body"] == args["body"]
     assert call("list", receiver).json()["unread_count"] == 1
+    for bad in (
+        {"from_project_id": True},
+        {"from_project_id": 0},
+        {"sender_query": " "},
+        {"sender_query": "x" * 201},
+        {"count_only": "true"},
+        {"count_only": True, "cursor": selected["message_id"]},
+    ):
+        assert call("list", receiver, **bad).status_code == 422
+    for query, expected in (
+        ({"from_project_id": sender, "sender_query": "end"}, [selected["message_id"]]),
+        ({"from_project_id": receiver}, []),
+        ({"count_only": True}, []),
+    ):
+        page = call("list", receiver, **query).json()
+        assert page == cli("list", receiver, **query)
+        assert page["unread_count"] == 1 and page["next_cursor"] is None
+        assert [item["message_id"] for item in page["items"]] == expected
     assert call("markRead", receiver, **selected).json() == cli("markRead", receiver, **selected)
     assert cli("archive", receiver, **selected) == call("archive", receiver, **selected).json()
     assert (

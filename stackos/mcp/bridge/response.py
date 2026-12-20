@@ -179,6 +179,7 @@ def _bridge_compact_workspace(structured: dict[str, Any]) -> dict[str, Any]:
         "ui_urls",
         "ui_health",
         "setup_state",
+        "inbox_unread_count",
         "project_setup",
         "next_step",
     ):

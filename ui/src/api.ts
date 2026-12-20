@@ -5696,6 +5696,12 @@ export interface components {
         /** InboxListInput */
         InboxListInput: {
             /**
+             * Count Only
+             * @description Return the project-wide unread total with no message rows. Omit cursor.
+             * @default false
+             */
+            count_only: boolean;
+            /**
              * Cursor
              * @default null
              */
@@ -5711,6 +5717,12 @@ export interface components {
              * @enum {string}
              */
             folder: InboxListInputFolder;
+            /**
+             * From Project Id
+             * @description Filter by the sending project's ID at delivery.
+             * @default null
+             */
+            from_project_id: number | null;
             /**
              * Idempotency Key
              * @default null
@@ -5739,6 +5751,12 @@ export interface components {
              * @default null
              */
             run_token: string | null;
+            /**
+             * Sender Query
+             * @description Literal sender name fragment at delivery. Combines with from_project_id.
+             * @default null
+             */
+            sender_query: string | null;
         };
         /** InboxMessageInput */
         InboxMessageInput: {

@@ -58,6 +58,20 @@ class InboxSendInput(InboxProjectInput):
 class InboxListInput(InboxProjectInput):
     folder: InboxFolder = "inbox"
     kind: InboxKind | None = None
+    from_project_id: ProjectId | None = Field(
+        default=None, description="Filter by the sending project's ID at delivery."
+    )
+    sender_query: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Literal sender name fragment at delivery. Combines with from_project_id.",
+    )
+    count_only: bool = Field(
+        default=False,
+        strict=True,
+        description="Return the project-wide unread total with no message rows. Omit cursor.",
+    )
     limit: int = Field(default=25, strict=True, ge=1, le=MAX_PAGE_SIZE)
     cursor: MessageId | None = None
 
@@ -117,10 +131,20 @@ def operation_specs():
             "inbox.list",
             InboxListInput,
             InboxPage,
-            (InboxRepository.list, "folder", "kind", "limit", "cursor"),
-            "List received messages and the project's total unread count without changing state.",
-            "Summaries only. Pass next_cursor as cursor with the same filters to continue.",
-            {"project_id": 1, "folder": "unread", "limit": 10},
+            (
+                InboxRepository.list,
+                "folder",
+                "kind",
+                "from_project_id",
+                "sender_query",
+                "count_only",
+                "limit",
+                "cursor",
+            ),
+            "List messages by folder, kind or sender. Use count_only for the unread total.",
+            "The unread total covers the project across all filters. Pass next_cursor as cursor "
+            "with the same filters to continue.",
+            {"project_id": 1, "folder": "unread", "from_project_id": 2, "limit": 10},
         ),
         (
             "inbox.get",

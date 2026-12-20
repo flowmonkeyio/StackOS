@@ -17,6 +17,7 @@ from stackos.repositories.inbox import InboxRepository
 from stackos.repositories.project_events import StackOSEventEmitter
 from stackos.repositories.projects import ProjectRepository
 from stackos.repositories.runs import RunRepository
+from stackos.repositories.workspaces import WorkspaceRepository
 
 
 @pytest.fixture
@@ -125,6 +126,45 @@ def test_pagination_self_send_and_sender_key_scope(inbox):
         recipient.list(limit=101)
 
 
+def test_sender_filters_use_delivery_identity_before_paging(inbox):
+    s, _, a, b = inbox
+    projects = ProjectRepository(s)
+    other = projects.create(slug="other", name="Alpha", domain="test").data
+    sender, recipient = InboxRepository(s, a.id), InboxRepository(s, b.id)
+    first = send(sender, b.id)
+    send(InboxRepository(s, other.id), b.id)
+    latest = send(sender, b.id, "latest")
+    send(sender, b.id, "feedback", kind="feedback")
+    projects.update(a.id, name="New_100%")
+    renamed = send(sender, b.id, "renamed")
+    send(sender, other.id, "foreign")
+
+    filters = dict(
+        folder="unread", kind="failure", from_project_id=a.id, sender_query="lph", limit=1
+    )
+    page = recipient.list(**filters)
+    assert [row.message_id for row in page.items] == [latest.message_id]
+    assert page.next_cursor == latest.message_id and page.unread_count == 5
+    with pytest.raises(ValidationError):
+        sender.list(**filters, cursor=page.next_cursor)
+    recipient.archive(latest.message_id)
+    tail = recipient.list(**filters, cursor=page.next_cursor)
+    assert [row.message_id for row in tail.items] == [first.message_id]
+    assert tail.next_cursor is None and tail.unread_count == 4
+    assert (
+        recipient.list(**(filters | {"folder": "archived"})).items[0].message_id
+        == latest.message_id
+    )
+    assert len(recipient.list(sender_query="Alpha").items) == 3
+    assert len(recipient.list(from_project_id=a.id).items) == 3
+    for query in ("%", "_"):
+        assert [row.message_id for row in recipient.list(sender_query=query).items] == [
+            renamed.message_id
+        ]
+    assert recipient.list(sender_query="New", from_project_id=other.id).items == []
+    assert recipient.list(count_only=True, kind="feedback").unread_count == 4
+
+
 def test_discovery_and_cleanup_fences(inbox):
     s, _, a, b = inbox
     sender, recipient = InboxRepository(s, a.id), InboxRepository(s, b.id)
@@ -151,6 +191,10 @@ def test_discovery_and_cleanup_fences(inbox):
         send(recipient, a.id)
     with pytest.raises(ConflictError):
         recipient.archive(receipt.message_id)
+    with pytest.raises(ConflictError):
+        recipient.list(count_only=True)
+    with pytest.raises(ConflictError):
+        WorkspaceRepository(s).start_session(runtime="test", global_session=True, project_id=b.id)
     assert s.exec(select(InboxMessage)).one().read_at is None
 
 
@@ -253,6 +297,8 @@ async def test_delete_source_then_recipient(inbox):
         assert result.status == "deleted"
 
     await remove(a)
+    page = InboxRepository(s, b.id).list(from_project_id=a.id, sender_query="Alpha")
+    assert [row.message_id for row in page.items] == [receipt.message_id]
     detail = InboxRepository(s, b.id).get(receipt.message_id)
     assert detail.from_project_id == a.id and detail.from_project_name == "Alpha"
     await remove(b)

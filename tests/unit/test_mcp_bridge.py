@@ -2444,6 +2444,7 @@ def test_cold_workspace_setup_resolves_once_then_rechecks_binding(monkeypatch, o
                     "project_id": 7,
                     "needs_connect": False,
                     "global_session": False,
+                    **({"inbox_unread_count": 0} if name == "workspace.startSession" else {}),
                 },
                 "isError": False,
             }
@@ -2456,5 +2457,8 @@ def test_cold_workspace_setup_resolves_once_then_rechecks_binding(monkeypatch, o
         else ("toolbox.call", {"tool_name": operation, "arguments": {}})
     )
     for _ in range(2):
-        assert not _proxy_request(proxy, client, method, args)["isError"]
+        result = _proxy_request(proxy, client, method, args)
+        assert not result["isError"]
+        if operation == "workspace.startSession":
+            assert result["structuredContent"]["inbox_unread_count"] == 0
     assert calls == ["workspace.resolve", "tools/list", operation, "workspace.resolve", operation]

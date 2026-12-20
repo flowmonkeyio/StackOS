@@ -254,6 +254,8 @@ def operation_specs() -> list[OperationSpec]:
                 "A write envelope with project_id, workspace binding status, repo hints, "
                 "candidate named workspaces/projects, UI paths, and next recommended "
                 "toolbox calls.",
+                "inbox_unread_count gives the selected project's unread total when available. "
+                "No message text or sender information is loaded.",
                 "If auto-bootstrap created state, project_was_created and binding_was_created "
                 "describe the side effects.",
             ),

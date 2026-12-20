@@ -225,11 +225,27 @@ class InboxRepository:
                 created_at=created_at,
             )
 
+    def unread_count(self) -> int:
+        """Return the recipient's total without loading message rows or sender details."""
+        self._projects.require_available(self._project_id)
+        return self._s.exec(
+            select(func.count())
+            .select_from(InboxMessage)
+            .where(
+                InboxMessage.project_id == self._project_id,
+                col(InboxMessage.read_at).is_(None),
+                col(InboxMessage.archived_at).is_(None),
+            )
+        ).one()
+
     def list(
         self,
         *,
         folder: InboxFolder = "inbox",
         kind: InboxKind | None = None,
+        from_project_id: int | None = None,
+        sender_query: str | None = None,
+        count_only: bool = False,
         limit: int = 25,
         cursor: str | None = None,
     ) -> InboxPage:
@@ -238,7 +254,16 @@ class InboxRepository:
             kind is not None and kind not in get_args(InboxKind)
         ):
             raise ValidationError("Invalid Inbox filter")
-        self._projects.require_available(self._project_id)
+        if from_project_id is not None and not 1 <= from_project_id <= _MAX_ID:
+            raise ValidationError("Invalid sender project ID")
+        if sender_query is not None:
+            _validate_text(sender_query, 200)
+        if count_only and cursor is not None:
+            raise ValidationError("Omit cursor for count-only Inbox requests")
+        count = self.unread_count()
+        if count_only:
+            return InboxPage(items=[], next_cursor=None, unread_count=count)
+
         owned = InboxMessage.project_id == self._project_id
         unread = col(InboxMessage.read_at).is_(None)
         archived = col(InboxMessage.archived_at).is_not(None)
@@ -257,6 +282,12 @@ class InboxRepository:
             stmt = stmt.where(unread)
         if kind is not None:
             stmt = stmt.where(InboxMessage.kind == kind)
+        if from_project_id is not None:
+            stmt = stmt.where(InboxMessage.from_project_id == from_project_id)
+        if sender_query is not None:
+            stmt = stmt.where(
+                col(InboxMessage.from_project_name).contains(sender_query, autoescape=True)
+            )
         if cursor is not None:
             # A message remains a valid page boundary even after it leaves this folder.
             anchor = self._s.exec(
@@ -266,9 +297,6 @@ class InboxRepository:
                 raise ValidationError("Invalid Inbox cursor")
             stmt = stmt.where(col(InboxMessage.id) < anchor)
         rows = self._s.exec(stmt.order_by(col(InboxMessage.id).desc()).limit(limit + 1)).all()
-        count = self._s.exec(
-            select(func.count()).select_from(InboxMessage).where(owned, unread, ~archived)
-        ).one()
         return InboxPage(
             items=[InboxSummary.model_validate(row) for row in rows[:limit]],
             next_cursor=rows[limit - 1].message_id if len(rows) > limit else None,
