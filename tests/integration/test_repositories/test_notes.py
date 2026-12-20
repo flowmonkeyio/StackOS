@@ -162,6 +162,47 @@ def test_spaced_yaml_closer_keeps_existing_files_and_revisions(notes, settings, 
         notes.create("Invalid", invalid)
 
 
+@pytest.mark.parametrize("field", ["tags", "aliases"])
+def test_invalid_yaml_name_in_old_wrapped_text_does_not_block_the_project(
+    notes, settings, project_id, field
+):
+    body = f'---\n{field}: ["\\uD800"]\n---   \nhello'
+    old = notes.create("Legacy")
+    neighbor = notes.create("Neighbor", "Find this")
+    path = settings.data_dir / "projects" / str(project_id) / "notes" / old["path"]
+    original = note_store._serialize(project_id, old["note_id"], body, frontmatter=False)
+    path.write_bytes(original)
+    saved = notes.get(old["note_id"])
+    assert saved["body"] == body and not saved[field]
+    assert notes.search("Find this")["items"][0]["note_id"] == neighbor["note_id"]
+    with pytest.raises(ValidationError, match="UTF-8"):
+        notes.create("Invalid", body)
+    assert path.read_bytes() == original
+    moved = notes.move(saved["note_id"], saved["etag"], "Moved")
+    assert notes.get(moved["note_id"])["body"] == body
+    fixed = notes.update(moved["note_id"], moved["etag"], body.replace("\\uD800", "Alpha"))
+    assert fixed[field] == ["Alpha"]
+
+
+def test_yaml_document_opener_does_not_end_inline_properties(notes, settings, project_id):
+    body = "---\n# comment\n---   \ntags: [Alpha]\n---\nHello"
+    old = notes.create("Legacy")
+    path = settings.data_dir / "projects" / str(project_id) / "notes" / old["path"]
+    original = note_store._serialize(project_id, old["note_id"], body, frontmatter=True)
+    path.write_bytes(original)
+    saved = notes.get(old["note_id"])
+    assert saved["tags"] == ["Alpha"] and saved["headings"] == []
+    assert saved["body"] == body and path.read_bytes() == original
+    moved = notes.move(saved["note_id"], saved["etag"], "Moved")
+    updated = notes.update(moved["note_id"], moved["etag"], body + " again")
+    assert updated["tags"] == ["Alpha"]
+    assert notes.search("#alpha")["items"][0]["snippet"] == "Hello again"
+    # An ordinary Markdown horizontal rule after the note text remains in the body.
+    other = notes.create("Other", "---\ntags: [Beta]\n---   \nStart\n\n---\nEnd")
+    assert other["tags"] == ["Beta"]
+    assert notes.search("#beta")["items"][0]["snippet"] == "Start End"
+
+
 def test_link_context_tracks_each_occurrence_and_the_selected_revision(notes):
     target = notes.create("Target", "# First\n## Last")
     body = (

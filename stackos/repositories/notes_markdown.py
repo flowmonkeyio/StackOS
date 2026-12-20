@@ -18,6 +18,7 @@ from stackos.artifacts.redaction import redact_secret_text
 from stackos.repositories.base import ValidationError
 
 _FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---([ \t]*)(?:\r?\n|\Z)", re.S | re.M)
+_EXACT_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)^---(?:\r?\n|\Z)", re.S | re.M)
 _WIKI = re.compile(r"\[\[([^\[\]\r\n]{1,512})\]\]")
 _TAG = re.compile(r"(?<![\w#])#([\w/-]+)")
 _SCHEME = re.compile(r"^[A-Za-z][\w+.-]*:|^//")
@@ -144,6 +145,17 @@ def parse(body: str, *, wrapped: bool = False) -> Metadata:
             # An old plain-text note can start with a rule and invalid YAML.
             # New writes always validate properties, even for identical text.
             return _project(body, None)
+    if (
+        front
+        and front[2]
+        and all(
+            not line.strip() or line.lstrip().startswith(("#", "%"))
+            for line in front[1].splitlines()
+        )
+    ):
+        # A spaced rule after a YAML preamble can open the document inside
+        # an existing properties block. Preserve its original bare closer.
+        front = _EXACT_FRONTMATTER.match(body) or front
     return _project(body, front)
 
 
@@ -191,7 +203,11 @@ def _project(body: str, front: re.Match[str] | None) -> Metadata:
     if len(references) > 256 or len(headings) > 128 or sum(map(len, headings)) > 4096:
         raise ValidationError("Too many links or headings for one note.")
     for names in (list(tags), aliases):
-        if len(names) > 32 or sum(len(name.encode()) for name in names) > 512:
+        try:
+            size = sum(len(name.encode()) for name in names)
+        except UnicodeEncodeError:
+            raise ValidationError("Use valid UTF-8 text in tags and aliases.") from None
+        if len(names) > 32 or size > 512:
             raise ValidationError("Limit tags and aliases to 32 names and 512 bytes each.")
         if any(redact_secret_text(name) != name for name in names):
             raise ValidationError("Remove sensitive values from tags and aliases.")
