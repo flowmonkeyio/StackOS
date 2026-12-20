@@ -18,9 +18,9 @@ const page = { items: [row], unread_count: 1, next_cursor: null }
 const empty = { items: [], unread_count: 0, next_cursor: null }
 const wrappers: ReturnType<typeof mount>[] = []
 
-async function open() {
+async function open(tab = 'inbox') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/library', component: LibraryView }] })
-  await router.push('/projects/1/library?tab=inbox')
+  await router.push('/projects/1/library?tab=' + tab)
   await router.isReady()
   const view = mount({ template: '<RouterView />' }, {
     attachTo: document.body,
@@ -51,6 +51,148 @@ afterEach(() => {
 })
 
 describe('Library Inbox', () => {
+  it('requests only a scoped count on other tabs and rejects late counts after navigation', async () => {
+    let finish!: (result: unknown) => void
+    let total = 9
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') return { items: [], total: 0 }
+      if (name !== 'inbox.list') throw new Error('Unexpected operation')
+      if (!args.count_only) return page
+      if (args.project_id === 1) return new Promise(resolve => { finish = resolve })
+      if (total < 0) throw new ApiError('Unavailable', 403, {})
+      return { ...empty, unread_count: total }
+    })
+    const { view, router, click } = await open('notes')
+    const badge = () => view.get('#cs-tab-inbox').text()
+    expect(call.mock.calls.filter(([op]) => op === 'inbox.list')).toEqual([
+      ['inbox.list', { project_id: 1, count_only: true }],
+    ])
+    expect(badge()).toBe('Inbox')
+    await router.push('/projects/2/library?tab=notes')
+    await flushPromises()
+    finish({ ...empty, unread_count: 42 })
+    await flushPromises()
+    expect(badge()).toContain('9')
+    total = 0
+    await click('Refresh Library')
+    expect(badge()).toContain('0')
+    total = -1
+    await click('Refresh Library')
+    expect(badge()).toBe('Inbox')
+    await router.push('/projects/1/library?tab=notes')
+    await flushPromises()
+    await router.push('/projects/1/library?tab=inbox')
+    await flushPromises()
+    finish({ ...empty, unread_count: 42 })
+    await flushPromises()
+    expect(badge()).toBe('Inbox1')
+  })
+
+  it('keeps the project total when filtering loaded and unloaded senders and pages by ID', async () => {
+    call.mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ ...page, unread_count: 8, items: [] })
+      .mockResolvedValueOnce({ ...page, unread_count: 8, next_cursor: row.message_id })
+      .mockResolvedValueOnce({ ...page, unread_count: 8, items: [second] })
+      .mockResolvedValueOnce({ ...page, unread_count: 8 })
+    const { view, click } = await open()
+    const search = async (text: string) => {
+      await view.get('input[type=search]').setValue(text)
+      await view.get('form[role=search]').trigger('submit')
+      await flushPromises()
+    }
+    await search('A missing name')
+    expect(call.mock.lastCall?.[1]).toMatchObject({ sender_query: 'A missing name', from_project_id: null })
+    expect(view.text()).toContain('No matching messages')
+    expect(view.get('#cs-tab-inbox').text()).toContain('8')
+    await search('#9')
+    expect(call.mock.lastCall?.[1]).toMatchObject({ sender_query: null, from_project_id: 9, cursor: null })
+    await click('Load more')
+    expect(call.mock.lastCall?.[1]).toMatchObject({ from_project_id: 9, cursor: row.message_id })
+    expect(view.findAll('[data-message]')).toHaveLength(2)
+    await click('Unread')
+    expect(call.mock.lastCall?.[1]).toMatchObject({ folder: 'unread', from_project_id: 9, cursor: null })
+    await search('#9007199254740993')
+    expect(view.text()).toContain('Enter a positive project ID')
+    expect(call).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps the confirmed write when the total fails and recovers on refresh', async () => {
+    const read = { ...row, read_at: row.created_at }
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...row, body: 'Report' })
+      .mockResolvedValueOnce({ data: read }).mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce({ ...empty, items: [read] })
+    const { view, click } = await open()
+    await click(row.subject)
+    await click('Mark read')
+    expect(view.get('#cs-tab-inbox').text()).toBe('Inbox')
+    expect(view.text()).toContain('Unread count unavailable')
+    expect(view.text()).not.toMatch(/Mark read|Could not confirm/)
+    await click('Refresh Library')
+    expect(view.text()).not.toContain('Unread count unavailable')
+    expect(view.get('#cs-tab-inbox').text()).toContain('0')
+  })
+
+  it('does not let a stale count overwrite a fresh page, even on access loss', async () => {
+    let settle!: (result: unknown) => void
+    const read = { ...row, read_at: row.created_at }
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...read, body: 'Report' })
+      .mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
+      .mockResolvedValueOnce({ ...page, unread_count: 25, items: [read] })
+      .mockResolvedValueOnce({ data: { ...read, archived_at: row.created_at } })
+      .mockRejectedValueOnce(new ApiError('Denied', 403, {}))
+    const { view, click } = await open()
+    await click(row.subject)
+    await click('Refresh Library')
+    settle(empty)
+    await flushPromises()
+    expect(view.get('#cs-tab-inbox').text()).toContain('25')
+    await click('Archive')
+    expect(view.get('#cs-tab-inbox').text()).toBe('Inbox')
+    expect(view.text()).toContain('Inbox access changed')
+    expect(view.find('article, [data-message]').exists()).toBe(false)
+  })
+
+  it('closes a displaced reader when another project reader archived it and ignores a late reply after exit', async () => {
+    const moved = { ...row, body: 'Report', archived_at: row.created_at, read_at: row.created_at }
+    const next = { ...page, items: [second], next_cursor: second.message_id }
+    let finish!: (result: unknown) => void
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...row, body: 'Report' })
+      .mockResolvedValueOnce(next).mockResolvedValueOnce(moved)
+      .mockResolvedValueOnce({ ...second, body: 'Another report' })
+      .mockResolvedValueOnce({ ...page, next_cursor: row.message_id })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(empty)
+    const { view, click, router } = await open()
+    await click(row.subject)
+    await click('Refresh Library')
+    expect(call.mock.lastCall).toEqual(['inbox.get', { project_id: 1, message_id: row.message_id }])
+    expect(view.find('article').exists()).toBe(false)
+    await click(second.subject)
+    await click('Refresh Library')
+    await router.push('/projects/2/library?tab=inbox')
+    await flushPromises()
+    finish({ ...second, body: 'Late reply' })
+    await flushPromises()
+    expect(view.text()).toContain('No messages yet')
+    expect(view.text()).not.toMatch(/Late reply|Another report/)
+  })
+
+  it('updates an open message when Load more brings back its newly read row', async () => {
+    const report = { ...row, body: 'First message' }
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({ items: [second], unread_count: 2, next_cursor: second.message_id })
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({ ...page, items: [{ ...row, read_at: row.created_at }] })
+    const { view, click } = await open()
+    await click(row.subject)
+    await click('Refresh Library')
+    await click('Load more')
+    expect(view.get('article').text()).toContain('First message')
+    expect(view.get('article').text()).not.toContain('Mark read')
+    expect(view.get('[aria-current="true"]').text()).toContain(row.subject)
+    expect(view.get('#cs-tab-inbox').text()).toContain('1')
+  })
+
   it('keeps content inert, state explicit and the selected message out of the URL', async () => {
     const body = '**Evidence** [site](https://example.test) ![image](https://example.test/a) <img src="/b"> [^1] [[Note]]'
     call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...row, body })
@@ -63,6 +205,8 @@ describe('Library Inbox', () => {
     expect(call.mock.calls.map(args => args[0])).toEqual(['inbox.list', 'inbox.get'])
     expect(call.mock.calls[1][1]).toMatchObject({ project_id: 1, message_id: row.message_id })
     expect(view.get('article strong').text()).toBe('Evidence')
+    expect(view.get('article').text()).toContain('site (https://example.test)')
+    expect(view.get('article').text()).toContain('image (https://example.test/a)')
     expect(view.find('article a, article img, article [data-note-index]').exists()).toBe(false)
     expect(view.text()).toContain('Mark read')
     expect(router.currentRoute.value.query).toEqual({ tab: 'inbox' })
@@ -114,6 +258,7 @@ describe('Library Inbox', () => {
   it('reconciles an archive by another reader on open and retires content after access changes', async () => {
     call.mockResolvedValueOnce(page)
       .mockResolvedValueOnce({ ...row, body: 'A report', read_at: row.created_at, archived_at: row.created_at })
+      .mockResolvedValueOnce(empty)
       .mockRejectedValueOnce(new ApiError('Unavailable', 503, {}))
       .mockRejectedValueOnce(new ApiError('Denied', 422, { detail: 'Denied', data: { code: 'missing_scope' } }))
     const { view, click } = await open()
@@ -171,11 +316,13 @@ describe('Library Inbox', () => {
   it('removes the triaged message from Unread and keeps the next message focused', async () => {
     call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, items: [row, second], unread_count: 2 })
       .mockResolvedValueOnce({ ...row, body: 'A report' }).mockResolvedValueOnce({ data: { ...row, read_at: row.created_at } })
+      .mockResolvedValueOnce({ ...empty, unread_count: 1 })
     const { view, click } = await open()
     await click('Unread')
     await click(row.subject)
     await click('Mark read')
-    expect(call.mock.lastCall).toEqual(['inbox.markRead', { project_id: 1, message_id: row.message_id }])
+    expect(call.mock.calls.at(-2)).toEqual(['inbox.markRead', { project_id: 1, message_id: row.message_id }])
+    expect(call.mock.lastCall).toEqual(['inbox.list', { project_id: 1, count_only: true }])
     expect(view.find('article').exists()).toBe(false)
     expect(view.get('[role=group]').text()).toContain('Unread 1')
     expect(document.activeElement).toBe(view.get('[data-message]').element)

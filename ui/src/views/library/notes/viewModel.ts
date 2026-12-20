@@ -58,8 +58,13 @@ export function notePreview({ snippet = '', tags, title }: NotePage['items'][num
  * Only render navigation for destinations supplied by the project resolver.
  * Never emit raw HTML or network-loading markup, even before DOMPurify parses it.
  */
-export function noteMarkdown(links: NoteLink[]) {
+export function noteMarkdown(links: NoteLink[], mode: 'notes' | 'inert' = 'notes') {
+  function inertLink(label: string, target: string) {
+    return escapeText(label && label !== target ? label + ' (' + target + ')' : target)
+  }
+
   function reference(raw: string, label: string, wiki: boolean) {
+    if (mode === 'inert') return inertLink(label, raw)
     const hash = raw.indexOf('#')
     const path = hash === -1 ? raw : raw.slice(0, hash)
     const fragment = hash === -1 ? '' : raw.slice(hash + 1)
@@ -83,8 +88,9 @@ export function noteMarkdown(links: NoteLink[]) {
     }],
     renderer: {
       html: token => escapeText(token.text),
-      image: token => escapeText(token.text),
+      image: token => mode === 'inert' ? inertLink(token.text, token.href) : escapeText(token.text),
       link(token) {
+        if (mode === 'inert') return inertLink(token.text, token.href)
         try {
           return reference(decodeURIComponent(token.href), token.text, false)
         } catch {

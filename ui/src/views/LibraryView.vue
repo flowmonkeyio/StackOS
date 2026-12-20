@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
@@ -7,6 +7,7 @@ import { UiButton, UiIconButton, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import LibraryBrowser from './library/LibraryBrowser.vue'
 import ProjectInbox from './library/inbox/ProjectInbox.vue'
+import { useInboxCount } from './library/inbox/useInboxCount'
 import ProjectNotes from './library/notes/ProjectNotes.vue'
 import { libraryLocation, parseLibraryQuery, type LibraryQuery } from './library/viewModel'
 
@@ -19,17 +20,29 @@ const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const notes = ref<InstanceType<typeof ProjectNotes>>()
 const inbox = ref<InstanceType<typeof ProjectInbox>>()
 const active = computed(() => notes.value ?? inbox.value ?? browser.value)
-const tabs = [
+const badge = useInboxCount()
+const tabs = computed(() => [
   { key: 'saved', label: 'Saved information' },
   { key: 'files', label: 'Files' },
   { key: 'notes', label: 'Notes' },
-  { key: 'inbox', label: 'Inbox' },
-]
+  { key: 'inbox', label: 'Inbox', count: query.value.tab === 'inbox' ? inbox.value?.unreadCount : badge.unreadCount.value },
+])
 const descriptions = {
   saved: 'Find decisions, learnings, experiments and records from this project.',
   files: 'Inspect saved files, original references and earlier versions.',
   notes: 'Write and link local Markdown notes for this project.',
   inbox: 'Review messages sent to this project. Changes apply to everyone.',
+}
+
+function refreshBadge() {
+  // The Inbox list already includes this total. Never load summaries on other tabs.
+  if (isValid.value && query.value.tab !== 'inbox') void badge.refresh(projectId.value)
+}
+onMounted(refreshBadge)
+
+function refresh() {
+  active.value?.refresh()
+  refreshBadge()
 }
 
 function changeTab(tab: string) {
@@ -64,10 +77,14 @@ const guard = router.beforeResolve((to, from) => {
       from.query.item && !to.query.item && browser.value?.stepBack()) return false
 })
 const remove = router.afterEach((to, from, failure) => {
-  if (failure || to.path !== from.path || to.path !== route.path) return
+  if (failure || to.path !== route.path || to.matched.at(-1) !== from.matched.at(-1)) return
   const previous = parseLibraryQuery(from.query)
   const current = parseLibraryQuery(to.query)
-  if (previous.tab !== current.tab) return
+  if (to.path !== from.path || previous.tab !== current.tab) {
+    badge.replace()
+    refreshBadge()
+    return
+  }
   if (previous.plugin !== current.plugin || previous.type !== current.type) {
     void nextTick(() => browser.value?.checkSelection())
   }
@@ -89,7 +106,7 @@ onBeforeUnmount(() => { guard(); remove() })
           title="Refresh Library"
           :loading="active?.loading"
           :disabled="notes?.saving || inbox?.saving"
-          @click="active?.refresh()"
+          @click="refresh"
         />
         <UiButton
           v-if="query.tab === 'notes'"
@@ -146,14 +163,15 @@ onBeforeUnmount(() => { guard(); remove() })
 </template>
 
 <style scoped>
-@media (max-width: 440px) {
+@media (max-width: 500px) {
   .library-tabs :deep(.ui-tabs) { width: 100%; }
   .library-tabs :deep([role='tab']) {
     flex: 1 1 auto;
-    min-width: 0;
+    min-width: min-content;
     padding-inline: 5px;
     font-size: 13px;
   }
   .library-tabs :deep([role='tab'] span) { white-space: normal; }
+  .library-tabs :deep(#cs-tab-inbox) { flex-wrap: wrap; row-gap: 1px; }
 }
 </style>

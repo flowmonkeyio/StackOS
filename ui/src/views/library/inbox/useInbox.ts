@@ -7,12 +7,18 @@ import {
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import { createProjectRequestGate } from '@/lib/stackos/projectRequestGate'
+import { useInboxCount } from './useInboxCount'
 
 // Library keys the entire reader by project. No message data survives a remount.
 export function useInbox(projectId: number) {
   const requests = createProjectRequestGate()
+  const count = useInboxCount(lostAccess)
   const folder = ref(Folder.inbox)
   const kind = ref<Kind | null>(null)
+  const sender = ref('')
+  const senderId = computed(() => /^#\d+$/.test(sender.value.trim()) ? Number(sender.value.trim().slice(1)) : null)
+  const invalidSender = computed(() => senderId.value !== null && (!Number.isSafeInteger(senderId.value) || senderId.value < 1))
+  let delay: ReturnType<typeof setTimeout> | undefined
   const page = shallowRef<SchemaInboxPage>()
   const selection = ref('')
   const message = shallowRef<SchemaInboxDetail>()
@@ -40,7 +46,10 @@ export function useInbox(projectId: number) {
     const cleanup = error.status === 409 && error.code === -32008 && data?.cleanup != null
     if (!cleanup && ![401, 403, 404, 410].includes(error.status) && data?.code !== 'missing_scope') return false
     requests.invalidate()
+    count.replace()
+    clearTimeout(delay)
     close()
+    sender.value = ''
     page.value = undefined
     listing.value = failedNext.value = false
     saving.value = undefined
@@ -48,8 +57,21 @@ export function useInbox(projectId: number) {
     return true
   }
 
+  function detail(id: string) {
+    return callOperation<SchemaInboxDetail>('inbox.get', { project_id: projectId, message_id: id })
+  }
+
+  function inFolder(row: SchemaInboxSummary | SchemaInboxDetail) {
+    if (folder.value === Folder.archived) return !!row.archived_at
+    return !row.archived_at && (folder.value !== Folder.unread || !row.read_at)
+  }
+
   async function load(append = false) {
+    clearTimeout(delay)
     if (saving.value) return
+    if (invalidSender.value) return
+    const id = senderId.value
+    const name = id === null ? sender.value.trim() || null : null
     const request = requests.begin(projectId, 'list')
     listing.value = true
     failedNext.value = false
@@ -65,17 +87,28 @@ export function useInbox(projectId: number) {
       do {
         result = await callOperation<SchemaInboxPage>('inbox.list', {
           project_id: projectId, folder: folder.value, kind: kind.value, cursor,
+          from_project_id: id, sender_query: name,
         })
         if (!request.isCurrent()) return
         items.push(...result.items)
         cursor = result.next_cursor
       } while (cursor && items.length < target)
+      // A new arrival may move the open message past the refreshed page.
+      // Its sender and kind are immutable. Recheck just its folder membership.
+      const selected = selection.value
+      const row = (append ? result.items : items).find(item => item.message_id === selected)
+      const displaced = selected && !append && !row && cursor ? await detail(selected) : undefined
+      if (!request.isCurrent()) return
       page.value = { ...result, items }
-      if (selection.value && !append) {
-        const selected = items.find(item => item.message_id === selection.value)
-        if (!selected) close()
-        else if (message.value) {
-          message.value = { ...message.value, read_at: selected.read_at, archived_at: selected.archived_at }
+      count.replace(result.unread_count)
+      if (selected && selected === selection.value && (!append || row)) {
+        const current = row ?? displaced
+        if (!current || !inFolder(current)) close()
+        else if (displaced) {
+          message.value = displaced
+          readError.value = writeError.value = false
+        } else if (message.value) {
+          message.value = { ...message.value, read_at: current.read_at, archived_at: current.archived_at }
           writeError.value = false
         }
       }
@@ -90,29 +123,40 @@ export function useInbox(projectId: number) {
     }
   }
 
-  function filter(nextFolder: Folder, nextKind: Kind | null) {
-    if (saving.value || (nextFolder === folder.value && nextKind === kind.value)) return
+  function filter(nextFolder: Folder, nextKind: Kind | null, nextSender = sender.value) {
+    if (saving.value || (nextFolder === folder.value && nextKind === kind.value && nextSender === sender.value)) return
+    const typing = nextSender !== sender.value && !!nextSender.trim()
+    clearTimeout(delay)
+    requests.invalidateOperation('list')
     close()
     folder.value = nextFolder
     kind.value = nextKind
+    sender.value = nextSender
     page.value = undefined
-    void load()
+    failedNext.value = false
+    listError.value = status.value = ''
+    listing.value = !invalidSender.value
+    if (invalidSender.value) return
+    if (typing) delay = setTimeout(() => load(), 200)
+    else void load()
   }
 
   function updateSummary(summary: SchemaInboxSummary | SchemaInboxDetail) {
     const current = page.value
     if (!current) return
     const before = current.items.find(item => item.message_id === summary.message_id)
-    if (!before) return
-    const changed = { ...before, read_at: summary.read_at, archived_at: summary.archived_at }
-    // Another reader can triage the message between list and open.
-    const moved = folder.value === Folder.unread ? !!changed.read_at
-      : folder.value === Folder.inbox && !!changed.archived_at
-    page.value = {
-      ...current,
-      unread_count: !before.read_at && changed.read_at ? Math.max(0, current.unread_count - 1) : current.unread_count,
-      items: moved ? current.items.filter(item => item !== before)
-        : current.items.map(item => item === before ? changed : item),
+    if (before) {
+      const changed = { ...before, read_at: summary.read_at, archived_at: summary.archived_at }
+      page.value = {
+        ...current,
+        items: inFolder(changed) ? current.items.map(item => item === before ? changed : item)
+          : current.items.filter(item => item !== before),
+      }
+    }
+    // A later page may already include the effect of another reader's change.
+    if (saving.value || before?.read_at !== summary.read_at || before?.archived_at !== summary.archived_at) {
+      count.replace()
+      void count.refresh(projectId)
     }
   }
 
@@ -125,7 +169,7 @@ export function useInbox(projectId: number) {
     reading.value = true
     status.value = ''
     try {
-      const result = await callOperation<SchemaInboxDetail>('inbox.get', { project_id: projectId, message_id: id })
+      const result = await detail(id)
       if (!request.isCurrent()) return
       message.value = result
       updateSummary(result)
@@ -164,7 +208,8 @@ export function useInbox(projectId: number) {
   }
 
   onMounted(() => load())
-  onBeforeUnmount(requests.invalidate)
-  return { folder, kind, page, selection, message, loading, listing, reading, saving,
+  onBeforeUnmount(() => { clearTimeout(delay); requests.invalidate() })
+  return { folder, kind, sender, invalidSender, page, unreadCount: count.unreadCount, countError: count.countError,
+    selection, message, loading, listing, reading, saving,
     listError, failedNext, readError, writeError, status, load, filter, open, close, triage }
 }

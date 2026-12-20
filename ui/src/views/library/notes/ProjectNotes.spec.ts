@@ -445,8 +445,10 @@ describe('project notes in Library', () => {
 
   it('discards late replies when switching between projects', async () => {
     let reply!: (result: unknown) => void
-    call.mockImplementation(async (_name, args) => args.project_id === 1
-      ? new Promise(resolve => { reply = resolve }) : { items: [], total: 0 })
+    call.mockImplementation(async (name, args) => {
+      if (name === 'inbox.list') return { items: [], next_cursor: null, unread_count: 1 }
+      return args.project_id === 1 ? new Promise(resolve => { reply = resolve }) : { items: [], total: 0 }
+    })
     const { view, router } = await open()
     await router.push('/projects/2/library?tab=notes')
     await flushPromises()

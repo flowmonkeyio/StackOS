@@ -2,7 +2,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { InboxListInputFolder as Folder, InboxListInputKindAnyOf0 as Kind } from '@/api'
 import MarkdownView from '@/components/MarkdownView.vue'
-import { UiButton, UiCallout, UiEmptyState, UiLoadingState, UiSelect } from '@/components/ui'
+import { UiButton, UiCallout, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiSelect } from '@/components/ui'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
 import { humanLabel } from '../viewModel'
 import { noteMarkdown } from '../notes/viewModel'
@@ -10,7 +10,7 @@ import { useInbox } from './useInbox'
 
 const props = defineProps<{ projectId: number }>()
 const {
-  folder, kind, page, selection, message, loading, listing, reading, saving,
+  folder, kind, sender, invalidSender, page, unreadCount, countError, selection, message, loading, listing, reading, saving,
   listError, failedNext, readError, writeError, status, load, filter, open, close, triage,
 } = useInbox(props.projectId)
 const reader = ref<HTMLElement>()
@@ -21,8 +21,9 @@ const kinds = [
   ...choices.map(value => ({ value, label: humanLabel(value) })),
 ]
 // No resolver destinations. All links, images and raw HTML become inert text.
-const render = noteMarkdown([])
+const render = noteMarkdown([], 'inert')
 const empty = computed(() => {
+  if (sender.value.trim()) return { title: 'No matching messages', description: 'Try another sender name or clear the sender filter.' }
   if (kind.value) return { title: 'No matching messages', description: 'Choose another kind to see more messages.' }
   if (folder.value === Folder.archived) return { title: 'No archived messages', description: 'Messages you archive stay here for the project.' }
   if (folder.value === Folder.unread) return { title: 'No unread messages', description: 'Open Inbox to see messages already marked read.' }
@@ -63,7 +64,7 @@ async function more() {
   if (!listError.value) focusList(count)
 }
 
-defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.value) })
+defineExpose({ refresh: () => load(), loading, unreadCount, saving: computed(() => !!saving.value) })
 </script>
 
 <template>
@@ -89,12 +90,36 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
           >
             {{ humanLabel(value) }}
             <span
-              v-if="value === Folder.unread && page"
+              v-if="value === Folder.unread && unreadCount !== undefined"
               class="tabular-nums text-fg-muted"
-            >{{ page.unread_count.toLocaleString() }}</span>
+            >{{ unreadCount.toLocaleString() }}</span>
           </UiButton>
         </div>
-        <div class="kind">
+        <div class="search-tools">
+          <form
+            role="search"
+            aria-label="Filter messages"
+            @submit.prevent="load()"
+          >
+            <UiInput
+              type="search"
+              size="sm"
+              aria-label="Filter by sender name or project ID"
+              placeholder="Sender name or #ID"
+              maxlength="200"
+              :invalid="invalidSender"
+              :disabled="!!saving"
+              :model-value="sender"
+              @update:model-value="filter(folder, kind, String($event ?? ''))"
+            >
+              <template #prefix>
+                <UiIcon
+                  name="search"
+                  class="size-4"
+                />
+              </template>
+            </UiInput>
+          </form>
           <UiSelect
             aria-label="Message kind"
             size="sm"
@@ -105,6 +130,20 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
           />
         </div>
       </div>
+      <p
+        v-if="invalidSender"
+        class="m-3 text-sm text-danger-fg"
+        role="alert"
+      >
+        Enter a positive project ID after # or search by sender name.
+      </p>
+      <p
+        v-if="countError"
+        class="m-3 text-sm text-fg-muted"
+        role="status"
+      >
+        Unread count unavailable. Refresh Library to try again.
+      </p>
       <p
         role="status"
         class="sr-only"
@@ -166,7 +205,10 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
                   v-if="!row.read_at"
                   class="dot"
                 ><span class="sr-only">Unread</span></span>
-                <span class="sender truncate">{{ row.from_project_name }}</span>
+                <span class="sender flex min-w-0 items-baseline gap-1.5">
+                  <bdi class="truncate">{{ row.from_project_name }}</bdi>
+                  <span class="text-xs text-fg-muted">#{{ row.from_project_id }}</span>
+                </span>
                 <time
                   :datetime="row.created_at"
                   :title="formatAbsoluteDateTime(row.created_at)"
@@ -288,7 +330,7 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
 .project-inbox { container: inbox / inline-size; }
 .mailbox { background: var(--panel); border-radius: var(--radius); overflow-wrap: anywhere; }
 .filters { padding: 16px var(--inset); border-bottom: 1px solid var(--line); }
-.kind { width: 165px; }
+.search-tools { display: grid; grid-template-columns: minmax(0, 235px) 165px; gap: 10px; }
 .messages { padding: 8px; }
 .selected .content {
   display: grid;
@@ -339,6 +381,7 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
   border-radius: 12px;
 }
 @container inbox (max-width: 720px) {
+  .search-tools { width: 100%; grid-template-columns: minmax(0, 1fr) 165px; }
   .selected .content { display: block; min-height: 0; }
   .reader { border: 0; }
   .selected .messages, .selected .filters { display: none; }
@@ -351,6 +394,6 @@ defineExpose({ refresh: () => load(), loading, saving: computed(() => !!saving.v
 }
 @container inbox (max-width: 480px) {
   .filters { padding: 12px; }
-  .kind { width: 100%; }
+  .search-tools { grid-template-columns: minmax(0, 1fr); }
 }
 </style>
