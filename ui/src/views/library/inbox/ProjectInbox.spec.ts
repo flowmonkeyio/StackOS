@@ -130,6 +130,44 @@ describe('Library Inbox', () => {
     expect(view.text()).not.toContain('A report')
   })
 
+  it.each([
+    ['Refresh Library', 'inbox.list'],
+    [second.subject, 'inbox.get'],
+    ['Mark read', 'inbox.markRead'],
+    ['Archive', 'inbox.archive'],
+  ])('retires the list, body and actions when %s reports project cleanup', async (action, operation) => {
+    const conflict = new ApiError('Conflict', 409, {
+      detail: 'project cleanup is incomplete; retry the confirmed deletion',
+      code: -32008,
+      data: { project_id: 1, cleanup: { status: 'incomplete' } },
+    })
+    call.mockResolvedValueOnce({ ...page, items: [row, second] })
+      .mockResolvedValueOnce({ ...row, body: 'A report' })
+      .mockRejectedValueOnce(conflict)
+    const { view, click } = await open()
+    await click(row.subject)
+    expect(view.get('article').text()).toContain('A report')
+    await click(action)
+    expect(call.mock.lastCall?.[0]).toBe(operation)
+    expect(view.text()).toContain('Inbox access changed')
+    expect(view.find('article, [data-message]').exists()).toBe(false)
+    expect(view.text()).not.toMatch(/A report|Northwind|Mark read|Unread 1/)
+  })
+
+  it('preserves a valid selection on a conflict unrelated to cleanup', async () => {
+    const conflict = new ApiError('Conflict', 409, { detail: 'Conflict', code: -32008, data: { project_id: 1 } })
+    call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...row, body: 'A report' })
+      .mockRejectedValueOnce(conflict).mockResolvedValueOnce(page)
+    const { view, click } = await open()
+    await click(row.subject)
+    await click('Refresh Library')
+    expect(view.text()).toContain('Refresh failed')
+    expect(view.get('article').text()).toContain('A report')
+    await click('Retry')
+    expect(view.text()).not.toContain('Refresh failed')
+    expect(view.get('article').text()).toContain('A report')
+  })
+
   it('removes the triaged message from Unread and keeps the next message focused', async () => {
     call.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...page, items: [row, second], unread_count: 2 })
       .mockResolvedValueOnce({ ...row, body: 'A report' }).mockResolvedValueOnce({ data: { ...row, read_at: row.created_at } })

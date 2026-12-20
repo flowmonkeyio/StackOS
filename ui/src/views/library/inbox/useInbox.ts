@@ -34,8 +34,11 @@ export function useInbox(projectId: number) {
   }
 
   function lostAccess(error: unknown) {
-    if (!(error instanceof ApiError) || !([401, 403, 404, 410].includes(error.status)
-      || (error.data as { code?: string } | undefined)?.code === 'missing_scope')) return false
+    if (!(error instanceof ApiError)) return false
+    const data = error.data as { code?: string; cleanup?: unknown } | undefined
+    // A project being deleted is unavailable before its row disappears.
+    const cleanup = error.status === 409 && error.code === -32008 && data?.cleanup != null
+    if (!cleanup && ![401, 403, 404, 410].includes(error.status) && data?.code !== 'missing_scope') return false
     requests.invalidate()
     close()
     page.value = undefined
