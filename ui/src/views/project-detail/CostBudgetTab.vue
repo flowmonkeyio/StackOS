@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
-import { UiButton, UiLoadingState, UiMetricCard } from '@/components/ui'
+import { UiButton, UiIconButton, UiLoadingState, UiMetricCard } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import { formatPercent, formatUsd } from '@/lib/stackos/format'
@@ -39,13 +39,13 @@ function retry() {
     show-project-status
   >
     <template #actions>
-      <UiButton
+      <UiIconButton
         icon-left="refresh"
+        aria-label="Refresh spend"
+        title="Refresh spend"
         :loading="loading"
         @click="refresh"
-      >
-        Refresh
-      </UiButton>
+      />
     </template>
   </ProjectPageHeader>
   <div class="spend">

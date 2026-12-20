@@ -771,19 +771,19 @@ useProjectScopedLoader({
       :breadcrumbs="[{ label: 'Work' }]"
     >
       <template #actions>
+        <UiIconButton
+          icon-left="refresh"
+          aria-label="Refresh work"
+          title="Refresh work"
+          :loading="loading"
+          @click="load({ refocus: false })"
+        >
+          <span class="sr-only">Refresh</span>
+        </UiIconButton>
         <DeliveryCapacityControl
           :key="projectId"
           :project-id="projectId"
         />
-        <UiButton
-          variant="secondary"
-          size="sm"
-          icon-left="refresh"
-          :loading="loading"
-          @click="load({ refocus: false })"
-        >
-          Refresh
-        </UiButton>
         <UiSegmentedControl
           :model-value="viewMode"
           label="Work view"
@@ -910,7 +910,9 @@ useProjectScopedLoader({
       <UiEmptyState
         v-if="!activeTaskRow"
         :title="mapTaskKey ? 'Task unavailable' : tasks.length ? 'Choose a task' : 'No tasks yet'"
-        :description="mapTaskKey ? 'The selected task is no longer available in this project. Choose another task.' : 'Select a task to see its tickets and dependencies.'"
+        :description="!tasks.length
+          ? 'Work tracked by agents will appear here.'
+          : mapTaskKey ? 'The selected task is no longer available in this project. Choose another task.' : 'Select a task to see its tickets and dependencies.'"
       />
       <template v-else>
         <UiCallout

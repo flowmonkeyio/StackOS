@@ -110,6 +110,7 @@ async function remove() {
     <template #actions>
       <UiIconButton
         :aria-label="history ? 'Refresh runs' : 'Refresh automations'"
+        :title="history ? 'Refresh runs' : 'Refresh automations'"
         :disabled="history ? runsLoading : loading || saving"
         @click="history ? readRuns(projectId).then(restore) : store.refresh(projectId)"
       >

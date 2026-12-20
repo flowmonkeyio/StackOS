@@ -8,6 +8,9 @@ applies_to:
   - ui/src/router.ts
   - ui/src/App.vue
   - ui/src/router.spec.ts
+  - ui/src/components/ui/UiPageShell.vue
+  - ui/src/components/ui/UiPageHeader.vue
+  - ui/src/components/domain/ProjectPageHeader.vue
 ---
 
 # StackOS Desktop Page Layout Map
@@ -46,6 +49,39 @@ Before Vue mounts, `ui/index.html` shows the local launch phase. An entry
 load failure replaces the progress track with a local Retry that reloads
 the same URL. After entry load, authentication and project catalog errors
 use the existing Vue recovery route.
+
+### Page composition
+
+All 18 named routes use [UiPageShell](../ui/src/components/ui/UiPageShell.vue).
+The Projects query view has the same shell. For an ordinary list, follow
+[Automations](../ui/src/views/project-detail/SchedulesTab.vue). The shell
+sets the vertical spacing between the following siblings.
+
+1. [UiPageHeader](../ui/src/components/ui/UiPageHeader.vue) supplies the
+   title, description and actions. [ProjectPageHeader](../ui/src/components/domain/ProjectPageHeader.vue)
+   adds project context. In the actions slot, put a named ghost
+   `UiIconButton` for Refresh first, then secondary controls and the primary
+   action last. Keep explicit **Retry** or **Check again** labels for recovery.
+2. Put page tabs in a [TabBar](../ui/src/components/TabBar.vue) below the
+   header. Plugins and Finance group related controls with their tabs.
+   Connections retains its section navigation. Domain tabs belong to the
+   corresponding section.
+3. Give the current panel the full column. Use `--inset` for its section
+   heading, count and filters, and scope their styles to that section.
+   Place one `UiEmptyState` inside the panel with recovery buttons in
+   `#actions`. When there is no surrounding panel, use `framed` for a
+   full-width surface with a readable text measure.
+
+Keep the shared dashboard layout on Overview and Home, the Board and Graph
+switch in Work, return links on contextual pages and centered recovery on
+`/auth-error`. Agents keeps a focusable section around the header and
+directory with the same `--space` interval as the shell.
+
+When changing a route, update the table below and exercise it in the
+[console walkthrough](../ui/playwright/routes.ts). The
+[design checks](../ui/playwright/e2e/design-system.spec.ts) compare action
+order, icon centers and narrow layouts. The [Notes flow](../ui/playwright/e2e/project-notes.spec.ts)
+compares tab spacing with Automations and checks focus when a sheet closes.
 
 ## Route and wrapper ownership
 
@@ -116,7 +152,12 @@ keeps Add and Manage in context, with separate attachment controls.
 Library URLs preserve `tab=saved|files`, `plugin`, `type` and
 `item=<source-kind>:<id>`. The `tab=notes` workspace keeps its search,
 selection and draft local to the current project. Leaving a changed draft
-requires confirmation. Switching projects preserves reusable filters and
+requires confirmation. The notes list stays mounted while searching,
+including when there are no matches. Opening a note or starting a draft
+adds a sheet beside the list. At a workspace width of 670px or less, the
+sheet occupies the column and **All notes** returns to search.
+
+Switching projects preserves reusable filters and
 domain/workflow identity, clearing selected record/file/task/ticket/request IDs.
 Contextual configured-workflow links carry the exact template key. Plugin workflows
 retain their plugin slug and domain route; project/repository/user workflows

@@ -4,7 +4,7 @@ import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import SubNav from '@/components/SubNav.vue'
-import { UiButton, UiCallout, UiConfirmDialog, UiLoadingState, UiPageShell } from '@/components/ui'
+import { UiButton, UiIconButton, UiCallout, UiConfirmDialog, UiLoadingState, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import AddAccountPanel from './accounts/AddAccountPanel.vue'
@@ -312,14 +312,16 @@ onBeforeRouteUpdate((to) => {
       :breadcrumbs="[{ label: 'Connections' }]"
     >
       <template #actions>
-        <UiButton
+        <UiIconButton
           icon-left="refresh"
+          aria-label="Refresh connections"
+          title="Refresh connections"
           :loading="loading || communicationSetupLoading"
           :disabled="!!busyAction || !!editor.busyAction"
           @click="refresh"
         >
-          Refresh
-        </UiButton>
+          <span class="sr-only">Refresh</span>
+        </UiIconButton>
         <UiButton
           variant="primary"
           icon-left="plus"

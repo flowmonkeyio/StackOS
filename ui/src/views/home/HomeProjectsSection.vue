@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProjectOrder from '@/components/ProjectOrder.vue'
-import { UiButton, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageHeader, UiPageShell, UiSegmentedControl, UiSelect } from '@/components/ui'
+import { UiButton, UiIconButton, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageHeader, UiPageShell, UiSegmentedControl, UiSelect } from '@/components/ui'
 import { trackerStatus } from '@/design/status'
 import { GETTING_STARTED_URL } from '@/lib/externalLinks'
 import { formatAbsoluteDateTime, formatRelativeDateTime } from '@/lib/stackos/time'
@@ -116,21 +116,22 @@ onMounted(async () => {
       :description="description"
     >
       <template #actions>
+        <UiIconButton
+          icon-left="refresh"
+          aria-label="Refresh projects"
+          title="Refresh projects"
+          :disabled="busy"
+          :loading="pending"
+          @click="refresh"
+        >
+          <span class="sr-only">Refresh</span>
+        </UiIconButton>
         <UiButton
           v-if="!ordered && live.length > 1 && group !== 'archived'"
           icon-left="chevron-up-down"
           @click="reset"
         >
           Show project order
-        </UiButton>
-        <UiButton
-          aria-label="Refresh projects"
-          icon-left="refresh"
-          :disabled="busy"
-          :loading="pending"
-          @click="refresh"
-        >
-          Refresh
         </UiButton>
       </template>
     </UiPageHeader>

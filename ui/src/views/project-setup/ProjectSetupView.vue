@@ -147,11 +147,15 @@ const questionKey = computed(() => `${attempt.value?.attempt_ref}:${attempt.valu
       <template #actions>
         <UiButton
           icon-left="refresh"
+          :variant="readError ? 'secondary' : 'ghost'"
+          :icon-only="!readError"
+          :aria-label="readError ? undefined : 'Refresh project setup'"
+          :title="readError ? undefined : 'Refresh project setup'"
           :loading="running"
           :disabled="writing"
           @click="refresh"
         >
-          {{ readError ? 'Check again' : 'Refresh' }}
+          <span :class="{ 'sr-only': !readError }">{{ readError ? 'Check again' : 'Refresh' }}</span>
         </UiButton>
       </template>
     </ProjectPageHeader>

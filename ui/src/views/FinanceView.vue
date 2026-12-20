@@ -33,7 +33,7 @@ import FinanceReports from './finance/FinanceReports.vue'
 import FinanceAnalysisReview from './finance/FinanceAnalysisReview.vue'
 import FinanceRequestDialog from './finance/FinanceRequestDialog.vue'
 import { insightsModel } from './finance/insightsViewModel'
-import { UiButton, UiCallout, UiEmptyState, UiPageShell, UiSidePanel } from '@/components/ui'
+import { UiButton, UiIconButton, UiCallout, UiEmptyState, UiPageShell, UiSidePanel } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import { callOperation } from '@/lib/operations'
@@ -724,16 +724,15 @@ onBeforeUnmount(() => {
       description="Expenses, income and supporting documents for this project."
     >
       <template #actions>
-        <UiButton
+        <UiIconButton
           data-test="refresh-finance"
-          variant="ghost"
           icon-left="refresh"
+          aria-label="Refresh Finance"
+          title="Refresh Finance"
           :loading="loading"
           :disabled="enabling || loading"
           @click="refresh"
-        >
-          Refresh
-        </UiButton>
+        />
         <template v-if="access">
           <UiButton
             v-if="section === 'overview'"
@@ -798,7 +797,7 @@ onBeforeUnmount(() => {
     <UiEmptyState
       v-if="pluginDisabled"
       data-test="finance-setup"
-      class="finance-panel"
+      framed
       icon="banknotes"
       title="Set up Finance"
       description="Track expenses and income, keep supporting documents, and review reports. Enabling Finance prepares private local storage for this project and preserves existing records."
@@ -917,7 +916,7 @@ onBeforeUnmount(() => {
         />
         <UiEmptyState
           v-else-if="!projection"
-          class="finance-panel"
+          framed
           icon="search"
           title="Selection unavailable"
           description="Adjust your filters or refresh to try this selection again."
@@ -1067,11 +1066,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.finance-panel {
-  background: var(--panel);
-  border-radius: var(--radius);
-  padding: var(--inset);
-}
 .finance-state:empty {
   display: none;
 }

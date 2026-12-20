@@ -14,7 +14,7 @@ const props = defineProps<{
   icon?: string;
   /** Compact (inline) variant — for empty table rows, inside cards. */
   size?: 'sm' | 'md' | 'lg';
-  /** Wrap in a dashed-border surface when not already inside a card. */
+  /** Supply a full-width surface when not already inside a panel. */
   framed?: boolean;
 }>();
 
@@ -25,8 +25,9 @@ const fallbackIcon = computed(() => (hasIcon(props.icon) ? props.icon : 'info'))
   <div
     :class="[
       'ui-empty-state flex flex-col items-center text-center mx-auto',
-      size === 'sm' ? 'py-6 max-w-sm gap-2' : size === 'lg' ? 'py-16 max-w-md gap-4' : 'min-h-[275px] p-7 max-w-lg justify-center gap-3',
-      framed && 'w-full max-w-none rounded-lg bg-bg-surface px-4',
+      size === 'sm' ? 'py-6 gap-2' : size === 'lg' ? 'py-16 gap-4' : 'min-h-[275px] py-7 justify-center gap-3',
+      framed ? 'w-full rounded-[var(--radius)] bg-bg-surface px-[var(--inset)]'
+      : size === 'sm' ? 'max-w-sm' : size === 'lg' ? 'max-w-md' : 'max-w-lg px-7',
     ]"
   >
     <div

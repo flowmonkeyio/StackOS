@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
-import { UiButton, UiPageShell } from '@/components/ui'
+import { UiButton, UiIconButton, UiPageShell } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import LibraryBrowser from './library/LibraryBrowser.vue'
 import ProjectNotes from './library/notes/ProjectNotes.vue'
@@ -73,6 +73,14 @@ onBeforeUnmount(() => { guard(); remove() })
           : 'Find decisions, learnings, experiments and records from this project.'"
     >
       <template #actions>
+        <UiIconButton
+          icon-left="refresh"
+          aria-label="Refresh Library"
+          title="Refresh Library"
+          :loading="notes?.loading || browser?.loading"
+          :disabled="notes?.saving"
+          @click="query.tab === 'notes' ? notes?.refresh() : browser?.refresh()"
+        />
         <UiButton
           v-if="query.tab === 'notes'"
           icon-left="plus"
@@ -89,25 +97,14 @@ onBeforeUnmount(() => { guard(); remove() })
         >
           Browse plugins
         </UiButton>
-        <UiButton
-          icon-left="refresh"
-          icon-only
-          aria-label="Refresh Library"
-          title="Refresh Library"
-          :loading="notes?.loading || browser?.loading"
-          :disabled="notes?.saving"
-          @click="query.tab === 'notes' ? notes?.refresh() : browser?.refresh()"
-        />
-      </template>
-      <template #tabs>
-        <TabBar
-          :tabs="tabs"
-          :active-key="query.tab"
-          aria-label="Library"
-          @change="changeTab"
-        />
       </template>
     </ProjectPageHeader>
+    <TabBar
+      :tabs="tabs"
+      :active-key="query.tab"
+      aria-label="Library"
+      @change="changeTab"
+    />
     <div
       v-if="isValid"
       role="tabpanel"

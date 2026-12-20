@@ -50,6 +50,12 @@ describe('PluginsView directory', () => {
     resolve(json([]))
     await flushPromises()
     expect(wrapper.text()).toContain('No plugins installed')
+    const refresh = wrapper.get('.ui-empty-state button')
+    expect(refresh.text()).toBe('Refresh')
+    await refresh.trigger('click')
+    expect(calls).toHaveLength(12)
+    resolve(json([]))
+    await flushPromises()
   })
 
   it('brings provider marks, cross-catalog search, and provider browsing into the app', async () => {
@@ -138,7 +144,7 @@ describe('PluginsView directory', () => {
 
     const wrapper = mount(
       { template: '<RouterView />' },
-      { global: { plugins: [router, createPinia()] } },
+      { attachTo: document.body, global: { plugins: [router, createPinia()] } },
     )
 
     await vi.waitFor(() => expect(wrapper.text()).toContain('Utilities'))
@@ -185,6 +191,13 @@ describe('PluginsView directory', () => {
     await panel().findAll('button').find(button => button.text() === 'Close')!.trigger('click')
     await search.setValue('no matching tool')
     expect(wrapper.text()).toContain('No matching catalog items')
+    expect(wrapper.get('.ui-empty-state button').text()).toBe('Clear filters')
+    wrapper.get<HTMLButtonElement>('.ui-empty-state button').element.focus()
+    await wrapper.get('.ui-empty-state button').trigger('click')
+    expect(document.activeElement).toBe(search.element)
+    expect(search.element.value).toBe('')
+    expect(wrapper.text()).toContain('Archive service')
+    await search.setValue('no matching tool')
     await wrapper.get('button[aria-label="Clear input"]').trigger('click')
     expect(wrapper.text()).toContain('Archive service')
 

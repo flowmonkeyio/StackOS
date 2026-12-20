@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { UiButton, UiCallout, UiIcon, UiInput } from '@/components/ui'
+import { UiButton, UiCallout, UiEmptyState, UiIcon, UiInput } from '@/components/ui'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import type { SchemaNotePage as NotePage } from '@/api'
-import { groupNotes } from './viewModel'
+import { groupNotes, notePreview } from './viewModel'
 
 const props = defineProps<{ projectId: number; selected?: string; disabled: boolean }>()
 const emit = defineEmits<{ select: [id: string]; denied: [] }>()
 const query = ref('')
+const filtered = computed(() => !!query.value.trim())
 const trash = ref(false)
 const page = ref<NotePage>()
-const groups = computed(() => groupNotes(page.value?.items ?? []))
+const groups = computed(() => {
+  const items = page.value?.items ?? []
+  return groupNotes(filtered.value ? items : items.map(item => ({ ...item, snippet: notePreview(item) })))
+})
 const loading = ref(false)
 const error = ref('')
 const form = ref<HTMLFormElement>()
@@ -64,9 +68,18 @@ function filter(text: string, trashed: boolean, immediate = true) {
   else delay = setTimeout(load, 200)
 }
 
+function focus() {
+  form.value?.querySelector('input')?.focus()
+}
+
+function clearSearch() {
+  filter('', trash.value)
+  focus()
+}
+
 onMounted(() => load())
 onBeforeUnmount(cancel)
-defineExpose({ loading, load, filter, retire, focus: () => form.value?.querySelector('input')?.focus() })
+defineExpose({ loading, load, filter, retire, focus })
 </script>
 
 <template>
@@ -74,55 +87,53 @@ defineExpose({ loading, load, filter, retire, focus: () => form.value?.querySele
     aria-label="Project notes"
     class="notes-list"
   >
-    <form
-      ref="form"
-      class="flex items-center gap-1"
-      role="search"
-      @submit.prevent="load()"
-    >
-      <UiInput
-        :model-value="query"
-        type="search"
-        maxlength="200"
-        placeholder="Search notes"
-        aria-label="Search notes"
-        @update:model-value="filter(String($event ?? ''), trash, false)"
+    <div class="notes-tools">
+      <h2 class="t-h2">
+        {{ trash ? 'Trash' : 'Notes' }}
+        <span
+          role="status"
+          class="ml-1 text-sm font-normal tabular-nums text-fg-muted"
+        >{{ page && !error && !loading ? page.total.toLocaleString() : '' }}</span>
+      </h2>
+      <form
+        ref="form"
+        class="min-w-0"
+        role="search"
+        @submit.prevent="load()"
       >
-        <template #prefix>
-          <UiIcon
-            name="search"
-            class="size-4"
-          />
-        </template>
-      </UiInput>
-    </form>
-    <div class="flex flex-wrap items-center gap-1">
+        <UiInput
+          :model-value="query"
+          type="search"
+          maxlength="200"
+          :placeholder="trash ? 'Search trash' : 'Search notes'"
+          :aria-label="trash ? 'Search trash' : 'Search notes'"
+          @update:model-value="filter(String($event ?? ''), trash, false)"
+        >
+          <template #prefix>
+            <UiIcon
+              name="search"
+              class="size-4"
+            />
+          </template>
+        </UiInput>
+      </form>
       <UiButton
-        size="sm"
-        :variant="trash ? 'ghost' : 'secondary'"
-        :aria-pressed="!trash"
-        @click="filter('', false)"
-      >
-        Notes
-      </UiButton>
-      <UiButton
-        size="sm"
-        icon-left="trash"
+        :icon-left="trash ? 'chevron-left' : 'trash'"
         :variant="trash ? 'secondary' : 'ghost'"
-        :aria-pressed="trash"
-        @click="filter('', true)"
+        @click="filter('', !trash)"
       >
-        Trash
+        {{ trash ? 'Back to notes' : 'Trash' }}
       </UiButton>
-      <span
-        class="ml-auto text-xs text-fg-muted tabular-nums"
-        role="status"
-      >
-        {{ loading ? 'Searching…' : page ? page.total : '' }}
-      </span>
     </div>
+    <p
+      v-if="loading"
+      class="text-sm text-fg-muted"
+      role="status"
+    >
+      Searching…
+    </p>
     <UiCallout
-      v-if="error"
+      v-else-if="error"
       tone="warning"
     >
       {{ error }}
@@ -134,12 +145,24 @@ defineExpose({ loading, load, filter, retire, focus: () => form.value?.querySele
         Retry
       </UiButton>
     </UiCallout>
-    <p
+    <UiEmptyState
       v-else-if="page && !page.total"
-      class="p-2 text-sm text-fg-muted"
+      role="status"
+      :icon="filtered ? 'search' : trash ? 'trash' : 'book'"
+      :title="filtered ? 'No matching notes' : trash ? 'Trash is empty' : 'No notes yet'"
+      :description="filtered
+        ? 'Try another search or clear it to see all ' + (trash ? 'trashed notes.' : 'notes.')
+        : trash ? 'Notes you move to Trash will appear here.' : 'Choose New note to write your first project note.'"
     >
-      {{ query ? 'No matching notes.' : trash ? 'Trash is empty.' : 'No notes yet. Choose New note to begin.' }}
-    </p>
+      <template
+        v-if="filtered"
+        #actions
+      >
+        <UiButton @click="clearSearch">
+          Clear search
+        </UiButton>
+      </template>
+    </UiEmptyState>
     <div
       v-if="groups.length"
       class="list-scroll"
@@ -197,11 +220,23 @@ defineExpose({ loading, load, filter, retire, focus: () => form.value?.querySele
 
 <style scoped>
 .notes-list {
+  container: note-list / inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
+  padding: var(--inset);
   overflow-wrap: anywhere;
+}
+.notes-tools {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 235px) auto;
+  align-items: center;
+  gap: 10px;
+}
+.notes-tools h2 { font-size: 19px; font-weight: 550; }
+@container note-list (max-width: 480px) {
+  .notes-tools { grid-template-columns: minmax(0, 1fr) auto; }
+  .notes-tools form { grid-column: 1 / -1; grid-row: 2; }
 }
 .list-scroll { max-height: max(270px, 58vh); overflow-y: auto; }
 .note-item {

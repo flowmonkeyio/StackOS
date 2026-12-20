@@ -1797,6 +1797,7 @@ describe('Work board navigation', () => {
     expect(empty.controls().props('activeTaskKey')).toBe('')
     expect(empty.router.currentRoute.value.query.task).toBeUndefined()
     expect(empty.wrapper.text()).toContain('No tasks yet')
+    expect(empty.wrapper.get('.ui-empty-state').text()).not.toContain('Select a task')
     empty.wrapper.unmount()
     mocks.callOperation.mockRejectedValue(new Error('Index unavailable'))
     const failed = await render('/projects/7/tasks?view=graph')

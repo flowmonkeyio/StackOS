@@ -86,7 +86,7 @@ defineExpose({ focusPicker: () => picker.value?.focus() })
           :disabled="!indexAvailable || !tasksCount"
           searchable
           search-placeholder="Search by title, number or status"
-          placeholder="Select a task"
+          :placeholder="indexAvailable && tasksCount ? 'Select a task' : 'Tasks'"
           aria-label="Selected task"
           @change="$emit('taskSelect', $event)"
         >

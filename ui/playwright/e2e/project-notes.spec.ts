@@ -7,6 +7,43 @@ test.use({ reducedMotion: 'reduce' })
 
 type Match = { note_id: string; path: string; etag: string }
 
+test('Notes shares Automations spacing and keeps keyboard focus when the sheet closes', async ({ daemon, page }) => {
+  const project = await createProject(daemon, { name: 'Notebook', slug: 'notebook', domain: 'notebook.example.com' })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const tabGap = async () => {
+    await page.evaluate(() => document.fonts.ready)
+    const description = await page.locator('.ui-page-header__description').boundingBox()
+    const tabs = await page.getByRole('tablist').boundingBox()
+    return tabs!.y - description!.y - description!.height
+  }
+  await page.goto('/projects/' + project.id + '/schedules')
+  await expect(button('Refresh automations')).toBeVisible()
+  const gap = await tabGap()
+  await page.goto('/projects/' + project.id + '/library?tab=notes')
+  const list = page.getByRole('navigation', { name: 'Project notes' })
+  const field = list.getByRole('searchbox', { name: 'Search notes' })
+  await expect(list.getByText('No notes yet', { exact: true })).toBeVisible()
+  await expect(page.getByText('Select a note')).toHaveCount(0)
+  expect(await tabGap()).toBeCloseTo(gap)
+  await expect(page.locator('.ui-page-shell > nav[aria-label="Library"]')).toBeVisible()
+  await field.fill('absent')
+  await expect(list.getByText('No matching notes')).toBeVisible()
+  await expect(field).toBeFocused()
+  await button('Clear search').press('Enter')
+  await expect(field).toBeFocused()
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    await button('New note').press('Enter')
+    await expect(page.getByLabel('Note path', { exact: true })).toBeFocused()
+    await button('Cancel').press('Enter')
+    await expect(field).toBeFocused()
+  }
+  await button('Trash').press('Enter')
+  await expect(list.getByText('Trash is empty')).toBeVisible()
+  await button('Back to notes').press('Enter')
+  await expect(list.getByText('No notes yet')).toBeVisible()
+})
+
 test('a local brief links to its answer and stays in one project', async ({ daemon, page }) => {
   const project = await createProject(daemon, { name: 'Rehearsal', slug: 'demo', domain: 'demo.example.com' })
   const other = await createProject(daemon, { name: 'Elsewhere', slug: 'other', domain: 'other.example.com' })
@@ -54,6 +91,7 @@ test('a local brief links to its answer and stays in one project', async ({ daem
   await field.press('Enter')
   await button('Open Demo/Brief.md').click()
   await button('Edit').click()
+  expect((await field.boundingBox())!.width).toBeGreaterThan(120)
   await page.getByLabel('Markdown', { exact: true }).fill(body + '\n\nKeep a spare cable.')
   await button('Preview').click()
   await expect(page.getByText('Keep a spare cable.', { exact: true })).toBeVisible()
@@ -70,15 +108,18 @@ test('a local brief links to its answer and stays in one project', async ({ daem
       )).toBe(true)
     }
   }
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await button('Move to trash').click()
-  await page.locator('[role="dialog"], [role="alertdialog"]').getByRole('button', { name: 'Move to trash' }).click()
+  await button('Move to trash').press('Enter')
+  await page.locator('[role="dialog"], [role="alertdialog"]').getByRole('button', { name: 'Move to trash' }).press('Enter')
+  await expect(field).toBeFocused()
   await expect(button('Open Demo/Brief.md')).toHaveCount(0)
   expect((await search(project.id)).total).toBe(0)
   await button('Trash').click()
   await button('Open Demo/Brief.md').click()
   await button('Restore').click()
   await expect(button('Edit')).toBeVisible()
+  await button('All notes').press('Enter')
+  await expect(field).toBeFocused()
+  await page.setViewportSize({ width: 1280, height: 800 })
   expect((await search(project.id)).items[0].note_id).toBe(brief.note_id)
   await page.goto(library(other.id))
   await expect(button('New note')).toBeVisible()
@@ -111,7 +152,9 @@ test('a second writer cannot erase the draft or overwrite the saved revision', a
   await second('Edit').click()
   await other.getByLabel('Markdown', { exact: true }).fill('---\naliases: [Showcase]\n---\nOther revision.')
   await second('Save note').click()
-  await expect(other.getByText('Other revision.', { exact: true })).toBeVisible()
+  await expect(other.getByRole('article').getByText('Other revision.', { exact: true })).toBeVisible()
+  await expect(second('Open Demo/Brief.md')).toContainText('Other revision.')
+  await expect(second('Open Demo/Brief.md')).not.toContainText('aliases:')
   await other.close()
   expect(failures).toEqual([])
 
@@ -131,7 +174,7 @@ test('a second writer cannot erase the draft or overwrite the saved revision', a
   await button('Save path').click()
   await expect(button('Open Archive/Alternate.md')).toBeVisible()
   await button('Open Demo/Brief.md').click()
-  await expect(page.getByText('Other revision.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('article').getByText('Other revision.', { exact: true })).toBeVisible()
   await button('Backlink from Archive/Alternate.md').click()
   await button('Edit').click()
   await expect(source).toHaveValue('My revision. See [[Demo/Brief.md]]')

@@ -338,7 +338,7 @@ onBeforeUnmount(() => {
       <UiEmptyState
         v-if="missing"
         role="status"
-        class="surface"
+        framed
         title="Pattern not found"
         description="This pattern may have been deleted."
       />

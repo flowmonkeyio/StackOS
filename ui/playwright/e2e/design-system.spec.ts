@@ -31,6 +31,23 @@ test('operational surfaces fit each viewport without horizontal page scrolling',
   const project = await createProject(daemon, { name: 'Protocol Project', slug: 'protocol-project', domain: 'protocol.test' })
   for (const route of consoleRoutes(project)) {
     await visit(page, route)
+    const [path] = route
+    // Both dashboards group their reporting and section controls separately.
+    if (path !== '/' && path !== '/projects/' + project.id) {
+      const actions = page.locator('.ui-page-header__actions')
+      const refresh = actions.locator(':scope > button:first-child')
+      await expect(refresh, path).toHaveAccessibleName(/^Refresh /)
+      await expect(refresh, path).toHaveAttribute('data-variant', 'ghost')
+      await expect(actions.locator(':scope > [data-variant="primary"]:not(:last-child)'), path).toHaveCount(0)
+      await expect(refresh.locator('svg'), path).toHaveCount(1)
+      const offset = await refresh.evaluate(button => {
+        const target = button.getBoundingClientRect()
+        const icon = button.querySelector('svg')!.getBoundingClientRect()
+        return Math.hypot(icon.x + icon.width / 2 - target.x - target.width / 2,
+          icon.y + icon.height / 2 - target.y - target.height / 2)
+      })
+      expect(offset, path).toBeLessThan(1)
+    }
     for (const [width, height] of screens) {
       await fits(page, width, height)
       await expect(page.getByRole('heading', { level: 1, name: route[1], exact: true })).toBeVisible()

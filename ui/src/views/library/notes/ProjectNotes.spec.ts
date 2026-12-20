@@ -25,7 +25,7 @@ async function open() {
     attachTo: document.body,
     global: { plugins: [router, createPinia()], stubs: {
       teleport: true,
-      ProjectPageHeader: { template: '<header><slot name="actions"/><slot name="tabs"/></header>' },
+      ProjectPageHeader: { template: '<header><slot name="actions"/></header>' },
     } },
   })
   wrappers.push(view)
@@ -46,6 +46,81 @@ afterEach(() => {
 })
 
 describe('project notes in Library', () => {
+  it('previews prose or tags when unfiltered and preserves the matching snippet on search', async () => {
+    const snippet = '---\ntags: [demo]\naliases: [Walkthrough]\n---\n\n# Brief\n\nNext steps'
+    const page = { items: [
+      { ...brief, snippet },
+      { ...brief, note_id: 'n2', path: 'Outline.md', snippet: '---\naliases: [Incomplete' },
+    ], total: 2 }
+    call.mockResolvedValue(page)
+    const { view } = await open()
+    const list = view.get('nav[aria-label="Project notes"]')
+    expect(list.get('[role="status"]').text()).toContain('2')
+    expect(list.text()).toContain('Next steps')
+    expect(list.text()).not.toMatch(/aliases:|---|# Brief/)
+    expect(list.text()).toContain('#demo')
+    await list.get('input').setValue('Walkthrough')
+    await list.get('form').trigger('submit')
+    await flushPromises()
+    expect(list.get('[aria-label="Open Plan/Brief.md"]').text()).toContain('aliases: [Walkthrough]')
+  })
+
+  it('distinguishes the pending read, failure and empty list with working recovery', async () => {
+    let fail!: (error: Error) => void
+    call.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+      .mockResolvedValue({ items: [], total: 0 })
+    const { view, click } = await open()
+    const list = view.get('nav[aria-label="Project notes"]')
+    expect(view.text()).not.toContain('Select a note')
+    expect(list.get('h2').text()).toBe('Notes')
+    expect(list.text()).toContain('Searching…')
+    expect(view.find('.ui-empty-state').exists()).toBe(false)
+    fail(new Error('Offline'))
+    await flushPromises()
+    expect(list.text()).toContain('Could not load project notes')
+    expect(view.find('.ui-empty-state').exists()).toBe(false)
+    await click('Retry')
+    expect(list.get('h2').text()).toContain('0')
+    expect(view.findAll('.ui-empty-state')).toHaveLength(1)
+    expect(list.text()).toContain('No notes yet')
+    await click('Trash')
+    expect(list.get('h2').text()).toContain('Trash')
+    expect(list.text()).toContain('Trash is empty')
+    expect(list.text()).not.toContain('No notes yet')
+    expect(call.mock.lastCall?.[1]).toMatchObject({ trash: true, query: '' })
+  })
+
+  it('keeps search focus, the reader and the draft when a filter has no results', async () => {
+    call.mockImplementation(async (name, args) => {
+      if (name === 'note.search') return args.query ? { items: [], total: 0 } : { items: [brief], total: 1 }
+      if (name === 'note.links') return links
+      return brief
+    })
+    const { view, click } = await open()
+    const search = view.get<HTMLInputElement>('[aria-label="Search notes"]')
+    async function filter(query: string) {
+      search.element.focus()
+      await search.setValue(query)
+      await view.get('[role="search"]').trigger('submit')
+      await flushPromises()
+      expect(document.activeElement).toBe(search.element)
+      expect(view.text()).toContain('No matching notes')
+    }
+    await click('Open Plan/Brief.md')
+    const article = view.get('article').element
+    await filter('zzz')
+    expect(view.get('article').element).toBe(article)
+    await click('Clear search')
+    expect(document.activeElement).toBe(search.element)
+    expect(search.element.value).toBe('')
+    await click('Edit')
+    const draft = view.get<HTMLTextAreaElement>('textarea').element
+    await view.get('textarea').setValue('Unsaved changes')
+    await filter('zzz')
+    expect(view.get('textarea').element).toBe(draft)
+    expect(draft.value).toBe('Unsaved changes')
+  })
+
   it('creates Markdown, reads it, offers a missing target and guards the new draft', async () => {
     call.mockImplementation(async name => {
       if (name === 'note.search') return { total: 0, items: [] }

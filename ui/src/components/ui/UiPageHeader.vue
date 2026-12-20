@@ -67,12 +67,6 @@ defineProps<{
         <slot name="actions" />
       </div>
     </div>
-    <div
-      v-if="$slots.tabs"
-      class="ui-page-header__tabs -mb-2 mt-3"
-    >
-      <slot name="tabs" />
-    </div>
   </header>
 </template>
 

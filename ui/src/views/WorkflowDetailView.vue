@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { SchemaLoadedWorkflowTemplate } from '@/api'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
 import TemplateRenderer from '@/components/renderers/TemplateRenderer.vue'
-import { UiButton, UiCallout, UiPageShell, UiSkeleton } from '@/components/ui'
+import { UiButton, UiIconButton, UiCallout, UiPageShell, UiSkeleton } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { ApiError, apiFetch, formatApiError } from '@/lib/client'
 import { projectIdFromRoute } from '@/lib/stackos/projectNavigation'
@@ -142,6 +142,13 @@ onBeforeUnmount(() => { generation++; removeRouteListener() })
       :description="source"
     >
       <template #actions>
+        <UiIconButton
+          icon-left="refresh"
+          aria-label="Refresh workflow"
+          title="Refresh workflow"
+          :loading="loading"
+          @click="load()"
+        />
         <UiButton
           v-if="template"
           icon-left="code-bracket"
@@ -149,14 +156,6 @@ onBeforeUnmount(() => { generation++; removeRouteListener() })
         >
           View details
         </UiButton>
-        <UiButton
-          icon-left="refresh"
-          icon-only
-          aria-label="Refresh workflow"
-          title="Refresh workflow"
-          :loading="loading"
-          @click="load()"
-        />
       </template>
     </ProjectPageHeader>
     <div

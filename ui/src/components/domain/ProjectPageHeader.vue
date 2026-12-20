@@ -109,12 +109,5 @@ onMounted(() => projectsStore.ensureProject(props.projectId))
     >
       <slot name="actions" />
     </template>
-
-    <template
-      v-if="$slots.tabs"
-      #tabs
-    >
-      <slot name="tabs" />
-    </template>
   </UiPageHeader>
 </template>

@@ -28,6 +28,15 @@ export function splitProperties(source: string) {
     : { properties: '', markdown: source }
 }
 
+// Only unfiltered excerpts are guaranteed to start at the top of the file.
+export function notePreview({ snippet, tags }: NotePage['items'][number]) {
+  if (!snippet) return ''
+  const { markdown } = splitProperties(snippet)
+  // A short excerpt can end before the closing properties delimiter.
+  if (markdown === snippet && /^---\r?\n/.test(snippet)) return tags.map(tag => '#' + tag).join(' ')
+  return markdown.replace(/^ {0,3}#{1,6}[ \t]+/gm, '').trim()
+}
+
 /**
  * Only render navigation for destinations supplied by the project resolver.
  * Never emit raw HTML or network-loading markup, even before DOMPurify parses it.

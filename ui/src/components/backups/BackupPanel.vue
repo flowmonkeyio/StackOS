@@ -224,7 +224,6 @@ async function withActionFocus(event: Event | HTMLElement, action: () => Promise
             ref="refreshTrigger"
             aria-label="Refresh backups"
             title="Refresh backups"
-            variant="secondary"
             :loading="loading"
             :disabled="disabled"
             @click="withActionFocus($event, () => refresh(true))"

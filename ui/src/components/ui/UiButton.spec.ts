@@ -6,6 +6,22 @@ import UiIcon from './UiIcon.vue'
 import { h } from 'vue'
 
 describe('UiButton', () => {
+  it.each([false, true])('centers a leading icon in one box with hidden text=%s, including after loading', async hidden => {
+    const wrapper = mount(UiButton, {
+      props: { iconOnly: true, iconLeft: 'arrow-right', ariaLabel: 'Search' },
+      slots: hidden ? { default: '<span class="sr-only">Search</span>' } : {},
+    })
+    const icon = wrapper.get('svg').element
+    expect(wrapper.element.children).toHaveLength(1)
+    await wrapper.setProps({ loading: true })
+    expect(wrapper.attributes('aria-label')).toBe('Search')
+    expect(wrapper.get('.ui-button__spinner').attributes('aria-hidden')).toBe('true')
+    await wrapper.setProps({ loading: false })
+    expect(wrapper.element.children).toHaveLength(1)
+    expect(wrapper.get('svg').element).toBe(icon)
+    if (hidden) expect(wrapper.get('.sr-only').text()).toBe('Search')
+  })
+
   it('uses one alignment choice while keeping ordinary and icon-only buttons centered', async () => {
     const wrapper = mount(UiButton, { slots: { default: 'Status' } })
     expect(wrapper.classes()).toContain('justify-center')

@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
-import { UiButton, UiCallout, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageShell, UiSelect, UiSwitch } from '@/components/ui'
+import { UiButton, UiIconButton, UiCallout, UiEmptyState, UiIcon, UiInput, UiLoadingState, UiPageShell, UiSelect, UiSwitch } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { useProjectScopedLoader } from '@/composables/useProjectScopedLoader'
 import { isProjectPluginEnabled } from '@/lib/stackos/pluginPage'
@@ -29,6 +29,7 @@ const connectionsHref = computed(() => `/projects/${projectId.value}/connections
 const inventory = useIntegrationAvailability()
 const { items: integrations, loading: checking, error: availabilityError, readAt } = inventory
 const search = ref('')
+const filters = ref<HTMLElement>()
 const sort = ref<CatalogSort>('name')
 const only = ref(false)
 const servicePluginSlug = ref(typeof route.query.plugin === 'string' ? route.query.plugin : '')
@@ -67,6 +68,10 @@ function clear() {
   search.value = ''
   servicePluginSlug.value = ''
   only.value = false
+}
+function clearFilters() {
+  clear()
+  filters.value?.querySelector('input')?.focus()
 }
 async function setView(key: string) {
   const target = key === 'providers'
@@ -187,9 +192,8 @@ const { refresh } = useProjectScopedLoader({
       description="Browse installed plugins and check which services this project can use."
     >
       <template #actions>
-        <UiButton
+        <UiIconButton
           icon-left="refresh"
-          icon-only
           title="Refresh catalog"
           aria-label="Refresh catalog"
           :loading="loading || checking"
@@ -243,6 +247,7 @@ const { refresh } = useProjectScopedLoader({
         </div>
         <div
           v-if="loaded && pluginItems.length"
+          ref="filters"
           class="filters"
           role="search"
           aria-label="Plugin catalog filters"
@@ -285,7 +290,7 @@ const { refresh } = useProjectScopedLoader({
             size="sm"
             :disabled="!filtered"
             aria-label="Clear filters"
-            @click="clear"
+            @click="clearFilters"
           >
             Clear
           </UiButton>
@@ -352,19 +357,21 @@ const { refresh } = useProjectScopedLoader({
         :description="filtered ? 'Clear your filters or try another plugin, service or action.' : 'Refresh the local catalog to check again.'"
         :icon="filtered ? 'search' : 'puzzle'"
       >
-        <UiButton
-          v-if="filtered"
-          @click="clear"
-        >
-          Clear filters
-        </UiButton>
-        <UiButton
-          v-else
-          :loading="loading"
-          @click="refresh"
-        >
-          Refresh
-        </UiButton>
+        <template #actions>
+          <UiButton
+            v-if="filtered"
+            @click="clearFilters"
+          >
+            Clear filters
+          </UiButton>
+          <UiButton
+            v-else
+            :loading="loading"
+            @click="refresh"
+          >
+            Refresh
+          </UiButton>
+        </template>
       </UiEmptyState>
     </section>
   </UiPageShell>
@@ -372,8 +379,8 @@ const { refresh } = useProjectScopedLoader({
 
 <style scoped>
 .directory { container-type: inline-size; border-radius: var(--radius); overflow: hidden; background: var(--panel); }
-header, .filters { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-header { padding: var(--inset); }
+.directory > header, .filters { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.directory > header { padding: var(--inset); }
 .filters { gap: 10px; max-width: 100%; }
 .filters > :first-child { width: 254px; }
 .filters :deep(.ui-select) { width: 155px; min-width: 0; }

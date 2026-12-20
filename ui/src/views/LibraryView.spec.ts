@@ -16,7 +16,7 @@ async function open(path = '/projects/1/library', pinia = createPinia(), stubTel
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/projects/:id/library', component: LibraryView }] })
   await router.push(path)
   await router.isReady()
-  const wrapper = mount({ template: '<RouterView />' }, { attachTo: document.body, global: { plugins: [router, pinia], stubs: { teleport: stubTeleport, ProjectPageHeader: { template: '<header><h1>Library</h1><slot name="actions"/><slot name="tabs"/></header>' } } } })
+  const wrapper = mount({ template: '<RouterView />' }, { attachTo: document.body, global: { plugins: [router, pinia], stubs: { teleport: stubTeleport, ProjectPageHeader: { template: '<header><h1>Library</h1><slot name="actions"/></header>' } } } })
   wrappers.push(wrapper)
   await flushPromises()
   return { wrapper, router }

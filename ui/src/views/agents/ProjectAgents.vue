@@ -136,6 +136,7 @@ function select(row: Pick<AgentSummary, 'source_ref'>) { guarded(() => { void ed
     ref="page"
     tabindex="-1"
     class="project-agents"
+    :class="{ 'space-y-[var(--space)]': standalone }"
     aria-label="Project agents"
   >
     <ProjectPageHeader
@@ -145,13 +146,15 @@ function select(row: Pick<AgentSummary, 'source_ref'>) { guarded(() => { void ed
       description="Project agent files and defaults for new work."
     >
       <template #actions>
-        <UiButton
+        <UiIconButton
           icon-left="refresh"
+          aria-label="Refresh agents"
+          title="Refresh agents"
           :disabled="loading || folderLoading || reading || saving || roleSettings?.saving || !projectDir"
           @click="guardedRefresh"
         >
-          Refresh
-        </UiButton>
+          <span class="sr-only">Refresh</span>
+        </UiIconButton>
         <UiButton
           icon-left="plus"
           variant="primary"

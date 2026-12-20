@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
 import ProjectPageHeader from '@/components/domain/ProjectPageHeader.vue'
-import { UiButton, UiCallout, UiPageShell, UiSelect, UiSkeleton } from '@/components/ui'
+import { UiButton, UiIconButton, UiCallout, UiPageShell, UiSelect, UiSkeleton } from '@/components/ui'
 import { useProjectRouteScope } from '@/composables/useProjectRouteScope'
 import { projectIdFromRoute } from '@/lib/stackos/projectNavigation'
 import { domainPage, isProjectPluginEnabled, type DomainSection } from '@/lib/stackos/pluginPage'
@@ -138,6 +138,13 @@ onBeforeUnmount(() => { generation++; remove() })
       :description="enabled ? page.description : undefined"
     >
       <template #actions>
+        <UiIconButton
+          icon-left="refresh"
+          title="Refresh domain"
+          aria-label="Refresh domain"
+          :loading="loading"
+          @click="load()"
+        />
         <UiSelect
           v-if="enabled && page.sections.length && domains.some(domain => domain.value === slug)"
           class="domain-select"
@@ -145,14 +152,6 @@ onBeforeUnmount(() => { generation++; remove() })
           :options="domains"
           aria-label="Switch plugin domain"
           @update:model-value="changeDomain"
-        />
-        <UiButton
-          icon-left="refresh"
-          icon-only
-          title="Refresh domain"
-          aria-label="Refresh domain"
-          :loading="loading"
-          @click="load()"
         />
       </template>
     </ProjectPageHeader>

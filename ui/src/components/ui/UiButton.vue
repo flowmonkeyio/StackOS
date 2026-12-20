@@ -108,35 +108,38 @@ const sizeClass = computed(() => {
         class="ui-button__icon animate-spin"
       />
     </span>
-    <slot name="iconLeft">
-      <UiIcon
-        v-if="hasIcon(iconLeft)"
-        :name="iconLeft"
-        class="ui-button__icon"
-      />
-    </slot>
-    <span
-      v-if="!iconOnly"
-      class="ui-button__label"
-    >
-      <slot />
-    </span>
-    <slot
-      v-if="!iconOnly"
-      name="iconRight"
-    >
-      <UiIcon
-        v-if="hasIcon(iconRight)"
-        :name="iconRight"
-        class="ui-button__icon"
-      />
-    </slot>
     <span
       v-if="iconOnly"
       class="ui-button__icon inline-flex items-center justify-center"
     >
+      <slot name="iconLeft">
+        <UiIcon
+          v-if="hasIcon(iconLeft)"
+          :name="iconLeft"
+          class="ui-button__icon"
+        />
+      </slot>
       <slot />
     </span>
+    <template v-else>
+      <slot name="iconLeft">
+        <UiIcon
+          v-if="hasIcon(iconLeft)"
+          :name="iconLeft"
+          class="ui-button__icon"
+        />
+      </slot>
+      <span class="ui-button__label">
+        <slot />
+      </span>
+      <slot name="iconRight">
+        <UiIcon
+          v-if="hasIcon(iconRight)"
+          :name="iconRight"
+          class="ui-button__icon"
+        />
+      </slot>
+    </template>
   </component>
 </template>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { UiButton, UiCallout, UiConfirmDialog, UiEmptyState, UiFormField, UiInput } from '@/components/ui'
+import { UiButton, UiCallout, UiConfirmDialog, UiFormField, UiInput } from '@/components/ui'
 import { ApiError } from '@/lib/client'
 import { callOperation } from '@/lib/operations'
 import NoteEditor from './NoteEditor.vue'
@@ -27,6 +27,7 @@ const saving = ref(false)
 const reading = ref(false)
 const loading = computed(() => reading.value || list.value?.loading)
 const problem = ref('')
+const showSheet = computed(() => !!note.value || editing.value || reading.value || !!problem.value)
 const conflict = ref(false)
 const retryId = ref('')
 const trashOpen = ref(false)
@@ -41,7 +42,7 @@ function clear() {
   problem.value = retryId.value = path.value = body.value = fragment.value = ''
 }
 
-function denied() {
+function denied(fromSearch = false) {
   const draft = editing.value && dirty.value ? { body: body.value, path: note.value ? '' : path.value } : undefined
   list.value?.retire()
   clear()
@@ -52,7 +53,7 @@ function denied() {
     problem.value = 'Access changed. Your draft is still here. Save a new copy when access returns.'
     return
   }
-  problem.value = 'This note is no longer available. Refresh the list to check access.'
+  if (!fromSearch) problem.value = 'This note is no longer available. Refresh the list to check access.'
 }
 
 async function readNote(id: string, heading = '') {
@@ -82,12 +83,15 @@ async function open(id: string, heading = '') {
   if (await confirmDiscard()) await readNote(id, heading)
 }
 
-async function allNotes(search?: string) {
-  if (!await confirmDiscard()) return
+async function showList(search?: string) {
   clear()
   if (search !== undefined) list.value?.filter(search, false)
   await nextTick()
   list.value?.focus()
+}
+
+async function allNotes(search?: string) {
+  if (await confirmDiscard()) await showList(search)
 }
 
 async function create(target = '') {
@@ -119,7 +123,7 @@ function saveCopy() {
 
 async function cancel() {
   if (!await confirmDiscard()) return
-  if (!note.value) return clear()
+  if (!note.value) return showList()
   editing.value = moving.value = conflict.value = false
   problem.value = path.value = body.value = ''
   await nextTick()
@@ -144,8 +148,7 @@ async function commit(action: 'create' | 'update' | 'move' | 'trash' | 'restore'
     const { data: result } = await callOperation<SchemaWriteEnvelopeNoteSummary>('note.' + action, args)
     if (disposed) return
     if (action === 'trash') {
-      clear()
-      list.value?.focus()
+      await showList()
     } else {
       void readNote(result.note_id)
     }
@@ -189,7 +192,7 @@ defineExpose({ loading, saving, editing, refresh, create })
 <template>
   <div
     class="notes"
-    :class="{ selected: note || editing || reading || problem }"
+    :class="{ selected: showSheet }"
   >
     <div class="workspace">
       <NotesList
@@ -198,9 +201,12 @@ defineExpose({ loading, saving, editing, refresh, create })
         :selected="note?.note_id"
         :disabled="saving"
         @select="open"
-        @denied="denied"
+        @denied="denied(true)"
       />
-      <div class="sheet">
+      <div
+        v-if="showSheet"
+        class="sheet"
+      >
         <UiButton
           variant="ghost"
           size="sm"
@@ -351,12 +357,6 @@ defineExpose({ loading, saving, editing, refresh, create })
         >
           Opening note…
         </p>
-        <UiEmptyState
-          v-else-if="!problem"
-          icon="book"
-          title="Select a note"
-          description="Open a note from the list or start writing with New note."
-        />
       </div>
     </div>
     <UiConfirmDialog
@@ -383,13 +383,14 @@ defineExpose({ loading, saving, editing, refresh, create })
 <style scoped>
 .notes { container: notes / inline-size; }
 .workspace {
+  background: var(--panel);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.selected .workspace {
   display: grid;
   grid-template-columns: clamp(230px, 26%, 320px) minmax(0, 1fr);
-  background: var(--panel);
-  border: 1px solid var(--line-strong);
-  border-radius: 16px;
   min-height: min(55vh, 530px);
-  overflow-wrap: anywhere;
 }
 .sheet {
   display: flex;
@@ -401,9 +402,9 @@ defineExpose({ loading, saving, editing, refresh, create })
 }
 .all-notes { display: none; }
 @container notes (max-width: 670px) {
-  .workspace { display: block; min-height: 0; }
+  .selected .workspace { display: block; min-height: 0; }
   .sheet { border: 0; }
-  .selected nav, .notes:not(.selected) .sheet { display: none; }
+  .selected .notes-list { display: none; }
   .all-notes { display: inline-flex; align-self: flex-start; }
 }
 </style>

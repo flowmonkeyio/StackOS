@@ -134,13 +134,16 @@ onBeforeRouteUpdate(to => {
       <template #actions>
         <UiButton
           :key="stale ? 'retry' : 'refresh'"
-          class="min-w-[105px]"
           icon-left="refresh"
+          :variant="stale ? 'secondary' : 'ghost'"
+          :icon-only="!stale"
+          :aria-label="stale ? undefined : 'Refresh accounts'"
+          :title="stale ? undefined : 'Refresh accounts'"
           :loading="editor.loading"
           :disabled="!!editor.busyAction"
           @click="refresh"
         >
-          {{ stale ? 'Retry' : 'Refresh' }}
+          <span :class="{ 'sr-only': !stale }">{{ stale ? 'Retry' : 'Refresh' }}</span>
         </UiButton>
         <UiButton
           variant="primary"
