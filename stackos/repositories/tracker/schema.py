@@ -384,7 +384,16 @@ class TaskDeliveryStateOut(BaseModel):
     stop_context: TaskDeliveryStopContextOut | None = None
 
     @classmethod
-    def project(cls, *, status, ticket_key, reason, stop_context, handoff_id, task_status):
+    def project(
+        cls,
+        *,
+        status: DeliveryStatus,
+        ticket_key: Any,
+        reason: Any,
+        stop_context: Any,
+        handoff_id: Any,
+        task_status: str,
+    ) -> TaskDeliveryStateOut:
         # Historical snapshots describe past work without granting control.
         if not isinstance(handoff_id, str) or not re.fullmatch("[0-9a-f]{32}", handoff_id):
             handoff_id = None

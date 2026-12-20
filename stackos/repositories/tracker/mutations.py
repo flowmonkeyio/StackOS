@@ -155,7 +155,8 @@ class TrackerMutationMixin:
     def _close_manual_delivery(task: TrackerTask, now: datetime) -> None:
         # No callback remains to close a handoff completed from the terminal.
         # Reopening this task must not recover stale control of its directory.
-        delivery = (task.metadata_json or {}).get("delivery")
+        metadata = task.metadata_json or {}
+        delivery = metadata.get("delivery")
         if (
             task.status not in TERMINAL_TRACKER_STATUSES
             or not isinstance(delivery, dict)
@@ -165,7 +166,7 @@ class TrackerMutationMixin:
             return
         complete = task.status == TrackerItemStatus.COMPLETE
         task.metadata_json = {
-            **task.metadata_json,
+            **metadata,
             "delivery": {
                 **delivery,
                 "status": "complete" if complete else "stopped",
