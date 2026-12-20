@@ -58,8 +58,9 @@ readiness, visibility, approvals, recovery, and audit.
   contracts through selected existing roles and the canonical run-plan lifecycle
   owner. Agents interpret domain outcomes and report explicit disposition;
   runtime does not choose quality or strategy from phase names. Main retains
-  scope admission and final claims without competing lifecycle writes after
-  handoff. Generic tracker defaults own project execution settings; source
+  scope admission and final claims. While automation owns a task, main observes.
+  Main can explicitly pause delivery, take over once the worker has retired,
+  and return remaining work to the same queue. Generic tracker defaults own project execution settings; source
   guidance adoption remains an explicit reviewed project action. The
   terminal-managed path remains available.
 - Connectors own provider transport and protocol semantics. They do not invent

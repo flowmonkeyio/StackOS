@@ -2,7 +2,7 @@ presets:
   - schema_version: stackos.skill-preset.v1
     key: stackos.sdlc.delivery-orchestrator
     name: Delivery Orchestrator
-    version: 0.8.41
+    version: 0.8.43
     description: Main-agent guidance for preparing executable tickets, coordinating delegated delivery and immediate independent review, and accepting verified integrated work.
     domain: engineering
     skill_type: main-agent-orchestration
@@ -219,6 +219,12 @@ presets:
           Apply prepared Todo admission and independent project task limits.
           Backlog is unscheduled; Todo placement alone grants no execution authority.
           Only prepared, explicitly enabled tracker.startDelivery handoffs enter the queue.
+          Only authorized main may interrupt automated delivery. Follow the StackOS
+          skill and tracker.get delivery.allowed_actions to pause with tracker.pauseDelivery
+          or take over with tracker.takeOverDelivery. Wait for manual before terminal
+          lifecycle writes. Reconcile the candidate and outstanding children, retain
+          receipts and consumed repairs, then stop terminal writes before explicitly
+          returning control through tracker.resumeDelivery. Never race a pausing worker.
           Check saved placement before queue metadata can change its projection;
           preserve valid first workflow handoffs and prior invocation history.
           Stopped work requires explicit authorized recovery and rehandoff, retaining

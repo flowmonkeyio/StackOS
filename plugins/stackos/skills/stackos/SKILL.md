@@ -541,6 +541,18 @@ and records accepted results. Observe without competing lifecycle writes.
 StackOS traverses remaining dependency-ready work, including frozen mirrors
 through the plan owner.
 
+Only the authorized main agent or operator controls a handed-off task.
+Read scoped `tracker.get` and follow `delivery.allowed_actions`. Send the
+current `handoff_id` and `status` as `expected_handoff_id` and `expected_status`
+with `task_key`, a safe `reason` and a fresh `idempotency_key`. Repeat a key
+only for the identical request. Use `tracker.pauseDelivery` for a hold or
+`tracker.takeOverDelivery` to continue in the terminal. Refresh on conflicts.
+During `pausing`, wait and retry the offered control after retirement.
+Only `manual` permits terminal lifecycle work. Preserve automatic receipts,
+sessions and repair counts. Reconcile changes and pending work, stop local
+writes, then explicitly use `tracker.resumeDelivery` to return remaining work
+to the queue. Check current ownership again. Workers never control their task.
+
 Workers return their own outputs. Honor the launcher's occurrence schema.
 Current results use status/summary/outputs/followups with outputs encoded as
 a JSON object string. Only success accepts work. An explicitly assigned

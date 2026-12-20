@@ -92,6 +92,43 @@ rehandoff, preserving sessions, receipts, attempts and consumed repair allowance
 Deferred work keeps its named resume condition and explicit resume owner. The
 existing terminal-managed path continues to use the normal tracker operations.
 
+### Pause, take over and resume
+
+An authorized terminal main agent or local operator can interrupt one admitted
+task. Use its action menu in Work or the [tracker operations](./operations-tracker.md#delivery-controls).
+The task, tickets, dependencies and run plan stay in place. Delivery status and
+task status answer different questions. A paused task can still have a running
+workflow step.
+
+| Intent | Operation | Confirmed result |
+|---|---|---|
+| Stop automated work | `tracker.pauseDelivery` | `paused` releases the worker slot and directory. From manual control, finish local writes first. |
+| Work on the task in the terminal | `tracker.takeOverDelivery` | `manual` reserves the directory for this task without using a worker slot. Take over directly or from pause. |
+| Re-enable automation | `tracker.resumeDelivery` | `queued` returns remaining work to normal dependency selection and capacity limits with a fresh handoff. |
+
+StackOS first blocks further launches and result acceptance for the old
+handoff. It cancels the queued callback or retires only the managed worker
+for that task. `pausing` means retirement or transfer is still unconfirmed.
+Wait for outstanding actions, read the task again and retry the requested
+pause or takeover if offered. Never start manual work on a timeout. External
+effects already performed remain in place. StackOS cannot stop an independent
+terminal process. A daemon restart leaves these holds in place.
+
+Once `manual` is confirmed, inspect the interrupted ticket, its evidence
+and the working tree. Use ordinary tracker operations and the existing
+run-plan controller. Keep `automatic_delivery` when replacing completion
+evidence. Complete verified work or explicitly requeue it through its owner.
+Resolve unfinished required children before resuming an interrupted workflow
+step. Leave the terminal idle before returning control.
+
+Resume revalidates the directory, frozen settings, candidate and retained
+phase. An unchanged interruption can continue in its original session.
+Accepted tickets stay accepted and consumed repairs stay counted. If the
+candidate changed under review, reconcile that ticket before retrying.
+A failed validation leaves control with the current owner. A delivery already
+`stopped` needs its normal recovery. Use [workflow abort](#workflow-abort-and-callback-identity)
+only for a terminal cancellation.
+
 ### Project defaults and adoption
 
 Project agent defaults live in `TaskTracker.config_json.delivery`. An operator
@@ -428,7 +465,8 @@ mirror: claim step -> accepted descendants -> frozen contract -> record outputs
 The accepted `project_dir` stays with the task through delivery, review, repair
 and explicit rehandoff after a stop. A rehandoff that selects another directory
 rejects before queueing; directory aliases still refer to the accepted directory.
-Queued and running task snapshots reserve their writable directories. Admission
+Queued, running, pausing and manually controlled tasks reserve their
+writable directories. Admission
 checks and saves that reservation atomically, preventing two tasks (even in
 different projects on this daemon) from acquiring the same directory. Symlink
 and filesystem aliases conflict. Separate Git worktrees sharing repository
